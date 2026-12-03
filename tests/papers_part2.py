@@ -1570,6 +1570,160 @@ def test_large_authored_manuscript_exhausts_real_proofreading_chunks() -> None:
         assert len(calls) == 3
 
 
+def test_publication_visual_integrity_retains_tables_and_discloses_missing_references() -> None:
+    """Valid claim-linked tables survive authoring/resume; missing ones are not invented."""
+    package, plan = fast_package()
+    project_ref = "project:fast-fixture"
+    session_ref = "session:onp-fixture"
+    plan = plan.model_copy(
+        update={
+            "sections": [
+                section.model_copy(update={"evidence_refs": [project_ref]})
+                for section in plan.sections
+            ],
+            "abstract": plan.abstract
+            + " The accompanying comparison table presents the alternatives.",
+            "conclusions": ["The coverage table identifies the remaining verification gaps."],
+        }
+    )
+    comparison = papers.PaperTable(
+        caption="Comparison table for the recorded candidate.",
+        headers=["Candidate", "Recorded status"],
+        rows=[["Proposed construction", "Unverified"], ["Base case", "Recorded"]],
+        claim_ids=["C1"],
+        evidence_refs=[session_ref],
+    )
+    risk = papers.PaperTable(
+        caption="Risk register for the verification obligations.",
+        headers=["Risk", "Boundary"],
+        rows=[["Missing proof check", "Unresolved"]],
+        claim_ids=["C1"],
+        evidence_refs=[session_ref],
+    )
+    rejected = comparison.model_copy(
+        update={"caption": "Coverage table with invalid links.", "evidence_refs": ["unknown"]}
+    )
+    state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
+    calls: list[str] = []
+
+    async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
+        calls.append(schema_name)
+        if schema_name == "sigma_long_paper_plan":
+            return plan, "fixture-model"
+        assert input_value["section_plan"]["evidence_refs"] == [project_ref]
+        assert session_ref in input_value["shared_claim_register"][0]["evidence_refs"]
+        assert session_ref in {
+            row["source_ref"] for row in input_value["original_research_excerpts"]
+        }
+        if input_value["section_number"] == 1:
+            return papers.LongSectionDraft(
+                paragraphs=[
+                    "The comparison table shows the recorded alternatives.",
+                    "The coverage table identifies the gaps.",
+                    "According to Smith, Table 9 of the original study lists prior results.",
+                ],
+                tables=[comparison, rejected],
+            ), "fixture-model"
+        return papers.LongSectionDraft(
+            paragraphs=["The risk register table lists unresolved checks."],
+            tables=[risk],
+        ), "fixture-model"
+
+    async def generate():
+        with patch.object(papers, "_provider_structured", new=provider):
+            return await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                state,
+                lambda _state: None,
+                structured_fast_path=True,
+            )
+
+    output, _, _ = asyncio.run(generate())
+    assert [section.tables for section in output.sections] == [[comparison], [risk]]
+    assert len(calls) == 3
+    assert any("invalid source or claim links" in issue for issue in state["generation_issues"])
+    # Old saved sections can contain a table which was not checked against
+    # the fixed local claim register. Resume must apply the same projection.
+    state["section_drafts"]["1"]["tables"].append(rejected.model_dump())
+    resumed, _, _ = asyncio.run(generate())
+    assert len(calls) == 3
+    assert resumed.sections == output.sections
+    frozen = resumed.model_dump()
+    repaired = papers.PaperDraft.model_validate(
+        papers._repair_paper_references(resumed, {project_ref, session_ref})
+    )
+    warnings = papers._validate(repaired, package)
+    tex = papers._tex(repaired, warnings, "a" * 64, paper_render_revision=5)
+    assert "The accompanying comparison table (Table 1) presents" in tex
+    assert "The comparison table (Table 1) shows" in tex
+    assert "The risk register table (Table 2) lists" in tex
+    assert "no matching table is included in this paper" in tex
+    assert "Table 9 of the original study" in tex
+    assert r"\caption{Comparison table for the recorded candidate.}" in tex
+    assert r"\caption{Risk register for the verification obligations.}" in tex
+    assert "Missing proof check" in tex and "Proposed construction" in tex
+    assert "Coverage table with invalid links" not in tex
+    assert resumed.model_dump() == frozen
+    # Only definite local references are candidates; attribution and literals
+    # must not be edited, and a topic match cannot manufacture a figure.
+    from sigma import publication_visuals
+
+    catalog = publication_visuals.ReferenceCatalog(
+        [
+            publication_visuals.Visual("table", "Comparison table", 0, 1),
+            publication_visuals.Visual("diagram", "Review flow diagram", 0, None),
+        ]
+    )
+    protected = 'According to Smith, Table 9 of his study is cited. "Table 8 shows data."'
+    assert catalog.project(protected, 0) == protected
+    assert catalog.project("The review flow diagram illustrates the checks.", 0) == (
+        "The review flow diagram (presented as an unnumbered relationship list) "
+        "illustrates the checks."
+    )
+    assert "no matching figure" in catalog.project("Figure 7 below illustrates the checks.", 0)
+    assert "no matching table" in catalog.project("The coverage table identifies the gap.", 0)
+    assert "no matching table" in catalog.project("The accompanying table shows the result.", 1)
+    assert "no matching table" in catalog.project("The table below shows the result.", 1)
+    assert "no matching table" in catalog.project(
+        "The baseline table of the criteria shows data.", 0
+    )
+    assert "no matching table" in catalog.project("The risk register lists the risks.", 0)
+    assert catalog.project(r"Math literal $Table 7$ is retained.", 0) == (
+        r"Math literal $Table 7$ is retained."
+    )
+    repeated = publication_visuals.ReferenceCatalog(
+        [
+            publication_visuals.Visual("table", "Comparison table", 0, 1),
+            publication_visuals.Visual("table", "Comparison table", 1, 2),
+        ]
+    )
+    assert "Table 2" in repeated.project("The comparison table shows the result.", 1)
+    assert "not uniquely resolved" in repeated.project("The comparison table shows the result.")
+    for revision in (1, 2, 3, 4):
+        legacy = papers._tex(repaired, [], "a" * 64, paper_render_revision=revision)
+        assert "The comparison table shows" in legacy
+        assert "no matching table is included in this paper" not in legacy
+    disabled = papers._tex(
+        papers._without_optional_visuals(repaired), [], "a" * 64, paper_render_revision=5
+    )
+    assert r"\begin{tabular}" not in disabled and r"\begin{longtable}" not in disabled
+    assert "The comparison table (no matching table is included in this paper)" in disabled
+
+    if shutil.which("tectonic"):
+        pdf = papers._compile_pdf(tex, timeout_seconds=120, diagnostics=[])
+        document = pypdfium2.PdfDocument(pdf)
+        extracted = " ".join(
+            " ".join(document[index].get_textpage().get_text_range().split())
+            for index in range(len(document))
+        )
+        assert "Table 1:" in extracted and "Table 2:" in extracted
+        assert "Missing proof check" in extracted
+        assert "no matching table is included in this paper" in extracted
+        document.close()
+
+
 def test_paper_section_invalid_optional_table_is_dropped_without_losing_text() -> None:
     package, plan = fast_package()
     state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
@@ -5143,8 +5297,8 @@ def test_table_cross_section_claim_is_omitted_without_losing_authored_prose() ->
     assert papers._validate(repaired, {"sources": [{"id": "project:pid", "data": {}}]})
 
 
-def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None:
-    """Broken optional table typesetting must not discard paid scientific prose."""
+def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
+    """Broken optional visual typesetting must not discard paid scientific prose."""
     with TemporaryDirectory() as directory:
         path = Path(directory) / "table-render-recovery.sigma"
         view = initialize_project(
@@ -5172,12 +5326,36 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
                 evidence_refs=[source],
                 claim_ids=["C1"],
             )
+            diagram = papers.PaperDiagram(
+                caption="Review flow diagram for the saved result.",
+                nodes=[
+                    papers.DiagramNode(id="candidate", label="Candidate"),
+                    papers.DiagramNode(id="review", label="Review"),
+                ],
+                edges=[papers.DiagramEdge(source="candidate", target="review")],
+                evidence_refs=[source],
+                claim_ids=["C1"],
+            )
             return paper.model_copy(
                 update={
+                    "diagrams": [diagram] if figure_mode != "none" else [],
                     "sections": [
-                        paper.sections[0].model_copy(update={"tables": [table]}),
+                        paper.sections[0].model_copy(
+                            update={
+                                "tables": [table],
+                                "paragraphs": [
+                                    *paper.sections[0].paragraphs,
+                                    "The candidate-discriminator table shows the saved result.",
+                                    *(
+                                        ["The review flow diagram illustrates the saved result."]
+                                        if figure_mode != "none"
+                                        else []
+                                    ),
+                                ],
+                            }
+                        ),
                         paper.sections[1],
-                    ]
+                    ],
                 }
             ), config["model"]
 
@@ -5186,7 +5364,23 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
             compile_attempts += 1
             if r"\begin{tabular}" in tex or r"\begin{longtable}" in tex:
                 raise RuntimeError("Fixture table alignment failure")
+            if figure_mode == "fails" and r"\begin{tikzpicture}" in tex:
+                raise RuntimeError("Fixture TikZ figure failure")
             return b"%PDF-fixture"
+
+        async def persist_score(path_value, paper_id, *_args, **_kwargs):
+            from sigma import paper_scores
+
+            record = papers.get_paper(path_value, paper_id, include_tex=False)
+            judgment = paper_scores.PaperJudgment.model_validate(
+                {
+                    category: {"earned": 80, "explanation": "Fixture scoring."}
+                    for category in paper_scores.WEIGHTS
+                }
+            )
+            return paper_scores._save_score(
+                path_value, paper_id, paper_scores._make_score(judgment, record["pdf_sha256"])
+            )
 
         with (
             patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
@@ -5195,6 +5389,11 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
             ),
             patch.object(papers, "_provider", new=author),
             patch.object(papers, "_compile_pdf", new=compile_tex),
+            (
+                nullcontext()
+                if figure_mode == "none"
+                else patch("sigma.paper_scores.score_paper", new=persist_score)
+            ),
             mock_pdf_inspection(),
         ):
             result = asyncio.run(
@@ -5207,9 +5406,37 @@ def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None
         assert saved["pdf_available"] is True
         assert all(not section["tables"] for section in saved["draft"]["sections"])
         assert r"\begin{tabular}" not in saved["tex_source"]
+        assert "no matching table is included in this paper" in saved["tex_source"]
+        assert saved["generation"]["table_count"] == 0
+        assert saved["generation"]["paper_render_revision"] == 5
         assert saved["generation"]["publication_status"] == "needs_review"
-        assert any("text-only rendering" in issue for issue in saved["generation"]["sigma_issues"])
+        if figure_mode == "survives":
+            assert saved["generation"]["diagram_count"] == 1
+            assert r"\begin{figure}" in saved["tex_source"]
+            assert "The review flow diagram (Figure 1)" in saved["tex_source"]
+            assert any(
+                "table-free rendering" in issue for issue in saved["generation"]["sigma_issues"]
+            )
+        else:
+            assert saved["generation"]["diagram_count"] == 0
+            assert not saved["draft"]["diagrams"]
+            assert r"\begin{figure}" not in saved["tex_source"]
+            if figure_mode == "fails":
+                assert "no matching diagram is included in this paper" in saved["tex_source"]
+                assert any(
+                    "table-free rendering also failed" in issue
+                    for issue in saved["generation"]["sigma_issues"]
+                )
+            else:
+                assert any(
+                    "text-only rendering" in issue for issue in saved["generation"]["sigma_issues"]
+                )
         assert papers._load_work(str(path)) is None
+
+
+def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None:
+    for figure_mode in ("none", "survives", "fails"):
+        _assert_optional_visual_tex_failure(figure_mode)
 
 
 def test_persistent_invalid_paper_validation_still_blocks_publication() -> None:
@@ -5877,6 +6104,48 @@ def test_pdf_layout_repairs_are_bounded_and_protect_research_semantics() -> None
     assert papers._repair_tex_layout(second[0], [warnings[0]]) is None
     assert papers._repair_tex_layout(source, [r"Underfull \hbox badness 10000"]) is None
 
+    # The actual bibliography renderer emits a standalone escaped locator.
+    # At maximum emergency stretch a long unbroken locator cannot reflow.
+    locator = "https://example.org/documents/" + "recordidentifier" * 8 + "?v=2026&part=2#p"
+    plain_locator = r"\par " + papers._latex(locator)
+    wrapped_locator = r"\par \url{" + locator + "}"
+    bibliography = (
+        "\\documentclass[11pt]{article}\n"
+        "\\usepackage[T1]{fontenc}\n"
+        "\\usepackage[margin=1in]{geometry}\n"
+        "\\usepackage[hyphens]{url}\n"
+        "\\usepackage{xurl}\n"
+        "\\emergencystretch=8em\n"
+        "\\begin{document}\n"
+        "\\begin{thebibliography}{99}\n"
+        "\\bibitem{source} Saved source.\n"
+        f"{plain_locator}\n"
+        "\\end{thebibliography}\n"
+        "\\end{document}"
+    )
+    # No repair without observed horizontal overflow. A bibliography repair
+    # must retain the exact URL and never change prose or TeX commands.
+    assert papers._repair_tex_layout(bibliography, []) is None
+    repaired = papers._repair_tex_layout(bibliography, [warnings[0]])
+    assert repaired is not None
+    repaired_tex, detail = repaired
+    assert repaired_tex == bibliography.replace(plain_locator, wrapped_locator)
+    assert "1 exact bibliography URL" in detail
+    assert papers._repair_tex_layout(repaired_tex, [warnings[0]]) is None
+    negatives = [
+        r"\par Reference: " + papers._latex(locator),
+        r"\par https://example.org/\input{private}",
+        r"\par " + papers._latex("https://example.org/{unsafe}"),
+        wrapped_locator,
+    ]
+    for line in negatives:
+        untouched = bibliography.replace(plain_locator, line)
+        assert papers._repair_tex_layout(untouched, [warnings[0]]) is None
+    outside_bibliography = bibliography.replace(plain_locator, "").replace(
+        r"\end{thebibliography}", r"\end{thebibliography}" + "\n" + plain_locator
+    )
+    assert papers._repair_tex_layout(outside_bibliography, [warnings[0]]) is None
+
 
 def test_caption_limits_reject_cutoff_and_allow_complete_long_caption() -> None:
     common = {
@@ -5982,6 +6251,154 @@ def _check_optional_geographic_figures() -> None:
     from sigma import geographic_figures
 
     ordinary = draft("project:pid")
+    package, plan = fast_package()
+    project = {
+        "title": "Amazon basin rainfall assessment",
+        "problem": "Assess regional rainfall evidence in the Amazon basin.",
+    }
+    ref = package["sources"][1]["id"]
+    claim = plan.claims[0].model_copy(
+        update={
+            "statement": "The saved study discusses seasonal rainfall in the Amazon basin.",
+            "evidence_refs": [ref],
+        }
+    )
+    plan = plan.model_copy(update={"claims": [claim]})
+    notes = [
+        papers.EvidenceNote(
+            statement="result: The saved study discusses seasonal rainfall in the Amazon basin.",
+            kind="result",
+            evidence_refs=[ref],
+        )
+    ]
+    sources = package["sources"]
+    selected = papers._with_contextual_geography(
+        plan, project, notes, sources, include_diagrams=True
+    )
+    assert len(selected.maps) == 1
+    assert selected.maps[0].region == "Amazon basin"
+    assert selected.maps[0].evidence_refs == [ref]
+    assert selected.maps[0].claim_ids == [claim.id]
+    assert selected.maps[0].placement_after_section == plan.sections[0].heading
+    assert not papers._with_contextual_geography(
+        plan, project, notes, sources, include_diagrams=False
+    ).maps
+    assert not papers._with_contextual_geography(
+        plan, project, [], sources, include_diagrams=True
+    ).maps
+    assert not papers._with_contextual_geography(
+        plan, {"problem": "Analyze an algebraic proof."}, notes, sources, include_diagrams=True
+    ).maps
+    assert (
+        papers._with_contextual_geography(selected, project, notes, sources, include_diagrams=True)
+        == selected
+    )
+    strategy = {"id": ref, "kind": "strategy", "data": {"title": claim.statement}}
+    title_note = notes[0].model_copy(
+        update={"kind": "context", "statement": "title: " + claim.statement}
+    )
+    assert not papers._with_contextual_geography(
+        plan, project, [title_note], [strategy], include_diagrams=True
+    ).maps
+    excerpt = claim.statement
+    digest = papers.hashlib.sha256(excerpt.encode()).hexdigest()
+    document_source = {
+        "id": ref,
+        "kind": "uploaded_pdf",
+        "data": {
+            "status": "retrieved",
+            "excerpt": excerpt,
+            "content_sha256": digest,
+            "excerpt_sha256": digest,
+        },
+        "source_material_scope": {"disposition": "historical_only"},
+    }
+    document_note = notes[0].model_copy(
+        update={"kind": "context", "statement": "historical_only/excerpt: " + excerpt}
+    )
+    assert papers._with_contextual_geography(
+        plan, project, [document_note], [document_source], include_diagrams=True
+    ).maps
+
+    # Exercise new and recovered outlines, not only direct map construction.
+    package["editorial_guide"] = papers.editorial_guide.frozen_snapshot()
+    package["sources"][0]["data"].update(project)
+    package["sources"][1]["data"] = {"results": {"rainfall": claim.statement}}
+    plan = plan.model_copy(
+        update={
+            "claims": [claim],
+            "sections": [
+                section.model_copy(update={"evidence_refs": [ref]}) for section in plan.sections
+            ],
+        }
+    )
+
+    async def generate(*, recover: bool, enabled: bool) -> papers.PaperDraft:
+        state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
+        if recover:
+            state["planning_fallback_pending"] = True
+        dispatched: list[str] = []
+
+        async def provider(_input, _binding, _config, *, schema_name, **_kwargs):
+            dispatched.append(schema_name)
+            if schema_name == "sigma_long_paper_plan":
+                assert not recover
+                return plan, "fixture-model"
+            assert schema_name == "sigma_long_paper_section"
+            return papers.LongSectionDraft(paragraphs=[claim.statement]), "fixture-model"
+
+        with patch.object(papers, "_provider_structured", new=provider):
+            result, _, _ = await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                state,
+                lambda _state: None,
+                structured_fast_path=True,
+                include_diagrams=enabled,
+            )
+        assert dispatched.count("sigma_long_paper_plan") == (0 if recover else 1)
+        assert len(result.maps) == int(enabled)
+        assert state["planning_origin"] == ("fallback" if recover else "ai")
+        before = len(dispatched)
+        with patch.object(papers, "_provider_structured", new=provider):
+            resumed, _, _ = await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                state,
+                lambda _state: None,
+                structured_fast_path=True,
+                include_diagrams=enabled,
+            )
+        assert resumed.maps == result.maps
+        assert len(dispatched) == before
+        return result
+
+    generated = asyncio.run(generate(recover=True, enabled=True))
+    assert asyncio.run(generate(recover=False, enabled=True)).maps
+    assert not asyncio.run(generate(recover=True, enabled=False)).maps
+    repaired_generated = papers._repair_paper_references(
+        generated, {source["id"] for source in package["sources"]}
+    )
+    assert isinstance(repaired_generated, papers.PaperDraft)
+    assert repaired_generated.maps == generated.maps
+    generated_tex = papers._tex(repaired_generated, [], "fixture", defer_geographic_maps=True)
+    assert r"\SigmaGeographicMap{Amazon basin}" in generated_tex
+    expanded = geographic_figures.expand_placeholders(generated_tex)
+    assert r"\SigmaGeographicMap" not in expanded
+    assert "Made with Natural Earth" in expanded
+    if shutil.which("tectonic"):
+        generated_pdf = papers._compile_pdf(expanded, timeout_seconds=90)
+        document = pypdfium2.PdfDocument(generated_pdf)
+        try:
+            content = " ".join(
+                document[index].get_textpage().get_text_range() for index in range(len(document))
+            )
+            assert "Amazon basin" in content and "Natural Earth" in content
+        finally:
+            document.close()
+
     map_spec = papers.PaperMap(
         region="Amazon basin",
         caption="Generalized geographic context for the discussion of the Amazon basin.",
@@ -6225,6 +6642,52 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     finally:
         identifier_document.close()
     print("PASS real wrapped audit identifier PDF with complete extracted identity")
+
+    # Actual pinned compiler reproduction: plain bibliography locators can
+    # overflow even at maximum stretch. Correct only the standalone locator
+    # after compilation reports the overflow, and inspect the resulting PDF.
+    locator = "https://example.org/documents/" + "recordidentifier" * 8 + "?v=2026&part=2#p"
+    locator_tex = "\n".join(
+        [
+            r"\documentclass[11pt]{article}",
+            r"\usepackage[T1]{fontenc}",
+            r"\usepackage[margin=1in]{geometry}",
+            r"\usepackage[hyphens]{url}",
+            r"\usepackage{xurl}",
+            r"\emergencystretch=8em",
+            r"\begin{document}",
+            r"\begin{thebibliography}{99}",
+            r"\bibitem{source} Saved source.",
+            r"\par " + papers._latex(locator),
+            r"\end{thebibliography}",
+            r"\end{document}",
+        ]
+    )
+    locator_diagnostics: list[str] = []
+    papers._compile_pdf(locator_tex, timeout_seconds=90, diagnostics=locator_diagnostics)
+    locator_warnings = papers._publication_layout_warnings(locator_diagnostics)
+    assert any(r"Overfull \hbox" in warning for warning in locator_warnings), locator_warnings
+    locator_repair = papers._repair_tex_layout(locator_tex, locator_warnings)
+    assert locator_repair is not None
+    fixed_locator_tex, _ = locator_repair
+    fixed_diagnostics: list[str] = []
+    fixed_pdf = papers._compile_pdf(
+        fixed_locator_tex, timeout_seconds=90, diagnostics=fixed_diagnostics
+    )
+    assert not papers._publication_layout_warnings(fixed_diagnostics), fixed_diagnostics
+    assert not papers._pdf_text_bounds_diagnostics(fixed_pdf)[1]
+    with pypdfium2.PdfDocument(fixed_pdf) as document:
+        extracted = ""
+        for page in document:
+            textpage = page.get_textpage()
+            try:
+                extracted += textpage.get_text_range()
+            finally:
+                textpage.close()
+                page.close()
+    assert locator in "".join(extracted.split()), extracted
+    print("PASS real bibliography URL overflow repaired with complete extracted locator")
+
     source_map = {"project:pid": "Project overview", "session:sid": "Research session 1"}
     mathematical = draft("project:pid")
     math_table = papers.PaperTable(
@@ -7251,6 +7714,235 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
         for item in projected
     )
     assert papers._json(package) == original
+
+
+def test_reader_synthesis_large_frozen_ledger() -> None:
+    from sigma import editorial_guide
+
+    theme = "Verify whether the comparative result depends on the sampling condition."
+    alias = "Determine whether the comparative result depends on the sampling condition."
+    distinct = "Establish whether the untreated comparison supports the finding."
+    author_question = "Check whether an independent measurement is available."
+    author_caveat = "The available observations do not establish a causal comparison."
+    adverse = "The comparison fails under the untreated condition."
+    conflicting = "The independent check contradicts the reported effect."
+    access = "Retrieve missing interval 6400."
+    sources: list[dict[str, Any]] = []
+    for index in range(205):
+        assumptions = [f"Archived condition number {index} applies to this observation."]
+        notes = [f"Check the archived observation number {index}."]
+        if index < 94:
+            notes.append(f"Inspect the additional archived observation number {index}.")
+        impacts = []
+        if index < 16:
+            notes[0] = theme if index % 2 == 0 else alias
+            impacts = [
+                {
+                    "text": notes[0],
+                    "impact": "objective_blocking",
+                    "rationale": "The comparative result depends on this question.",
+                }
+            ]
+        elif index == 16:
+            notes[0] = distinct
+            impacts = [
+                {
+                    "text": distinct,
+                    "impact": "objective_blocking",
+                    "rationale": "The independent comparison is required.",
+                }
+            ]
+        elif index == 17:
+            notes[0] = author_question
+        elif index == 18:
+            notes[0] = access
+        fields: dict[str, Any] = (
+            {"objective_review": {"obligation_impacts": impacts}} if impacts else {}
+        )
+        if index == 19:
+            fields["negative_findings"] = [adverse]
+        if index == 20:
+            fields["contradictory_findings"] = [conflicting]
+        if index == 21:
+            fields["negative_findings"] = [adverse]
+            fields["retracted_by_artifact_ids"] = ["later"]
+        sources.append(
+            {
+                "id": f"artifact:fixture-session:record-{index}",
+                "kind": "artifact",
+                "data": {
+                    "id": f"record-{index}",
+                    "session_id": "fixture-session",
+                    "project_id": "fixture-project",
+                    "strategy_id": "fixture-strategy",
+                    "created_at": "2026-01-01T00:00:00+00:00",
+                    "assumptions": assumptions,
+                    "open_obligations": notes,
+                    **fields,
+                },
+            }
+        )
+    package = {
+        "project_id": "fixture-project",
+        "sources": sources,
+        "editorial_guide": editorial_guide.frozen_snapshot(),
+    }
+    original = papers._json(package)
+    base = draft()
+    paper = base.model_copy(
+        update={
+            "limitations": [author_caveat],
+            "open_obligations": [author_question, access],
+            "conclusions": [base.abstract, "Independent comparison remains conditional."],
+            "conclusion_claim_ids": base.abstract_claim_ids,
+        }
+    )
+    ledger = papers._frozen_boundary_ledger(package)
+    assert len(ledger["obligations"]) == 299
+    scopes = {item for row in ledger["obligations"] for item in row["scope_assumptions"]}
+    assert len(scopes) == 205
+    candidates = papers._research_boundary_candidates(paper, package, preserve_scope=True)
+    old = papers._publication_boundaries_for_render(paper, package, candidates, 3, math_style=False)
+    new = papers._publication_boundaries_for_render(paper, package, candidates, 4, math_style=False)
+    assert (
+        papers._publication_boundaries_for_render(paper, package, candidates, 4, math_style=True)
+        == old
+    )
+    audit = papers._format_boundary_audit(candidates)
+    before = papers._tex(
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=old,
+        reader_research_boundaries=audit,
+        paper_render_revision=3,
+    )
+    after = papers._tex(
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=new,
+        reader_research_boundaries=audit,
+        paper_render_revision=4,
+    )
+    assert "299 dependencies not established as closed" in after
+    assert "18 such scoped identities form 3 presentation themes" in after
+    assert "280 other dependencies are retained in the archive" in after
+    assert "not resolved by omission" in after
+    assert after.count(theme) + after.count(alias) == 1
+    assert "16 distinct recorded scope(s)" in after
+    assert "16 exact scope sets not individually reproduced" in after
+    assert "conditions must not be treated as interchangeable" in after
+    assert distinct in after and author_question in after and author_caveat in after
+    assert adverse in after and conflicting in after
+    assert "retracted record, not relied upon" in after
+    assert "applicability to this analysis not established" in after
+    assert "Source-inspection gaps:" in after and access not in after
+    assert "Check the archived observation number 204." not in after
+    assert "Archived condition number 204" not in after
+    assert before.count(base.abstract) == 2 and after.count(base.abstract) == 1
+    assert "Independent comparison remains conditional." in after
+    assert paper.title in after
+    old_chars = sum(len(text) for text in old)
+    new_chars = sum(len(text) for text in new)
+    assert new_chars < old_chars / 3
+    assert len(after) < len(before) / 2
+    assert papers._json(package) == original
+    assert papers._frozen_boundary_ledger(package) == ledger
+    explicit = papers._tex(
+        paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=new,
+        reader_research_boundaries=audit,
+        paper_render_revision=4,
+        include_validation_notes=True,
+    )
+    assert "Research boundary audit" in explicit
+
+    # Small groups must preserve disjoint applicability conditions and their
+    # distinct recorded dispositions, not just the intersection or a count.
+    small_sources = copy.deepcopy(sources[:2])
+    for index, condition in enumerate(("Consent is present.", "Consent is absent.")):
+        data = small_sources[index]["data"]
+        data["assumptions"] = [condition]
+        data["open_obligations"] = [theme if index == 0 else alias]
+        data["negative_findings"] = [adverse]
+        if index == 1:
+            data["obligation_dispositions"] = [
+                {"text": alias, "status": "blocked", "rationale": "Evidence unavailable."}
+            ]
+    small_package = {**package, "sources": small_sources}
+    small_original = papers._json(small_package)
+    small_ledger = papers._frozen_boundary_ledger(small_package)
+    assert len(small_ledger["obligations"]) == 2
+    assert {row["status"] for row in small_ledger["obligations"]} == {"unresolved", "blocked"}
+    small_candidates = papers._research_boundary_candidates(
+        paper, small_package, preserve_scope=True
+    )
+    small = papers._publication_boundaries_for_render(
+        paper, small_package, small_candidates, 4, math_style=False
+    )
+    guide = papers.PaperReaderGuide(
+        question="What is established by the available comparison?",
+        answer=base.abstract,
+        route="Read the comparison and then consider its limitations.",
+        boundary="No applicability outside the recorded conditions is established.",
+    )
+    guided = paper.model_copy(update={"reader_guide": guide})
+    small_tex = papers._tex(
+        guided,
+        [],
+        "b" * 64,
+        editorial_revision=True,
+        publication_boundaries=small,
+        paper_render_revision=4,
+    )
+    dependency = next(item for item in small if item.startswith("Material dependency:"))
+    assert "blocked, objective-blocking, 1 record(s), conditions: Consent is absent." in dependency
+    assert (
+        "unresolved, objective-blocking, 1 record(s), conditions: Consent is present." in dependency
+    )
+    adverse_text = next(item for item in small if item.startswith("Reported adverse finding:"))
+    for condition in ("Consent is present.", "Consent is absent."):
+        assert "negative finding, 1 record(s), conditions: " + condition in adverse_text
+        assert condition in small_tex
+    assert "2 distinct recorded scope(s)" in small_tex
+    assert "not individually reproduced" not in dependency
+    assert small_tex.count(base.abstract) == 1
+    assert r"\textbf{The answer.}" not in small_tex
+    distinct_answer = "The evidence does not establish a result for either consent condition."
+    distinct_guide = guide.model_copy(update={"answer": distinct_answer})
+    distinct_tex = papers._tex(
+        guided.model_copy(update={"reader_guide": distinct_guide}),
+        [],
+        "b" * 64,
+        editorial_revision=True,
+        publication_boundaries=small,
+        paper_render_revision=4,
+    )
+    assert distinct_answer in distinct_tex
+    assert r"\textbf{The answer.}" in distinct_tex
+    assert papers._json(small_package) == small_original
+    assert papers._frozen_boundary_ledger(small_package) == small_ledger
+    if shutil.which("tectonic"):
+        before_pdf = pypdfium2.PdfDocument(papers._compile_pdf(before, timeout_seconds=90))
+        after_pdf = pypdfium2.PdfDocument(papers._compile_pdf(after, timeout_seconds=90))
+        try:
+            assert len(after_pdf) < len(before_pdf)
+            print(f"PASS reader synthesis compiled pages: {len(before_pdf)} -> {len(after_pdf)}")
+        finally:
+            before_pdf.close()
+            after_pdf.close()
+    print(
+        f"PASS reader synthesis: {old_chars} -> {new_chars} boundary characters; "
+        f"{len(before)} -> {len(after)} article characters; "
+        f"{len(before.split())} -> {len(after.split())} article whitespace words; "
+        f"{len(ledger['obligations'])} identities and {len(scopes)} exact assumptions retained"
+    )
 
 
 def test_reader_boundaries_prioritize_current_and_respect_saved_dispositions() -> None:

@@ -47,6 +47,7 @@ from sigma import (
     paper_writing_sources,
     project_collaboration,
     publication_reference_compiler,
+    publication_visuals,
     reference_efficiency,
     scholarly_references,
 )
@@ -1345,9 +1346,9 @@ def _subject_methodology(investigation_type: str) -> str:
     return ""
 
 
-VISUAL_AUTHORING_INSTRUCTIONS = """VISUALS: Examine the saved research outcomes for relationships that a drawing explains better than prose: dependencies and decisions, system components and trust boundaries, interacting feedback cycles, and evidence-backed chronological sequences. When diagrams are enabled, proactively include relevant source-linked diagrams that clarify the actual findings; a paper can warrant several distinct diagrams, and no arbitrary target count should suppress useful ones. Actively consider both explanatory diagrams and informative tables, and include each when it materially strengthens the paper. In a multi-perspective design study, use separate diagrams when the views answer different questions rather than collapsing them into one overloaded figure. Prefer a clear figure to a textual node/edge inventory when safe rendering is possible. Make the selected layout explicit when its semantics are supported; never invent evidence, ordering, edges, dates or boundaries. Distinguish proposed or synthetic designs from measured outcomes. Diagram layout: choose hierarchical for stepwise dependencies, decisions and reasoning chains; architecture for systems, interfaces and trust/containment boundaries; network for causal interactions or feedback cycles; timeline ONLY for evidence-supported chronological sequences with one directed chain. Leave layout as auto if no semantic choice is justified. The graph must truthfully preserve every directed relation and boundary. Do not claim that graph node order alone establishes chronology. Use the supplied diagrams field and section tables fields. Diagrams can clarify architecture, trust boundaries, decision flows, or evidence-supported mechanisms. Tables can compare alternatives, report source-backed quantitative results, expose assumptions, or summarize sensitivity analyses. Ground every visual in saved evidence and link it to the appropriate source references and claim IDs. Label proposals and hypothetical calculations clearly. Write complete, grammatical captions without manual Table/Figure numbering; the renderer numbers visuals in publication order. Refer to visuals by distinctive subject rather than guessed numbers. Never stop at a schema or character limit. Do not add decorative or trivial diagrams, repetitive tables, duplicate prose, fabricated measurements, or unsupported conclusions. A visual is optional when the evidence does not justify it."""
+VISUAL_AUTHORING_INSTRUCTIONS = """VISUALS: Examine the saved research outcomes for relationships that a drawing explains better than prose: dependencies and decisions, system components and trust boundaries, interacting feedback cycles, and evidence-backed chronological sequences. When diagrams are enabled, proactively include relevant source-linked diagrams that clarify the actual findings; a paper can warrant several distinct diagrams, and no arbitrary target count should suppress useful ones. Actively consider both explanatory diagrams and informative tables, and include each when it materially strengthens the paper. In a multi-perspective design study, use separate diagrams when the views answer different questions rather than collapsing them into one overloaded figure. Prefer a clear figure to a textual node/edge inventory when safe rendering is possible. Make the selected layout explicit when its semantics are supported; never invent evidence, ordering, edges, dates or boundaries. Distinguish proposed or synthetic designs from measured outcomes. Diagram layout: choose hierarchical for stepwise dependencies, decisions and reasoning chains; architecture for systems, interfaces and trust/containment boundaries; network for causal interactions or feedback cycles; timeline ONLY for evidence-supported chronological sequences with one directed chain. Leave layout as auto if no semantic choice is justified. The graph must truthfully preserve every directed relation and boundary. Do not claim that graph node order alone establishes chronology. Use the supplied diagrams field and section tables fields. Diagrams can clarify architecture, trust boundaries, decision flows, or evidence-supported mechanisms. Tables can compare alternatives, report source-backed quantitative results, expose assumptions, or summarize sensitivity analyses. Ground every visual in saved evidence and link it to the appropriate source references and claim IDs. Label proposals and hypothetical calculations clearly. Write complete, grammatical captions without manual Table/Figure numbering; the renderer numbers visuals in publication order. Refer to visuals by the identical distinctive subject used in their captions. In a long-paper outline, assign an evidence-supported requested comparison or risk register to the corresponding section purpose; do not promise a table in the abstract or conclusion before it exists. Never say a table or figure accompanies the text unless the corresponding structured visual is returned. If a requested visual cannot be supported, explain the specific missing input instead. Never stop at a schema or character limit. Do not add decorative or trivial diagrams, repetitive tables, duplicate prose, fabricated measurements, or unsupported conclusions. A visual is optional when the evidence does not justify it."""
 
-SECTION_TABLE_INSTRUCTIONS = """TABLES: Actively consider an informative table when it materially strengthens this section, such as a source-backed comparison, quantitative result, assumptions register, or sensitivity summary. Use only the supplied evidence notes, cite exact source IDs, and use only this section's fixed claim IDs. Avoid decorative or trivial tables, repeated information, fabricated measurements, or unsupported conclusions. Return an empty tables list when evidence does not justify a table."""
+SECTION_TABLE_INSTRUCTIONS = """TABLES: Actively consider an informative table when it materially strengthens this section, such as a source-backed comparison, quantitative result, assumptions register, or sensitivity summary. Use the saved evidence delivered to this section, including its notes, original passages and source-linked claim register; cite exact supplied source IDs and only this section's fixed claim IDs. Materialize an evidence-supported planned comparison or risk register in the structured tables field rather than merely describing an absent table. Use the identical distinctive subject in the caption and prose. Avoid decorative or trivial tables, repeated information, fabricated measurements, or unsupported conclusions. If evidence does not justify a planned table, return an empty tables list and state the specific limitation in prose without referring to an absent table."""
 
 # Factorial is an ordinary mathematical token, not a TeX control sequence.
 _MATH_TOKEN = re.compile(r"\\([A-Za-z]+)|([A-Za-z0-9+*/=<>()[\]{}.,:!|^_\-'\s])")
@@ -2968,6 +2969,87 @@ def _long_plan_input(
         "source_count_in_frozen_snapshot": source_count,
         "batch_coverage": {"completed": batch_count, "total": batch_count},
     }
+
+
+def _with_contextual_geography(
+    plan: LongPaperPlan,
+    project_data: Mapping[str, Any],
+    notes: list[EvidenceNote],
+    sources: list[dict[str, Any]],
+    *,
+    include_diagrams: bool,
+) -> LongPaperPlan:
+    """Recover a missing broad orientation map without another provider call."""
+    if not include_diagrams or plan.maps:
+        return plan
+    commission = " ".join(
+        str(project_data.get(field) or "")
+        for field in ("title", "problem", "desired_outcomes", "paper_requirements")
+    )
+    regions = geographic_figures.named_regions(commission)
+    if not regions:
+        return plan
+    claims = {claim.id: claim for claim in plan.claims}
+    sources_by_ref = {source["id"]: source for source in sources}
+
+    def eligible(note: EvidenceNote, ref: str) -> bool:
+        source = sources_by_ref.get(ref)
+        if source is None:
+            return False
+        kind = source.get("kind")
+        label, _, fragment = note.statement.partition(": ")
+        if kind in _INDEXED_DOCUMENT_KINDS:
+            return any(
+                label == path and fragment in " ".join(text.split())
+                for path, text in _indexed_document_fields(source)
+            )
+        return (
+            kind in {"session", "artifact", "agentic_run", "agentic_step"}
+            and note.kind in {"result", "negative", "limitation"}
+            and not any(
+                part in {"title", "name", "description", "goal", "status", "metadata"}
+                for part in label.casefold().split("/")
+            )
+        )
+
+    for region in regions:
+        for section in plan.sections:
+            for claim_id in section.claim_ids:
+                claim = claims.get(claim_id)
+                if claim is None or region not in geographic_figures.named_regions(claim.statement):
+                    continue
+                # Require a substantive indexed proposition, not a title or
+                # project pointer. An orientation map does not verify it.
+                refs = {
+                    ref
+                    for note in notes
+                    if note.kind in {"result", "negative", "context", "limitation"}
+                    and region in geographic_figures.named_regions(note.statement)
+                    for ref in note.evidence_refs
+                    if ref in claim.evidence_refs
+                    and ref in section.evidence_refs
+                    and eligible(note, ref)
+                }
+                if not refs or not geographic_figures.available(region):
+                    continue
+                return plan.model_copy(
+                    update={
+                        "maps": [
+                            PaperMap(
+                                region=region,
+                                caption=(
+                                    f"Generalized physical orientation of the {region}. "
+                                    "Context only; the map does not establish the cited claim "
+                                    "or depict political boundaries or operational activity."
+                                ),
+                                evidence_refs=sorted(refs)[:20],
+                                claim_ids=[claim_id],
+                                placement_after_section=section.heading,
+                            )
+                        ]
+                    }
+                )
+    return plan
 
 
 def _evidence_based_long_plan(
@@ -7535,6 +7617,307 @@ def _current_publication_boundary_projection(
     return result
 
 
+def _publication_access_only(text: str) -> bool:
+    """Recognize complete mechanical requests, not mixed substantive questions."""
+    from sigma import obligation_lifecycle
+
+    return obligation_lifecycle.proposition(text)[0] == "access" or bool(
+        re.fullmatch(
+            r"(?:retrieve|fetch|read) (?:the )?(?:missing )?"
+            r"(?:interval|offset) \d+[.]?",
+            text.strip(),
+            re.IGNORECASE,
+        )
+    )
+
+
+def _reader_synthesis_boundary_projection(
+    draft: PaperDraft,
+    package: dict[str, Any],
+    candidates: tuple[list[str], list[dict[str, Any]], int],
+) -> list[str]:
+    """Distinguish an analytical article from its complete obligation archive.
+
+    Materiality is explicit: an author-selected question or a recorded
+    objective blocker, not every unresolved observation on a cited artifact.
+    Only the ledger's exact proposition normalization is used across scopes,
+    for presentation alone. Scope, status and all source identities remain
+    independent in the frozen package; an omitted item is never closed.
+    """
+    from sigma import obligation_lifecycle
+
+    notices, ranked, excluded = candidates
+    result = list(notices)
+    ledger = _frozen_boundary_ledger(package)
+    labels = {item["source_ref"]: item["label"] for item in _source_reference_records(package)}
+    source_data = {source["id"]: source["data"] for source in package["sources"]}
+    authored = {
+        obligation_lifecycle.proposition(text)
+        for text in [*draft.open_obligations, *draft.limitations]
+        if not _publication_access_only(text)
+    }
+    narrative = {
+        " ".join(text.split())
+        for text in [
+            draft.abstract,
+            *draft.problem_framing,
+            *draft.methods,
+            *(paragraph for section in draft.sections for paragraph in section.paragraphs),
+            *draft.limitations,
+            *draft.open_obligations,
+            *draft.conclusions,
+        ]
+    }
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    access_counts: dict[str, int] = {}
+    archived_counts: dict[str, int] = {}
+    current_counts: dict[str, int] = {}
+    accepted_closed = 0
+    material_count = 0
+
+    def increment(counts: dict[str, int], key: str) -> None:
+        counts[key] = counts.get(key, 0) + 1
+
+    def count_text(counts: dict[str, int]) -> str:
+        return "; ".join(f"{count} {status}" for status, count in sorted(counts.items()))
+
+    def scope_key(values: Any) -> tuple[str, ...]:
+        return tuple(
+            sorted({value.strip() for value in values if isinstance(value, str) and value.strip()})
+        )
+
+    def record_scope(
+        group: dict[str, Any], scope: tuple[str, ...], disposition: str, refs: set[str]
+    ) -> None:
+        row = group["scope_records"].setdefault((disposition, scope), {"count": 0, "refs": set()})
+        row["count"] += 1
+        row["refs"].update(refs)
+        group["refs"].update(refs)
+
+    def scope_summary(records: dict[tuple[str, tuple[str, ...]], dict[str, Any]]) -> str:
+        scopes = {scope for _, scope in records}
+        if not scopes or scopes == {()}:
+            return ""
+        # Keep exact conditions for small material groups, including distinct
+        # dispositions. For larger groups disclose all counts and only
+        # conditions demonstrably shared within the same disposition; do not
+        # choose an arbitrary subset and imply it represents the other scopes.
+        by_disposition: dict[str, list[tuple[tuple[str, ...], dict[str, Any]]]] = {}
+        for (disposition, scope), record in records.items():
+            by_disposition.setdefault(disposition, []).append((scope, record))
+        details = [f"{len(scopes)} distinct recorded scope(s)"]
+        for disposition, rows in sorted(by_disposition.items()):
+            if len(rows) <= 4:
+                for scope, record in sorted(rows, key=lambda item: item[0]):
+                    conditions = "; ".join(scope) or "no additional recorded assumptions"
+                    details.append(
+                        f"{disposition}, {record['count']} record(s), conditions: "
+                        + conditions
+                        + trace(record["refs"])
+                    )
+                continue
+            shared = set.intersection(*(set(scope) for scope, _ in rows))
+            refs = {ref for _, record in rows for ref in record["refs"]}
+            count = sum(record["count"] for _, record in rows)
+            synopsis = f"{disposition}: {count} record(s) across {len(rows)} scopes"
+            if shared:
+                synopsis += "; shared conditions: " + "; ".join(sorted(shared))
+            synopsis += (
+                f"; {len(rows)} exact scope sets not individually reproduced; "
+                "conditions must not be treated as interchangeable" + trace(refs)
+            )
+            details.append(synopsis)
+        return (
+            "; "
+            + "; ".join(details)
+            + "; no applicability outside recorded conditions is established"
+        )
+
+    def trace(refs: set[str]) -> str:
+        available = sorted(ref for ref in refs if ref in labels)
+        if not available:
+            return "; see exact wording and source identities in the frozen record"
+        suffix = f" and {len(refs) - 1} other source record(s)" if len(refs) > 1 else ""
+        return "; trace in frozen record: " + labels[available[0]] + suffix
+
+    for row in ledger["obligations"]:
+        status = row.get("status", "unknown")
+        if (
+            status in obligation_lifecycle.CLOSED_STATES
+            and row.get("justification_status") == "accepted_exact_wire"
+        ):
+            accepted_closed += 1
+            continue
+        disposition = status if status in obligation_lifecycle.OPEN_STATES else "status unassessed"
+        if row.get("reported_status") in obligation_lifecycle.CLOSED_STATES:
+            disposition += " (reported closure not verified)"
+        increment(current_counts, disposition)
+        originals = row.get("original_observations", [])
+        original = next(
+            (item for item in originals if isinstance(item.get("text"), str)),
+            None,
+        )
+        statement = original["text"].strip() if original else row.get("text", "")
+        if not statement:
+            increment(archived_counts, disposition)
+            continue
+        importance = (row.get("importance") or {}).get("level")
+        blocking = importance == "objective_blocking"
+        if _publication_access_only(statement):
+            increment(access_counts, disposition + ("; objective-blocking" if blocking else ""))
+            continue
+        theme = obligation_lifecycle.proposition(statement)
+        if not blocking and theme not in authored:
+            increment(archived_counts, disposition)
+            continue
+        material_count += 1
+        group = groups.setdefault(
+            theme,
+            {"text": statement, "counts": {}, "scope_records": {}, "refs": set(), "blocking": 0},
+        )
+        # Prefer the authored wording where it is exactly the same proposition.
+        if " ".join(statement.split()) in narrative:
+            group["text"] = statement
+        increment(group["counts"], disposition)
+        group["blocking"] += int(blocking)
+        refs = {
+            f"artifact:{observation.get('session_id')}:{observation.get('artifact_id')}"
+            for observation in [*originals, *row.get("disposition_history", [])]
+            if isinstance(observation, dict)
+        }
+        record_scope(
+            group,
+            scope_key(row.get("scope_assumptions", [])),
+            disposition + (", objective-blocking" if blocking else ""),
+            refs,
+        )
+
+    if current_counts or accepted_closed:
+        result.append(
+            "Evidence boundaries: the frozen ledger records "
+            + str(sum(current_counts.values()))
+            + " dependencies not established as closed"
+            + (f" ({count_text(current_counts)})" if current_counts else "")
+            + f"; {accepted_closed} have accepted scoped closure records. "
+            "Only author-selected limitations/questions and explicitly objective-blocking themes "
+            "are individually presented below. "
+            f"{material_count} such scoped identities form {len(groups)} presentation themes. "
+            f"{sum(archived_counts.values())} other dependencies are retained in the archive "
+            "without an individual reader-level materiality determination"
+            + (f" ({count_text(archived_counts)})" if archived_counts else "")
+            + ". They are not resolved by omission and may affect the analysis. "
+            "The complete original wording, distinct identities, scope assumptions, sources "
+            "and disposition histories remain in the frozen research record."
+        )
+    if access_counts:
+        result.append(
+            "Source-inspection gaps: "
+            + count_text(access_counts)
+            + " distinct retrieval dependencies remain recorded. The exact source requests, "
+            "conditions and history remain in the frozen ledger; retrieval is not substantive verification."
+        )
+    author_access = sum(_publication_access_only(text) for text in draft.open_obligations)
+    if author_access:
+        result.append(
+            f"The author also listed {author_access} mechanical source-inspection requests; "
+            "their exact wording remains in the archived draft."
+        )
+    for group in groups.values():
+        statement = group["text"]
+        qualifier = count_text(group["counts"])
+        if group["blocking"]:
+            qualifier += f"; {group['blocking']} recorded objective-blocking"
+        qualifier += scope_summary(group["scope_records"]) + trace(group["refs"])
+        result.append(f"Material dependency: {statement} ({qualifier}).")
+
+    # Distinct adverse propositions remain visible, even when not cited.
+    # Exact repeated wording is factored by recorded applicability only.
+    cited = {ref for claim in draft.claims for ref in claim.evidence_refs}
+    findings: dict[tuple[str, str], dict[str, Any]] = {}
+    for record in _research_integrity_records(package, deduplicate=False):
+        kind = record["field"].rsplit("/", 1)[-1]
+        if kind not in {"negative_findings", "contradictory_findings"}:
+            continue
+        values = record["content"]
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, list):
+            continue
+        ref = record["source_ref"]
+        data = source_data.get(ref, {})
+        data = data if isinstance(data, dict) else {}
+        skeptic = data.get("skeptic_output")
+        retracted = (
+            bool(data.get("retracted_by_artifact_ids"))
+            or data.get("coordinator_decision") == "stop_retracted_claim"
+            or (isinstance(skeptic, dict) and skeptic.get("stop_reason") == "claim_retracted")
+        )
+        _, _, scope = obligation_lifecycle.note_scope(data, None, None)
+        applicability = (
+            "retracted record, not relied upon"
+            if retracted
+            else "cited record"
+            if ref in cited
+            else "applicability to this analysis not established"
+        )
+        for value in values:
+            if not isinstance(value, str) or not value.strip():
+                continue
+            group = findings.setdefault(
+                (value.strip(), applicability), {"counts": {}, "scope_records": {}, "refs": set()}
+            )
+            finding_type = (
+                "negative finding" if kind == "negative_findings" else "conflicting finding"
+            )
+            increment(group["counts"], finding_type)
+            record_scope(group, scope_key(scope), finding_type, {ref})
+    for (statement, applicability), group in findings.items():
+        result.append(
+            f"Reported adverse finding: {statement} ({applicability}; "
+            + count_text(group["counts"])
+            + scope_summary(group["scope_records"])
+            + trace(group["refs"])
+            + ")."
+        )
+
+    caveats: dict[str, set[str]] = {}
+    for item in ranked:
+        if (
+            item["kind"] in {"limitations", "caveats"}
+            and item["cited"]
+            and item["text"] not in narrative
+        ):
+            caveats.setdefault(item["text"], set()).add(item["source_ref"])
+    for statement, refs in caveats.items():
+        result.append(
+            "Saved cited-source caveat (current applicability not established): "
+            + statement
+            + trace(refs)
+            + "."
+        )
+    if excluded or ledger.get("unmapped_dispositions"):
+        result.append(
+            "Historical, retracted or unmatched records remain in the frozen archive; "
+            "unmatched or ambiguous dispositions are not treated as resolved."
+        )
+    return result
+
+
+def _publication_boundaries_for_render(
+    draft: PaperDraft,
+    package: dict[str, Any],
+    candidates: tuple[list[str], list[dict[str, Any]], int],
+    revision: int,
+    *,
+    math_style: bool,
+) -> list[str]:
+    if revision >= 4 and not math_style:
+        return _reader_synthesis_boundary_projection(draft, package, candidates)
+    if revision >= 2:
+        return _current_publication_boundary_projection(draft, package, candidates)
+    return _publication_boundary_projection(candidates)
+
+
 def _reconcile_obligations(draft: PaperDraft, package: dict[str, Any]) -> list[dict[str, Any]]:
     """Match author-listed obligations to the frozen evidence without implying resolution."""
     frozen: dict[str, dict[str, Any]] = {}
@@ -8353,7 +8736,7 @@ def _tex(
     scholarly_bibliography: list[dict[str, Any]] | None = None,
     reader_citations: list[dict[str, Any]] | None = None,
     reader_bibliography: list[dict[str, Any]] | None = None,
-    paper_render_revision: int = 3,
+    paper_render_revision: int = 5,
 ) -> str:
     # Research detail controls the content of the article. The claim ledger
     # and validation notes are separate publication choices: requesting a
@@ -8372,6 +8755,7 @@ def _tex(
             pass
     esc = _latex
     wrap_identifiers = paper_render_revision >= 3
+    visual_catalog: publication_visuals.ReferenceCatalog | None = None
 
     def prose(text: str, *, display_long_math: bool = False) -> str:
         return _latex_prose(
@@ -8449,10 +8833,18 @@ def _tex(
             return ""
         return article_sources(visual.claim_ids, visual_refs=visual.evidence_refs)
 
-    def article_paragraph(text: str, claim_ids: list[str] | None = None) -> str:
+    def article_paragraph(
+        text: str,
+        claim_ids: list[str] | None = None,
+        *,
+        check_visual_refs: bool = False,
+        section_index: int | None = None,
+    ) -> str:
         # Claim IDs are traceability metadata, not reader-facing citations.
         # The source-linked register after the article retains their mapping.
         readable = re.sub(r"\s*[\[(](?:C\d+(?:,\s*C\d+)*)[\])]", "", text)
+        if check_visual_refs and visual_catalog is not None:
+            readable = visual_catalog.project(readable, section_index)
         rendered: list[str] = []
         for chunk in _publication_paragraphs(readable):
             chunk = readable_source_text(chunk)
@@ -8484,6 +8876,16 @@ def _tex(
             else:
                 rendered.append(esc("Unresolved scholarly citation: " + dependency["name"] + "."))
         return "\n\n".join(rendered)
+
+    def reader_paragraph(
+        text: str, claim_ids: list[str] | None = None, *, section_index: int | None = None
+    ) -> str:
+        return article_paragraph(
+            text, claim_ids, check_visual_refs=True, section_index=section_index
+        )
+
+    def reader_text(text: str) -> str:
+        return prose_text(visual_catalog.project(text) if visual_catalog is not None else text)
 
     def render_table(table: PaperTable) -> list[str]:
         columns_count = len(table.headers)
@@ -9048,6 +9450,44 @@ def _tex(
         score, target = max(matches, default=(0, -1))
         diagram_assignments.setdefault(target if score else None, []).append(diagram)
 
+    figure_blocks: dict[int | None, list[list[str]]] = {}
+    if paper_render_revision >= 5:
+        visuals: list[publication_visuals.Visual] = []
+        figure_number = 0
+        table_number = 0
+        for target in [None, *range(len(draft.sections))]:
+            for figure in diagram_assignments.get(target, []):
+                block = render_figure(figure)
+                figure_blocks.setdefault(target, []).append(block)
+                numbered = any(line.startswith(r"\begin{figure}") for line in block)
+                if numbered:
+                    figure_number += 1
+                visuals.append(
+                    publication_visuals.Visual(
+                        "map" if isinstance(figure, PaperMap) else "diagram",
+                        _visual_caption(figure.caption, "Figure")[1],
+                        target,
+                        figure_number if numbered else None,
+                    )
+                )
+            if target is not None:
+                for table in draft.sections[target].tables:
+                    table_number += 1
+                    visuals.append(
+                        publication_visuals.Visual(
+                            "table",
+                            _visual_caption(table.caption, "Table")[1],
+                            target,
+                            table_number,
+                        )
+                    )
+        visual_catalog = publication_visuals.ReferenceCatalog(visuals)
+
+    def assigned_figure_blocks(target: int | None) -> list[list[str]]:
+        if paper_render_revision >= 5:
+            return figure_blocks.get(target, [])
+        return [render_figure(figure) for figure in diagram_assignments.get(target, [])]
+
     if math_style:
         investigation_type = "mathematical"
     opening_heading, methods_heading, _findings_heading, _style_note = _paper_style(
@@ -9091,6 +9531,16 @@ def _tex(
     parts.insert(2, r"\date{}")
     parts.insert(3, r"\author{SIGMA AI-assisted research synthesis}")
     layout = draft.publication_layout
+    reader_synthesis = (
+        paper_render_revision >= 4
+        and editorial_revision
+        and not math_style
+        and publication_boundaries is not None
+    )
+    conclusions = draft.conclusions
+    if reader_synthesis and set(draft.abstract_claim_ids) == set(draft.conclusion_claim_ids):
+        abstract = " ".join(draft.abstract.split())
+        conclusions = [text for text in conclusions if " ".join(text.split()) != abstract]
 
     def narrative_heading(heading: str | None, *, unnumbered: bool = False) -> None:
         if heading:
@@ -9100,13 +9550,13 @@ def _tex(
     if layout is None or layout.academic_abstract:
         parts += [
             r"\begin{abstract}",
-            article_paragraph(draft.abstract, draft.abstract_claim_ids),
+            reader_paragraph(draft.abstract, draft.abstract_claim_ids),
             article_sources(draft.abstract_claim_ids, draft.abstract),
             r"\end{abstract}",
         ]
     else:
         narrative_heading(layout.summary_heading, unnumbered=True)
-        parts.append(article_paragraph(draft.abstract, draft.abstract_claim_ids) + "\n")
+        parts.append(reader_paragraph(draft.abstract, draft.abstract_claim_ids) + "\n")
         parts.append(article_sources(draft.abstract_claim_ids, draft.abstract))
     if draft.reader_guide is not None:
         guide = draft.reader_guide
@@ -9118,30 +9568,35 @@ def _tex(
                     r"\begin{minipage}{0.90\linewidth}\small\sffamily"
                 ),
                 r"{\large\bfseries\color{blue}In brief}\par\smallskip",
-                r"\textbf{The question.} " + prose_text(guide.question) + r"\par\smallskip",
-                r"\textbf{The answer.} " + prose_text(guide.answer) + r"\par\smallskip",
-                r"\textbf{The route.} " + prose_text(guide.route) + r"\par\smallskip",
-                r"\textbf{The limit.} " + prose_text(guide.boundary),
+                r"\textbf{The question.} " + reader_text(guide.question) + r"\par\smallskip",
+                *(
+                    [r"\textbf{The answer.} " + reader_text(guide.answer) + r"\par\smallskip"]
+                    if not reader_synthesis
+                    or " ".join(guide.answer.split()) != " ".join(draft.abstract.split())
+                    else []
+                ),
+                r"\textbf{The route.} " + reader_text(guide.route) + r"\par\smallskip",
+                r"\textbf{The limit.} " + reader_text(guide.boundary),
                 r"\end{minipage}}\endgroup\par\medskip",
             ]
         )
     if layout is None:
         parts.append(r"\section{" + esc(readable_source_text(opening_heading)) + "}")
         parts += [
-            article_paragraph(text, draft.problem_framing_claim_ids) + "\n"
+            reader_paragraph(text, draft.problem_framing_claim_ids) + "\n"
             for text in draft.problem_framing
         ]
         parts.append(
             article_sources(draft.problem_framing_claim_ids, "\n".join(draft.problem_framing))
         )
         parts.append(r"\section{" + esc(readable_source_text(methods_heading)) + "}")
-        parts += [article_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods]
+        parts += [reader_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods]
         parts.append(article_sources(draft.methods_claim_ids, "\n".join(draft.methods)))
     else:
         if draft.problem_framing:
             narrative_heading(layout.framing_heading)
             parts += [
-                article_paragraph(text, draft.problem_framing_claim_ids) + "\n"
+                reader_paragraph(text, draft.problem_framing_claim_ids) + "\n"
                 for text in draft.problem_framing
             ]
             parts.append(
@@ -9150,7 +9605,7 @@ def _tex(
         if draft.methods:
             narrative_heading(layout.methods_heading)
             parts += [
-                article_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods
+                reader_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods
             ]
             parts.append(article_sources(draft.methods_claim_ids, "\n".join(draft.methods)))
     if material_omissions:
@@ -9171,8 +9626,8 @@ def _tex(
             parts.append(r"\FloatBarrier")
 
     visual_start = len(parts)
-    for diagram in diagram_assignments.get(None, []):
-        parts.extend(render_figure(diagram))
+    for block in assigned_figure_blocks(None):
+        parts.extend(block)
     finish_section_visuals(visual_start)
 
     table_number = 0
@@ -9193,7 +9648,9 @@ def _tex(
         )
         for paragraph_number, paragraph in enumerate(section.paragraphs, start=1):
             paragraph = _local_table_references(paragraph, aliases)
-            parts.append(article_paragraph(paragraph, section.claim_ids) + "\n")
+            parts.append(
+                reader_paragraph(paragraph, section.claim_ids, section_index=section_index) + "\n"
+            )
             for example in section.examples:
                 if min(example.after_paragraph, len(section.paragraphs)) != paragraph_number:
                     continue
@@ -9207,13 +9664,14 @@ def _tex(
                         r"{\sffamily\bfseries\color{blue}Example: "
                         + prose_text(example.title)
                         + r"}\par\smallskip",
-                        article_paragraph(
+                        reader_paragraph(
                             example.text,
                             [
                                 claim_id
                                 for claim_id in example.claim_ids
                                 if claim_id in section.claim_ids
                             ],
+                            section_index=section_index,
                         ),
                         r"\end{minipage}}\endgroup\par\medskip",
                     ]
@@ -9225,8 +9683,8 @@ def _tex(
             )
         )
         visual_start = len(parts)
-        for diagram in diagram_assignments.get(section_index, []):
-            parts.extend(render_figure(diagram))
+        for block in assigned_figure_blocks(section_index):
+            parts.extend(block)
         for table in section.tables:
             parts.extend(render_table(table))
         finish_section_visuals(visual_start)
@@ -9281,19 +9739,19 @@ def _tex(
         )
         parts += (
             [r"\begin{itemize}"]
-            + [r"\item " + prose_text(item) for item in draft.limitations]
+            + [r"\item " + reader_text(item) for item in draft.limitations]
             + [r"\end{itemize}"]
         )
         if draft.open_obligations:
             parts.append(r"\section{Open obligations}")
             parts += (
                 [r"\begin{itemize}"]
-                + [r"\item " + prose_text(item) for item in draft.open_obligations]
+                + [r"\item " + reader_text(item) for item in draft.open_obligations]
                 + [r"\end{itemize}"]
             )
         parts.append(r"\section{Conclusion}" if math_style else r"\section{Conclusions}")
         parts += [
-            article_paragraph(item, draft.conclusion_claim_ids) + "\n" for item in draft.conclusions
+            reader_paragraph(item, draft.conclusion_claim_ids) + "\n" for item in draft.conclusions
         ]
     else:
         # Suppress only exact repetitions already present in the narrative.
@@ -9309,7 +9767,12 @@ def _tex(
             ]
         }
         remaining = []
-        for item in [*draft.limitations, *draft.open_obligations]:
+        open_questions = [
+            item
+            for item in draft.open_obligations
+            if not reader_synthesis or not _publication_access_only(item)
+        ]
+        for item in [*draft.limitations, *open_questions]:
             normalized = " ".join(item.split())
             if normalized not in seen:
                 remaining.append(item)
@@ -9326,14 +9789,13 @@ def _tex(
                 else "Limitations and open questions"
             )
             parts += [article_paragraph(item) + "\n" for item in remaining]
-        if draft.conclusions:
+        if conclusions:
             narrative_heading(layout.conclusion_heading if layout is not None else "Conclusion")
             parts += [
-                article_paragraph(item, draft.conclusion_claim_ids) + "\n"
-                for item in draft.conclusions
+                reader_paragraph(item, draft.conclusion_claim_ids) + "\n" for item in conclusions
             ]
-    if draft.conclusions:
-        parts.append(article_sources(draft.conclusion_claim_ids, "\n".join(draft.conclusions)))
+    if conclusions:
+        parts.append(article_sources(draft.conclusion_claim_ids, "\n".join(conclusions)))
     if reader_research_boundaries and publication_boundaries is None:
         parts.append(r"\section{Additional evidence boundaries}")
         parts += [article_paragraph(item) + "\n" for item in reader_research_boundaries]
@@ -11370,6 +11832,14 @@ Return the complete plan JSON matching the schema."""
                         package.get("editorial_guide", {}).get("version") == "1.2"
                     ),
                 )
+        if package.get("editorial_guide", {}).get("version") == "1.2":
+            long_plan = _with_contextual_geography(
+                long_plan,
+                project_data,
+                notes,
+                package["sources"],
+                include_diagrams=include_diagrams,
+            )
         if progress:
             await progress("planning", None, None, "active", detail="Saving plan")
         state.update(
@@ -11511,11 +11981,22 @@ or document markup."""
         section: LongSectionPlan, draft: LongSectionDraft
     ) -> LongSectionDraft:
         """Drop optional unsound tables without sacrificing paid section prose."""
-        allowed_refs = set(section.evidence_refs)
         allowed_claims = set(section.claim_ids)
         retained: list[PaperTable] = []
         for table in draft.tables:
-            if set(table.evidence_refs) - allowed_refs or set(table.claim_ids) - allowed_claims:
+            # The writer receives both its direct section references and the
+            # source links in its fixed claim register. Do not discard a valid
+            # table using the latter, but never authorize another section's claim.
+            allowed_refs = set(section.evidence_refs) | {
+                ref
+                for claim in long_plan.claims
+                if claim.id in table.claim_ids and claim.id in allowed_claims
+                for ref in claim.evidence_refs
+            }
+            if (
+                set(table.evidence_refs) - (allowed_refs & source_ids)
+                or set(table.claim_ids) - allowed_claims
+            ):
                 _record_paper_generation_issue(
                     state,
                     f"A table in {section.heading} had invalid source or claim links and was omitted.",
@@ -11945,20 +12426,20 @@ or document markup."""
             if isinstance(result, BaseException):
                 raise result
         # Reconstruct in outline order, never in provider completion order.
-        long_sections = [
-            PaperSection(
-                heading=section.heading,
-                paragraphs=LongSectionDraft.model_validate(saved_sections[str(number)]).paragraphs,
-                claim_ids=section.claim_ids,
-                tables=(
-                    LongSectionDraft.model_validate(saved_sections[str(number)]).tables
-                    if include_diagrams
-                    else []
-                ),
-                examples=LongSectionDraft.model_validate(saved_sections[str(number)]).examples,
+        long_sections = []
+        for number, section in enumerate(long_plan.sections, start=1):
+            section_draft = sanitize_section_tables(
+                section, LongSectionDraft.model_validate(saved_sections[str(number)])
             )
-            for number, section in enumerate(long_plan.sections, start=1)
-        ]
+            long_sections.append(
+                PaperSection(
+                    heading=section.heading,
+                    paragraphs=section_draft.paragraphs,
+                    claim_ids=section.claim_ids,
+                    tables=section_draft.tables if include_diagrams else [],
+                    examples=section_draft.examples,
+                )
+            )
     else:
         # Historical extraction/checkpoint behavior remains serial for saved
         # paid runs; its event count semantics are unchanged.
@@ -12543,6 +13024,35 @@ def _pdf_text_bounds_diagnostics(pdf: bytes) -> tuple[int, list[str]]:
     return page_count, list(dict.fromkeys(warnings))[:30]
 
 
+def _repair_bibliography_locators(tex: str) -> tuple[str, int]:
+    """Make only exact, renderer-escaped standalone HTTP(S) locators breakable."""
+    if r"\usepackage{xurl}" not in tex:
+        return tex, 0
+    count = 0
+
+    def repair_line(match: re.Match[str]) -> str:
+        nonlocal count
+        escaped = match.group(1)
+        locator = re.sub(r"\\([&%#_$])", r"\1", escaped).replace(r"\textasciitilde{}", "~")
+        # Reject TeX commands, spaces, braces and any non-round-tripping
+        # representation. Never rewrite attributed prose or arbitrary code.
+        locator_pattern = r"https?://[A-Za-z0-9][A-Za-z0-9./:?#@!$&()*+,;=%_~-]*"
+        if not re.fullmatch(locator_pattern, locator) or _latex(locator) != escaped:
+            return match.group(0)
+        count += 1
+        return r"\par \url{" + locator + "}"
+
+    def repair_bibliography(match: re.Match[str]) -> str:
+        return re.sub(r"(?m)^\\par ([^\r\n]+)$", repair_line, match.group(0))
+
+    repaired = re.sub(
+        r"(?ms)^\\begin\{thebibliography\}\{[0-9]+\}\n.*?^\\end\{thebibliography\}$",
+        repair_bibliography,
+        tex,
+    )
+    return repaired, count
+
+
 def _repair_tex_layout(tex: str, warnings: list[str]) -> tuple[str, str] | None:
     """Apply one bounded, semantics-preserving TeX line-break adjustment."""
     repaired = tex
@@ -12553,6 +13063,9 @@ def _repair_tex_layout(tex: str, warnings: list[str]) -> tuple[str, str] | None:
         for item in warnings
     )
     if horizontal_overflow:
+        repaired, locator_count = _repair_bibliography_locators(repaired)
+        if locator_count:
+            actions.append(f"Made {locator_count} exact bibliography URL locator(s) breakable.")
         match = re.search(r"(?m)^\\emergencystretch=(2|4)em$", repaired)
         if match:
             current = int(match.group(1))
@@ -14656,12 +15169,12 @@ async def _generate_impl(
                 "material_omissions": material_omissions,
                 "reader_research_boundaries": _format_boundary_audit(boundary_candidates),
                 "publication_boundaries": (
-                    (
-                        _current_publication_boundary_projection(
-                            draft, package, boundary_candidates
-                        )
-                        if work["paper_render_revision"] >= 2
-                        else _publication_boundary_projection(boundary_candidates)
+                    _publication_boundaries_for_render(
+                        draft,
+                        package,
+                        boundary_candidates,
+                        work["paper_render_revision"],
+                        math_style=math_style,
                     )
                     if guide_version == "1.2"
                     else None
@@ -14952,6 +15465,7 @@ async def _generate_impl(
                         and _diagram_compile_failure_is_identified(pass_diagnostics, compile_error)
                     )
                     recovered_authored_tex = False
+                    retain_figures = False
                     if pass_number == 1 and not diagnosed_diagram_error:
                         # The proofreader may change TeX without emitting a
                         # correction record (including review-note insertion).
@@ -15032,6 +15546,18 @@ async def _generate_impl(
                                 tex, removed_diagram_count + removed_map_count
                             )
                             draft = draft.model_copy(update={"diagrams": [], "maps": []})
+                            if work["paper_render_revision"] >= 5:
+                                # Preserve the accepted corrected TeX. Its
+                                # original figure links no longer have targets.
+                                tex = tex.replace(
+                                    r"\maketitle",
+                                    r"\maketitle"
+                                    + "\n"
+                                    + r"\noindent\textbf{Illustration notice:} "
+                                    + "The figures were removed during PDF compilation. "
+                                    + r"Figure references describe unavailable illustrations.\par",
+                                    1,
+                                )
                             warnings.append(
                                 "Tectonic reported a TikZ/PGF error in an explanatory figure; the paper uses the text-only PDF fallback."
                             )
@@ -15059,14 +15585,32 @@ async def _generate_impl(
                             }
                         elif any(section.tables for section in draft.sections):
                             # Optional tables can break TeX even when the prose and
-                            # evidence are sound. Rerender the exact saved draft
-                            # without visuals; never repeat a paid authoring call.
-                            draft = _without_optional_visuals(draft)
-                            warning = (
-                                "Needs review: Optional paper tables or diagrams prevented "
-                                "PDF compilation; the text-only rendering preserved the "
-                                "authored analysis."
+                            # evidence are sound. Rerender without the tables; keep
+                            # independent valid illustrations on the current renderer.
+                            retain_figures = work["paper_render_revision"] >= 5 and bool(
+                                draft.diagrams or draft.maps
                             )
+                            if retain_figures:
+                                draft = draft.model_copy(
+                                    update={
+                                        "sections": [
+                                            section.model_copy(update={"tables": []})
+                                            for section in draft.sections
+                                        ]
+                                    }
+                                )
+                                warning = (
+                                    "Needs review: Optional tables prevented PDF compilation; "
+                                    "attempting a table-free rendering with remaining "
+                                    "illustrations and the authored analysis."
+                                )
+                            else:
+                                draft = _without_optional_visuals(draft)
+                                warning = (
+                                    "Needs review: Optional paper tables or diagrams prevented "
+                                    "PDF compilation; the text-only rendering preserved the "
+                                    "authored analysis."
+                                )
                             warnings.append(warning)
                             _record_paper_generation_issue(work, warning)
                             tex = _tex(draft, warnings, snapshot_hash, **tex_options)
@@ -15082,7 +15626,9 @@ async def _generate_impl(
                                 "incomplete"
                             )
                             record["generation"]["proofreading"]["review_reason"] = (
-                                "The PDF used an unproofread text-only fallback rendering."
+                                "The PDF used an unproofread table-free fallback rendering."
+                                if retain_figures
+                                else "The PDF used an unproofread text-only fallback rendering."
                             )
                         else:
                             # The compiler's raw output stays in logs. Only
@@ -15104,12 +15650,49 @@ async def _generate_impl(
                                 diagnostics=pass_diagnostics,
                             )
                         except RuntimeError as fallback_error:
-                            hint = _paper_pdf_compiler_hint(pass_diagnostics, fallback_error)
-                            detail = f" ({hint})" if hint else ""
-                            raise ProjectError(
-                                "The safe visual fallback could not compile"
-                                f"{detail}; the authored TeX remains available."
-                            ) from fallback_error
+                            if not retain_figures:
+                                hint = _paper_pdf_compiler_hint(pass_diagnostics, fallback_error)
+                                detail = f" ({hint})" if hint else ""
+                                raise ProjectError(
+                                    "The safe visual fallback could not compile"
+                                    f"{detail}; the authored TeX remains available."
+                                ) from fallback_error
+                            # The table-free attempt also failed. One bounded
+                            # final local attempt removes the remaining visuals
+                            # and reprojects their references against the actual draft.
+                            draft = _without_optional_visuals(draft)
+                            warning = (
+                                "Needs review: The table-free rendering also failed to compile. "
+                                "The final text-only attempt omits the remaining illustrations."
+                            )
+                            warnings.append(warning)
+                            _record_paper_generation_issue(work, warning)
+                            tex = _tex(draft, warnings, snapshot_hash, **tex_options)
+                            tex, restored = _restore_escaped_math_in_tex(tex)
+                            tex, _ = _visible_invalid_tex_controls(tex)
+                            work["static_math_restorations"] = (
+                                int(work.get("static_math_restorations", 0)) + restored
+                            )
+                            record["generation"]["proofreading"]["review_reason"] = (
+                                "The PDF used an unproofread text-only fallback rendering."
+                            )
+                            pass_diagnostics = []
+                            try:
+                                pdf = await asyncio.to_thread(
+                                    _compile_pdf,
+                                    tex,
+                                    max_source_bytes=50_000_000,
+                                    timeout_seconds=300,
+                                    max_pdf_bytes=80_000_000,
+                                    diagnostics=pass_diagnostics,
+                                )
+                            except RuntimeError as final_error:
+                                hint = _paper_pdf_compiler_hint(pass_diagnostics, final_error)
+                                detail = f" ({hint})" if hint else ""
+                                raise ProjectError(
+                                    "The safe text-only fallback could not compile"
+                                    f"{detail}; the authored TeX remains available."
+                                ) from final_error
                 compile_diagnostics = list(pass_diagnostics)
                 await report(
                     "pdf_check",
@@ -15330,6 +15913,12 @@ async def _generate_impl(
         record["validation_warnings"] = warnings
         record["generation"]["diagram_count"] = len(draft.diagrams)
         record["generation"]["map_count"] = len(draft.maps)
+        record["generation"]["table_count"] = sum(len(section.tables) for section in draft.sections)
+        record["generation"]["paper_render_revision"] = work["paper_render_revision"]
+        if work["paper_render_revision"] >= 5:
+            record["publication_requirement_reconciliation"] = publication_audit.reconcile(
+                str(paper_project_source.get("paper_requirements", "")), draft.model_dump()
+            )
         record["generation"]["diagram_fallback"] = diagram_fallback
         record["generation"]["proofreading"]["unresolved_diagnostics"] = list(
             dict.fromkeys(

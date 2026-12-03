@@ -271,6 +271,23 @@ def _passage(claim: Mapping[str, Any], excerpt: str) -> dict[str, Any]:
     return {"passage_status": "unlocated"}
 
 
+def _passage_pages(passage: Mapping[str, Any], excerpt: str) -> list[int]:
+    """Locate the selected saved passage, never another reasoning quotation."""
+    start = passage.get("passage_start")
+    end = passage.get("passage_end")
+    if not isinstance(start, int) or not isinstance(end, int) or not 0 <= start < end:
+        return []
+    markers = list(re.finditer(r"(?m)^\[PDF page ([1-9]\d*)\]\n", excerpt))
+    pages = [int(marker.group(1)) for marker in markers]
+    if len(pages) != len(set(pages)):
+        return []
+    for index, marker in enumerate(markers):
+        limit = markers[index + 1].start() if index + 1 < len(markers) else len(excerpt)
+        if marker.end() <= start < end <= limit:
+            return [pages[index]]
+    return []
+
+
 def _reader_label(source: Mapping[str, Any], row: Mapping[str, Any], url: str, label: str) -> str:
     """Use inspected metadata or visibly identified saved locator/filename."""
     if label == "Saved external document":
@@ -394,7 +411,13 @@ def resolve(
                     "citation_key": document["key"],
                     **passage,
                     "quoted_pdf_pages": (
-                        _quoted_pages(claim, document["excerpt"]) if document["pdf"] else []
+                        (
+                            _passage_pages(passage, document["excerpt"])
+                            if passage_aware
+                            else _quoted_pages(claim, document["excerpt"])
+                        )
+                        if document["pdf"]
+                        else []
                     ),
                 }
             )
