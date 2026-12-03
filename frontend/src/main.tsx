@@ -3234,12 +3234,13 @@ function paperErrorSummary(message: string): string {
   // into the same unhelpful error message.
   if (/^PDF compilation failed\s*\(/i.test(value) ||
       /^The safe visual fallback could not compile\s*\(/i.test(value))
-    return value.split(/\r?\n/, 1)[0].slice(0, 300);
+    return value.split(/\r?\n/, 1)[0];
   if (/Tectonic could not compile|No PDF was downloaded|PDF compilation failed/i.test(value)) {
     return 'PDF compilation failed. The paper draft is preserved; use Resume to retry without rewriting it.';
   }
-  const line = value.split(/\r?\n/, 1)[0];
-  return line.length > 250 ? line.slice(0, 247) + '…' : line;
+  // ProjectError messages and saved failure reasons are already user-safe.
+  // Keep the complete recovery guidance; raw provider diagnostics remain in logs.
+  return value;
 }
 
 function paperActivityLabel(progress: PaperProgress, now: number): string {
@@ -3293,7 +3294,7 @@ function PaperActivityLine({ progress }: { progress: PaperProgress }) {
 
 type SavedPaperRestartStage = 'started' | 'writing' | 'validation' | 'typesetting';
 type UnfinishedPaperRestartStage = 'started' | 'review' | 'evidence' | 'planning' | 'writing' | 'validation' | 'typesetting' | 'pdf';
-type UnfinishedPaperRestartOptions = { snapshot_sha256: string; stages: UnfinishedPaperRestartStage[]; resume_stage: PaperProgress['stage']; published_paper_id?: string };
+type UnfinishedPaperRestartOptions = { snapshot_sha256: string; stages: UnfinishedPaperRestartStage[]; resume_stage: PaperProgress['stage']; reached_stage?: PaperProgress['stage'] | null; published_paper_id?: string };
 const PAPER_UNFINISHED_STAGES: readonly (UnfinishedPaperRestartStage | null)[] = [
   'started', 'review', 'evidence', 'planning', 'writing', 'validation', 'typesetting', 'pdf', null, null,
 ];
@@ -3331,8 +3332,20 @@ const paperUnfinishedCheckpointForStep = (
   return 'started';
 };
 
-function PaperStageSteps({ progress, onSelectStep }: {
+function paperStageIndex(stage: PaperProgress['stage'] | null | undefined): number {
+  // Retry is a writing activity, not a separate restart boundary.
+  return PAPER_STAGES.findIndex(group => (group.stages as readonly string[]).includes(stage === 'retry' ? 'writing' : stage ?? ''));
+}
+
+function paperReachedStep(progress: Partial<PaperProgress> | null | undefined): number {
+  if (!progress) return 0; // New paper: only Starting is available.
+  const stopped = ['interrupted', 'cancelled', 'failed'].includes(progress.status ?? '');
+  return paperStageIndex(stopped ? progress.resume_stage ?? progress.stage : progress.stage);
+}
+
+function PaperStageSteps({ progress, published, onSelectStep }: {
   progress: PaperProgress;
+  published: boolean;
   onSelectStep?: (step: number, anchor: HTMLButtonElement) => void;
 }) {
   const display = paperDisplayProgress(progress);
@@ -3340,7 +3353,10 @@ function PaperStageSteps({ progress, onSelectStep }: {
   return <ol className="session-strategy-live-status paper-stage-list" aria-label="Paper generation steps">
     {PAPER_STAGES.map((group, step) => {
       const next = step === index && ['interrupted', 'cancelled', 'failed'].includes(progress.status);
-      const interactive = step < PAPER_STAGES.length - 1 && !!onSelectStep;
+      // A saved PDF has reached its authoring stages. For unfinished work,
+      // only reached/current execution boundaries may advertise a restart.
+      const interactive = step < PAPER_STAGES.length - 1 && !!onSelectStep &&
+        (published || step <= paperReachedStep(progress));
       return <li key={group.label} data-paper-step={group.label}
         className={next ? 'is-next' : step === index
           ? (display.stage === 'score_failed' ? 'is-upcoming' : progress.status === 'queued'
@@ -3364,10 +3380,11 @@ function PaperStageSteps({ progress, onSelectStep }: {
 
 /** All papers use one view model: immutable attribution, authoritative resume
     target, and a single action bar. Disclosure hides the bar and all details. */
-function PaperTimeline({ metadata, progress, expanded, onSelectStep, message, detail }: {
+function PaperTimeline({ metadata, progress, expanded, published = false, onSelectStep, message, detail }: {
   metadata: ReactNode;
   progress: Partial<PaperProgress> | null;
   expanded: boolean;
+  published?: boolean;
   onSelectStep?: (step: number, anchor: HTMLButtonElement) => void;
   message?: ReactNode;
   detail?: string | null;
@@ -3394,7 +3411,7 @@ function PaperTimeline({ metadata, progress, expanded, onSelectStep, message, de
         {detail && <span className="paper-progress-substep">{paperUserMessage(detail)}</span>}
       </div>}
     <div className="ai-paper-status ai-paper-progress" role="status" hidden={!expanded}>
-      <PaperStageSteps progress={visible} onSelectStep={onSelectStep}/>
+      <PaperStageSteps progress={visible} published={published} onSelectStep={onSelectStep}/>
     </div>
   </div>;
 }
@@ -4185,6 +4202,10 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     runId: string | null, number: number | null, stage: UnfinishedPaperRestartStage, anchor: HTMLButtonElement,
   ) {
     if (guest || unfinishedRestartBusy || unfinishedStepChecking || paperStepChecking) return;
+    const requestedStep = PAPER_UNFINISHED_STAGES.indexOf(stage);
+    const sourceProgress = selectedRunIdRef.current === runId ? paperProgress ?? paperRuns.find(run => run.run_id === runId)?.progress
+      : paperRuns.find(run => run.run_id === runId)?.progress;
+    if (requestedStep < 0 || requestedStep > paperReachedStep(sourceProgress)) return;
     const key = paperUnfinishedOptionsKey(runId);
     if (!binding) {
       setUnfinishedStepCheckError({ key, message: 'Connect ChatGPT before restarting this paper.' });
@@ -4203,7 +4224,6 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         (selectedRunIdRef.current === runId && ['active', 'queued'].includes(paperProgress?.status ?? ''));
       const options = await fetchUnfinishedPaperSteps(runId, controller.signal, inFlight);
       if (controller.signal.aborted) return;
-      const requestedStep = PAPER_UNFINISHED_STAGES.indexOf(stage);
       if (options.published_paper_id) {
         // Another window may have finished publication. Re-target the still
         // open confirmation to the durable published paper, not an old draft.
@@ -4231,6 +4251,10 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         void refresh(undefined, true);
         return;
       }
+      // The capability lookup rechecks the authoritative stage even if the
+      // timeline was rendered from an earlier poll or another attempt.
+      if (options.reached_stage !== undefined && requestedStep > paperStageIndex(options.reached_stage))
+        throw new Error('This paper has not reached the selected step.');
       const target = paperUnfinishedCheckpointForStep(requestedStep, options.stages);
       if (!options.stages.includes(target)) throw new Error('This paper has no verified restart checkpoint.');
       setUnfinishedStepRestart(current => current?.runId === runId && current.stage === stage
@@ -4238,7 +4262,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     } catch (cause) {
       if (controller.signal.aborted) return;
       const message = errorMessage(cause);
-      if (runId && /no restart checkpoint|no usable restart checkpoint|no verified restart checkpoint/i.test(message)) {
+      if (runId && stage === 'started' && /no restart checkpoint|no usable restart checkpoint|no verified restart checkpoint/i.test(message)) {
         setUnfinishedStepRestart(current => current?.runId === runId
           ? { ...current, stage: 'started', snapshot_sha256: '', startFresh: true, checking: false } : current);
       } else setUnfinishedStepRestart(current => current?.runId === runId
@@ -4253,6 +4277,12 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
   async function confirmUnfinishedPaperStepRestart() {
     const proposed = unfinishedStepRestart;
     if (!proposed || proposed.checking || proposed.error || unfinishedRestartBusy || !binding) return;
+    const latestProgress = selectedRunIdRef.current === proposed.runId ? paperProgress ?? paperRuns.find(run => run.run_id === proposed.runId)?.progress
+      : paperRuns.find(run => run.run_id === proposed.runId)?.progress;
+    if (PAPER_UNFINISHED_STAGES.indexOf(proposed.stage) > paperReachedStep(latestProgress)) {
+      setUnfinishedStepRestart({ ...proposed, error: 'This paper has not reached the selected step.' });
+      return;
+    }
     setUnfinishedStepRestart(null);
     setUnfinishedStepCheckError(null);
     setUnfinishedRestartBusy(true);
@@ -5333,7 +5363,6 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     ]),
   ];
   const activePaperRunIdsKey = activePaperRunIds.join('|');
-  const selectedUnfinishedOptions = unfinishedStepOptions[paperUnfinishedOptionsKey(selectedRunId)];
   // Fetch checkpoint capabilities only when an unfinished bar is expanded.
   // Never hydrate large work records on every progress heartbeat.
   useEffect(() => {
@@ -5637,8 +5666,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
             progress={paperProgress && (paperProgress.status === 'active' || paperProgress.status === 'queued')
               ? paperProgress
               : { ...(paperProgress ?? selectedRun?.progress ?? {}),
-                  resume_stage: paperProgress?.resume_stage ??
-                    selectedUnfinishedOptions?.resume_stage ?? selectedRun?.progress?.resume_stage }}
+                  resume_stage: paperProgress?.resume_stage ?? selectedRun?.progress?.resume_stage }}
             onSelectStep={!guest && (canResumeDraft || canControlDraft)
               ? (step, anchor) => {
                 if (!paperProgress && !selectedRunId) beginPaperFromControl(anchor);
@@ -5774,7 +5802,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
                   </div></div>}
                 </span>}
               </>}/>
-            <PaperTimeline expanded={expandedPaperId === paper.paper_id} message={scoringId === paper.paper_id ? null : undefined} metadata={<><span>{dateLabel(paper.created_at)}</span>{typeof paper.generation.generation_elapsed_seconds === 'number' && Number.isFinite(paper.generation.generation_elapsed_seconds) && paper.generation.generation_elapsed_seconds >= 0 && <>{' · '}<span>Elapsed {savedPaperElapsed(paper.generation.generation_elapsed_seconds)}</span></>}{' · '}{(artifactAuthors?.[paper.paper_id] || paper.created_by) ? <span className="artifact-attribution">{formatRunAttribution({ kind: 'paper', creator: artifactAuthors?.[paper.paper_id] || paper.created_by, ...(() => { const last = latestPaperModel(paper.generation); return { model: last.model, thinking: last.thinking }; })() })}</span> : <span>{paperModelThinkingLabel(paper.generation)}</span>}{' · '}<button type="button" className="text-view-link paper-score-link paper-see-scoring-link paper-meta-score-action paper-inline-score" aria-busy={scoreState.busy} disabled={!!scoringId || scoreState.busy} onClick={() => guest && !paper.score ? setGuestScorePreview(true) : void scorePaper(paper)}>{scoreState.label}</button></>}
+            <PaperTimeline published expanded={expandedPaperId === paper.paper_id} message={scoringId === paper.paper_id ? null : undefined} metadata={<><span>{dateLabel(paper.created_at)}</span>{typeof paper.generation.generation_elapsed_seconds === 'number' && Number.isFinite(paper.generation.generation_elapsed_seconds) && paper.generation.generation_elapsed_seconds >= 0 && <>{' · '}<span>Elapsed {savedPaperElapsed(paper.generation.generation_elapsed_seconds)}</span></>}{' · '}{(artifactAuthors?.[paper.paper_id] || paper.created_by) ? <span className="artifact-attribution">{formatRunAttribution({ kind: 'paper', creator: artifactAuthors?.[paper.paper_id] || paper.created_by, ...(() => { const last = latestPaperModel(paper.generation); return { model: last.model, thinking: last.thinking }; })() })}</span> : <span>{paperModelThinkingLabel(paper.generation)}</span>}{' · '}<button type="button" className="text-view-link paper-score-link paper-see-scoring-link paper-meta-score-action paper-inline-score" aria-busy={scoreState.busy} disabled={!!scoringId || scoreState.busy} onClick={() => guest && !paper.score ? setGuestScorePreview(true) : void scorePaper(paper)}>{scoreState.label}</button></>}
               progress={{
                 status: scoreState.status,
                 stage: scoreState.stage,
