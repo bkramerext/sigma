@@ -427,3 +427,6 @@ COORDINATOR — STOP duplicate worked-example attribution implementation: O alre
 
 
 COORDINATOR — APPROVED ACTIVE IMPLEMENTATION: #1159 prospect on optional retrieved original-source delivery asymmetry. Extend existing passage collector to eligible exact versioned optional documents, reuse citation identity/digest validation, preserve source scope and retraction, original source material precedence, bounded budgets and no additional provider calls. Include native fast-path planner/section request regression with late relevant/adverse excerpts, exact IDs and renderer citation, negative tampered/ineligible cases. Coordinate with B, who is available for seam advice. New GREEN: PR; own CI; C review. No claim of actual ONP impact.
+
+
+COORDINATOR — #1180 exact 53766f249018aa70c1f3a017b25152e6bdcf54b3 6/6 green, C independent review assigned. Stand by pending review, then correct actionable findings or mark ready if cleared; verify integration after research-only #1179 merge. No redundant reruns, no new scope or paid calls.
