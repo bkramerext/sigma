@@ -2249,6 +2249,8 @@ def test_planning_failure_provenance_survives_interrupted_fallback() -> None:
 
 def test_public_resume_publishes_legacy_planning_provenance() -> None:
     """A legacy interrupted plan resumes through the public generation path."""
+    from sigma import paper_scores
+
     with TemporaryDirectory() as directory:
         path = Path(directory) / "legacy-plan.sigma"
         view = initialize_project(path, "Legacy planning recovery", "Assess the saved evidence.")
@@ -2289,6 +2291,7 @@ def test_public_resume_publishes_legacy_planning_provenance() -> None:
         )
         papers._save_work(str(path), work)
         dispatched: list[str] = []
+        score_calls = 0
 
         async def provider(_input, _binding, _config, *, schema_name, response_model, **_kwargs):
             dispatched.append(schema_name)
@@ -2299,16 +2302,27 @@ def test_public_resume_publishes_legacy_planning_provenance() -> None:
                 paragraphs=["The recorded evidence does not establish a verified conclusion."]
             ), config["model"]
 
+        async def persist_score(path_value, paper_id, *_args, **_kwargs):
+            nonlocal score_calls
+            score_calls += 1
+            record = papers.get_paper(path_value, paper_id, include_tex=False)
+            judgment = paper_scores.PaperJudgment.model_validate(
+                {
+                    category: {"earned": 80, "explanation": "Fixture evaluation is sufficient."}
+                    for category in paper_scores.WEIGHTS
+                }
+            )
+            score = paper_scores._make_score(judgment, record["pdf_sha256"])
+            assert paper_scores.cached_score(record) is None
+            return paper_scores._save_score(path_value, paper_id, score)
+
         with (
             patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
             patch.object(
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider_structured", new=provider),
-            patch(
-                "sigma.paper_scores.score_paper",
-                new=lambda *_args, **_kwargs: asyncio.sleep(0, result={"total": 76}),
-            ),
+            patch("sigma.paper_scores.score_paper", new=persist_score),
             patch.object(
                 papers.paper_writing_sources,
                 "select",
@@ -2326,6 +2340,9 @@ def test_public_resume_publishes_legacy_planning_provenance() -> None:
         assert record["generation"]["planning_origin"] == "fallback"
         assert record["generation"]["planning_fallback_reason"] == "legacy_pending"
         assert record["pdf_available"] is True
+        assert score_calls == 1
+        assert paper_scores.cached_score(record) is not None
+        assert result["score"] == paper_scores.cached_score(record)
         assert "sigma_long_paper_plan" not in dispatched
         assert "sigma_long_paper_section" in dispatched
         assert papers._load_work(str(path)) is None
