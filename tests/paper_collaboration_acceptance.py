@@ -219,20 +219,54 @@ async def exercise(app, api, papers, cloud_auth, cloud_workspaces, project_colla
             assert reopened_by_z.status_code == 200, reopened_by_z.text
             assert reopened_by_z.json()["project"]["id"] == project_id
 
-            preflight = await n.get(
-                "/api/projects/papers/preflight",
-                params={
-                    "path": path,
-                    "expected_project_id": project_id,
-                    "expected_binding": binding,
-                    "mode": "api_key",
-                    "model": config["model"],
-                    "reasoning_effort": "medium",
-                },
+            # Reproduce the browser's fresh run-scoped preflight with real
+            # imported Source Material, before either creator has a reservation.
+            from sigma import research_supplied_evidence
+
+            url = "https://example.org/fixture-paper-source"
+            payload = (
+                b"A benign source describing measurements and their uncertainty. "
+                b"The original question and evidence should remain separately attributable."
             )
-            assert preflight.status_code == 200, preflight.text
-            digest = preflight.json()["snapshot_sha256"]
+            with (
+                patch("sigma.reference_titles.domain_status", return_value="valid"),
+                patch.object(
+                    research_supplied_evidence,
+                    "_fetch_url",
+                    return_value=(payload, "text/plain", url),
+                ) as fetch,
+            ):
+                imported = await n.post(
+                    "/api/projects/evidence/link",
+                    json={"path": path, "url": url, "validate_content": True},
+                )
+                assert imported.status_code == 200, imported.text
+                assert imported.json()["status"] == "imported", imported.text
+                fetch.assert_called_once()
             runs = {"n@example.test": uuid4().hex, "z@example.test": uuid4().hex}
+            digests = []
+            with patch.object(
+                research_supplied_evidence, "_fetch_url", side_effect=AssertionError("refetch")
+            ) as fetch:
+                for client, email in ((n, "n@example.test"), (z, "z@example.test")):
+                    preflight = await client.get(
+                        "/api/projects/papers/preflight",
+                        params={
+                            "path": path,
+                            "run_id": runs[email],
+                            "expected_project_id": project_id,
+                            "expected_binding": binding,
+                            "mode": "api_key",
+                            "model": config["model"],
+                            "reasoning_effort": "medium",
+                        },
+                    )
+                    assert preflight.status_code == 200, preflight.text
+                    digests.append(preflight.json()["snapshot_sha256"])
+                    assert not preflight.json()["checkpoint_exists"]
+                fetch.assert_not_called()
+            assert digests[0] == digests[1]
+            digest = digests[0]
             request_data = {
                 "path": path,
                 "expected_project_id": project_id,
