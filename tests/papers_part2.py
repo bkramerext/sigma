@@ -2244,9 +2244,7 @@ def test_planning_failure_provenance_survives_interrupted_fallback() -> None:
             "planning_origin": "fallback"
         }
         assert papers._planning_provenance({}) == {}
-        assert papers._planning_provenance({"planning_origin": "ai"}) == {
-            "planning_origin": "ai"
-        }
+        assert papers._planning_provenance({"planning_origin": "ai"}) == {"planning_origin": "ai"}
 
 
 def test_fast_long_draft_concurrency_ordered_checkpoints_and_resume() -> None:
@@ -3811,6 +3809,76 @@ def test_fallback_abstract_uses_complete_result_and_keeps_proposals_out_of_findi
     assert (
         "The next unresolved research task is: " + selected_question.statement
         in identity_plan.conclusions
+    )
+
+
+def test_fallback_prioritizes_commission_over_operational_findings() -> None:
+    # Synthetic comparison task: the result category contains longer source
+    # acquisition records which used to outrank the actual decision evidence.
+    alternative_a = "Option A preserves coastal access under the stated weather assumptions."
+    alternative_b = "Option B improves emergency coordination but delays coastal access."
+    criteria = "Compare emergency coordination and coastal access using the same criteria."
+    adverse = "Option A cannot guarantee coastal access during severe weather."
+    entries = [
+        (
+            f"retrieval-{index}",
+            "result",
+            f"Archived artifact {index} was retrieved successfully and retained for inspection. "
+            "The retrieval process checked recorded identifiers, validated stored metadata "
+            "and confirmed that the original artifact was accessible from the archive.",
+        )
+        for index in range(6)
+    ]
+    entries.extend(
+        [
+            ("option-a", "result", alternative_a),
+            ("option-b", "result", alternative_b),
+            ("criteria", "result", criteria),
+            ("adverse", "negative", adverse),
+        ]
+    )
+    notes = [
+        papers.EvidenceNote(
+            statement=f"finding: {statement}",
+            kind=kind,
+            evidence_refs=[f"artifact:{name}"],
+        )
+        for name, kind, statement in entries
+    ]
+    sources = [
+        {"id": f"artifact:{name}", "kind": "artifact", "data": {"finding": statement}}
+        for name, _kind, statement in entries
+    ]
+    project = {
+        "title": "Coastal access and emergency coordination",
+        "problem": "Compare Option A and Option B under severe weather.",
+        "desired_outcomes": "Use common criteria for coastal access and emergency coordination.",
+    }
+    legacy = papers._evidence_based_long_plan(
+        project, notes, {source["id"] for source in sources}, sources, editorial_layout=True
+    )
+    assert "Archived artifact" in legacy.abstract
+    plan = papers._evidence_based_long_plan(
+        project,
+        notes,
+        {source["id"] for source in sources},
+        sources,
+        editorial_layout=True,
+        whole_statement_summaries=True,
+    )
+    claims = {claim.statement: claim for claim in plan.claims}
+    for statement in (alternative_a, alternative_b, criteria, adverse):
+        assert statement in claims
+        assert claims[statement].status == "unresolved"
+        assert any(claims[statement].id in section.claim_ids for section in plan.sections)
+    assert claims[alternative_a].evidence_refs == ["artifact:option-a"]
+    assert claims[alternative_b].evidence_refs == ["artifact:option-b"]
+    assert claims[adverse].id in plan.abstract_claim_ids
+    assert "Archived artifact" not in plan.abstract
+    assert "coastal access" in plan.abstract
+    assert adverse in " ".join(plan.conclusions)
+    assert {claims[alternative_a].id, claims[alternative_b].id}.issubset(
+        plan.conclusion_claim_ids
     )
 
 

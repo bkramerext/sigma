@@ -3035,6 +3035,31 @@ def _evidence_based_long_plan(
 
     ranked_candidates = {id(note): candidate(note) for note in notes}
 
+    # Guide 1.2 summaries must lead with propositions relevant to the actual
+    # commission, not the longest result-shaped record (e.g. retrieval status).
+    # Lexical overlap is a bounded ranking hint, never proof of relevance.
+    def intent_terms(text: str) -> set[str]:
+        return set(re.findall(r"[^\W\d_]{4,}", text.casefold())) - {
+            "about", "analysis", "based", "could", "evidence", "from", "have",
+            "into", "paper", "research", "should", "that", "their", "these",
+            "this", "through", "using", "what", "when", "where", "which",
+            "will", "with", "would",
+        }
+
+    commission_terms = intent_terms(
+        " ".join(
+            str(project_data.get(field) or "")
+            for field in ("title", "problem", "desired_outcomes", "paper_requirements")
+        )
+    )
+
+    def candidate_rank(note: EvidenceNote) -> tuple[int, int, str]:
+        score, statement, _path, _refs = ranked_candidates[id(note)]
+        relevance = (
+            len(commission_terms & intent_terms(statement)) if whole_statement_summaries else 0
+        )
+        return relevance, score, statement
+
     def effective_kind(note: EvidenceNote) -> str:
         """Keep proposed protocols out of the fallback's findings category."""
         score, statement, field_path, _refs = ranked_candidates[id(note)]
@@ -3111,6 +3136,11 @@ def _evidence_based_long_plan(
             for note in notes
             if effective_kind(note) in kinds and ranked_candidates[id(note)][0] >= 0
         ]
+        # Rank before allocating bounded source groups, so earlier operational
+        # records cannot consume the available section slots ahead of relevant
+        # findings. Keep all represented categories, including adverse evidence.
+        if whole_statement_summaries:
+            relevant.sort(key=candidate_rank, reverse=True)
         refs = list(
             dict.fromkeys(
                 ref for note in relevant for ref in note.evidence_refs if ref in source_ids
@@ -3135,7 +3165,7 @@ def _evidence_based_long_plan(
                     if set(ranked_candidates[id(note)][3]) & set(chunk)
                     and ranked_candidates[id(note)][0] >= 0
                 ),
-                key=lambda note: (ranked_candidates[id(note)][0], ranked_candidates[id(note)][1]),
+                key=candidate_rank,
                 reverse=True,
             )
             matching: list[EvidenceNote] = []
@@ -13246,8 +13276,13 @@ async def _generate_impl(
                 "cancelled",
                 "running",
             }:
+                work.setdefault(
+                    "planning_fallback_reason",
+                    "legacy_pending"
+                    if work.get("planning_fallback_pending") is True
+                    else "interrupted_planning",
+                )
                 work["planning_fallback_pending"] = True
-                work.setdefault("planning_fallback_reason", "interrupted_planning")
                 _save_work(path, work)
         if long_form and checkpoint is not None and compatible and work.get("plan"):
             prior = work.get("progress") or {}
