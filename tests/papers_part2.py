@@ -5183,8 +5183,80 @@ def test_table_cell_math_escaping_and_currency_regression() -> None:
         assert pdf.startswith(b"%PDF-")
 
 
+def _check_optional_geographic_figures() -> None:
+    from sigma import geographic_figures
+
+    ordinary = draft("project:pid")
+    map_spec = papers.PaperMap(
+        region="Amazon basin",
+        caption="Generalized geographic context for the discussion of the Amazon basin.",
+        evidence_refs=["project:pid"],
+        claim_ids=["C1"],
+        placement_after_section="Evidence reviewed",
+    )
+    mapped = ordinary.model_copy(update={"maps": [map_spec]})
+    for model in (papers.PaperDraft, papers.LongPaperPlan):
+        enabled = papers._paper_response_schema(model, include_diagrams=True)
+        disabled = papers._paper_response_schema(model, include_diagrams=False)
+        assert "maps" in enabled["properties"]
+        assert "maps" not in disabled["properties"]
+        assert "PaperMap" not in disabled.get("$defs", {})
+
+    with patch.object(geographic_figures, "_land", side_effect=AssertionError("unexpected load")):
+        original_tex = papers._tex(ordinary, [], "fixture")
+        assert papers._tex(papers._without_optional_visuals(mapped), [], "fixture") == original_tex
+        unsupported = map_spec.model_copy(update={"region": "Unknown region"})
+        assert papers._tex(
+            ordinary.model_copy(update={"maps": [unsupported]}), [], "fixture"
+        ) == original_tex
+    with patch.object(geographic_figures, "_land", side_effect=OSError("unavailable")):
+        assert papers._tex(mapped, [], "fixture") == original_tex
+
+    repaired = papers._repair_paper_references(
+        mapped.model_copy(
+            update={"maps": [map_spec.model_copy(update={"evidence_refs": ["missing"]})]}
+        ),
+        {"project:pid"},
+    )
+    assert not repaired.maps
+    deferred = papers._tex(mapped, [], "fixture", defer_geographic_maps=True)
+    rendered = papers._tex(mapped, [], "fixture")
+    assert r"\SigmaGeographicMap{Amazon basin}" in deferred
+    assert r"\begin{tikzpicture}" not in deferred
+    assert geographic_figures.expand_placeholders(deferred) == rendered
+    assert geographic_figures.expand_placeholders(rendered) == rendered
+    assert r"\begin{tikzpicture}" in rendered
+    assert r"\SigmaGeographicMap" not in rendered
+    assert "Made with Natural Earth" in rendered
+    assert r"\includegraphics" not in rendered
+    assert r"\input{" not in rendered
+    assert len(rendered) > len(deferred)
+    assert rendered.index("Evidence reviewed") < rendered.index(r"\begin{figure}")
+    assert rendered.index(r"\end{figure}") < rendered.index("Interpretation")
+    assert geographic_figures.render_map("World")
+    assert geographic_figures.render_map("Amazon basin") == geographic_figures.render_map(
+        "Amazon basin"
+    )
+
+    if shutil.which("tectonic"):
+        # Compile the exported standalone source, without the package dataset.
+        with patch.object(geographic_figures, "_land", side_effect=AssertionError("dataset used")):
+            pdf = papers._compile_pdf(rendered, timeout_seconds=90)
+        assert pdf.startswith(b"%PDF")
+        document = pypdfium2.PdfDocument(pdf)
+        try:
+            text = " ".join(
+                document[index].get_textpage().get_text_range() for index in range(len(document))
+            )
+            assert "Amazon basin" in text
+            assert "Natural Earth" in text
+        finally:
+            document.close()
+
+
 def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     """Compile realistic fixture PDFs and gate on width/layout warnings."""
+    _check_optional_geographic_figures()
     if not shutil.which("tectonic"):
         return
     source_map = {"project:pid": "Project overview", "session:sid": "Research session 1"}

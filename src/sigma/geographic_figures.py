@@ -3,6 +3,7 @@
 No network, political boundaries, location markers or authored coordinates.
 The fixed view catalogue is derived from Natural Earth physical region extents.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -51,7 +52,10 @@ def _land() -> tuple[tuple[tuple[tuple[float, float], ...], ...], ...]:
         raise ValueError("Natural Earth land data differs from pinned source")
     document = json.loads(raw)
     return tuple(
-        tuple(tuple((float(x), float(y)) for x, y in ring) for ring in feature["geometry"]["coordinates"])
+        tuple(
+            tuple((float(x), float(y)) for x, y in ring)
+            for ring in feature["geometry"]["coordinates"]
+        )
         for feature in document["features"]
     )
 
@@ -113,15 +117,20 @@ def render_map(region: str) -> list[str] | None:
         )
     result.extend([r"\end{scope}", r"\draw[black!75] (0,0) rectangle " + corner + ";"])
     for lon in sorted({west, (west + east) // 2, east}):
-        label = f"{abs(lon)}" + (r"$^\circ$W" if lon < 0 else r"$^\circ$E" if lon > 0 else r"$^\circ$")
+        direction = "W" if lon < 0 else "E" if lon > 0 else ""
+        label = f"{abs(lon)}" + r"$^\circ$" + direction
         result.append(r"\node[below] at " + xy(lon, south) + " {" + label + "};")
     for lat in sorted({south, (south + north) // 2, north}):
-        label = f"{abs(lat)}" + (r"$^\circ$S" if lat < 0 else r"$^\circ$N" if lat > 0 else r"$^\circ$")
+        direction = "S" if lat < 0 else "N" if lat > 0 else ""
+        label = f"{abs(lat)}" + r"$^\circ$" + direction
         result.append(r"\node[left] at " + xy(west, lat) + " {" + label + "};")
     result.extend(
         [
-            r"\node[above,font=\small\bfseries] at " + xy((west + east) / 2, north)
-            + " {" + region + "};",
+            r"\node[above,font=\small\bfseries] at "
+            + xy((west + east) / 2, north)
+            + " {"
+            + region
+            + "};",
             r"\end{tikzpicture}",
         ]
     )
@@ -157,17 +166,17 @@ def expand_placeholders(tex: str) -> str:
     """Expand only trusted region names after proofreading, before compilation."""
     pattern = re.compile(
         r"\\begin\{figure\}(?:(?!\\begin\{figure\}).)*?"
-        r"\\SigmaGeographicMap\{([A-Za-z ]+)\}.*?\\end\{figure\}",
+        r"(\\SigmaGeographicMap\s*\{\s*([A-Za-z ]+?)\s*\}).*?\\end\{figure\}",
         re.DOTALL,
     )
 
     def expand(match: re.Match[str]) -> str:
-        region = match.group(1)
+        region = match.group(2)
         geometry = render_map(region)
         if geometry is None:
             return ""
-        return match.group(0).replace(placeholder(region), "\n".join(geometry), 1)
+        return match.group(0).replace(match.group(1), "\n".join(geometry), 1)
 
-    if r"\SigmaGeographicMap{" not in tex:
+    if r"\SigmaGeographicMap" not in tex:
         return tex
     return pattern.sub(expand, tex)

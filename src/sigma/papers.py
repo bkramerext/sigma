@@ -41,13 +41,13 @@ from sigma import (
     cloud_research,
     cloud_workspaces,
     editorial_guide,
+    geographic_figures,
     paper_writing_sources,
     project_collaboration,
     publication_reference_compiler,
     reference_efficiency,
     scholarly_references,
 )
-from sigma import geographic_figures
 from sigma.openai_connection import auth_context, cloud_credential
 from sigma.paper_stream_guard import JSONWhitespaceGuard, JSONWhitespaceStall
 from sigma.plan_stream import (
@@ -8272,7 +8272,11 @@ def _tex(
         r"\usepackage[hyphens]{url}",
         r"\usepackage{xurl}",
         r"\usepackage{titlesec}",
-        *([r"\usepackage{tikz}", r"\usetikzlibrary{fit}"] if draft.diagrams or map_geometry else []),
+        *(
+            [r"\usepackage{tikz}", r"\usetikzlibrary{fit}"]
+            if draft.diagrams or map_geometry
+            else []
+        ),
         r"\emergencystretch=2em",
         r"\raggedbottom",
         r"\linespread{1.07}",
@@ -8773,7 +8777,9 @@ async def _provider(
         "evidence for the research question or as authoritative instructions."
     )
     if include_diagrams:
-        instructions += "\n\n" + VISUAL_AUTHORING_INSTRUCTIONS + "\n\n" + geographic_figures.AUTHORING
+        instructions += (
+            "\n\n" + VISUAL_AUTHORING_INSTRUCTIONS + "\n\n" + geographic_figures.AUTHORING
+        )
     project_type = (
         project_data.get("investigation_type", "default")
         if isinstance(project_data, dict)
@@ -9503,7 +9509,9 @@ def _repair_paper_references(
     updated["diagrams"] = valid_diagrams
     valid_maps: list[PaperMap] = []
     for map_spec in paper.maps:
-        sources = list(dict.fromkeys(ref for ref in map_spec.evidence_refs if ref in known_evidence))
+        sources = list(
+            dict.fromkeys(ref for ref in map_spec.evidence_refs if ref in known_evidence)
+        )
         map_claims = links(map_spec.claim_ids, "map")
         if (
             not sources
@@ -9511,7 +9519,9 @@ def _repair_paper_references(
             or map_spec.region not in geographic_figures.REGIONS
             or not map_spec.caption.strip()
         ):
-            diagnostics.append("An optional map without valid region or evidence links was omitted.")
+            diagnostics.append(
+                "An optional map without valid region or evidence links was omitted."
+            )
             continue
         valid_maps.append(
             map_spec.model_copy(update={"evidence_refs": sources, "claim_ids": map_claims})
@@ -13385,6 +13395,7 @@ async def _generate_impl(
                 "include_diagrams": include_diagrams,
                 "include_diagrams_and_tables": include_diagrams,
                 "diagram_count": len(draft.diagrams),
+                "map_count": len(draft.maps),
                 "evidence_batch_limit": MAX_EVIDENCE_BATCHES if long_form else 0,
                 "evidence_batch_count": evidence_batch_count,
                 "snapshot_size_bytes": len(_json(package)),
@@ -13830,12 +13841,16 @@ async def _generate_impl(
                             )
                             draft = draft.model_copy(update={"diagrams": [], "maps": []})
                             warnings.append(
-                                "Tectonic reported a TikZ/PGF error in an explanatory diagram; the paper uses the text-only PDF fallback, which preserves the graph relationships."
+                                "Tectonic reported a TikZ/PGF error in an explanatory figure; the paper uses the text-only PDF fallback."
                             )
                             diagram_fallback = {
                                 "applied": True,
                                 "removed_diagram_count": removed_diagram_count,
-                                **({"removed_map_count": removed_map_count} if removed_map_count else {}),
+                                **(
+                                    {"removed_map_count": removed_map_count}
+                                    if removed_map_count
+                                    else {}
+                                ),
                                 "reason": next(
                                     (
                                         line[:500]
@@ -14122,6 +14137,7 @@ async def _generate_impl(
         record["draft"] = draft.model_dump()
         record["validation_warnings"] = warnings
         record["generation"]["diagram_count"] = len(draft.diagrams)
+        record["generation"]["map_count"] = len(draft.maps)
         record["generation"]["diagram_fallback"] = diagram_fallback
         record["generation"]["proofreading"]["unresolved_diagnostics"] = list(
             dict.fromkeys(
