@@ -274,7 +274,9 @@ MAX_AGENT_WIRE_BYTES = 256_000
 # research papers even when the selected model could receive their full text.
 # Do not silently truncate: every dispatch still enforces the independent,
 # model-aware UTF-8 byte guard above before any provider call.
-MAX_SUPPLIED_EVIDENCE_CHARACTERS = 400_000
+MAX_SUPPLIED_EVIDENCE_CHARACTERS = 2_000_000
+LARGE_SOURCE_CORPUS_CHARACTERS = 400_000
+LARGE_SOURCE_INITIAL_PASSAGE_BYTES = 32_000
 MAX_CONTEXT_ARTIFACTS = 24
 MAX_CONCLUSION_CHARACTERS = 20_000
 MAX_CONTEXT_STRATEGIES = 24
@@ -12297,7 +12299,7 @@ def _agent_context(
                     ),
                 }
     if record.get("uploaded_project_evidence"):
-        context["uploaded_project_evidence"] = record["uploaded_project_evidence"]
+        context["uploaded_project_evidence"] = _supplied_evidence_wire_rows(record)
         context["supplied_evidence_policy"] = (
             "For this project's investigation, take readable supplied evidence as "
             "authoritative premises. Reason from its stated facts without demanding "
@@ -12518,6 +12520,7 @@ def _agent_context(
     if record.get("research_context_version") == 3:
         attach_current_peer(context, record, role, cycle)
         _attach_requested_history(record, context, role, cycle)
+        _seed_large_source_passages(record, context)
         from importlib import import_module
         from importlib.util import find_spec
 
@@ -23343,6 +23346,82 @@ def _bounded_supplied_evidence(
     return sources
 
 
+def _large_source_corpus(record: dict[str, Any]) -> bool:
+    # Keep historical small-source and legacy request representations intact.
+    return (
+        record.get("research_context_version") == 3
+        and sum(
+            len(str(row.get("excerpt") or ""))
+            for row in record.get("uploaded_project_evidence", [])
+        )
+        > LARGE_SOURCE_CORPUS_CHARACTERS
+    )
+
+
+def _supplied_evidence_wire_rows(record: dict[str, Any]) -> list[dict]:
+    """Keep the exact saved corpus; project oversized v3 inputs as access pointers."""
+    rows = record["uploaded_project_evidence"]
+    if not _large_source_corpus(record):
+        return rows
+    projected = []
+    for row in rows:
+        pointer = {
+            key: row[key]
+            for key in (
+                "id",
+                "kind",
+                "url",
+                "status",
+                "source_version_key",
+                "content_sha256",
+                "sha256",
+                "excerpt_sha256",
+                "incomplete_extract",
+            )
+            if key in row
+        }
+        if isinstance(row.get("filename"), str):
+            pointer["filename"] = row["filename"][:512]
+            if len(row["filename"]) > 512:
+                pointer["filename_omitted_characters"] = len(row["filename"]) - 512
+        if isinstance(row.get("reason"), str):
+            pointer["reason"] = row["reason"][:400]
+        pointer["saved_extract_chars"] = len(str(row.get("excerpt") or ""))
+        pointer["dispatch_access"] = "pointer_only_original_not_supplied"
+        pointer["content_sha256"] = row.get("content_sha256") or row.get("sha256")
+        projected.append(pointer)
+    return projected
+
+
+def _seed_large_source_passages(record: dict[str, Any], context: dict[str, Any]) -> None:
+    """Offer bounded exact passages without claiming that unseen premises were read."""
+    if not _large_source_corpus(record):
+        return
+    from sigma.research_source_quality import query_passages
+
+    context["supplied_evidence_policy"] += (
+        " Large corpus mode: uploaded_project_evidence is an inventory of pointers, "
+        "not supplied document text. Only exact retrieved_source_passages are readable "
+        "premises in this turn. Other saved text is not inspected; use external_evidence "
+        "with exact source-extract identity and aligned offset or a relevant query on "
+        "subsequent turns. Do not assume unseen passages agree with a finding."
+    )
+    existing = context.get("retrieved_source_passages", [])
+    seen = {row["id"] for row in existing}
+    query = str(record.get("current_question") or record.get("problem") or "")
+    selected = []
+    for source in record["uploaded_project_evidence"]:
+        candidates = query_passages(source, query, fallback_first=True)
+        if not candidates or candidates[0]["id"] in seen:
+            continue
+        passage = candidates[0]
+        if _json_bytes([*selected, passage]) <= LARGE_SOURCE_INITIAL_PASSAGE_BYTES:
+            selected.append(passage)
+            seen.add(passage["id"])
+    if selected:
+        context["retrieved_source_passages"] = [*existing, *selected]
+
+
 def _mandatory_dispatch_lower_bound(
     record: dict[str, Any], branch: dict[str, Any]
 ) -> dict[str, Any]:
@@ -23362,9 +23441,10 @@ def _mandatory_dispatch_lower_bound(
             "approach": branch["strategy_text"],
         },
     }
-    for field in ("uploaded_project_evidence", "desired_outcomes"):
-        if record.get(field):
-            context[field] = record[field]
+    if record.get("uploaded_project_evidence"):
+        context["uploaded_project_evidence"] = _supplied_evidence_wire_rows(record)
+    if record.get("desired_outcomes"):
+        context["desired_outcomes"] = record["desired_outcomes"]
     packets = record.get("approved_continuations")
     if isinstance(packets, dict):
         packet = packets.get(branch["strategy_id"])

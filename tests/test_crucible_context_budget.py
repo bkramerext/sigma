@@ -537,8 +537,8 @@ def test_source_material_overflow_reports_exact_pre_dispatch_limit() -> None:
         message = str(exc)
     else:
         raise AssertionError("Oversized Source Material was accepted")
-    assert "Source Material contains 400,001 extracted characters" in message
-    assert "at most 400,000" in message
+    assert "Source Material contains 2,000,001 extracted characters" in message
+    assert "at most 2,000,000" in message
     assert source == source_before, "Failed preflight mutated saved source evidence"
     record = {
         "status": "paused",

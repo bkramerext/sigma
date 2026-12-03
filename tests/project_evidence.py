@@ -126,9 +126,66 @@ def test_compiled_evidence_is_never_silently_clipped() -> None:
     try:
         research_sessions._bounded_supplied_evidence([source, {"id": "two", "excerpt": "B"}])
     except ValueError as exc:
-        assert "400,000" in str(exc)
+        assert "2,000,000" in str(exc)
     else:
         raise AssertionError("Oversized source material was silently clipped")
+
+
+def test_large_source_corpus_dispatch_projection() -> None:
+    from sigma import research_source_quality
+
+    rows = []
+    for index in range(2):
+        excerpt = ("Relevant source premise " * 15000)[:331884]
+        digest = hashlib.sha256(excerpt.encode()).hexdigest()
+        rows.append(
+            {
+                "id": f"uploaded-pdf:{index}",
+                "kind": "file",
+                "filename": f"source-{index}.pdf",
+                "status": "retrieved",
+                "excerpt": excerpt,
+                "excerpt_sha256": digest,
+                "content_sha256": hashlib.sha256(str(index).encode()).hexdigest(),
+                "incomplete_extract": False,
+            }
+        )
+    assert sum(len(row["excerpt"]) for row in rows) == 663768
+    assert research_sessions._bounded_supplied_evidence(rows) == rows
+    record = {
+        "research_context_version": 3,
+        "problem": "Relevant source premise",
+        "uploaded_project_evidence": rows,
+    }
+    branch = {
+        "current_question": "Relevant premise",
+        "strategy_id": "one",
+        "strategy_title": "One",
+        "strategy_text": "Inspect evidence",
+    }
+    context = research_sessions._mandatory_dispatch_lower_bound(record, branch)
+    assert all("excerpt" not in row for row in context["uploaded_project_evidence"])
+    assert all(
+        row["dispatch_access"] == "pointer_only_original_not_supplied"
+        for row in context["uploaded_project_evidence"]
+    )
+    context["supplied_evidence_policy"] = "Use exact saved evidence."
+    research_sessions._seed_large_source_passages(record, context)
+    passages = context["retrieved_source_passages"]
+    assert passages
+    assert research_source_quality.passage_permissions(context, record=record) == {
+        row["id"] for row in passages
+    }
+    assert research_sessions._json_bytes(context) < research_sessions.MAX_AGENT_CONTEXT_BYTES
+    assert record["uploaded_project_evidence"] == rows
+    source = rows[0]
+    target = (
+        f"source-extract:{source['id']}:{source['content_sha256']}:"
+        f"{source['excerpt_sha256']}:320000"
+    )
+    result = research_source_quality.lookup_saved_passages(record, query=target)
+    assert result["status"] == "available"
+    assert result["passages"][0]["text"] == source["excerpt"][320000:321600]
 
 
 def test_pdf_extraction_covers_every_page() -> None:
@@ -1940,6 +1997,7 @@ if __name__ == "__main__":
     test_source_material_removal_rejects_guest()
     test_project_evidence_validation()
     test_compiled_evidence_is_never_silently_clipped()
+    test_large_source_corpus_dispatch_projection()
     test_pdf_extraction_covers_every_page()
     test_attachment_snapshot_survives_source_removal()
     test_link_snapshot_survives_resume()
