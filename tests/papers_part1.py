@@ -293,7 +293,21 @@ def test_canonical_document_index_reaches_fallback_section_inputs() -> None:
         }
         ref = papers.paper_source_citations.saved_optional_ref(data)
         assert ref is not None
-        optional.append({"id": ref, "kind": kind, "data": data})
+        source = {"id": ref, "kind": kind, "data": data}
+        if kind == "external_scholarly_source":
+            source["scholarly_reference"] = {
+                "authors": ["Fixture Author"],
+                "title": "Comparative study of conditional response options",
+                "year": "2026",
+                "venue": "Fixture Journal",
+                "volume": "",
+                "issue": "",
+                "first_page": "",
+                "last_page": "",
+                "locator": url,
+                "metadata_origin": "inspected_html_citation_tags",
+            }
+        optional.append(source)
     valid = [scoped, *optional]
     denied = [
         {
@@ -316,6 +330,7 @@ def test_canonical_document_index_reaches_fallback_section_inputs() -> None:
     package["sources"].extend([*valid, *denied])
     exact_refs = {source["id"] for source in valid}
     denied_refs = {source["id"] for source in denied}
+    assert optional[0]["id"] in papers.scholarly_references.catalog(package)
     for source, text in zip(valid, texts, strict=True):
         assert papers._indexed_document_fields(source) == [("excerpt", text)]
     assert all(not papers._indexed_document_fields(source) for source in denied)
