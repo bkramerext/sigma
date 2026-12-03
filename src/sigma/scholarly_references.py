@@ -387,13 +387,22 @@ def resolve_draft(
         groups.append(
             (
                 f"Section {number}",
-                [
-                    *section.get("paragraphs", []),
-                    *(example["text"] for example in section.get("examples", [])),
-                ],
+                section.get("paragraphs", []),
                 section.get("claim_ids", []),
             )
         )
+        for index, example in enumerate(section.get("examples", []), 1):
+            groups.append(
+                (
+                    f"Section {number}, example {index}",
+                    [example["text"]],
+                    [
+                        claim_id
+                        for claim_id in example.get("claim_ids", [])
+                        if claim_id in section.get("claim_ids", [])
+                    ],
+                )
+            )
     known: set[tuple[str, str]] = set()
     for location, paragraphs, claim_ids in groups:
         for name in named_results(" ".join(paragraphs)):

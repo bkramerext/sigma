@@ -518,6 +518,79 @@ def test_reader_citations_for_saved_documents_and_exact_pdf_passages() -> None:
     assert not papers._tex_static_diagnostics(tex)
 
 
+def test_worked_examples_use_their_own_scholarly_claim_links() -> None:
+    package = _package()
+    supported = {**_claim("source-1"), "status": "established"}
+    unrelated = {
+        "id": "C2",
+        "status": "conditional",
+        "statement": "The calibration is restricted to the original sample.",
+        "reasoning": "The example must not borrow a different claim's theorem citation.",
+        "evidence_refs": ["source-2"],
+    }
+    draft = papers.PaperDraft.model_validate(
+        {
+            "title": "Scoped worked-example attribution",
+            "abstract": (
+                "This manuscript demonstrates distinct claim scopes within one section "
+                "and the preservation of unresolved scholarly dependencies."
+            ),
+            "abstract_claim_ids": [],
+            "problem_framing": ["We compare two independent illustrative arguments."],
+            "problem_framing_claim_ids": [],
+            "methods": ["Each example declares its own claim links."],
+            "methods_claim_ids": [],
+            "claims": [supported, unrelated],
+            "sections": [
+                {
+                    "heading": "Two examples",
+                    "paragraphs": ["The two examples address separate claims."],
+                    "claim_ids": ["C1", "C2"],
+                    "examples": [
+                        {
+                            "title": "Unlinked dependency",
+                            "text": "The Example theorem is invoked in this calibration example.",
+                            "claim_ids": ["C2"],
+                        },
+                        {
+                            "title": "Linked dependency",
+                            "text": "The Example theorem is invoked in this separate argument.",
+                            "claim_ids": ["C1"],
+                        },
+                    ],
+                }
+            ],
+            "limitations": ["The synthetic fixture does not independently verify applicability."],
+            "open_obligations": [],
+            "conclusions": ["Attribution follows the claims assigned to each example."],
+            "conclusion_claim_ids": [],
+            "validation_warnings": [],
+        }
+    )
+    audit, bibliography = scholarly_references.resolve_draft(draft.model_dump(), package)
+    assert len(bibliography) == 1
+    assert any(
+        row.get("location") == "Section 1, example 1"
+        and row["name"] == "Example theorem"
+        and row["status"] == "unresolved"
+        for row in audit
+    )
+    assert not any(row.get("location") == "Section 1, example 2" for row in audit)
+    tex = papers._tex(
+        draft,
+        [],
+        "a" * 64,
+        scholarly_audit=audit,
+        scholarly_bibliography=bibliography,
+    )
+    command = r"\cite{" + bibliography[0]["key"] + "}"
+    first = tex.split("Example: Unlinked dependency", 1)[1].split(r"\end{minipage}", 1)[0]
+    second = tex.split("Example: Linked dependency", 1)[1].split(r"\end{minipage}", 1)[0]
+    assert command not in first
+    assert command in second
+    assert "Section 1, example 1: Example theorem (unresolved scholarly citation)." in tex
+
+
 def run() -> None:
     test_explicit_bibliographic_fields_and_exact_raw_identity()
     test_missing_conflicting_and_untrusted_metadata()
@@ -528,6 +601,7 @@ def run() -> None:
     test_exact_theorem_names_never_match_substrings()
     test_versioned_optional_and_pdf_receipt_paths()
     test_reader_citations_for_saved_documents_and_exact_pdf_passages()
+    test_worked_examples_use_their_own_scholarly_claim_links()
     print("Scholarly metadata, exact source receipts and bibliography regressions passed.")
 
 
