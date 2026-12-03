@@ -3023,6 +3023,24 @@ def _evidence_based_long_plan(
             path_parts = full_path.casefold().split("/")
             if source_kind == "project" or (source_kind == "session" and path_parts[0] == "events"):
                 continue
+            # These structured branches record access or orchestration, not
+            # a substantive proposition. Their saved records remain available
+            # in the snapshot; a topic-matched retrieval outcome is not an answer.
+            if whole_statement_summaries and any(
+                part in {
+                    "provider_input_audit",
+                    "context_requests",
+                    "context_retrieval_results",
+                    "optional_external_evidence",
+                    "literature_search_requests",
+                    "literature_search_attempts",
+                    "retrieval_results",
+                    "retrieval_outcome",
+                    "access_outcome",
+                }
+                for part in path_parts
+            ):
+                continue
             valid_refs.append(ref)
             provenance.append(full_path)
         if not valid_refs:
@@ -3040,17 +3058,39 @@ def _evidence_based_long_plan(
     # Lexical overlap is a bounded ranking hint, never proof of relevance.
     def intent_terms(text: str) -> set[str]:
         return set(re.findall(r"[^\W\d_]{4,}", text.casefold())) - {
-            "about", "analysis", "based", "could", "evidence", "from", "have",
-            "into", "paper", "research", "should", "that", "their", "these",
-            "this", "through", "using", "what", "when", "where", "which",
-            "will", "with", "would",
+            "about",
+            "analysis",
+            "based",
+            "could",
+            "evidence",
+            "from",
+            "have",
+            "into",
+            "paper",
+            "research",
+            "should",
+            "that",
+            "their",
+            "these",
+            "this",
+            "through",
+            "using",
+            "what",
+            "when",
+            "where",
+            "which",
+            "will",
+            "with",
+            "would",
         }
 
-    commission_terms = intent_terms(
-        " ".join(
-            str(project_data.get(field) or "")
-            for field in ("title", "problem", "desired_outcomes", "paper_requirements")
-        )
+    commission_text = " ".join(
+        str(project_data.get(field) or "")
+        for field in ("title", "problem", "desired_outcomes", "paper_requirements")
+    )
+    commission_terms = intent_terms(commission_text)
+    comparative_summary = whole_statement_summaries and bool(
+        re.search(r"\b(?:compare|comparison|comparative|alternatives|options)\b", commission_text, re.I)
     )
 
     def candidate_rank(note: EvidenceNote) -> tuple[int, int, str]:
@@ -3332,6 +3372,25 @@ def _evidence_based_long_plan(
         reported_result = chosen_result.statement if chosen_result else None
         if chosen_result:
             emitted_abstract_claim_ids.append(chosen_result.id)
+        if comparative_summary and chosen_result:
+            # Reserve room for a complete adverse proposition before adding
+            # distinct result propositions. Never truncate a condition to fit.
+            adverse = complete_claim("negative", result_budget)
+            adverse_space = len(f" {failure_prefix}{adverse.statement}") if adverse else 0
+            assert reported_result is not None
+            seen_results = {reported_result.casefold()}
+            for claim in claims:
+                if claim_kinds.get(claim.id) != "result":
+                    continue
+                if claim.statement.casefold() in seen_results:
+                    continue
+                if len(reported_result) + 1 + len(claim.statement) + adverse_space > result_budget:
+                    continue
+                reported_result += " " + claim.statement
+                seen_results.add(claim.statement.casefold())
+                emitted_abstract_claim_ids.append(claim.id)
+                if len(emitted_abstract_claim_ids) >= 3:
+                    break
         result_text = (
             result_prefix + reported_result
             if reported_result
@@ -3365,6 +3424,12 @@ def _evidence_based_long_plan(
         "results, identifies remaining gaps, and does not claim experiments "
         "or proof steps absent from the frozen record."
     )
+    if comparative_summary:
+        # A local fallback cannot verify that every requested alternative or
+        # common criterion is represented by the selected propositions.
+        disclosure = " Complete comparison coverage remains unverified."
+        if len(" ".join(abstract_parts)) + len(disclosure) <= 1600:
+            abstract_parts[-1] += disclosure
     if editorial_layout and reported_result:
         # Start with the supported finding, not the status of the pipeline.
         abstract_parts[0], abstract_parts[1] = abstract_parts[1], abstract_parts[0]
@@ -3442,7 +3507,8 @@ def _evidence_based_long_plan(
                 re.IGNORECASE,
             )
         ]
-        qualifying = list(dict.fromkeys(claim.id for claim in [*contrasting, *other_results]))
+        ordered_results = other_results if comparative_summary else [*contrasting, *other_results]
+        qualifying = list(dict.fromkeys(claim.id for claim in ordered_results))
         by_id = {claim.id: claim for claim in other_results}
         selected: list[PaperClaim] = []
         seen_summaries: set[str] = set()
@@ -3473,6 +3539,8 @@ def _evidence_based_long_plan(
         for claim in selected:
             if claim not in conclusion_claims:
                 conclusion_claims.append(claim)
+    if comparative_summary and len(conclusions) > 1:
+        conclusions[0], conclusions[1] = conclusions[1], conclusions[0]
     if negative_claim is not None:
         counterexample = conclusion_sentence(negative_claim.statement)
         if counterexample:

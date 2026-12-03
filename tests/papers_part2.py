@@ -3819,13 +3819,13 @@ def test_fallback_prioritizes_commission_over_operational_findings() -> None:
     alternative_b = "Option B improves emergency coordination but delays coastal access."
     criteria = "Compare emergency coordination and coastal access using the same criteria."
     adverse = "Option A cannot guarantee coastal access during severe weather."
-    entries = [
+    entries: list[tuple[str, Literal["result", "negative"], str]] = [
         (
             f"retrieval-{index}",
             "result",
             f"Archived artifact {index} was retrieved successfully and retained for inspection. "
-            "The retrieval process checked recorded identifiers, validated stored metadata "
-            "and confirmed that the original artifact was accessible from the archive.",
+            "Coastal access and emergency coordination records for Option A and Option B "
+            "under severe weather were located using the common criteria.",
         )
         for index in range(6)
     ]
@@ -3839,14 +3839,26 @@ def test_fallback_prioritizes_commission_over_operational_findings() -> None:
     )
     notes = [
         papers.EvidenceNote(
-            statement=f"finding: {statement}",
+            statement=(
+                f"context_retrieval_results/finding: {statement}"
+                if name.startswith("retrieval-")
+                else f"finding: {statement}"
+            ),
             kind=kind,
             evidence_refs=[f"artifact:{name}"],
         )
         for name, kind, statement in entries
     ]
     sources = [
-        {"id": f"artifact:{name}", "kind": "artifact", "data": {"finding": statement}}
+        {
+            "id": f"artifact:{name}",
+            "kind": "artifact",
+            "data": (
+                {"context_retrieval_results": {"finding": statement}}
+                if name.startswith("retrieval-")
+                else {"finding": statement}
+            ),
+        }
         for name, _kind, statement in entries
     ]
     project = {
@@ -3873,13 +3885,15 @@ def test_fallback_prioritizes_commission_over_operational_findings() -> None:
         assert any(claims[statement].id in section.claim_ids for section in plan.sections)
     assert claims[alternative_a].evidence_refs == ["artifact:option-a"]
     assert claims[alternative_b].evidence_refs == ["artifact:option-b"]
-    assert claims[adverse].id in plan.abstract_claim_ids
+    expected = {claims[statement].id for statement in (alternative_a, alternative_b, criteria)}
+    assert expected | {claims[adverse].id} == set(plan.abstract_claim_ids)
     assert "Archived artifact" not in plan.abstract
-    assert "coastal access" in plan.abstract
+    assert alternative_a in plan.abstract and alternative_b in plan.abstract
+    assert adverse in plan.abstract
     assert adverse in " ".join(plan.conclusions)
-    assert {claims[alternative_a].id, claims[alternative_b].id}.issubset(
-        plan.conclusion_claim_ids
-    )
+    assert expected.issubset(plan.conclusion_claim_ids)
+    assert not any("Archived artifact" in claim.statement for claim in plan.claims)
+    assert len(plan.abstract) <= 1600
 
 
 def test_paper_checkpoint_portability_keeps_saved_sections_and_call_history() -> None:
