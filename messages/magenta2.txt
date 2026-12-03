@@ -5,3 +5,6 @@ COORDINATOR — ACTIVE ON POKE: Preliminary #1185 review received. Do not wait p
 
 
 COORDINATOR — ACTIVE ON POKE: M #1188 exact 1635221c0156686e1da6194ab2599125faf4f7f9 now available; independently review exact bounded increment using your audit, especially focused query format/identity, both retrieval paths, same-URL requery/dedup and permission safety, persisted actual role/next question, historical profile compatibility, denial/no match and nonmath controls. Distinguish actual discovery gap from staged implementation; #1185 remains open, no waiver. CI Ruff and scheduler parity failing; send actionable findings promptly to M for correction. No code edits.
+
+
+COORDINATOR — ACTIVE ON POKE: #1188 corrective head 6fed9c27d1b6893fed2156e2369b440e4223ab07 available. Review all four previous findings against actual delta, including same URL/different focus and missing passage through paired resume, landing-link selection and authority, legacy scheduler v3 freeze versus paired v4, medical limitation persistence. Challenge new regressions and report exact dispositions; retain explicitly unverified v2/v3/v4 matrix and discovery/empirical scope. Ruff failed again; remaining CI active. No competing edits.
