@@ -41,8 +41,9 @@ def check_editorial_guide_wheel() -> None:
                     "from sigma import editorial_guide; "
                     "guide = editorial_guide.frozen_snapshot(); "
                     "assert sys.argv[1] in editorial_guide.__file__; "
-                    "assert guide['version'] == '1.1'; "
+                    "assert guide['version'] == '1.2'; "
                     "assert '1.0' in editorial_guide.KNOWN_GUIDES; "
+                    "assert '1.1' in editorial_guide.KNOWN_GUIDES; "
                     "assert editorial_guide.instructions({'editorial_guide': guide}).endswith("
                     "guide['markdown'])"
                 ),

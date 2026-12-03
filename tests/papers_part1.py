@@ -2488,7 +2488,7 @@ def test_editorial_revision_local_numbering_and_claim_status() -> None:
     legacy = papers._tex(paper, [], "a" * 64, math_style=True)
     assert "Lemma 1.1." in legacy
     assert r"\section{Open obligations}" in legacy
-    assert editorial_guide.frozen_snapshot()["version"] == "1.1"
+    assert editorial_guide.frozen_snapshot()["version"] == "1.2"
 
     # Status distinctions survive native schema validation and reference
     # repair; missing evidence still downgrades supported status, never promotes.

@@ -5946,6 +5946,81 @@ def test_publication_preserves_failed_final_skeptic_as_research_limitation() -> 
     assert "call 18" not in tex
 
 
+def test_publication_boundary_projection_keeps_reader_article_and_audit_distinct() -> None:
+    """The authored limitation and adverse finding remain, without a ledger dump."""
+    from sigma import editorial_guide
+
+    paper = draft().model_copy(
+        update={
+            "limitations": ["The comparison lacks a matched untreated control."],
+            "open_obligations": ["The endpoint remains unresolved under the stated assumptions."],
+        }
+    )
+    original = paper.model_dump()
+    boundary = (
+        "Research session 3, artifact 8: recorded as objective-blocking. "
+        "Retrieve missing interval 6400. Recorded assumptions: a distinct control is required."
+    )
+    adverse = (
+        "Research session 3, artifact 9 reported a negative or conflicting finding "
+        "within its recorded conditions: No increase was measured in the second group."
+    )
+    candidates = (
+        [],
+        [
+            {
+                "rank": 0,
+                "kind": "open_obligations",
+                "cited": True,
+                "text": "Retrieve missing interval 6400.",
+                "scope_assumptions": ["a distinct control is required"],
+                "audit_text": boundary,
+            },
+            {
+                "rank": 3,
+                "kind": "negative_findings",
+                "cited": False,
+                "text": "No increase was measured in the second group.",
+                "audit_text": adverse,
+            },
+        ],
+        0,
+    )
+    boundaries = papers._format_boundary_audit(candidates)
+    projected = papers._publication_boundary_projection(candidates)
+    assert "No increase was measured in the second group." in projected[-1]
+    assert "Unresolved dependencies" in projected[0]
+    assert "a distinct control is required" in projected[0]
+    assert "applicability" in projected[-1]
+    common = {
+        "editorial_revision": True,
+        "publication_boundaries": projected,
+        "reader_research_boundaries": boundaries,
+    }
+    article = papers._tex(paper, [], "a" * 64, **common)
+    assert paper.limitations[0] in article
+    assert paper.open_obligations[0] in article
+    assert projected[-1] in article
+    assert "Additional evidence boundaries" not in article
+    assert "Recorded assumptions" not in article
+    assert "Retrieve missing interval 6400" not in article
+    detailed = papers._tex(paper, [], "a" * 64, include_validation_notes=True, **common)
+    assert detailed.index("Research boundary audit") > detailed.index(r"\appendix")
+    assert boundary in detailed and adverse in detailed
+    legacy = papers._tex(
+        paper, [], "a" * 64, editorial_revision=True, reader_research_boundaries=boundaries
+    )
+    assert "Additional evidence boundaries" in legacy
+    assert boundary in legacy and adverse in legacy
+    assert paper.model_dump() == original
+    assert boundaries == [boundary, adverse]
+    guide = editorial_guide.frozen_snapshot()
+    assert guide["version"] == "1.2"
+    assert "An explicit request for a tutorial" in guide["markdown"]
+    assert "Demonstrate or prove" in guide["markdown"]
+    assert "staff-facing brief" in guide["markdown"]
+
+
 def test_reader_boundaries_prioritize_current_and_respect_saved_dispositions() -> None:
     from sigma import editorial_guide, research_sessions
 
@@ -6012,6 +6087,29 @@ def test_reader_boundaries_prioritize_current_and_respect_saved_dispositions() -
         research_sessions, "_accepted_obligation_basis", return_value="accepted_exact_wire"
     ):
         boundaries = papers._reader_research_boundaries(draft(), package)
+        material_context = papers._publication_material_boundary_context(
+            package, {source["id"] for source in sources}, 12_000
+        )
+        candidates = papers._research_boundary_candidates(draft(), package, preserve_scope=True)
+    projected = papers._publication_boundary_projection(candidates)
+    article = papers._tex(
+        draft(),
+        [],
+        "a" * 64,
+        math_style=True,
+        editorial_revision=True,
+        publication_boundaries=projected,
+        reader_research_boundaries=boundaries,
+    )
+    assert critical in article and negative in article
+    assert "applicability" in article
+    assert old not in article and "Historical caveat" not in article
+    assert "Additional evidence boundaries" not in article
+    texts = {item["text"] for item in material_context["material_records"]}
+    assert critical in texts and negative in texts and old not in texts
+    assert not any(text.startswith("Historical caveat") for text in texts)
+    assert len(papers._json(material_context)) <= 12_000
+    assert papers._publication_material_boundary_context(package, set(), 0) == {}
     assert any(critical in item and "objective-blocking" in item for item in boundaries[:2])
     assert not any(old in item for item in boundaries)
     assert any(negative in item and "recorded conditions" in item for item in boundaries)
