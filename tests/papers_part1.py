@@ -4439,6 +4439,8 @@ def _run_publication_checkpoint_recovery_scenario(interrupt_at: str) -> None:
             "reasoning_effort": "high",
         }
         author_calls = 0
+        proofreading_calls = 0
+        audit_identifier = "1234567890abcdef" * 4
         compile_calls = 0
         score_calls = 0
         resumed_events: list[papers.PaperProgressEvent] = []
@@ -4448,9 +4450,16 @@ def _run_publication_checkpoint_recovery_scenario(interrupt_at: str) -> None:
             nonlocal author_calls
             author_calls += 1
             source = next(item["id"] for item in package["sources"] if item["kind"] == "project")
-            return draft(source), config["model"]
+            authored = draft(source)
+            if interrupt_at == "pdf":
+                authored = authored.model_copy(
+                    update={"limitations": ["Recorded request identifier: " + audit_identifier]}
+                )
+            return authored, config["model"]
 
         async def proofreader(_input, _binding, _config, *, response_model, **_kwargs):
+            nonlocal proofreading_calls
+            proofreading_calls += 1
             return response_model(corrections=[]), config["model"]
 
         def compile_pdf(_tex: str, *, diagnostics: list[str], **_kwargs) -> bytes:
@@ -4508,7 +4517,15 @@ def _run_publication_checkpoint_recovery_scenario(interrupt_at: str) -> None:
             mock_pdf_inspection(),
         ):
             try:
-                asyncio.run(papers.generate(str(path), credential["identity"], view.project.id))
+                if interrupt_at == "pdf":
+                    with patch.object(papers, "_paper_render_revision", return_value=1):
+                        asyncio.run(
+                            papers.generate(str(path), credential["identity"], view.project.id)
+                        )
+                else:
+                    asyncio.run(
+                        papers.generate(str(path), credential["identity"], view.project.id)
+                    )
             except asyncio.CancelledError:
                 pass
             else:
@@ -4549,6 +4566,12 @@ def _run_publication_checkpoint_recovery_scenario(interrupt_at: str) -> None:
                 assert not pdf_pass["ready"]
                 assert len(papers.list_papers(str(path))) == 0
                 assert papers._load_pdf_pass(str(path), pdf_pass).startswith(b"%PDF-")
+            if interrupt_at == "pdf":
+                assert checkpoint.pop("paper_render_revision") == 1
+                assert audit_identifier in checkpoint["proofread_ready"]["tex"]
+                assert r"\path{" + audit_identifier not in checkpoint["proofread_ready"]["tex"]
+                papers._save_work(str(path), checkpoint)
+            proofread_before_resume = proofreading_calls
             compiled_before_resume = compile_calls
             result = asyncio.run(
                 papers.generate(
@@ -4571,6 +4594,7 @@ def _run_publication_checkpoint_recovery_scenario(interrupt_at: str) -> None:
                 )
                 assert recovered_score == papers.get_paper(str(path), result["paper_id"])["score"]
         assert author_calls == 1, "Resume replayed a paid author request"
+        assert proofreading_calls == proofread_before_resume, "Resume replayed paid proofreading"
         assert compile_calls - compiled_before_resume == (0 if score_case else 1)
         assert score_calls == (2 if score_case else 1)
         assert len(papers.list_papers(str(path))) == 1, "Resume duplicated the paper version"

@@ -1857,7 +1857,30 @@ def _break_display_math(body: str) -> str:
     return r"\begin{gathered}" + r" \\ ".join(rows) + r"\end{gathered}"
 
 
-def _latex_prose(source: str, *, display_long_math: bool = False) -> str:
+# Mixed hexadecimal SHA-256-shaped tokens, not arbitrary long numbers or words.
+_HEX_IDENTIFIER = re.compile(
+    r"(?<![A-Za-z0-9])(?=[0-9A-Fa-f]{0,63}[A-Fa-f])"
+    r"(?=[0-9A-Fa-f]{0,63}[0-9])[0-9A-Fa-f]{64}(?![A-Za-z0-9])"
+)
+
+
+def _latex_prose(
+    source: str, *, display_long_math: bool = False, wrap_identifiers: bool = True
+) -> str:
+    def escape_text(text: str) -> str:
+        # xurl already provides breakable non-link paths. No added hyphens,
+        # shortening or character changes in the saved identifier.
+        if not wrap_identifiers:
+            return _latex(text).replace(r"\_", r"\_\allowbreak{}")
+        pieces: list[str] = []
+        cursor = 0
+        for match in _HEX_IDENTIFIER.finditer(text):
+            pieces.append(_latex(text[cursor : match.start()]).replace(r"\_", r"\_\allowbreak{}"))
+            pieces.append(r"\path{" + match.group(0) + "}")
+            cursor = match.end()
+        pieces.append(_latex(text[cursor:]).replace(r"\_", r"\_\allowbreak{}"))
+        return "".join(pieces)
+
     def escape_links(text: str) -> str:
         """Use breakable TeX URLs without changing their visible content."""
         pieces: list[str] = []
@@ -1866,10 +1889,10 @@ def _latex_prose(source: str, *, display_long_math: bool = False) -> str:
             url = match.group(0).rstrip(".,;!?")
             if not url:
                 continue
-            pieces.append(_latex(text[cursor : match.start()]).replace(r"\_", r"\_\allowbreak{}"))
+            pieces.append(escape_text(text[cursor : match.start()]))
             pieces.append(r"\url{" + url + "}")
             cursor = match.start() + len(url)
-        pieces.append(_latex(text[cursor:]).replace(r"\_", r"\_\allowbreak{}"))
+        pieces.append(escape_text(text[cursor:]))
         return "".join(pieces)
 
     def plain(text: str) -> str:
@@ -1921,7 +1944,11 @@ def _latex_prose(source: str, *, display_long_math: bool = False) -> str:
         output.append(plain(source[position : match.start()]))
         token = match.group(0)
         if _INLINE_CODE_SPAN.fullmatch(token):
-            output.append(r"\texttt{" + _latex(token[1:-1]) + "}")
+            code = token[1:-1]
+            if wrap_identifiers and _HEX_IDENTIFIER.fullmatch(code):
+                output.append(r"\path{" + code + "}")
+            else:
+                output.append(r"\texttt{" + _latex(code) + "}")
             position = match.end()
             continue
         source_body, explicit_display = _math_body_and_display(token)
@@ -1947,7 +1974,7 @@ def _latex_prose(source: str, *, display_long_math: bool = False) -> str:
     return "".join(output)
 
 
-def _latex_table_cell(source: str) -> str:
+def _latex_table_cell(source: str, *, wrap_identifiers: bool = True) -> str:
     """Typeset validated inline math in table cells without trusting raw TeX.
 
     Some authored table data contains JSON/Markdown-style doubled command
@@ -1971,7 +1998,7 @@ def _latex_table_cell(source: str) -> str:
                 return token[:delimiter_length] + repaired + token[-delimiter_length:]
             return token
 
-        return _latex_prose(_PROSE_SPAN.sub(restore, text))
+        return _latex_prose(_PROSE_SPAN.sub(restore, text), wrap_identifiers=wrap_identifiers)
 
     rendered: list[str] = []
     position = 0
@@ -8059,6 +8086,7 @@ def _tex(
     scholarly_bibliography: list[dict[str, Any]] | None = None,
     reader_citations: list[dict[str, Any]] | None = None,
     reader_bibliography: list[dict[str, Any]] | None = None,
+    paper_render_revision: int = 2,
 ) -> str:
     # Research detail controls the content of the article. The claim ledger
     # and validation notes are separate publication choices: requesting a
@@ -8076,7 +8104,12 @@ def _tex(
         except ValidationError:
             pass
     esc = _latex
-    prose = _latex_prose
+    wrap_identifiers = paper_render_revision >= 2
+
+    def prose(text: str, *, display_long_math: bool = False) -> str:
+        return _latex_prose(
+            text, display_long_math=display_long_math, wrap_identifiers=wrap_identifiers
+        )
 
     def readable_source_text(text: str) -> str:
         for source_ref, label in sorted(
@@ -8163,7 +8196,7 @@ def _tex(
         _, caption = _visual_caption(table.caption, "Table")
 
         def cell_text(value: str) -> str:
-            return _latex_table_cell(readable_source_text(value))
+            return _latex_table_cell(readable_source_text(value), wrap_identifiers=wrap_identifiers)
 
         def is_numeric_cell(value: str) -> bool:
             normalized = value.strip().replace("$", "").replace(",", "")
@@ -14221,10 +14254,11 @@ async def _generate_impl(
             boundary_candidates = _research_boundary_candidates(
                 draft, package, preserve_scope=guide_version == "1.2"
             )
-            if guide_version == "1.2" and "paper_render_revision" not in work:
+            if "paper_render_revision" not in work:
                 work["paper_render_revision"] = _paper_render_revision(work)
                 _save_work(path, work)
             tex_options = {
+                "paper_render_revision": work["paper_render_revision"],
                 "math_style": math_style,
                 "investigation_type": project_data.get("investigation_type", "default")
                 if isinstance(project_data, dict)
