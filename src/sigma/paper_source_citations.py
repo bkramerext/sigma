@@ -17,7 +17,9 @@ INSTRUCTIONS = (
     "exact source ID in evidence_refs, in addition to any internal research artifacts. "
     "Do not cite a current unread pointer, invent document metadata, or present a source "
     "assertion as independent verification. Cite at document level when a passage is not "
-    "known; retain exact quoted passages and PDF page labels where available."
+    "known; retain exact quoted passages and PDF page labels where available. For a "
+    "material documentary claim, include its relevant exact quotation in claim reasoning "
+    "where available; preserve the source's qualifications and distinguish contrary evidence."
 )
 
 
@@ -245,7 +247,10 @@ def resolve(
             not in {"uploaded_pdf", "uploaded_link", "external_source", "external_scholarly_source"}
             or not isinstance(ref, str)
             or not isinstance(row, dict)
-            or source.get("source_material_scope", {}).get("disposition") == "current_unread"
+            or (
+                isinstance(source.get("source_material_scope"), Mapping)
+                and source["source_material_scope"].get("disposition") == "current_unread"
+            )
             or not _saved_extract(row)
         ):
             continue

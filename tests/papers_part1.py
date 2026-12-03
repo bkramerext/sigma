@@ -4580,6 +4580,136 @@ def test_long_paper_retrieves_exact_optional_document_passages() -> None:
     assert sorted(seen) == list(range(1, len(plan.sections) + 1))
 
 
+def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
+    from sigma import paper_source_citations as citations
+
+    statement = "The council approved emergency relief shipments subject to consent."
+    paraphrase = "Emergency relief shipments received council approval subject to consent."
+    decoy = "Cabinet directory lists the names of department secretaries."
+    prior = "SIGMA AI-assisted research synthesis. " + statement
+    unused = "An unrelated fisheries assessment records seasonal population trends."
+
+    def saved_source(text: str, slug: str) -> dict[str, Any]:
+        url = f"https://example.org/{slug}"
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        data = {
+            "id": "external:" + hashlib.sha256(url.encode()).hexdigest(),
+            "url": url,
+            "status": "retrieved",
+            "excerpt": text,
+            "content_sha256": digest,
+            "excerpt_sha256": digest,
+            "retrieved_at": "2026-05-14T10:00:00+00:00",
+        }
+        ref = citations.saved_optional_ref(data)
+        assert ref is not None
+        return {"id": ref, "kind": "external_source", "data": data}
+
+    primary = saved_source(statement, "statement-on-emergency-relief")
+    related = saved_source(paraphrase, "relief-shipments-statement")
+    unrelated = saved_source(decoy, "cabinet-directory")
+    historical = {
+        "id": "uploaded-pdf:prior",
+        "kind": "uploaded_pdf",
+        "data": {
+            **saved_source(prior, "prior")["data"],
+            "filename": "prior_ONP_paper.pdf",
+        },
+        "source_material_scope": {"disposition": "historical_only"},
+    }
+    unused_source = saved_source(unused, "fisheries-assessment")
+    wrong_version = {**primary, "id": "wrong-version", "kind": "external_scholarly_source"}
+    unread = {
+        **historical,
+        "id": "unread",
+        "source_material_scope": {"disposition": "current_unread"},
+    }
+    tampered = {
+        **primary,
+        "id": "tampered",
+        "data": {**primary["data"], "excerpt": "Fabricated text."},
+    }
+    sources = [
+        primary,
+        related,
+        unrelated,
+        historical,
+        unused_source,
+        wrong_version,
+        unread,
+        tampered,
+    ]
+    package = {"sources": sources}
+    manuscript = draft().model_dump()
+    manuscript["claims"] = [
+        {
+            "id": "C1",
+            "statement": statement,
+            "status": "conditional",
+            "evidence_refs": [source["id"] for source in sources if source != unused_source],
+            "reasoning": "The claim is conditional on the saved statement's consent requirement.",
+        },
+        {
+            "id": "C2",
+            "statement": unused,
+            "status": "unresolved",
+            "evidence_refs": [unused_source["id"]],
+            "reasoning": "This is a separate claim, not discussed in the manuscript.",
+        },
+    ]
+    manuscript["abstract"] = statement
+    manuscript["abstract_claim_ids"] = ["C1"]
+    manuscript["problem_framing_claim_ids"] = []
+    manuscript["methods_claim_ids"] = []
+    manuscript["conclusion_claim_ids"] = []
+    manuscript["sections"] = [
+        {"heading": "Comparison", "paragraphs": [paraphrase], "claim_ids": ["C1", "C2"]}
+    ]
+    output = papers.PaperDraft.model_validate(manuscript)
+    before = papers._json(package)
+    rows, bibliography = citations.resolve(output.model_dump(), package, [], passage_aware=True)
+    by_ref = {row["source_ref"]: row for row in rows}
+    assert by_ref[primary["id"]]["passage_status"] == "exact_text"
+    assert by_ref[related["id"]]["passage_status"] == "related_text"
+    assert by_ref[unrelated["id"]]["passage_status"] == "unlocated"
+    assert not {"wrong-version", "unread", "tampered"} & by_ref.keys()
+    for source in (primary, related, historical, unused_source):
+        row = by_ref[source["id"]]
+        assert row["passage_text"] == source["data"]["excerpt"][
+            row["passage_start"] : row["passage_end"]
+        ]
+    by_key = {entry["key"]: entry for entry in bibliography}
+    primary_key = by_ref[primary["id"]]["citation_key"]
+    related_key = by_ref[related["id"]]["citation_key"]
+    prior_key = by_ref[historical["id"]]["citation_key"]
+    unused_key = by_ref[unused_source["id"]]["citation_key"]
+    assert "statement on emergency relief" in by_key[primary_key]["label"]
+    assert "retrieved 2026-05-14" in by_key[primary_key]["label"]
+    assert "secondary context" in by_key[prior_key]["label"]
+    assert "historical saved version" in by_key[prior_key]["label"]
+    assert by_ref[unrelated["id"]]["citation_key"] not in by_key
+    tex = papers._tex(
+        output,
+        [],
+        "a" * 64,
+        reader_citations=rows,
+        reader_bibliography=bibliography,
+        paper_render_revision=4,
+    )
+    assert r"\cite{" + primary_key + "}" in tex
+    assert r"\cite{" + related_key + "}" in tex
+    assert r"\bibitem{" + prior_key + "}" in tex
+    assert r"\bibitem{" + unused_key + "}" not in tex
+    assert "cabinet-directory" not in tex
+    assert "support not independently verified" in tex
+    assert "no located related passage" in tex
+    assert papers._json(package) == before
+    assert output.model_dump() == papers.PaperDraft.model_validate(manuscript).model_dump()
+    old_rows, old_bibliography = citations.resolve(output.model_dump(), package, [])
+    assert unrelated["id"] in {row["source_ref"] for row in old_rows}
+    assert any(entry["label"] == "Saved external document" for entry in old_bibliography)
+
+
 def test_research_type_specific_tex_sections_and_authoring_guidance() -> None:
     expected = {
         "biology": ("Introduction and biological context", "cross-species limits"),
