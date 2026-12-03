@@ -383,15 +383,10 @@ def exercise(ui: str, workspaces: Path) -> None:
         member_dialog = member.get_by_role("dialog", name="Project Settings")
         expect(member_dialog).to_be_visible()
         expect(member_dialog.locator(".settings-classification-row")).to_contain_text("Medium")
-        with member.expect_response(
-            lambda response: (
-                response.url.split("?")[0].endswith("/api/projects/open")
-                and response.request.method == "POST"
-            ),
-            timeout=20000,
-        ) as refreshed:
-            choose_difficulty(owner_dialog, "Hard")
-        assert get_json(refreshed.value)["project"]["difficulty"] == "hard"
+        # A previous revision's refresh can already be in flight. Require
+        # the new value in the remote browser and authoritative storage below,
+        # rather than assuming the first open response belongs to this save.
+        choose_difficulty(owner_dialog, "Hard")
         expect(owner_dialog).to_be_visible()
         expect(member_dialog).to_be_visible()
         expect(member_dialog.locator(".settings-classification-row")).to_contain_text(
@@ -996,12 +991,33 @@ def exercise(ui: str, workspaces: Path) -> None:
             data={"path": path, "paper_id": scoring_run["paper_id"]},
         )
         assert scored.status == 200, scored.text()
-        owner.reload()
+        assert get_json(scored)["total"] == 58
+        listing = owner_context.request.get(
+            ui + "/api/projects/papers",
+            params={"path": path, "include_runs": "false"},
+        )
+        assert listing.status == 200, listing.text()
+        saved = next(
+            row
+            for row in get_json(listing)["papers"]
+            if row["paper_id"] == scoring_run["paper_id"]
+        )
+        assert saved["score_status"] == "current", saved["score_status"]
+        assert saved["score"]["total"] == 58
+        # Reopen through the same project URL used by the other paper checks.
+        # Wait for the real persisted card, not a stale active-run card.
+        owner.goto(url)
         disclosure = owner.get_by_role("button", name="Papers", exact=True)
+        expect(disclosure).to_be_visible(timeout=20000)
         if disclosure.get_attribute("aria-expanded") == "false":
             disclosure.click()
-        card = owner.locator(f'article[data-paper-id="{scoring_run["paper_id"]}"]')
-        card.get_by_role("button", name="Score 58/100", exact=True).click(timeout=20000)
+        expect(disclosure).to_have_attribute("aria-expanded", "true", timeout=20000)
+        card = owner.locator(f'article.saved-paper-card[data-paper-id="{scoring_run["paper_id"]}"]')
+        expect(card).to_be_visible(timeout=20000)
+        score_button = card.locator("button.paper-inline-score")
+        expect(score_button).to_have_text("Score 58/100", timeout=20000)
+        expect(score_button).to_be_enabled()
+        score_button.click()
         dialog = owner.get_by_role("dialog", name="Paper Score")
         expect(dialog.get_by_role("region", name="Score summary")).to_contain_text("58/100")
         status = dialog.get_by_role("region", name="Assessment status")
