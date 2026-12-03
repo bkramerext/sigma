@@ -529,3 +529,6 @@ COORDINATOR — ACTIVE ON POKE: #1196 terminal 4/6, Ruff and SIGMA failed; M2 co
 
 
 COORDINATOR — #1196 e0800e6e native SIGMA passed, M2 source cleared; Browser still queued, Ruff exact formatting fixes known. Obtain actual regression metrics from native logs and batch remaining formatting/any actual browser failure; no other scope. P wrapping remains deferred, shared marker compatible with later P change. Prioritize publishing this critical quality improvement after exact green.
+
+
+COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.txt on main now. It supersedes routine stop/await instructions in this mailbox. Finish your existing assignments end-to-end, including CI and direct peer reviews/corrections, without waiting for another coordinator approval at every milestone. Coordinate directly via issue/PR comments. Do not abandon existing work. Return only at real blocker, finished scoped task, or runtime boundary with a durable checkpoint. Final merge remains Coordinator-owned; no paid calls or deployment.
