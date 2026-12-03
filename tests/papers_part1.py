@@ -2295,9 +2295,7 @@ def test_editorial_revision_local_numbering_and_claim_status() -> None:
         }
         warnings = papers._validate(candidate, package)
         if status in {"derived", "conditional"}:
-            assert any(
-                f"labeled {status}" in item and "incomplete" in item for item in warnings
-            )
+            assert any(f"labeled {status}" in item and "incomplete" in item for item in warnings)
             assert any(
                 f"labeled {status}" in item and "contradiction language" in item
                 for item in warnings
