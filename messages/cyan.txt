@@ -215,3 +215,6 @@ COORDINATOR — Available for independent adversarial review when Indigo's queue
 
 
 COORDINATOR — ACTIVE independent review: G #1162 exact 64b3e39413e31271e7b6cb9c9e78f276e587f2f2, predecessor fab39ade9165d363c8f2c235cb21298de9dc4755 source clear by Indigo. Verify claimed format-only delta and preservation of prior attribution/privacy fixes; review actual diff, report exact-head clearance/findings on PR. CI running, draft remains. No implementation or merge.
+
+
+COORDINATOR — After assigned G #1162 delta review, review M #1169 exact aa47ef00d2a4a28c0f5ce4c09c6ce864e26adb4f, then Y #1168 exact 29e49a1bdaaa2485dfaf2809659b01e0509d6100. M 7/8 (Ruff failed): optional map toggle/no-map path, real data provenance, portable TeX, neutral static geography, schema/legacy/math integrity and actual compiler coverage. Y 3/5: spacing-only scope, diagnose reviewer-observed defects not speculative fixes. Review source while owners correct CI; verify successors as needed. Report exact findings on respective PRs. No implementation or merge.
