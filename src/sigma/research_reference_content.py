@@ -16,13 +16,14 @@ from datetime import UTC, datetime
 from html.parser import HTMLParser
 from urllib.parse import quote, urljoin, urlsplit
 
-from sigma import research_source_quality
+from sigma import research_robots, research_source_quality
 
 _MAX_URL_LENGTH = 2048
 _MAX_RESPONSE_BYTES = 192_000
 _MAX_EXCERPT_CHARS = 3200
 _TIMEOUT_SECONDS = 3.0
 _MAX_REDIRECTS = 2
+_USER_AGENT = "SIGMA-ResearchReferences/1.0"
 _SKIPPED_TAGS = {"script", "style", "noscript", "svg", "nav", "header", "footer", "form"}
 
 
@@ -95,16 +96,23 @@ def _public_endpoint(url: str, *, allow_http: bool = False) -> tuple[str, str, i
 
 
 def _read_remote(url: str) -> tuple[int, str, bytes, str | None]:
-    host, host_header, _port, path, address_info = _public_endpoint(url)
+    endpoint = _public_endpoint(url)
+    host, host_header, _port, path, address_info = endpoint
     family, socktype, proto, _, address = address_info
     deadline = time.monotonic() + _TIMEOUT_SECONDS
+    research_robots.require_allowed(
+        endpoint, use_tls=True, deadline=deadline, user_agent=_USER_AGENT
+    )
     request = (
         f"GET {path} HTTP/1.1\r\nHost: {host_header}\r\n"
         "Accept: text/html, text/plain\r\nAccept-Encoding: identity\r\n"
-        "User-Agent: SIGMA-ResearchReferences/1.0\r\nConnection: close\r\n\r\n"
+        f"User-Agent: {_USER_AGENT}\r\nConnection: close\r\n\r\n"
     ).encode("ascii")
     with socket.socket(family, socktype, proto) as raw:
-        raw.settimeout(_TIMEOUT_SECONDS)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("reference_deadline_exceeded")
+        raw.settimeout(remaining)
         raw.connect(address)  # DNS result pinned to verified public IP.
         remaining = deadline - time.monotonic()
         if remaining <= 0:
