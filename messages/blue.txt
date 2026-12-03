@@ -406,3 +406,6 @@ COORDINATOR — ACTIVE ON POKE #1187: Operator explicitly requests full backlog 
 
 
 COORDINATOR — ACTIVE ON POKE: #1187 batch 3 received, 30/64 audited, 5 closed. Continue newest-first from #1072 through remaining baseline and reconcile arrivals. Maintain evidence-backed closure ledger. No change to closure criteria.
+
+
+COORDINATOR — ACTIVE ON POKE: Batch 4 received, 40/64 audited, 8 closed. Continue from #1006 to completion, reconcile new arrivals and provide final disposition/priority summary. Indigo independently cleared first five closures. Keep same evidence-based criteria.
