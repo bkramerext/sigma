@@ -8464,6 +8464,7 @@ def _tex(
             "ledger remains available with the generation record."
         )
         parts.append(prose_text(disclosure))
+
     def finish_section_visuals(start: int) -> None:
         # Keep deferred floats with their explanatory section, without
         # forcing a page break for ordinary text or nonfloating longtables.
