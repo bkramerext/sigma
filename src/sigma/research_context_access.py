@@ -553,6 +553,7 @@ def role_retrieval_requests(
                     "historical_query",
                     "external_evidence",
                     "peer_artifact",
+                    "literature_search",
                 )
                 or not isinstance(target, str)
                 or not 1 <= len(target) <= 256
@@ -560,7 +561,7 @@ def role_retrieval_requests(
             ):
                 continue
             # Do not repeat external acquisition for the paired role.
-            if paired_replay and kind == "external_evidence":
+            if paired_replay and kind in {"external_evidence", "literature_search"}:
                 continue
             identity = [
                 record.get("id"),
@@ -1265,6 +1266,8 @@ def select_requested_history(
             result["status"] = "omitted_request_budget"
         elif kind == "external_evidence":
             result["status"] = "external_service_unavailable"
+        elif kind == "literature_search":
+            result["status"] = "literature_service_unavailable"
         elif kind == "peer_artifact":
             result["status"] = "peer_lineage_not_checked"
         else:
