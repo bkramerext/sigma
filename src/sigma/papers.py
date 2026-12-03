@@ -8917,9 +8917,16 @@ async def _provider_structured(
     include_diagrams: bool = False,
     usage_sink: dict[str, Any] | None = None,
     on_output_delta: Callable[[], Awaitable[None]] | None = None,
+    on_transport_phase: Callable[[str], None] | None = None,
 ) -> tuple[BaseModel, str]:
     """One bounded structured provider call for a long-paper stage."""
     proofread_call = schema_name == "sigma_tex_proofread_patches"
+    score_call = schema_name == "sigma_paper_score_v4"
+
+    def transport_phase(detail: str) -> None:
+        if on_transport_phase is not None:
+            on_transport_phase(detail)
+
     if proofread_call:
         logging.getLogger("sigma.lifecycle").info(
             "paper.proofread_admission_start project_id=%s", project_id or "unknown"
@@ -8997,6 +9004,8 @@ async def _provider_structured(
             stream_last_text_at = monotonic()
         elif kind.startswith("response.reasoning"):
             stream_reasoning_events += 1
+            if score_call and stream_reasoning_events == 1 and not stream_text_events:
+                transport_phase("Provider reasoning activity")
         now = monotonic()
         if _PAPER_VERBOSE_DIAGNOSTICS and (
             now - stream_last_logged_at >= 30.0 or stream_events % 10_000 == 0
@@ -9020,6 +9029,10 @@ async def _provider_structured(
     try:
         from sigma import model_dispatch
 
+        # The isolated worker returns a complete response, not the upstream
+        # SSE stream. Do not claim provider headers or reasoning were observed.
+        if model_dispatch.uses_personal_worker(binding):
+            transport_phase("Waiting for Personal scoring worker")
         personal_raw = await model_dispatch.private_response_if_selected(
             binding,
             payload,
@@ -9031,6 +9044,7 @@ async def _provider_structured(
             headers = {"Authorization": "Bearer " + binding["token"]}
             if binding["mode"] == "chatgpt":
                 headers["Accept"] = "text/event-stream"
+            transport_phase("Admitting scoring request")
             if cloud_workspaces.enabled():
                 if not cloud_credential(binding) or not project_id or not project_path_value:
                     raise ProjectError("Sponsored cloud inference is not configured.")
@@ -9043,6 +9057,7 @@ async def _provider_structured(
                 )
             if attempt is not None:
                 attempt.dispatched = True
+            transport_phase("Waiting for scoring response headers")
             async with (
                 asyncio.timeout(stage_timeout_seconds),
                 httpx.AsyncClient(
@@ -9052,6 +9067,8 @@ async def _provider_structured(
                     "POST", "https://api.openai.com/v1/responses", headers=headers, json=payload
                 ) as response,
             ):
+                if response.status_code == 200:
+                    transport_phase("Waiting for scoring response")
                 if proofread_call:
                     stream_log.info(
                         "paper.proofread_transport_headers project_id=%s status=%d elapsed_s=%.1f",
@@ -9084,7 +9101,9 @@ async def _provider_structured(
                         else None,
                         on_event_observed=(
                             observed_stream_event
-                            if schema_name == "sigma_long_paper_section" or proofread_call
+                            if schema_name == "sigma_long_paper_section"
+                            or proofread_call
+                            or score_call
                             else None
                         ),
                         incomplete_message=(
@@ -9136,6 +9155,7 @@ async def _provider_structured(
                                     "a bounded retry is permitted."
                                 ) from exc
                             raise
+        transport_phase("Validating scoring response")
         cloud_research.settle_provider_attempt(attempt, raw)
         raw = _validated_stage_response(raw, config["model"], schema_name)
         contents = [

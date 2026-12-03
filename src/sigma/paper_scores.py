@@ -816,6 +816,27 @@ async def score_paper(
         if flight is None or flight.task is None or flight.task.done():
             flight = _ScoreFlight(expected_binding, origin == "manual")
             owner = flight
+            flight_started = monotonic()
+
+            def set_phase(detail: str) -> None:
+                if owner.phase == detail:
+                    return
+                owner.phase = detail
+                log.info(
+                    "paper.score_phase project_id=%s paper_id=%s origin=%s phase=%s elapsed_s=%.1f",
+                    expected_project_id,
+                    paper_id,
+                    origin,
+                    detail,
+                    monotonic() - flight_started,
+                )
+
+            log.info(
+                "paper.score_admission project_id=%s paper_id=%s origin=%s",
+                expected_project_id,
+                paper_id,
+                origin,
+            )
 
             async def evaluate() -> dict[str, Any]:
                 async with _exclusive_scoring_lease(path, paper_id) as contended:
@@ -853,7 +874,7 @@ async def score_paper(
                             "A previous score may have been billed. Use Score paper to retry."
                         )
 
-                    owner.phase = "Checking AI connection"
+                    set_phase("Checking AI connection")
                     try:
                         async with asyncio.timeout(SCORE_PREFLIGHT_SECONDS):
                             auth = await auth_context()
@@ -868,7 +889,7 @@ async def score_paper(
                         ) from None
                     if not config["available"]:
                         raise ProjectError(config["message"])
-                    owner.phase = "Preparing score request"
+                    set_phase("Preparing score request")
                     started = monotonic()
                     pdf = papers.get_pdf(path, paper_id)
                     if hashlib.sha256(pdf).hexdigest() != sha:
@@ -900,13 +921,13 @@ async def score_paper(
                         "status": "started",
                     }
                     _write_attempt(path, paper_id, attempt)
-                    owner.phase = "Waiting for scoring response"
+                    set_phase("Preparing scoring transport")
                     log.info(
                         "paper.score_evaluation_started paper_id=%s origin=%s", paper_id, origin
                     )
 
                     async def receiving() -> None:
-                        owner.phase = "Receiving scoring response"
+                        set_phase("Receiving scoring response")
 
                     # Scoring has its own checked account/configuration. Do not
                     # inherit the author's mutable model-selection callback.
@@ -922,11 +943,12 @@ async def score_paper(
                             project_id=expected_project_id,
                             project_path_value=path,
                             on_output_delta=receiving,
+                            on_transport_phase=set_phase,
                         )
                     task = asyncio.current_task()
                     if task is not None and task.cancelling():
                         raise asyncio.CancelledError
-                    owner.phase = "Saving score"
+                    set_phase("Saving score")
                     judgment = ProjectPaperJudgment.model_validate(result)
                     persisted = await _persist_score(
                         path,
@@ -965,8 +987,17 @@ async def score_paper(
                 if _tasks.get(key) is owner:
                     _tasks.pop(key, None)
                 # A disconnected manual caller may have no remaining waiter.
-                if not done.cancelled():
-                    done.exception()
+                error = None if done.cancelled() else done.exception()
+                log.info(
+                    "paper.score_finished project_id=%s paper_id=%s origin=%s "
+                    "phase=%s outcome=%s elapsed_s=%.1f",
+                    expected_project_id,
+                    paper_id,
+                    origin,
+                    owner.phase,
+                    "cancelled" if done.cancelled() else type(error).__name__ if error else "saved",
+                    monotonic() - flight_started,
+                )
 
             task.add_done_callback(clear)
         elif flight.binding != expected_binding:
