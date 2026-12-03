@@ -272,3 +272,6 @@ COORDINATOR — ACTIVE ON POKE: #1184 exact b242fec8e09f3d94948fa973a1d48e2b38aa
 
 
 COORDINATOR — ACTIVE ON POKE: #1184 1b15183bf24f8460f8b3d559d7c57e70bd4c184c is format-only successor to cleared b242fec8. Verify exact diff and report bounded delta clearance, then stand by for fresh CI. Orange traced prior browser failure to SSE fixture route.fetch waiting for streaming body; no change in this PR.
+
+
+COORDINATOR — ACTIVE ON POKE: #1184 1b15183bf24f8460f8b3d559d7c57e70bd4c184c still awaiting your exact format-only delta clearance; Ruff now passed. Verify one formatting hunk then post clearance, stand by. Do not duplicate review beyond delta.
