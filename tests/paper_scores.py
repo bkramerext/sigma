@@ -621,7 +621,17 @@ def test_native_reader_disposition_and_transfer() -> None:
                 page = packet["pdf"]["pages"][0]
                 assert page["page"] == 1
                 assert lines[0] in page["text"]
-                assert paper_acceptance.INSTRUCTIONS in kwargs["instructions"]
+                instructions = kwargs["instructions"]
+                assert paper_acceptance.INSTRUCTIONS in instructions
+                assert (
+                    "requested deliverables take precedence over investigation_type" in instructions
+                )
+                assert "not mandatory section lists" in instructions
+                assert "A proof requires valid, precise logical steps" in instructions
+                assert "An explanation requires an accurate, coherent account" in instructions
+                assert "An interpretive work requires a defensible reading" in instructions
+                assert "decision-oriented work requires useful, supported" in instructions
+                assert "a definitive recommendation unsupported by evidence" in instructions
                 assert kwargs["schema_name"] == "sigma_paper_score_v4"
                 return project_judgment(
                     status=status,
@@ -725,6 +735,46 @@ def test_native_reader_disposition_and_transfer() -> None:
             "direct",
             "met",
             "useful",
+        ),
+        (
+            "mathematical",
+            "Explain why the sum of two even integers is even to a beginner.",
+            ["An even number is made of pairs.", "Joining two sets of pairs still gives pairs."],
+            "direct",
+            "met",
+            "useful",
+        ),
+        (
+            "philosophy",
+            "Interpret the difference between a valid argument and a sound argument.",
+            ["Validity concerns the inference.", "Soundness also requires true premises."],
+            "direct",
+            "met",
+            "useful",
+        ),
+        (
+            "economics",
+            "Explain the trade-offs between two public library funding models.",
+            ["A fixed allocation aids planning.", "Donations vary and may not cover fixed costs."],
+            "conditional",
+            "met",
+            "useful_partial",
+        ),
+        (
+            "economics",
+            "Identify the better funding model using the available evidence.",
+            ["Costs of both models are unknown.", "Neither can yet be ranked by cost."],
+            "explicit_gap",
+            "met",
+            "useful_partial",
+        ),
+        (
+            "philosophy",
+            "Interpret the author's argument using the supplied text.",
+            ["The author unquestionably endorses the claim.", "No passage supports this reading."],
+            "unsupported",
+            "met",
+            "material_failure",
         ),
         (
             "default",
