@@ -1857,7 +1857,26 @@ def _break_display_math(body: str) -> str:
     return r"\begin{gathered}" + r" \\ ".join(rows) + r"\end{gathered}"
 
 
+# Mixed hexadecimal SHA-256-shaped tokens, not arbitrary long numbers or words.
+_HEX_IDENTIFIER = re.compile(
+    r"(?<![A-Za-z0-9])(?=[0-9A-Fa-f]{0,63}[A-Fa-f])"
+    r"(?=[0-9A-Fa-f]{0,63}[0-9])[0-9A-Fa-f]{64}(?![A-Za-z0-9])"
+)
+
+
 def _latex_prose(source: str, *, display_long_math: bool = False) -> str:
+    def escape_text(text: str) -> str:
+        # xurl already provides breakable non-link paths. No added hyphens,
+        # shortening or character changes in the saved identifier.
+        pieces: list[str] = []
+        cursor = 0
+        for match in _HEX_IDENTIFIER.finditer(text):
+            pieces.append(_latex(text[cursor : match.start()]).replace(r"\_", r"\_\allowbreak{}"))
+            pieces.append(r"\path{" + match.group(0) + "}")
+            cursor = match.end()
+        pieces.append(_latex(text[cursor:]).replace(r"\_", r"\_\allowbreak{}"))
+        return "".join(pieces)
+
     def escape_links(text: str) -> str:
         """Use breakable TeX URLs without changing their visible content."""
         pieces: list[str] = []
@@ -1866,10 +1885,10 @@ def _latex_prose(source: str, *, display_long_math: bool = False) -> str:
             url = match.group(0).rstrip(".,;!?")
             if not url:
                 continue
-            pieces.append(_latex(text[cursor : match.start()]).replace(r"\_", r"\_\allowbreak{}"))
+            pieces.append(escape_text(text[cursor : match.start()]))
             pieces.append(r"\url{" + url + "}")
             cursor = match.start() + len(url)
-        pieces.append(_latex(text[cursor:]).replace(r"\_", r"\_\allowbreak{}"))
+        pieces.append(escape_text(text[cursor:]))
         return "".join(pieces)
 
     def plain(text: str) -> str:
@@ -1921,7 +1940,11 @@ def _latex_prose(source: str, *, display_long_math: bool = False) -> str:
         output.append(plain(source[position : match.start()]))
         token = match.group(0)
         if _INLINE_CODE_SPAN.fullmatch(token):
-            output.append(r"\texttt{" + _latex(token[1:-1]) + "}")
+            code = token[1:-1]
+            if _HEX_IDENTIFIER.fullmatch(code):
+                output.append(r"\path{" + code + "}")
+            else:
+                output.append(r"\texttt{" + _latex(code) + "}")
             position = match.end()
             continue
         source_body, explicit_display = _math_body_and_display(token)
