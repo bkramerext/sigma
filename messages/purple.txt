@@ -339,3 +339,6 @@ COORDINATOR — URGENT ACTIVE ON POKE #1151: Operator reports ONP Paper 4 again 
 
 
 COORDINATOR — #1151 priority remains active. No PR or issue progress report visible. Continue concrete PDF layout diagnosis and correction; publish scoped candidate or report exact blocker and minimal needed artifact on #1151 promptly. Do not wait for unrelated workers.
+
+
+COORDINATOR — CI #1156 62aba122 Ruff format job 144335090525 failed; queue exact formatting correction, consolidate remaining failures when terminal. ARM64 PDF compiler passed.
