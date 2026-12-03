@@ -33,9 +33,11 @@ _EXPECTED_FAULT_LOGS = {
         # before verifying Resume repairs the cached TeX without AI replay.
         "paper.exception": 5,
         "paper.score_failed": 22,
-        # One additional deliberate pre-commit capacity failure in the
-        # concurrent section checkpoint recovery fixture (#1183).
-        "paper.section_failed": 7,
+        # #1183 deliberately injects one pre-commit capacity failure,
+        # one post-replace fsync failure, and two uncertain-commit failures
+        # with their fenced siblings. Each is asserted in its fixture.
+        "paper.section_failed": 12,
+        "paper.checkpoint_progress_write_failed": 2,
         # Four deliberately failed section responses in the existing paper fixtures.
         "paper.section_response_failed": 4,
         "paper.validation_recovered": 1,

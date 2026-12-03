@@ -11108,13 +11108,25 @@ or document markup."""
             if project_path_value is not None:
                 try:
                     durable = _load_work(project_path_value)
-                    persisted = durable.get("section_drafts") if durable is not None else None
-                    if persisted == candidate["section_drafts"]:
+                    identity_fields = (
+                        "project_id",
+                        "snapshot_sha256",
+                        "section_dispatches",
+                        "provider_calls",
+                        "provider_calls_total",
+                    )
+                    if durable is None or any(
+                        durable.get(key) != candidate.get(key) for key in identity_fields
+                    ):
+                        checkpoint_uncertain = True
+                    elif durable["section_drafts"] == candidate["section_drafts"]:
                         saved_sections[section_key] = payload
-                    elif persisted != saved_sections:
+                    elif durable["section_drafts"] != saved_sections:
                         checkpoint_uncertain = True
                 except (OSError, ProjectError, ValidationError):
                     checkpoint_uncertain = True
+            else:
+                checkpoint_uncertain = True
             raise ProjectError(
                 f"Paper section {section_number} checkpoint could not be saved safely. "
                 "Previously saved work and dispatch records remain available; "

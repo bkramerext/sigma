@@ -1318,6 +1318,178 @@ def test_failed_large_section_checkpoint_does_not_poison_sibling() -> None:
         assert durable["section_drafts"]["2"] == ordinary.model_dump()
 
 
+def test_section_checkpoint_advisory_receipt_failure_is_not_a_failed_commit() -> None:
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "receipt-failure.sigma"
+        project = initialize_project(path, "Receipt", "Preserve committed work.").project
+        state = papers._new_work("a" * 64, project.id, "b" * 64, "fixture-model", "high")
+        timestamp = papers._now()
+        state["progress"] = {
+            "run_id": "a" * 32,
+            "stage": "sections",
+            "status": "running",
+            "current": 1,
+            "total": 1,
+            "started_at": timestamp,
+            "updated_at": timestamp,
+            "elapsed_seconds": 0,
+        }
+        state["provider_calls"] = state["provider_calls_total"] = 1
+        state["section_dispatches"] = {"1": [1]}
+        state["section_drafts"] = {"1": oversized_valid_section().model_dump()}
+        for error in (OSError("receipt I/O failure"), ProjectError("receipt rejected")):
+            with patch.object(papers, "_write_progress_status", side_effect=error) as receipt:
+                papers._save_work(str(path), state)
+            receipt.assert_called_once()
+            durable = papers._load_work(str(path))
+            assert durable is not None
+            assert durable["section_drafts"] == state["section_drafts"]
+            assert durable["section_dispatches"] == state["section_dispatches"]
+            assert durable["provider_calls_total"] == 1
+
+
+def test_section_checkpoint_reconciles_replace_and_fences_uncertainty() -> None:
+    import os
+    import stat
+
+    for mode in ("fsync", "divergent", "unreadable"):
+        package, plan = fast_package(section_count=3)
+        large = oversized_valid_section()
+        sibling = papers.LongSectionDraft(paragraphs=["Sibling response."])
+        other = papers.LongSectionDraft(paragraphs=["Different durable response."])
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "section-commit.sigma"
+            project = initialize_project(path, "Section commit", "Preserve exact identity.").project
+            state = papers._new_work("a" * 64, project.id, "b" * 64, "fixture-model", "high")
+            attempted: list[int] = []
+            failure_injected = False
+            failed_reload = False
+            real_load = papers._load_work
+            real_fsync = os.fsync
+            disk_after_failure: list[bytes] = []
+            work_file = papers._work_file(str(path), create=True)
+
+            async def exercise() -> None:
+                sibling_started = asyncio.Event()
+                failed = asyncio.Event()
+
+                async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
+                    if schema_name == "sigma_long_paper_plan":
+                        return plan, "fixture-model"
+                    number = input_value["section_number"]
+                    attempted.append(number)
+                    if number == 1:
+                        await sibling_started.wait()
+                        return large, "fixture-model"
+                    assert number == 2
+                    sibling_started.set()
+                    await failed.wait()
+                    return sibling, "fixture-model"
+
+                def load(location: str):
+                    nonlocal failed_reload
+                    if mode == "unreadable" and failure_injected and not failed_reload:
+                        failed_reload = True
+                        raise ProjectError("Injected checkpoint read failure")
+                    return real_load(location)
+
+                def fsync(fd: int, candidate: dict[str, Any]) -> None:
+                    if stat.S_ISDIR(os.fstat(fd).st_mode) and (
+                        json.loads(work_file.read_bytes())["section_drafts"]
+                        == candidate["section_drafts"]
+                    ):
+                        raise OSError("Injected directory fsync failure")
+                    real_fsync(fd)
+
+                def save(candidate: dict[str, Any]) -> None:
+                    nonlocal failure_injected
+                    if failure_injected or "1" not in candidate["section_drafts"]:
+                        papers._save_work(str(path), candidate)
+                        return
+                    failure_injected = True
+                    try:
+                        if mode == "fsync":
+                            with patch.object(
+                                os, "fsync", side_effect=lambda fd: fsync(fd, candidate)
+                            ):
+                                papers._save_work(str(path), candidate)
+                        elif mode == "divergent":
+                            papers._save_work(
+                                str(path),
+                                {**candidate, "section_drafts": {"1": other.model_dump()}},
+                            )
+                            raise OSError("Injected uncertain commit")
+                        else:
+                            raise OSError("Injected pre-replace failure")
+                    finally:
+                        disk_after_failure.append(work_file.read_bytes())
+                        failed.set()
+
+                with (
+                    patch.object(papers, "_provider_structured", new=provider),
+                    patch.object(papers, "_load_work", side_effect=load),
+                    patch.object(papers, "FAST_SECTION_CONCURRENCY", 2),
+                ):
+                    try:
+                        await papers._generate_long_draft(
+                            package,
+                            {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                            {"model": "fixture-model", "reasoning_effort": "high"},
+                            state,
+                            save,
+                            project_path_value=str(path),
+                            structured_fast_path=True,
+                        )
+                    except ProjectError as exc:
+                        assert "section 1 checkpoint could not be saved safely" in str(exc)
+                    else:
+                        raise AssertionError("Checkpoint failure must stop the attempt")
+
+            asyncio.run(exercise())
+            assert failure_injected
+            assert attempted == [1, 2]
+            saved = real_load(str(path))
+            assert saved is not None
+            assert set(saved["section_dispatches"]) == {"1", "2"}
+            assert saved["provider_calls_total"] == 3
+            if mode == "fsync":
+                assert saved["section_drafts"] == {
+                    "1": large.model_dump(),
+                    "2": sibling.model_dump(),
+                }
+                assert state["section_drafts"] == saved["section_drafts"]
+            else:
+                assert work_file.read_bytes() == disk_after_failure[0]
+                assert saved["section_drafts"] == (
+                    {"1": other.model_dump()} if mode == "divergent" else {}
+                )
+                assert not state["section_drafts"]
+                if mode == "unreadable":
+                    assert failed_reload
+
+            async def forbidden(*_args, **_kwargs):
+                raise AssertionError("Uncertain dispatched sibling must not replay")
+
+            if mode != "fsync":
+                with patch.object(papers, "_provider_structured", new=forbidden):
+                    try:
+                        asyncio.run(
+                            papers._generate_long_draft(
+                                package,
+                                {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                                {"model": "fixture-model", "reasoning_effort": "high"},
+                                saved,
+                                lambda value: papers._save_work(str(path), value),
+                                project_path_value=str(path),
+                                structured_fast_path=True,
+                            )
+                        )
+                    except ProjectError as exc:
+                        assert "Previously dispatched calls may have consumed" in str(exc)
+                    else:
+                        raise AssertionError("Uncertain checkpoint must not replay")
+
+
 def test_large_authored_manuscript_exhausts_real_proofreading_chunks() -> None:
     package, plan = fast_package()
     large = oversized_valid_section()
