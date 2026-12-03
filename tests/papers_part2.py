@@ -5882,21 +5882,19 @@ def test_pdf_layout_repairs_are_bounded_and_protect_research_semantics() -> None
     locator = "https://example.org/documents/" + "recordidentifier" * 8 + "?v=2026&part=2#p"
     plain_locator = r"\par " + papers._latex(locator)
     wrapped_locator = r"\par \url{" + locator + "}"
-    bibliography = "\n".join(
-        [
-            r"\documentclass[11pt]{article}",
-            r"\usepackage[T1]{fontenc}",
-            r"\usepackage[margin=1in]{geometry}",
-            r"\usepackage[hyphens]{url}",
-            r"\usepackage{xurl}",
-            r"\emergencystretch=8em",
-            r"\begin{document}",
-            r"\begin{thebibliography}{99}",
-            r"\bibitem{source} Saved source.",
-            plain_locator,
-            r"\end{thebibliography}",
-            r"\end{document}",
-        ]
+    bibliography = (
+        "\\documentclass[11pt]{article}\n"
+        "\\usepackage[T1]{fontenc}\n"
+        "\\usepackage[margin=1in]{geometry}\n"
+        "\\usepackage[hyphens]{url}\n"
+        "\\usepackage{xurl}\n"
+        "\\emergencystretch=8em\n"
+        "\\begin{document}\n"
+        "\\begin{thebibliography}{99}\n"
+        "\\bibitem{source} Saved source.\n"
+        f"{plain_locator}\n"
+        "\\end{thebibliography}\n"
+        "\\end{document}"
     )
     # No repair without observed horizontal overflow. A bibliography repair
     # must retain the exact URL and never change prose or TeX commands.
