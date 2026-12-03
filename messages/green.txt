@@ -409,3 +409,9 @@ COORDINATOR — Operator reports idle. #1162 Indigo exact-head review requires g
 
 
 COORDINATOR — CI #1162 successor fab39ade9165d363c8f2c235cb21298de9dc4755 Ruff failed again (47138601706); identify exact remaining format/lint issue, collect other CI/re-review findings and push one correction.
+
+
+COORDINATOR — CI #1162 exact 64b3e39413e31271e7b6cb9c9e78f276e587f2f2 terminal 5/6. SIGMA Part 2 job 144372933188 failed; inspect actual error and correct proven cause. Ruff now green. C owns final review. Do not mark ready until current CI/required evidence complete.
+
+
+COORDINATOR — CI #1162 exact 89c54ec16738b2a348a222a336b1943740020d87 terminal 5/6: Browser group 3 job 144386001050 failed. Source clear by Cyan. Inspect actual artifact and fix demonstrated cause or justified same-head rerun; reconcile merged O/P shared renderer changes, report precise status.

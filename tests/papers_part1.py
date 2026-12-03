@@ -2488,7 +2488,7 @@ def test_editorial_revision_local_numbering_and_claim_status() -> None:
     legacy = papers._tex(paper, [], "a" * 64, math_style=True)
     assert "Lemma 1.1." in legacy
     assert r"\section{Open obligations}" in legacy
-    assert editorial_guide.frozen_snapshot()["version"] == "1.1"
+    assert editorial_guide.frozen_snapshot()["version"] == "1.2"
 
     # Status distinctions survive native schema validation and reference
     # repair; missing evidence still downgrades supported status, never promotes.
@@ -3946,6 +3946,49 @@ def test_original_passage_retrieval_exact_late_text_and_scope() -> None:
         "historical_only",
         "prior_read_matches_selection",
     }
+
+
+def test_original_passage_short_math_query_and_argument_continuity() -> None:
+    from sigma import paper_passages
+
+    method = "A preliminary method that does not establish the proposition. " * 1_500
+    first = "RH: start with the exact assumptions. "
+    bridge = "Intermediate step: the required estimate follows from the previous inequality. "
+    proof = first + ("Auxiliary calculation. " * 165) + bridge
+    proof += ("Carry the bound forward. " * 180) + "RH: conclusion under the assumptions. "
+    proof += "Later repeated RH keyword. " * 400
+    objection = "Counterexample: the estimate fails without the stated hypothesis."
+    records = [
+        {"source_ref": "session:proof", "field": "method", "content": method},
+        {"source_ref": "session:proof", "field": "reasoning_steps", "content": proof},
+        {"source_ref": "session:proof", "field": "negative_findings", "content": objection},
+    ]
+    index = paper_passages.PassageIndex(records, papers._json)
+    rows = index.select({"session:proof"}, "RH", 15_000)
+    assert rows == index.select({"session:proof"}, "RH", 15_000)
+    assert len(papers._json(rows)) <= 15_000
+    assert any(first in row["content_excerpt"] for row in rows)
+    assert any(bridge in row["content_excerpt"] for row in rows)
+    assert any(objection in row["content_excerpt"] for row in rows)
+    proof_rows = [row for row in rows if row["field"] == "reasoning_steps"]
+    assert proof_rows[0]["start_offset"] == 0
+    assert all(
+        left["end_offset"] >= right["start_offset"]
+        for left, right in zip(proof_rows, proof_rows[1:], strict=False)
+    )
+    for row in proof_rows:
+        assert row["content_excerpt"] == proof[row["start_offset"] : row["end_offset"]]
+    assert any(
+        row["field"] == "reasoning_steps"
+        for row in index.select({"session:proof"}, "unmatched-token", 5_000)
+    )
+    supplied = paper_passages.PassageIndex(
+        [{"source_ref": "source:rh", "field": "excerpt", "content": method + first}], papers._json
+    )
+    assert any(
+        first in row["content_excerpt"]
+        for row in supplied.select({"source:rh"}, "RH", 1_000, require_relevance=True)
+    )
 
 
 def test_bounded_index_keeps_constructive_proof_amid_many_objections() -> None:

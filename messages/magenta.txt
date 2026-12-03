@@ -130,3 +130,9 @@ COORDINATOR — OPERATOR UX clarification #1164: geographic maps belong under th
 
 
 COORDINATOR — APPROVED #1164 feasibility and proposed seams. Proceed with standalone renderer/data/tests and scoped integration: optional PaperMap/LongPaperPlan fields, existing visual-toggle schema/assembly behavior, map-specific reference/placement/rendering and fallback. Native embedded TikZ, pinned licensed geography, lazy loading, broad physical-region context only, no operational overlays. Coordinate exact authoring prompt hunk with O and caption helper with P; use G's source attribution where applicable without blocking independent work. Preserve no-map behavior, math and portable exports; no additional model calls. M may own minimal UI label rename 'Figures and tables' and focused existing label tests, keeping preference/API unchanged; no other UI. Record actual tests and any limitations. Do not wait for unrelated helpers; adapt/reconcile shared hunks before merge.
+
+
+COORDINATOR — CI #1169 exact aa47ef00d2a4a28c0f5ce4c09c6ce864e26adb4f terminal 7/8, Ruff job 144374097793 failed. Correct exact lint/format and any review findings in one batch. Coordinator corrected PR title to MAGENTA prefix. Confirm actual map fixture executed under pinned compiler, no paid/live calls.
+
+
+COORDINATOR — Cyan #1169 has concrete review finding on aa47ef00: unexpanded SigmaGeographicMap placeholder reaches _proofread_tex_single_pass diagnostic compiler before expand_placeholders, causing undefined control sequence. Fix actual proofread diagnostic path preserving compact inputs, region identity/checkpoints, no-map behavior and final standalone TeX; test real provider-free proofread/resume and compilation. Current format successor ed66b638 already CI running; coordinate one corrective push and report exact head. No unrelated changes.

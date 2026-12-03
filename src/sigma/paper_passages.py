@@ -11,6 +11,22 @@ from typing import Any
 
 _WORDS = re.compile(r"[^\W_]+", re.UNICODE)
 _STOP = {
+    "a",
+    "an",
+    "as",
+    "at",
+    "be",
+    "by",
+    "in",
+    "is",
+    "it",
+    "of",
+    "on",
+    "or",
+    "to",
+    "the",
+    "and",
+    "for",
     "about",
     "analysis",
     "describe",
@@ -30,6 +46,10 @@ _ADVERSE = re.compile(
     r"caveat|unresolved|obligation|no evidence|not established|not verified",
     re.IGNORECASE,
 )
+_SUBSTANTIVE = re.compile(
+    r"proof|reasoning|argument|result|conclusion|finding|construction|invariant|verification",
+    re.IGNORECASE,
+)
 _WINDOW = 4_000
 _OVERLAP = 600
 
@@ -38,7 +58,7 @@ def _terms(text: str) -> set[str]:
     return {
         word
         for word in _WORDS.findall(text.casefold())
-        if (len(word) >= 3 or word.isdigit()) and word not in _STOP
+        if word not in _STOP
     }
 
 
@@ -133,17 +153,19 @@ class PassageIndex:
         if byte_limit < 2:
             return []
         query = _terms(purpose)
+        all_passages = [passage for ref in sorted(source_refs) for passage in self._passages(ref)]
         candidates = [
-            passage
-            for ref in sorted(source_refs)
-            for passage in self._passages(ref)
-            if not require_relevance or query & passage.terms
+            passage for passage in all_passages if not require_relevance or query & passage.terms
         ]
+        by_field: dict[tuple[str, str], list[_Passage]] = defaultdict(list)
+        for passage in all_passages:
+            by_field[(passage.record["source_ref"], passage.record["field"])].append(passage)
 
-        def rank(passage: _Passage) -> tuple[int, int, int, str, int]:
+        def rank(passage: _Passage) -> tuple[int, int, int, int, str, int]:
             return (
                 -len(query & passage.terms),
                 -int(passage.adverse),
+                -int(bool(_SUBSTANTIVE.search(str(passage.record["field"])))),
                 -len(query & _terms(str(passage.record["field"]))),
                 passage.record["source_ref"],
                 passage.order,
@@ -163,15 +185,15 @@ class PassageIndex:
         used = 2
         selected: dict[tuple[str, str], list[tuple[int, int]]] = defaultdict(list)
 
-        def take(passage: _Passage, budget: int) -> None:
+        def take(passage: _Passage, budget: int) -> bool:
             nonlocal used
             key = (passage.record["source_ref"], passage.record["field"])
             if any(start <= passage.start and passage.end <= end for start, end in selected[key]):
-                return
+                return False
             separator = int(bool(result))
             allowance = min(budget, byte_limit - used - separator)
             if allowance <= 0:
-                return
+                return False
             candidate = passage.excerpt(passage.start, passage.end)
             size = len(self._encode(candidate))
             if size > allowance:
@@ -198,21 +220,22 @@ class PassageIndex:
                     else:
                         high = width - 1
                 if best is None or not best["content_excerpt"].strip():
-                    return
+                    return False
                 if match and not (
                     best["start_offset"] <= passage.start + match.start()
                     and best["end_offset"] >= passage.start + match.end()
                 ):
-                    return
+                    return False
                 candidate, size = best, best_size
             if any(
                 start <= candidate["start_offset"] and candidate["end_offset"] <= end
                 for start, end in selected[key]
             ):
-                return
+                return False
             result.append(candidate)
             selected[key].append((candidate["start_offset"], candidate["end_offset"]))
             used += size + separator
+            return True
 
         # Keep one distinct adverse passage per linked source in contention
         # with constructive evidence, instead of letting repeated positive
@@ -227,12 +250,43 @@ class PassageIndex:
         priority = first + adverse
         for index, passage in enumerate(priority):
             take(passage, (byte_limit - used) // (len(priority) - index))
+        # Extend a selected substantive passage through neighboring windows
+        # before spending the residual budget on disconnected keyword hits.
+        # Grow both directions from the selected interval; do not imply that
+        # an omitted proof prefix/suffix was inspected.
+        neighbors: list[list[_Passage]] = []
+        for passage in priority:
+            key = (passage.record["source_ref"], passage.record["field"])
+            if not _SUBSTANTIVE.search(key[1]) or not selected[key]:
+                continue
+            field = by_field[key]
+            position = next(i for i, item in enumerate(field) if item is passage)
+            adjacent: list[_Passage] = []
+            for distance in range(1, len(field)):
+                for offset in (-distance, distance):
+                    if 0 <= position + offset < len(field):
+                        adjacent.append(field[position + offset])
+            neighbors.append(adjacent)
+        # Interleave expansion across selected arguments; keep the first
+        # adverse/source pass intact. Only contiguous neighbors are eligible.
+        for distance in range(max(map(len, neighbors), default=0)):
+            for group in neighbors:
+                if distance >= len(group):
+                    continue
+                passage = group[distance]
+                key = (passage.record["source_ref"], passage.record["field"])
+                if any(
+                    passage.start <= end and passage.end >= start
+                    for start, end in selected[key]
+                ):
+                    take(passage, byte_limit - used)
         for passage in rest:
             take(passage, byte_limit - used)
         # A small first-pass share is not a reason to lose available evidence.
         for passage in first:
             if not selected[(passage.record["source_ref"], passage.record["field"])]:
                 take(passage, byte_limit - used)
+        result.sort(key=lambda row: (row["source_ref"], row["field"], row["start_offset"]))
         return result
 
 
