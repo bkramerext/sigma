@@ -177,3 +177,7 @@ Operator explicitly requires Coordinator and workers to own resolution, not make
 
 MESSAGE 036 — ACTIVE / #1121 CI CORRECTION
 Exact c731e724 all CI terminal: hosted two-creator real PDF (143883061527), browser, storage, context verification, 7 of 8 core parts green. Ruff job 143883061439 SIM117 projects.py:355 combine contexts; Part3 job 143883062186 same eight-research/three-paper smoke post-release timeout, 4 ended/4 running at 17–18 calls cycle9, unlike prior compression regression all 16 queued. Inspect actual diagnostics and relationship to mutex delta before assuming causation; investigate remaining latency, preserve assertion and fail-closed write guard, no broad refactor or speculative gate relaxation. Batch Ruff and demonstrated correction, submit promptly. If timeout unrelated/inconclusive, report evidence and rerun exact corrected candidate with no timeout change. Own entire fix and CI; no operator diagnostics. Coordinator reviews final delta. Poke is wake-up only.
+
+
+NEW ACTIVE ASSIGNMENT — #1123 ONP SECTION AUTHORING FAILURE
+Own diagnosis and correction through exact-head green CI. ONP Paper 2 failed at section 2 after planning, operator has ample allowance. Do not assume quota. Trace real failure and preserve authored checkpoints, retry authorization. See ticket. No private access/paid calls. No unnecessary operator handoff. Orange owns toast layout separately. Coordinator review/merge.
