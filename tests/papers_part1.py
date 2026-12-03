@@ -269,10 +269,8 @@ def test_paper_evidence_projections_exclude_request_and_acquisition_provenance()
     # including identical prose at different historical paths.
     all_records = papers._research_integrity_records(package, deduplicate=False)
     assert any(row["field"] == "findings" for row in all_records)
-    assert any(
-        row["field"] == "steps/0/output/reasoning_steps" for row in all_records
-    )
-    assert audit not in "\\n".join(str(row["content"]) for row in all_records)
+    assert any(row["field"] == "steps/0/output/reasoning_steps" for row in all_records)
+    assert audit not in "\n".join(str(row["content"]) for row in all_records)
 
 
 def test_canonical_document_index_reaches_fallback_section_inputs() -> None:
