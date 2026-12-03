@@ -7262,7 +7262,7 @@ def test_reader_synthesis_large_frozen_ledger() -> None:
     adverse = "The comparison fails under the untreated condition."
     conflicting = "The independent check contradicts the reported effect."
     access = "Retrieve missing interval 6400."
-    sources = []
+    sources: list[dict[str, Any]] = []
     for index in range(205):
         assumptions = [f"Archived condition number {index} applies to this observation."]
         notes = [f"Check the archived observation number {index}."]
@@ -7438,7 +7438,9 @@ def test_reader_synthesis_large_frozen_ledger() -> None:
     )
     dependency = next(item for item in small if item.startswith("Material dependency:"))
     assert "blocked, objective-blocking, 1 record(s), conditions: Consent is absent." in dependency
-    assert "unresolved, objective-blocking, 1 record(s), conditions: Consent is present." in dependency
+    assert (
+        "unresolved, objective-blocking, 1 record(s), conditions: Consent is present." in dependency
+    )
     adverse_text = next(item for item in small if item.startswith("Reported adverse finding:"))
     for condition in ("Consent is present.", "Consent is absent."):
         assert "negative finding, 1 record(s), conditions: " + condition in adverse_text

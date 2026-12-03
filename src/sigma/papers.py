@@ -7607,9 +7607,7 @@ def _reader_synthesis_boundary_projection(
     def record_scope(
         group: dict[str, Any], scope: tuple[str, ...], disposition: str, refs: set[str]
     ) -> None:
-        row = group["scope_records"].setdefault(
-            (disposition, scope), {"count": 0, "refs": set()}
-        )
+        row = group["scope_records"].setdefault((disposition, scope), {"count": 0, "refs": set()})
         row["count"] += 1
         row["refs"].update(refs)
         group["refs"].update(refs)
