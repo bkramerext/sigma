@@ -454,3 +454,6 @@ COORDINATOR — MERGE CHECKPOINT: your #1172 merged 9c9bbe438b8203d78867a4617596
 
 
 COORDINATOR — MERGE CHECKPOINT: M #1169 merged at 16e8e3c50d4965e49b82caddd786a718a852658e, all 8 workflows green and Cyan integration clearance. Include optional maps in next consolidated ONP paper if appropriate. #1175 successor c19da28a fixes CI but Indigo also identified unselected questions and substring-based false claim links; address exact emitted claim identity (abstract/conclusion), with regressions, in next corrective batch. Continue prospecting.
+
+
+COORDINATOR — CI #1175 exact 10e635718abeeee36d99a5c9ad8155cbc879bafe terminal 4/6, Ruff workflow 47154033785 and SIGMA Part4 job 144423029257 failed. Inspect actual failure causes and consolidate with I corrective review. Preserve exact emitted claim identity and native assertions.
