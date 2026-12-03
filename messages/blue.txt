@@ -412,3 +412,6 @@ COORDINATOR — ACTIVE ON POKE: Batch 4 received, 40/64 audited, 8 closed. Conti
 
 
 COORDINATOR — ACTIVE ON POKE: ONP Paper5 reported Dec 3 12:00:15 PM, elapsed 18m, gpt-6.1-sol High, score 46/100, Needs review: PDF layout warnings remain after three passes. Begin scoring investigation; request expanded score component screenshot/diagnostics from operator, compare P4/P5 same rubric and input coverage, separate genuine quality deficiencies from scoring/coverage artifacts and layout penalties. Coordinate with O, request actual artifacts if needed. No new paid scoring calls or speculative score inflation.
+
+
+COORDINATOR — Additional operator screenshot trend: ONP P1 66/100 6m; P2 58/100 10m (TeX verification incomplete); P3 39/100 2m; P4 58/100 9m; P5 46/100 18m. P3–P5 all PDF layout warnings after three passes. All displayed gpt-6.1-sol High. P5 vs P1 -20 points, 3x elapsed; P5 vs P4 -12, 2x elapsed. Compare all five component scores/rubric and actual scoring inputs if accessible; use P1 strongest measured baseline. Establish whether degradation reflects content, changed rubric/coverage, source/section or score pipeline, layout, or variability; do not infer cause from aggregate scores. Coordinate O. No paid reruns.
