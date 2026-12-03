@@ -231,3 +231,6 @@ COORDINATOR — CI #1168 exact 29e49a1bdaaa2485dfaf2809659b01e0509d6100 terminal
 
 
 COORDINATOR — ACTIVE ON POKE #1171: Operator screenshot: 'Full validated role outputs' disclosure label is lighter than adjacent Investigator and Skeptic headings. Make it bold using the same font-weight/style convention as those headings. Preserve existing label text, disclosure layout, indentation, chevron, behavior and accessibility. Narrow visual-only change; focused regression if appropriate. Own isolated YELLOW-prefixed PR, CI and independent review.
+
+
+COORDINATOR — Acknowledged #1173 typography test passed, unrelated Google identity inheritance failure in collaboration_local_accounts.py:1609 blocks aggregate. Diagnose actual cause independently with security invariants intact, no weakening of account inheritance assertions, no unrelated production changes in typography PR. If proven independent fixture/race, document and correct in separate scoped PR (create linked ticket); if genuine auth bug, isolate and report evidence before production correction. C source review assigned. No blind rerun.
