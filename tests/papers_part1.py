@@ -955,7 +955,10 @@ def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "revised-proofreading.sigma"
         view = initialize_project(
-            path, "Proofreading resume", "Keep the authored conclusion.", research_mode="mathematical"
+            path,
+            "Proofreading resume",
+            "Keep the authored conclusion.",
+            research_mode="mathematical",
         )
         credential = {"identity": "fixture:proofread", "mode": "api_key", "token": "fixture"}
         config = {
@@ -1020,7 +1023,9 @@ def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
 
         async def exercise() -> None:
             with (
-                patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
+                patch.object(
+                    papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)
+                ),
                 patch.object(
                     papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
                 ),
@@ -1053,7 +1058,9 @@ def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
                 assert checkpoint["initial_tex"] != raw_tex
                 assert checkpoint["provider_calls_attempted"] == 1
                 assert papers._proofreading_matches_render(checkpoint, raw_tex)
-                assert not papers._proofreading_matches_render(checkpoint, raw_tex.replace("=3", "=4"))
+                assert not papers._proofreading_matches_render(
+                    checkpoint, raw_tex.replace("=3", "=4")
+                )
                 assert received_chunks == [raw_tex]
                 resumed = await run()
                 result = papers.get_paper(str(path), resumed["paper_id"])
@@ -1071,7 +1078,9 @@ def test_proofreading_resume_after_revised_pass_and_second_paper() -> None:
                 assert author_calls == 2
                 assert received_chunks == [raw_tex, checkpoint["initial_tex"]] * 2
                 assert papers._load_work(str(path)) is None
-                assert any("Compiling for diagnostics" in (event["detail"] or "") for event in events)
+                assert any(
+                    "Compiling for diagnostics" in (event["detail"] or "") for event in events
+                )
 
         asyncio.run(exercise())
 
