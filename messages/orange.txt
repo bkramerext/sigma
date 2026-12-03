@@ -535,3 +535,6 @@ COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.
 
 
 COORDINATOR — PAPER 6 FINISH WIP: ACTIVE: finish #1196 immediately. Exact native result 3982→2360 boundary chars, 5409→3796 article TeX chars, 55 identities retained; M2 clear; 5/6 green, only three exact Ruff formatting hunks remain. You own correction and readiness, no Coordinator code changes. Finish batch now. Standing autonomy applies. Operator wants Paper 6 better than every prior paper; complete assigned work in one activation as far as tools permit.
+
+
+COORDINATOR — PAPER 7 STABILIZATION — O: Publication synthesis. ACTIVE ON POKE. All Paper6 assignments complete. Read your full workstream in #1199 and updated messages/working-agreement.txt on main; these are authoritative. Own the assignment from start to finish, not a sequence of coordinator-mediated steps. Poke merely resumes you. Deliver one completed candidate PR, then obtain ONE consolidated independent peer review via I, resolve all material findings yourself, reconcile and finish exact CI; no repeated review per edit. Reference #1199, use worker-prefixed PR title, coordinate shared seams directly through issue/PR comments. No routine approval or intermediate handoff to Coordinator. No paid calls or deployment. If runtime ends, leave exact executable checkpoint and resume on next poke. 
