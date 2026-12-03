@@ -162,6 +162,16 @@ def placeholder(region: str) -> str:
     return r"\SigmaGeographicMap{" + region + "}"
 
 
+def placeholder_identity(tex: str) -> tuple[tuple[str, int], ...]:
+    """Protect exact region commands and their containing figure ordinal."""
+    if r"\SigmaGeographicMap" not in tex:
+        return ()
+    return tuple(
+        (match.group(0), tex.count(r"\begin{figure}", 0, match.start()))
+        for match in re.finditer(r"\\SigmaGeographicMap(?:\s*\{[^{}\n]*\})?", tex)
+    )
+
+
 def expand_placeholders(tex: str) -> str:
     """Expand only trusted region names after proofreading, before compilation."""
     pattern = re.compile(

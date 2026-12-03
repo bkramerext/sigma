@@ -11535,6 +11535,8 @@ def _proofreading_matches_render(checkpoint: dict[str, Any], rendered: str) -> b
     revised = checkpoint.get("initial_tex")
     if not isinstance(revised, str) or (
         _tex_semantic_signature(revised) != _tex_semantic_signature(original)
+        or geographic_figures.placeholder_identity(revised)
+        != geographic_figures.placeholder_identity(original)
     ):
         raise ProjectError("Saved proofreading changed protected content; the draft is preserved.")
     return True
@@ -11843,7 +11845,7 @@ async def _proofread_tex_single_pass(
     try:
         await asyncio.to_thread(
             _compile_pdf,
-            initial,
+            geographic_figures.expand_placeholders(initial),
             max_source_bytes=50_000_000,
             timeout_seconds=300,
             max_pdf_bytes=80_000_000,
@@ -11866,6 +11868,12 @@ async def _proofread_tex_single_pass(
     )[:100]
     save_checkpoint()
     instructions = """You are a mechanical LaTeX proofreader, not a researcher, author, mathematician, or fact checker. Correct only definite TeX syntax, escaping, math delimiter/environment, Unicode rendering, or visual layout defects in the supplied exact chunk. Preserve every word, scientific claim, conclusion, counterexample, limitation, equation meaning, numerical value and unit, citation, label, reference, and source identifier. Never add, remove, reorder, summarize, or reinterpret research content. Diagrams and tables are encouraged when supported by evidence; improve their geometry and readability, never delete them. Return only minimal exact find/replace patches. Each find string must occur exactly once in this chunk. Leave ambiguous notation unchanged. An empty corrections list is correct when no safe repair is justified."""
+    if geographic_figures.placeholder_identity(initial):
+        instructions += (
+            " SigmaGeographicMap commands represent immutable, locally rendered geography. "
+            "Never edit, move, wrap, remove, or replace these commands or their region names. "
+            "Compiler diagnostics use the expanded map, not the compact authoring source."
+        )
     for index, (start, end) in enumerate(bounds):
         # A known rejected response is terminal for this exact chunk too.
         # Only pending work may be dispatched; uncertain work was fenced above.
@@ -11962,6 +11970,7 @@ async def _proofread_tex_single_pass(
             candidate = chunk
             original_signature = _tex_semantic_signature(chunk)
             paper_signature = _tex_semantic_signature(initial)
+            map_identity = geographic_figures.placeholder_identity(initial)
             rejected_patches: list[str] = []
             accepted_categories: list[str] = []
             current_chunks = [
@@ -11982,9 +11991,11 @@ async def _proofread_tex_single_pass(
                     # An identical replacement is not an accepted correction.
                     continue
                 current_chunks[index] = trial
+                combined = "".join(current_chunks)
                 if (
                     _tex_semantic_signature(trial) != original_signature
-                    or _tex_semantic_signature("".join(current_chunks)) != paper_signature
+                    or _tex_semantic_signature(combined) != paper_signature
+                    or geographic_figures.placeholder_identity(combined) != map_identity
                 ):
                     rejected_patches.append(
                         "A proposed correction changed protected scientific or reference content."
