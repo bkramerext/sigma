@@ -1821,7 +1821,7 @@ def _latex_table_cell(source: str) -> str:
             if _INLINE_CODE_SPAN.fullmatch(token):
                 return token
             body, _ = _math_body_and_display(token)
-            delimiter_length = 2 if token.startswith(("$", r"\[", r"\(")) else 1
+            delimiter_length = 2 if token.startswith(("$$", r"\[", r"\(")) else 1
             if _safe_math(body):
                 return token
             repaired = re.sub(r"\\\\(?=[A-Za-z])", r"\\", body)

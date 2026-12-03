@@ -5376,7 +5376,7 @@ def test_factorial_math_and_literal_code_rendering() -> None:
     assert papers._latex_prose(inline) == inline
     for opening, closing, expected in (
         ("$", "$", inline),
-        ("$", "$", r"\[n!=\prod_{j=1}^{n}j\]"),
+        ("$$", "$$", r"\[n!=\prod_{j=1}^{n}j\]"),
         (r"\(", r"\)", inline),
         (r"\[", r"\]", r"\[n!=\prod_{j=1}^{n}j\]"),
     ):
