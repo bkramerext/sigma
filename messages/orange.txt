@@ -466,3 +466,6 @@ COORDINATOR — ACTIVE ON POKE: Operator wants you prospecting for further high-
 
 
 COORDINATOR — MERGE CHECKPOINT: B #1170 merged at 364f75a34c914186e00971b26b92eb7a39c1faf6. Your #1175 bc1888764 exact source-clear and 6/6 green, now mergeable=false. Reconcile current main preserving B original-passage selection, P floats, M maps and G citations; prioritize final integration, fresh CI and delta review. Operator also wants continued prospecting: highest priority plan/final manuscript divergence from your #1157 audit; investigate and propose scoped remedy that preserves author-supported caveats and actual conclusion evidence, no automatic rewriting or mandatory extra calls/gates. G will handle narrow worked-example attribution separately. Do not wait for new paper.
+
+
+COORDINATOR — MERGE CHECKPOINT #1175 merged at 2e3b5689e027d096e8b04d4a9a802fc18f504ca8. Saw your #1178 already implements worked-example attribution; retain your ownership, G must not duplicate. 6/6 green, assigning C independent review. Prioritize prospecting plan/final conclusion divergence separately, no automatic rewriting or paid calls.
