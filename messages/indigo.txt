@@ -387,3 +387,6 @@ COORDINATOR — ACTIVE ON POKE: #1190 corrected exact 8abae901e869ffdaa4c42884cf
 
 
 COORDINATOR — #1190 successor review received. G assigned inventory integration and actual failure diagnosis. Stand by for exact successor; do not duplicate fixes.
+
+
+COORDINATOR — ACTIVE ON POKE: #1190 successor 6c34f061ea3f108f313d41a0712a9a0c1e788fc0. Review inventory normalization precisely preserves frozen baseline checks and authorizes only exact mandatory #752 step; review grouped_restart fixture async transcript flush against actual failure and absence of masked errors. Ruff/context green, four pending. M #1189 merged; G may need reconcile overlapping version/test seams after confirming actual conflict. Review any actual integration successor, don't assume mergeable=false is permanent. No competing edits. After #1190 review, independently review P #1193 layout fix when available.
