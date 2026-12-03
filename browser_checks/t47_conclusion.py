@@ -376,7 +376,7 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                     break
                 # Animated toasts can move or expire before Playwright sees a
                 # stable click target. Dispatch directly and allow exit removal.
-                dismiss_errors.first.evaluate("button => button.click()")
+                dismiss_errors.evaluate_all("buttons => buttons.forEach(button => button.click())")
                 page.wait_for_timeout(350)
             # A concurrent poll can introduce another transient toast while
             # the loop dismisses earlier notices. It must not obscure the hint.

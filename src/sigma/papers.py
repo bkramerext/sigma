@@ -42,6 +42,7 @@ from sigma import (
     cloud_workspaces,
     editorial_guide,
     paper_passages,
+    paper_source_citations,
     paper_writing_sources,
     project_collaboration,
     publication_reference_compiler,
@@ -2228,6 +2229,7 @@ def _snapshot(path: str) -> tuple[dict[str, Any], str]:
     # Preserve current selection separately from historical source versions.
     sources.extend(_paper_source_material(path, data.get("research_sessions", [])))
     scholarly_references.freeze_sources(path, sources, data.get("research_sessions", []))
+    paper_source_citations.freeze_optional_sources(sources, data.get("research_sessions", []))
     from sigma import research_ethos
 
     package = {
@@ -7361,6 +7363,8 @@ def _source_reference_records(package: Mapping[str, Any]) -> list[dict[str, str]
             label = f"Supplied {medium} {index}: {suffix}"
         elif kind == "external_scholarly_source":
             label = f"Scholarly source {index}"
+        elif kind == "external_source":
+            label = f"External document {index}"
         elif kind == "agentic_run":
             label = f"Agentic run {index}"
         elif kind == "agentic_step":
@@ -7729,6 +7733,8 @@ def _tex(
     reference_comparison: Mapping[str, Any] | None = None,
     scholarly_audit: list[dict[str, Any]] | None = None,
     scholarly_bibliography: list[dict[str, Any]] | None = None,
+    reader_citations: list[dict[str, Any]] | None = None,
+    reader_bibliography: list[dict[str, Any]] | None = None,
 ) -> str:
     # Research detail controls the content of the article. The claim ledger
     # and validation notes are separate publication choices: requesting a
@@ -7762,6 +7768,35 @@ def _tex(
         return prose(readable_source_text(text))
 
     displayed_dependencies: set[tuple[str | None, str, str | None]] = set()
+    displayed_reader_keys: set[str] = set()
+
+    def article_sources(claim_ids: list[str]) -> str:
+        # Existing claim links apply to the narrative group, not automatically
+        # to each paragraph. Say so rather than inventing paragraph precision.
+        grouped: dict[str, list[list[int]]] = {}
+        for row in reader_citations or []:
+            if row["claim_id"] in claim_ids:
+                grouped.setdefault(row["citation_key"], []).append(row["quoted_pdf_pages"])
+        if not grouped:
+            return ""
+        citations = []
+        for key, locators in grouped.items():
+            displayed_reader_keys.add(key)
+            pages = sorted({page for locator in locators for page in locator})
+            qualifier = (
+                "["
+                + ("p. " if len(pages) == 1 else "pp. ")
+                + ", ".join(str(page) for page in pages)
+                + "]"
+                if pages and all(locators)
+                else ""
+            )
+            citations.append(r"\cite" + qualifier + "{" + key + "}")
+        return (
+            r"\par\smallskip\noindent\textit{Sources linked to these claims:} "
+            + ", ".join(citations)
+            + ".\n"
+        )
 
     def article_paragraph(text: str, claim_ids: list[str] | None = None) -> str:
         # Claim IDs are traceability metadata, not reader-facing citations.
@@ -8357,11 +8392,13 @@ def _tex(
         parts += [
             r"\begin{abstract}",
             article_paragraph(draft.abstract, draft.abstract_claim_ids),
+            article_sources(draft.abstract_claim_ids),
             r"\end{abstract}",
         ]
     else:
         narrative_heading(layout.summary_heading, unnumbered=True)
         parts.append(article_paragraph(draft.abstract, draft.abstract_claim_ids) + "\n")
+        parts.append(article_sources(draft.abstract_claim_ids))
     if draft.reader_guide is not None:
         guide = draft.reader_guide
         parts.extend(
@@ -8385,8 +8422,10 @@ def _tex(
             article_paragraph(text, draft.problem_framing_claim_ids) + "\n"
             for text in draft.problem_framing
         ]
+        parts.append(article_sources(draft.problem_framing_claim_ids))
         parts.append(r"\section{" + esc(readable_source_text(methods_heading)) + "}")
         parts += [article_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods]
+        parts.append(article_sources(draft.methods_claim_ids))
     else:
         if draft.problem_framing:
             narrative_heading(layout.framing_heading)
@@ -8394,11 +8433,13 @@ def _tex(
                 article_paragraph(text, draft.problem_framing_claim_ids) + "\n"
                 for text in draft.problem_framing
             ]
+            parts.append(article_sources(draft.problem_framing_claim_ids))
         if draft.methods:
             narrative_heading(layout.methods_heading)
             parts += [
                 article_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods
             ]
+            parts.append(article_sources(draft.methods_claim_ids))
     if material_omissions:
         disclosure = (
             "Some research evidence could not be included in this analysis and may affect "
@@ -8448,6 +8489,7 @@ def _tex(
                         r"\end{minipage}}\endgroup\par\medskip",
                     ]
                 )
+        parts.append(article_sources(section.claim_ids))
         for diagram in diagram_assignments.get(section_index, []):
             parts.extend(render_diagram(diagram))
         for table in section.tables:
@@ -8554,6 +8596,8 @@ def _tex(
                 article_paragraph(item, draft.conclusion_claim_ids) + "\n"
                 for item in draft.conclusions
             ]
+    if draft.conclusions:
+        parts.append(article_sources(draft.conclusion_claim_ids))
     if reader_research_boundaries and publication_boundaries is None:
         parts.append(r"\section{Additional evidence boundaries}")
         parts += [article_paragraph(item) + "\n" for item in reader_research_boundaries]
@@ -8581,9 +8625,12 @@ def _tex(
                 "bibliographic compliance has not been established."
             )
         )
-    if scholarly_bibliography:
+    visible_reader_entries = [
+        entry for entry in reader_bibliography or [] if entry["key"] in displayed_reader_keys
+    ]
+    if scholarly_bibliography or visible_reader_entries:
         parts.append(r"\begin{thebibliography}{99}")
-        for entry in scholarly_bibliography:
+        for entry in scholarly_bibliography or []:
             details = ", ".join(entry["authors"]) + ". " + entry["title"] + ". "
             details += entry["venue"] + " (" + entry["year"] + ")"
             if entry["volume"]:
@@ -8596,6 +8643,15 @@ def _tex(
                     details += "--" + entry["last_page"]
             parts.append(r"\bibitem{" + entry["key"] + "} " + esc(details + "."))
             parts.append(r"\par " + esc(entry["locator"]))
+        for entry in visible_reader_entries:
+            details = entry["label"] + ". "
+            details += (
+                "Saved extract (partial). " if entry["incomplete_extract"] else "Saved extract. "
+            )
+            details += "Document version " + entry["content_sha256"][:12] + "."
+            parts.append(r"\bibitem{" + entry["key"] + "} " + esc(details))
+            if entry["locator"]:
+                parts.append(r"\par " + esc(entry["locator"]))
         parts.append(r"\end{thebibliography}")
     parts.append(r"\appendix")
     if include_claim_details:
@@ -8835,6 +8891,7 @@ async def _provider(
     project_data = project_source.get("data", {})
     instructions = INSTRUCTIONS + "\n\n" + PUBLICATION_INSTRUCTIONS
     instructions += "\n\n" + scholarly_references.INSTRUCTIONS
+    instructions += "\n\n" + paper_source_citations.INSTRUCTIONS
     instructions += _paper_ethos_instructions(context)
     instructions += editorial_guide.instructions(context)
     instructions += "\n\n" + paper_writing_sources.DOMAIN_GUIDANCE_INSTRUCTIONS
@@ -9617,6 +9674,49 @@ def _validate_long_plan_references(plan: LongPaperPlan, indexed_refs: set[str]) 
             raise ProjectError("Paper diagram must link to claims in the paper outline")
 
 
+def _section_editorial_context(
+    plan: LongPaperPlan, section_input: dict[str, Any], max_input_bytes: int
+) -> dict[str, Any]:
+    """Share planned surrounding prose using only spare section input capacity.
+
+    These are editorial allocations, not additional evidence. Keep complete
+    paragraphs and never evict original passages or the section's own claims.
+    """
+    context: dict[str, Any] = {}
+    remaining = max_input_bytes - len(_json(section_input))
+    if remaining <= 0:
+        return context
+    # Leave the existing evidence/claim budget intact. Prefer the closing
+    # judgment and its uncertainty, then front matter and optional reader aid.
+    regions = (
+        ("conclusions", plan.conclusions),
+        ("limitations", plan.limitations),
+        ("open_obligations", plan.open_obligations),
+        ("problem_framing", plan.problem_framing),
+        ("methods", plan.methods),
+    )
+    if plan.publication_layout is not None:
+        context["publication_layout"] = plan.publication_layout.model_dump()
+        if len(_json({**section_input, "planned_editorial_context": context})) > max_input_bytes:
+            context.clear()
+    for field, paragraphs in regions:
+        for paragraph in paragraphs:
+            selected = context.setdefault(field, [])
+            selected.append(paragraph)
+            if (
+                len(_json({**section_input, "planned_editorial_context": context}))
+                > max_input_bytes
+            ):
+                selected.pop()
+                if not selected:
+                    context.pop(field)
+    if plan.reader_guide is not None:
+        context["reader_guide"] = plan.reader_guide.model_dump()
+        if len(_json({**section_input, "planned_editorial_context": context})) > max_input_bytes:
+            context.pop("reader_guide")
+    return context
+
+
 def _provider_input_text(input_value: Any, schema_name: str, max_input_bytes: int) -> str:
     input_text = json.dumps(input_value, ensure_ascii=False, separators=(",", ":"))
     input_size = len(input_text.encode("utf-8"))
@@ -10295,6 +10395,7 @@ Return the complete plan JSON matching the schema."""
     plan_input["scholarly_source_catalog"] = scholarly_catalog
     indexed_refs.update(entry["source_ref"] for entry in scholarly_catalog)
     plan_instructions += "\n\n" + scholarly_references.INSTRUCTIONS
+    plan_instructions += "\n\n" + paper_source_citations.INSTRUCTIONS
     plan_instructions += "\n\n" + paper_writing_sources.DOMAIN_GUIDANCE_INSTRUCTIONS
     long_plan: LongPaperPlan | None = None
     if state.get("plan"):
@@ -10454,12 +10555,23 @@ or document markup."""
         "each with a 3–80 character title, 30–1,200 character text, 1–12 fixed claim IDs, "
         "and an integer after_paragraph from 1 to 80. Keep every field within the schema."
     )
+    section_instructions += "\n\n" + paper_source_citations.INSTRUCTIONS
     section_instructions += _paper_ethos_instructions(package)
     section_instructions += (
         "\nDo not introduce new external theorem dependencies outside the shared claim register. "
         "Describe missing scholarly sources as unresolved rather than asserting their verification."
     )
     section_instructions += editorial_guide.instructions(package)
+    if package.get("editorial_guide", {}).get("version") == "1.2":
+        section_instructions += (
+            "\n\nThe optional planned_editorial_context shows prose already assigned to "
+            "the opening, limitations and closing judgment. It is not research evidence or "
+            "an authoritative conclusion. Develop the assigned section's reasoning rather "
+            "than repeating those passages. If a material qualification is needed to "
+            "understand this section's argument, include it here. If the evidence conflicts "
+            "with the planned thesis or conclusion, explain the conflict; never force agreement. "
+            "A proof must retain all indispensable logical steps and assumptions."
+        )
     section_instructions += (
         "\nThe author intent coverage entries are planned obligations, not evidence. "
         "Address the assigned requests explicitly, including what cannot be answered. "
@@ -10648,6 +10760,14 @@ or document markup."""
             section_input["original_research_excerpts"] = passage_index.select(
                 passage_refs, purpose, headroom
             )
+        if package.get("editorial_guide", {}).get("version") == "1.2":
+            # Allocate editorial context only after all substantive input has
+            # been selected. Do not displace relevant original evidence.
+            editorial_context = _section_editorial_context(
+                long_plan, section_input, min(218_000, len(_json(section_input)) + 6_000)
+            )
+            if editorial_context:
+                section_input["planned_editorial_context"] = editorial_context
         logging.getLogger("sigma.lifecycle").info(
             "paper.section_input_prepared project_id=%s section=%d notes=%d "
             "evidence_refs=%d claims=%d payload_bytes=%d",
@@ -13427,6 +13547,9 @@ async def _generate_impl(
         scholarly_audit, scholarly_bibliography = scholarly_references.resolve_draft(
             draft.model_dump(), package
         )
+        reader_citations, reader_bibliography = paper_source_citations.resolve(
+            draft.model_dump(), package, scholarly_audit
+        )
         record = {
             "schema_version": 1,
             "paper_id": identifier,
@@ -13439,6 +13562,8 @@ async def _generate_impl(
             "draft": draft.model_dump(),
             "scholarly_dependencies": scholarly_audit,
             "scholarly_bibliography": scholarly_bibliography,
+            "reader_citations": reader_citations,
+            "reader_bibliography": reader_bibliography,
             "validation_warnings": validation_warnings,
             "obligation_reconciliation": obligation_reconciliation,
             "publication_requirement_reconciliation": publication_requirements,
@@ -13588,6 +13713,8 @@ async def _generate_impl(
                 "source_reference_map": source_reference_map,
                 "scholarly_audit": scholarly_audit,
                 "scholarly_bibliography": scholarly_bibliography,
+                "reader_citations": reader_citations,
+                "reader_bibliography": reader_bibliography,
                 "writing_sources": used_writing_sources,
                 "reference_comparison": reference_comparison,
             }
