@@ -3027,7 +3027,8 @@ def _evidence_based_long_plan(
             # a substantive proposition. Their saved records remain available
             # in the snapshot; a topic-matched retrieval outcome is not an answer.
             if whole_statement_summaries and any(
-                part in {
+                part
+                in {
                     "provider_input_audit",
                     "context_requests",
                     "context_retrieval_results",
@@ -3090,7 +3091,11 @@ def _evidence_based_long_plan(
     )
     commission_terms = intent_terms(commission_text)
     comparative_summary = whole_statement_summaries and bool(
-        re.search(r"\b(?:compare|comparison|comparative|alternatives|options)\b", commission_text, re.I)
+        re.search(
+            r"\b(?:compare|comparison|comparative|alternatives|options)\b",
+            commission_text,
+            re.IGNORECASE,
+        )
     )
 
     def candidate_rank(note: EvidenceNote) -> tuple[int, int, str]:

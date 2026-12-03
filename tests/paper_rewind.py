@@ -442,6 +442,8 @@ class SavedPaperRewindTests(TestCase):
                 "evidence_indexed": True,
                 "evidence_strategy": "structured_v1",
                 "plan": plan,
+                "planning_origin": "fallback",
+                "planning_fallback_reason": "response_invalid",
                 "validated_draft": paper["draft"],
                 "validated_warnings": [],
                 "provider_calls": 4,
@@ -658,6 +660,8 @@ class SavedPaperRewindTests(TestCase):
             self.assertIsNotNone(next_work)
             assert next_work is not None
             self.assertEqual(next_work["plan"], work["plan"])
+            self.assertEqual(next_work["planning_origin"], "fallback")
+            self.assertEqual(next_work["planning_fallback_reason"], "response_invalid")
             self.assertNotIn("validated_draft", next_work)
             self.assertNotIn("proofread_ready", next_work)
             self.assertEqual(next_work["provider_calls"], 0)
@@ -681,6 +685,8 @@ class SavedPaperRewindTests(TestCase):
             self.assertIsNotNone(next_work)
             assert next_work is not None
             self.assertTrue(next_work["checkpoint_revalidate_pending"])
+            self.assertEqual(next_work["planning_origin"], "fallback")
+            self.assertEqual(next_work["planning_fallback_reason"], "response_invalid")
             self.assertIn("validated_draft", next_work)
             checked, warnings = papers._revalidate_rewind_manuscript(next_work, package)
             self.assertFalse(next_work["checkpoint_revalidate_pending"])
@@ -775,6 +781,8 @@ class SavedPaperRewindTests(TestCase):
             assert next_work is not None
             self.assertIn("validated_draft", next_work)
             self.assertNotIn("checkpoint_revalidate_pending", next_work)
+            self.assertEqual(next_work["planning_origin"], "fallback")
+            self.assertEqual(next_work["planning_fallback_reason"], "response_invalid")
             self.assertNotIn("proofread_ready", next_work)
             self.assertEqual(result["progress"]["stage"], "proofreading")
             self.assertEqual(papers.get_pdf(self.path, self.paper_id), self.pdf)

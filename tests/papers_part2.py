@@ -3823,9 +3823,11 @@ def test_fallback_prioritizes_commission_over_operational_findings() -> None:
         (
             f"retrieval-{index}",
             "result",
-            f"Archived artifact {index} was retrieved successfully and retained for inspection. "
-            "Coastal access and emergency coordination records for Option A and Option B "
-            "under severe weather were located using the common criteria.",
+            (
+                f"Archived artifact {index} was retrieved successfully and retained for inspection. "
+                "Coastal access and emergency coordination records for Option A and Option B "
+                "under severe weather were located using the common criteria."
+            ),
         )
         for index in range(6)
     ]
@@ -4792,7 +4794,10 @@ def test_invalid_planning_claim_reference_is_recoverable() -> None:
                 structured_fast_path=True,
             )
 
+    state["planning_fallback_reason"] = "response_invalid"
     generated, calls, batches = asyncio.run(attempt(state))
+    assert papers._planning_provenance(state) == {"planning_origin": "ai"}
+    assert "planning_fallback_reason" not in state
     assert planning_calls == 1
     assert calls == 1 + len(valid_plan.sections)
     assert batches == 0
