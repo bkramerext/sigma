@@ -4656,12 +4656,10 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
             "statement": statement,
             "status": "conditional",
             "evidence_refs": [
-                source["id"]
-                for source in sources
-                if source not in (unused_source, table_source)
+                source["id"] for source in sources if source not in (unused_source, table_source)
             ],
             "reasoning": (
-                'The claim is conditional on consent; another document quotes '
+                "The claim is conditional on consent; another document quotes "
                 '"Names of department secretaries."'
             ),
         },
