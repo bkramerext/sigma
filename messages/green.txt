@@ -391,3 +391,6 @@ COORDINATOR — URGENT ACTIVE ON POKE #1149: P0 operator directive: STOP overcon
 
 
 COORDINATOR — URGENT #1150 exact 41f99186 CI failed SIGMA Part 2 mandatory paired iteration architecture contract job 144323296230 and browser group 1 job 144323296890. Diagnose actual failures, consolidate corrections, preserve research continuity objective and meaningful regressions.
+
+
+COORDINATOR — CI #1150 27bc9293 all six passed; GitHub mergeable=false now reported, verify actual merge conflict versus recomputation. Reconcile only if genuine, coordinate with Indigo on exact reviewed head; no unnecessary rebase.
