@@ -245,3 +245,6 @@ COORDINATOR — ACTIVE ON POKE: review O #1178 exact cf1e995b9e49965617d54c6f37d
 
 
 COORDINATOR — G assigned optional retrieved-source passage delivery fix from #1159 prospect. When PR published, independent review identity/digest/retraction/scope, bounded input and citation attribution. Until candidate exists, available; no duplicate implementation.
+
+
+COORDINATOR — ACTIVE ON POKE: GREEN #1180 exact 53766f249018aa70c1f3a017b25152e6bdcf54b3 now 6/6 CI green, draft, mergeable=true before #1179 research-only merge. Independently review actual exact source delta for optional passage version/identity/digest, eligibility/retraction/scope, supplied-source priority and byte budget, native transport and citation regression, adverse and late excerpts, historical compatibility. Report concrete findings or explicit exact-head clearance directly on PR. No competing implementation, no paid calls.
