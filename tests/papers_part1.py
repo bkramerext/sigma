@@ -3895,6 +3895,101 @@ def test_structured_fast_index_preserves_math_review_and_bounds_omissions() -> N
     assert any("No independent proof checker was run." in item.statement for item in bounded)
 
 
+def test_original_passage_retrieval_exact_late_text_and_scope() -> None:
+    from sigma import paper_passages
+
+    late = "Convexity lemma: every intersection is connected, under the stated hypotheses."
+    proof = ("Unrelated historical preamble. " * 500) + late + " Thus the induction follows."
+    negative = "Counterexample: convexity fails without the stated hypotheses."
+    records = [
+        {"source_ref": "session:a", "field": "proof", "content": proof},
+        {"source_ref": "session:b", "field": "negative_findings", "content": negative},
+        {"source_ref": "session:c", "field": "conclusion", "content": "An unrelated record."},
+    ]
+    original = copy.deepcopy(records)
+    index = paper_passages.PassageIndex(records, papers._json)
+    rows = index.select({"session:a", "session:b"}, "convexity lemma hypotheses", 5_000)
+    assert rows == index.select({"session:b", "session:a"}, "convexity lemma hypotheses", 5_000)
+    assert len(papers._json(rows)) <= 5_000
+    assert any(late in row["content_excerpt"] for row in rows)
+    assert any(negative in row["content_excerpt"] for row in rows)
+    for row in rows:
+        record = next(record for record in records if record["source_ref"] == row["source_ref"])
+        assert row["content_excerpt"] == record["content"][row["start_offset"] : row["end_offset"]]
+        assert row["original_length"] == len(record["content"])
+    assert records == original
+    assert index.select({"missing"}, "convexity", 5_000) == []
+    assert index.select({"session:c"}, "convexity", 5_000, require_relevance=True) == []
+    tight = index.select({"session:a"}, "convexity lemma", 650)
+    assert tight and len(papers._json(tight)) <= 650
+    assert "convexity lemma" in tight[0]["content_excerpt"].casefold()
+    package = {
+        "sources": [
+            {
+                "id": ref,
+                "data": {"excerpt": late, "status": "retrieved"},
+                "source_material_scope": {"disposition": disposition},
+            }
+            for ref, disposition in (
+                ("source:historical", "historical_only"),
+                ("source:matching", "prior_read_matches_selection"),
+                ("source:unread", "current_unread"),
+            )
+        ]
+    }
+    supplied = paper_passages.supplied_records(package)
+    assert {row["source_ref"] for row in supplied} == {"source:historical", "source:matching"}
+    scoped = paper_passages.PassageIndex(supplied, papers._json).select(
+        {"source:historical", "source:matching", "source:unread"}, "convexity", 5_000
+    )
+    assert {row["source_material_disposition"] for row in scoped} == {
+        "historical_only",
+        "prior_read_matches_selection",
+    }
+
+
+def test_original_passage_short_math_query_and_argument_continuity() -> None:
+    from itertools import pairwise
+
+    from sigma import paper_passages
+
+    method = "A preliminary method that does not establish the proposition. " * 1_500
+    first = "RH: start with the exact assumptions. "
+    bridge = "Intermediate step: the required estimate follows from the previous inequality. "
+    proof = first + ("Auxiliary calculation. " * 165) + bridge
+    proof += ("Carry the bound forward. " * 180) + "RH: conclusion under the assumptions. "
+    proof += "Later repeated RH keyword. " * 400
+    objection = "Counterexample: the estimate fails without the stated hypothesis."
+    records = [
+        {"source_ref": "session:proof", "field": "method", "content": method},
+        {"source_ref": "session:proof", "field": "reasoning_steps", "content": proof},
+        {"source_ref": "session:proof", "field": "negative_findings", "content": objection},
+    ]
+    index = paper_passages.PassageIndex(records, papers._json)
+    rows = index.select({"session:proof"}, "RH", 15_000)
+    assert rows == index.select({"session:proof"}, "RH", 15_000)
+    assert len(papers._json(rows)) <= 15_000
+    assert any(first in row["content_excerpt"] for row in rows)
+    assert any(bridge in row["content_excerpt"] for row in rows)
+    assert any(objection in row["content_excerpt"] for row in rows)
+    proof_rows = [row for row in rows if row["field"] == "reasoning_steps"]
+    assert proof_rows[0]["start_offset"] == 0
+    assert all(left["end_offset"] >= right["start_offset"] for left, right in pairwise(proof_rows))
+    for row in proof_rows:
+        assert row["content_excerpt"] == proof[row["start_offset"] : row["end_offset"]]
+    assert any(
+        row["field"] == "reasoning_steps"
+        for row in index.select({"session:proof"}, "unmatched-token", 5_000)
+    )
+    supplied = paper_passages.PassageIndex(
+        [{"source_ref": "source:rh", "field": "excerpt", "content": method + first}], papers._json
+    )
+    assert any(
+        first in row["content_excerpt"]
+        for row in supplied.select({"source:rh"}, "RH", 1_000, require_relevance=True)
+    )
+
+
 def test_bounded_index_keeps_constructive_proof_amid_many_objections() -> None:
     """Large skeptical transcripts must not crowd proof evidence out of the paper."""
     package, _ = fast_package()
@@ -4003,6 +4098,79 @@ def test_long_paper_can_retrieve_sources_outside_planner_preview() -> None:
     assert set(additional) <= indexed_refs
     assert all(sections_seen)
     assert any(additional[0] in note["evidence_refs"] for note in sections_seen[0])
+
+
+def test_long_paper_retrieves_late_supplied_passage_outside_index() -> None:
+    package, plan = fast_package()
+    ref = "uploaded-pdf:exact-version"
+    late = "The candidate proof depends on a convexity lemma; no evidence establishes the lemma."
+    excerpt = "Historical material unrelated to this topic. " * 500 + late
+    package["sources"].append(
+        {
+            "id": ref,
+            "kind": "uploaded_pdf",
+            "data": {"status": "retrieved", "excerpt": excerpt},
+            "source_material_scope": {
+                "disposition": "historical_only",
+                "descriptor": {"title": "Archived source"},
+            },
+        }
+    )
+    state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
+    original_index = papers._structured_evidence_index
+    seen: list[int] = []
+
+    def crowded_index(value):
+        notes, omissions = original_index(value)
+        # Model a source whose normalized notes were all crowded out of the
+        # index. The frozen original record is still present and readable.
+        return [note for note in notes if ref not in note.evidence_refs], omissions
+
+    async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
+        if schema_name == "sigma_long_paper_plan":
+            assert any(
+                row["source_ref"] == ref and late in row["content_excerpt"]
+                for row in input_value["original_source_passages"]
+            )
+            claim = plan.claims[0].model_copy(
+                update={
+                    "evidence_refs": [*plan.claims[0].evidence_refs, ref],
+                    "reasoning": "The candidate proof depends on an unverified convexity lemma.",
+                }
+            )
+            return plan.model_copy(update={"claims": [claim]}), "fixture-model"
+        rows = input_value["original_research_excerpts"]
+        assert any(
+            row["source_ref"] == ref
+            and late in row["content_excerpt"]
+            and row["source_material_disposition"] == "historical_only"
+            and row["start_offset"] > 9_000
+            for row in rows
+        )
+        assert len(papers._json(input_value)) <= 220_000
+        seen.append(input_value["section_number"])
+        return papers.LongSectionDraft(
+            paragraphs=["The saved argument remains conditional on the unresolved lemma."]
+        ), "fixture-model"
+
+    async def check() -> None:
+        with (
+            patch.object(papers, "_structured_evidence_index", new=crowded_index),
+            patch.object(papers, "_provider_structured", new=provider),
+        ):
+            output, calls, batches = await papers._generate_long_draft(
+                package,
+                {"mode": "api_key", "identity": "fixture", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                state,
+                lambda _state: None,
+                structured_fast_path=True,
+            )
+        assert output.sections and calls == len(plan.sections) + 1 and batches == 0
+
+    asyncio.run(check())
+    assert sorted(seen) == list(range(1, len(plan.sections) + 1))
+    assert package["sources"][-1]["data"]["excerpt"] == excerpt
 
 
 def test_research_type_specific_tex_sections_and_authoring_guidance() -> None:
