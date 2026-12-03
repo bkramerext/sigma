@@ -7879,7 +7879,10 @@ def _reader_synthesis_boundary_projection(
         if group["blocking"]:
             qualifier += f"; {group['blocking']} recorded objective-blocking"
         qualifier += scope_summary(group["scope_records"]) + trace(group["refs"])
-        result.append(f"Material dependency: {statement} ({qualifier}).")
+        if reader_materiality:
+            result.append(f"Ledger record for authored uncertainty: {statement} ({qualifier}).")
+        else:
+            result.append(f"Material dependency: {statement} ({qualifier}).")
 
     # Distinct adverse propositions remain visible, even when not cited.
     # Exact repeated wording is factored by recorded applicability only.
@@ -9853,15 +9856,6 @@ def _tex(
         ]
         for item in [*draft.limitations, *open_questions]:
             normalized = " ".join(item.split())
-            # Revision 7 already presents exact authored questions with their
-            # scoped dispositions and ledger references.
-            if reader_synthesis and paper_render_revision >= 7 and any(
-                boundary.startswith(
-                    (f"Material dependency: {item} (", f"Reported adverse finding: {item} (")
-                )
-                for boundary in publication_boundaries or []
-            ):
-                continue
             if normalized not in seen:
                 remaining.append(item)
                 seen.add(normalized)

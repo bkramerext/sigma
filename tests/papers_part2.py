@@ -7725,12 +7725,15 @@ def test_reader_materiality_production_shape() -> None:
         f"Determine whether independent comparison condition {index} changes the conclusion."
         for index in range(139)
     ]
-    themes[8] = "Retrieve missing interval 6400 and establish whether the comparison is independent."
+    themes[8] = (
+        "Retrieve missing interval 6400 and establish whether the comparison is independent."
+    )
     themes[10] = "Reconstruct the historical request log for the earlier review."
     themes[11] = "Restore the earlier provider response history for the prior strategy."
     selected = [*themes[:9], themes[22]]
     adverse = "The independent comparison contradicts the reported direction of effect."
     contrary = "The observed association does not establish a causal effect."
+    authority = "The saved authority does not establish current coverage for this comparison."
     historical = "The earlier extract was incomplete at the time of review."
     sources: list[dict[str, Any]] = []
     for index in range(32):
@@ -7794,7 +7797,7 @@ def test_reader_materiality_production_shape() -> None:
     sources[1]["data"]["contradictory_findings"] = [adverse, contrary]
     sources[2]["data"]["negative_findings"] = [historical]
     sources[2]["data"]["retracted_by_artifact_ids"] = ["later"]
-    sources[3]["data"]["limitations"] = [historical]
+    sources[3]["data"]["limitations"] = [historical, authority]
     sources[1]["data"]["obligation_dispositions"] = [
         {"text": themes[0], "status": "blocked", "rationale": "Evidence unavailable."}
     ]
@@ -7808,7 +7811,7 @@ def test_reader_materiality_production_shape() -> None:
     paper = base.model_copy(
         update={
             "open_obligations": selected,
-            "limitations": [contrary],
+            "limitations": [contrary, authority],
             "reader_guide": papers.PaperReaderGuide(
                 question="What is established by the comparison?",
                 answer=base.abstract,
@@ -7847,7 +7850,9 @@ def test_reader_materiality_production_shape() -> None:
     shared = sources[0]["data"]["assumptions"][1]
     assert old.count(shared) > 1 and new.count(shared) == 1
     dependency = next(
-        item for item in projections[7] if item.startswith("Material dependency: " + themes[0])
+        item
+        for item in projections[7]
+        if item.startswith("Ledger record for authored uncertainty: " + themes[0])
     )
     assert "blocked, objective-blocking" in dependency
     assert "unresolved, objective-blocking" in dependency
@@ -7858,9 +7863,7 @@ def test_reader_materiality_production_shape() -> None:
     }
     consent_ids = {
         condition: next(
-            entry.split(": ", 1)[0]
-            for entry in projections[7]
-            if entry.endswith(": " + condition)
+            entry.split(": ", 1)[0] for entry in projections[7] if entry.endswith(": " + condition)
         )
         for condition in ("Consent is present.", "Consent is absent.")
     }
@@ -7888,9 +7891,16 @@ def test_reader_materiality_production_shape() -> None:
         )
         for rev in revisions
     }
-    assert articles[7].count(themes[0]) == 1
+    # Identical wording is not identical epistemic role: preserve the
+    # author's current limitation and question, independently of saved scopes.
+    assert articles[7].count(themes[0]) == 2
     assert articles[7].count(base.abstract) == 1
-    assert articles[7].count(contrary) == 1
+    assert articles[7].count(contrary) == 2
+    assert articles[7].count(authority) == 1
+    assert (
+        "Reported adverse finding: " + contrary + " (applicability to this analysis not established"
+        in new
+    )
     assert "1 distinct cited-source caveats" in new
     assert "Research boundary audit" in papers._tex(
         paper,
