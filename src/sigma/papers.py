@@ -8394,7 +8394,9 @@ def _tex(
     displayed_dependencies: set[tuple[str | None, str, str | None]] = set()
     displayed_reader_keys: set[str] = set()
 
-    def article_sources(claim_ids: list[str], narrative: str = "") -> str:
+    def article_sources(
+        claim_ids: list[str], narrative: str = "", visual_refs: list[str] | None = None
+    ) -> str:
         # Existing claim links apply to the narrative group, not automatically
         # to each paragraph. Say so rather than inventing paragraph precision.
         if paper_render_revision >= 6:
@@ -8402,7 +8404,10 @@ def _tex(
                 claim.id
                 for claim in draft.claims
                 if claim.id in claim_ids
-                and paper_source_citations.discussed(claim.model_dump(), narrative)
+                and (
+                    visual_refs is not None
+                    or paper_source_citations.discussed(claim.model_dump(), narrative)
+                )
             ]
         grouped: dict[str, list[list[int]]] = {}
         for row in reader_citations or []:
@@ -8412,6 +8417,8 @@ def _tex(
                 "exact_text",
                 "related_text",
             }:
+                continue
+            if visual_refs is not None and row["source_ref"] not in visual_refs:
                 continue
             grouped.setdefault(row["citation_key"], []).append(row["quoted_pdf_pages"])
         if not grouped:
@@ -8436,6 +8443,11 @@ def _tex(
             else r"\par\smallskip\noindent\textit{Sources linked to these claims:} "
         )
         return source_label + ", ".join(citations) + ".\n"
+
+    def visual_sources(visual: PaperTable | PaperDiagram | PaperMap) -> str:
+        if paper_render_revision < 6:
+            return ""
+        return article_sources(visual.claim_ids, visual_refs=visual.evidence_refs)
 
     def article_paragraph(text: str, claim_ids: list[str] | None = None) -> str:
         # Claim IDs are traceability metadata, not reader-facing citations.
@@ -8556,6 +8568,8 @@ def _tex(
                     r"\end{table}",
                 ]
             )
+            if note := visual_sources(table):
+                compact.insert(-1, note)
             return compact
         landscape = columns_count >= 5
         parts = [r"\begin{landscape}", r"\small"] if landscape else []
@@ -8588,6 +8602,8 @@ def _tex(
                 + "}",
             ]
         )
+        if note := visual_sources(table):
+            parts.append(note)
         if landscape:
             parts.append(r"\end{landscape}")
         return parts
@@ -9004,8 +9020,12 @@ def _tex(
 
     def render_figure(figure: PaperDiagram | PaperMap) -> list[str]:
         if isinstance(figure, PaperMap):
-            return render_map_figure(figure, map_geometry[figure.region])
-        return render_diagram(figure)
+            rendered = render_map_figure(figure, map_geometry[figure.region])
+        else:
+            rendered = render_diagram(figure)
+        if note := visual_sources(figure):
+            rendered.insert(-1, note)
+        return rendered
 
     diagram_assignments: dict[int | None, list[PaperDiagram | PaperMap]] = {}
     for diagram in [*draft.diagrams, *valid_map_specs]:

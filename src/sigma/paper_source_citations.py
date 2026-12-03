@@ -228,16 +228,25 @@ def _passage(claim: Mapping[str, Any], excerpt: str) -> dict[str, Any]:
     reasoning = str(claim.get("reasoning", ""))
     quotations = [
         match.group(1) or match.group(2)
-        for match in re.finditer(r'"([^"\n]{20,})"|“([^”\n]{20,})”', statement + "\n" + reasoning)
+        for match in re.finditer(r'"([^"\n]+)"|“([^”\n]+)”', statement + "\n" + reasoning)
     ]
-    for quotation in [*quotations, statement]:
-        if len(quotation.strip()) >= 20 and quotation in excerpt:
-            start = excerpt.index(quotation)
+    # A complete short proposition is eligible if it occurs unambiguously
+    # at word boundaries. Generic quotations in reasoning from a different
+    # source cannot independently authorize a citation for this claim.
+    for quotation in [statement, *quotations]:
+        quotation = quotation.strip()
+        if len(quotation) < 10:
+            continue
+        if quotation != statement.strip() and not _related(statement, quotation):
+            continue
+        matches = list(re.finditer(r"(?<!\w)" + re.escape(quotation) + r"(?!\w)", excerpt))
+        if len(matches) == 1:
+            start, end = matches[0].span()
             return {
                 "passage_status": "exact_text",
                 "passage_start": start,
-                "passage_end": start + len(quotation),
-                "passage_text": quotation,
+                "passage_end": end,
+                "passage_text": excerpt[start:end],
             }
     # Keep a bounded contiguous slice of the original saved text. Compare
     # sentences (not the entire document or unrelated author reasoning).
