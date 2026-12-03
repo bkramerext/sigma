@@ -2652,9 +2652,7 @@ def _indexed_document_fields(source: Mapping[str, Any]) -> list[tuple[str, str]]
         "prior_read_matches_selection",
     }:
         return []
-    disposition = (
-        scope["disposition"] if isinstance(scope, dict) else "optional_external_evidence"
-    )
+    disposition = scope["disposition"] if isinstance(scope, dict) else "optional_external_evidence"
     return [(f"{disposition}/excerpt", data["excerpt"])]
 
 
