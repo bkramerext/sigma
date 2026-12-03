@@ -3338,11 +3338,7 @@ def _evidence_based_long_plan(
 
     if not claims:
         fallback_ref = next(
-            (
-                str(source["id"])
-                for source in sources or []
-                if source.get("kind") == "project"
-            ),
+            (str(source["id"]) for source in sources or [] if source.get("kind") == "project"),
             min(source_ids) if source_ids else None,
         )
         if fallback_ref is None:
@@ -10775,7 +10771,6 @@ async def _generate_long_draft(
             }
         )
         save_state(state)
-
 
     if fast_path and not state.get("evidence_indexed"):
         if progress:

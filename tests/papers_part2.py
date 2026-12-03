@@ -2251,9 +2251,7 @@ def test_public_resume_publishes_legacy_planning_provenance() -> None:
     """A legacy interrupted plan resumes through the public generation path."""
     with TemporaryDirectory() as directory:
         path = Path(directory) / "legacy-plan.sigma"
-        view = initialize_project(
-            path, "Legacy planning recovery", "Assess the saved evidence."
-        )
+        view = initialize_project(path, "Legacy planning recovery", "Assess the saved evidence.")
         credential = {"identity": "fixture:planning", "mode": "api_key", "token": "fixture"}
         config = {
             "available": True,
@@ -2302,9 +2300,7 @@ def test_public_resume_publishes_legacy_planning_provenance() -> None:
             ), config["model"]
 
         with (
-            patch.object(
-                papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)
-            ),
+            patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
             patch.object(
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
             ),

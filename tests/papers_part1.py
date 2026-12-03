@@ -379,8 +379,7 @@ def test_canonical_document_index_reaches_fallback_section_inputs() -> None:
     assert not omissions
     for source, text, locator in zip(valid, texts, locators, strict=True):
         assert any(
-            note.evidence_refs == [source["id"]]
-            and note.statement == f"{locator}: {text}"
+            note.evidence_refs == [source["id"]] and note.statement == f"{locator}: {text}"
             for note in notes
         )
     assert {row["source_ref"] for row in papers.paper_passages.supplied_records(package)} == {
@@ -475,7 +474,9 @@ def test_canonical_document_index_reaches_fallback_section_inputs() -> None:
             )
         assert calls == 1 + len(output.sections)
         assert all(text in output.abstract for text in (alternative_a, alternative_b, adverse))
-        assert all(text in " ".join(output.conclusions) for text in (alternative_a, alternative_b, adverse))
+        assert all(
+            text in " ".join(output.conclusions) for text in (alternative_a, alternative_b, adverse)
+        )
 
     asyncio.run(check())
     assert delivered == exact_refs
