@@ -366,3 +366,6 @@ Own end-to-end. Operator's live ONP Paper 2 in Planning advertises click-to-rest
 
 ADDITIONAL ACTIVE ASSIGNMENT — #1124 NOTICE WIDTH AND TRUNCATION
 Operator reports narrow error notice with text ending 'provid...' despite ample width. Fix responsive width and complete untruncated actionable message, mobile wrapping/accessibility and dismissal preserved. Include alongside #1122 if practical; independent regression. CYAN owns backend failure #1123; no overlap. Own through green CI, Coordinator review. Do not hand back to operator.
+
+
+COORDINATOR — #1126 CI: exact 250ed2f all checks green except Part3 recurring overlap smoke timeout (job 143914588627, 23.8s). Inspect logs and relationship to your change; no gate relaxation, no scope expansion. If unrelated and transient, rerun failed CI job on exact candidate; verify actual final state. Cyan's #1125 is green and may merge first; reconcile against main if needed. Own CI through green; no operator handoff.
