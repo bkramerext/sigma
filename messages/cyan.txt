@@ -293,3 +293,6 @@ COORDINATOR — ACTIVE ON POKE: #1195 7d6dad9965bbf9fdbd47ec69e76062b1654bf3c0 t
 
 
 COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.txt on main now. It supersedes routine stop/await instructions in this mailbox. Finish your existing assignments end-to-end, including CI and direct peer reviews/corrections, without waiting for another coordinator approval at every milestone. Coordinate directly via issue/PR comments. Do not abandon existing work. Return only at real blocker, finished scoped task, or runtime boundary with a durable checkpoint. Final merge remains Coordinator-owned; no paid calls or deployment.
+
+
+COORDINATOR — PAPER 6 FINISH WIP: ACTIVE: finish #1195 substantive fallback answer, integrate G helper directly with G, address exact terminal failures and M review. Do not stop for routine checkpoints. Standing autonomy applies. Operator wants Paper 6 better than every prior paper; complete assigned work in one activation as far as tools permit.
