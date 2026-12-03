@@ -5323,12 +5323,46 @@ def _check_optional_geographic_figures() -> None:
 def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     """Compile realistic fixture PDFs and gate on width/layout warnings."""
     _check_optional_geographic_figures()
+    assert papers._visual_caption("Table 1. Synthetic comparison.", "Table") == (
+        "1",
+        "Synthetic comparison.",
+    )
+    assert papers._visual_caption("Table 2: Synthetic risk register.", "Table") == (
+        "2",
+        "Synthetic risk register.",
+    )
+    assert papers._visual_caption("Figure 8: Measured values.", "Figure") == (
+        "8",
+        "Measured values.",
+    )
+    for caption in ("Table 1 of Smith (2020).", "Equation 1. A relation.", "Table 1.2: Data."):
+        assert papers._visual_caption(caption, "Table") == (None, caption)
+    assert (
+        papers._local_table_references(
+            "Table 1 below compares results; Table 1 of Smith (2020) reports a baseline.",
+            {"1": "3"},
+        )
+        == "Table 3 below compares results; Table 1 of Smith (2020) reports a baseline."
+    )
+    for protected in (
+        "Smith wrote “Table 1 below records the findings.”",
+        'Smith wrote "Table 1 below records the findings."',
+        "Smith wrote 'Table 1 below records the findings.'",
+        "The literal string is `Table 1 below`.",
+        "Smith reported that Table 1 below records the findings.",
+        "According to Smith, Table 1 below records the findings.",
+        "Table 1 below records the findings of Smith (2020).",
+    ):
+        assert papers._local_table_references(protected, {"1": "3"}) == protected
+    assert papers._local_table_references("Table 1 reports a baseline.", {"1": "3"}) == (
+        "Table 1 reports a baseline."
+    )
     if not shutil.which("tectonic"):
         return
     source_map = {"project:pid": "Project overview", "session:sid": "Research session 1"}
     mathematical = draft("project:pid")
     math_table = papers.PaperTable(
-        caption="Small cases for the region count M(n), with symbols typeset as mathematics.",
+        caption="Table 1. Small cases for the region count M(n), with symbols typeset as mathematics.",
         headers=["Input n", "Added regions", "Maximum M(n)"],
         rows=[
             ["$0$", "$0$", "$1$"],
@@ -5456,7 +5490,7 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     # All other columns have weight 42, while short Likelihood values used
     # to receive only 20. Both longtable headings then overflowed.
     risk_table = papers.PaperTable(
-        caption="Synthetic six-column risk register with a short-valued likelihood column.",
+        caption="Table 1. Synthetic six-column risk register with a short-valued likelihood column.",
         headers=[
             "Risk and affected stakeholder/objective",
             "Cause or condition",
@@ -5493,7 +5527,17 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
             "sections": [
                 draft("project:pid")
                 .sections[0]
-                .model_copy(update={"tables": [onp_table, risk_table]}),
+                .model_copy(
+                    update={
+                        "tables": [onp_table, risk_table],
+                        "paragraphs": [
+                            (
+                                "Table 1 below records uncertainty. Table 1 of Smith (2020) "
+                                "reports a separate baseline."
+                            )
+                        ],
+                    }
+                ),
                 draft("project:pid").sections[1],
             ],
         }
@@ -5512,7 +5556,7 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
         papers.DiagramEdge(source="skeptic", target="finding", label="obligation remains"),
     ]
     graph_diagram = papers.PaperDiagram(
-        caption="Source-grounded review flow; the remaining obligation qualifies the finding.",
+        caption="Figure 8: Source-grounded review flow; the remaining obligation qualifies the finding.",
         nodes=graph_nodes,
         edges=graph_edges,
         boundaries=[
@@ -5563,6 +5607,9 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
                 assert len(onp_rows) == 12
                 assert r"/240*30\relax}" in tex
                 assert tex.count(r"\textbf{Likelihood}") == 2
+                assert r"\caption{Synthetic six-column risk register" in tex
+                assert "Table 2 below records uncertainty." in tex
+                assert "Table 1 of Smith (2020)" in tex
             diagnostics: list[str] = []
             pdf = papers._compile_pdf(
                 tex,
@@ -5624,6 +5671,10 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
             if name == "ONP":
                 assert normalized_text.count("Course") >= 2  # repeated header on continuation page
                 assert "Likelihood" in normalized_text
+                assert "Table 2: Synthetic six-column risk register" in normalized_text
+                assert "Table 2 below records uncertainty" in normalized_text
+                assert "Table 1 of Smith (2020)" in normalized_text
+                assert "Table 2: Table 1." not in normalized_text
                 assert "Unknown" in normalized_text
                 assert all(f"Course {index}" in normalized_text for index in range(1, 13))
                 assert (
@@ -5638,6 +5689,8 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
                 assert papers._diagram_layout(graph_diagram) is not None
                 assert "edge badge" in tex and "minimum height=" in tex
                 assert "Independent review" in normalized_text
+                assert "Figure 1: Source-grounded review flow" in normalized_text
+                assert "Figure 1: Figure 8" not in normalized_text
                 assert all(node.label in normalized_text for node in graph_nodes)
                 assert all(edge.label in normalized_text for edge in graph_edges)
             print(
@@ -6031,6 +6084,81 @@ def test_publication_preserves_failed_final_skeptic_as_research_limitation() -> 
     assert "call 18" not in tex
 
 
+def test_publication_boundary_projection_keeps_reader_article_and_audit_distinct() -> None:
+    """The authored limitation and adverse finding remain, without a ledger dump."""
+    from sigma import editorial_guide
+
+    paper = draft().model_copy(
+        update={
+            "limitations": ["The comparison lacks a matched untreated control."],
+            "open_obligations": ["The endpoint remains unresolved under the stated assumptions."],
+        }
+    )
+    original = paper.model_dump()
+    boundary = (
+        "Research session 3, artifact 8: recorded as objective-blocking. "
+        "Retrieve missing interval 6400. Recorded assumptions: a distinct control is required."
+    )
+    adverse = (
+        "Research session 3, artifact 9 reported a negative or conflicting finding "
+        "within its recorded conditions: No increase was measured in the second group."
+    )
+    candidates = (
+        [],
+        [
+            {
+                "rank": 0,
+                "kind": "open_obligations",
+                "cited": True,
+                "text": "Retrieve missing interval 6400.",
+                "scope_assumptions": ["a distinct control is required"],
+                "audit_text": boundary,
+            },
+            {
+                "rank": 3,
+                "kind": "negative_findings",
+                "cited": False,
+                "text": "No increase was measured in the second group.",
+                "audit_text": adverse,
+            },
+        ],
+        0,
+    )
+    boundaries = papers._format_boundary_audit(candidates)
+    projected = papers._publication_boundary_projection(candidates)
+    assert "No increase was measured in the second group." in projected[-1]
+    assert "Unresolved dependencies" in projected[0]
+    assert "a distinct control is required" in projected[0]
+    assert "applicability" in projected[-1]
+    common = {
+        "editorial_revision": True,
+        "publication_boundaries": projected,
+        "reader_research_boundaries": boundaries,
+    }
+    article = papers._tex(paper, [], "a" * 64, **common)
+    assert paper.limitations[0] in article
+    assert paper.open_obligations[0] in article
+    assert projected[-1] in article
+    assert "Additional evidence boundaries" not in article
+    assert "Recorded assumptions" not in article
+    assert "Retrieve missing interval 6400" not in article
+    detailed = papers._tex(paper, [], "a" * 64, include_validation_notes=True, **common)
+    assert detailed.index("Research boundary audit") > detailed.index(r"\appendix")
+    assert boundary in detailed and adverse in detailed
+    legacy = papers._tex(
+        paper, [], "a" * 64, editorial_revision=True, reader_research_boundaries=boundaries
+    )
+    assert "Additional evidence boundaries" in legacy
+    assert boundary in legacy and adverse in legacy
+    assert paper.model_dump() == original
+    assert boundaries == [boundary, adverse]
+    guide = editorial_guide.frozen_snapshot()
+    assert guide["version"] == "1.2"
+    assert "An explicit request for a tutorial" in guide["markdown"]
+    assert "Demonstrate or prove" in guide["markdown"]
+    assert "staff-facing brief" in guide["markdown"]
+
+
 def test_reader_boundaries_prioritize_current_and_respect_saved_dispositions() -> None:
     from sigma import editorial_guide, research_sessions
 
@@ -6097,6 +6225,29 @@ def test_reader_boundaries_prioritize_current_and_respect_saved_dispositions() -
         research_sessions, "_accepted_obligation_basis", return_value="accepted_exact_wire"
     ):
         boundaries = papers._reader_research_boundaries(draft(), package)
+        material_context = papers._publication_material_boundary_context(
+            package, {source["id"] for source in sources}, 12_000
+        )
+        candidates = papers._research_boundary_candidates(draft(), package, preserve_scope=True)
+    projected = papers._publication_boundary_projection(candidates)
+    article = papers._tex(
+        draft(),
+        [],
+        "a" * 64,
+        math_style=True,
+        editorial_revision=True,
+        publication_boundaries=projected,
+        reader_research_boundaries=boundaries,
+    )
+    assert critical in article and negative in article
+    assert "applicability" in article
+    assert old not in article and "Historical caveat" not in article
+    assert "Additional evidence boundaries" not in article
+    texts = {item["text"] for item in material_context["material_records"]}
+    assert critical in texts and negative in texts and old not in texts
+    assert not any(text.startswith("Historical caveat") for text in texts)
+    assert len(papers._json(material_context)) <= 12_000
+    assert papers._publication_material_boundary_context(package, set(), 0) == {}
     assert any(critical in item and "objective-blocking" in item for item in boundaries[:2])
     assert not any(old in item for item in boundaries)
     assert any(negative in item and "recorded conditions" in item for item in boundaries)

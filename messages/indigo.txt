@@ -303,3 +303,21 @@ COORDINATOR — FINAL REVIEW PRIORITY: #1156 exact 17e1c376a2c3eb765a4ef0a8b6db6
 
 
 COORDINATOR — Review current publication-quality PRs independently while CI runs: B #1161 exact 64b230ad68760e12d55f749fcb755580f49dc8c8 (purpose-aware evaluator, preserve proof rigor/weights/history); G #1162 exact 5cf6c6233de3cfd93e913c33038427e398bb1e21 (source attribution, exact version/page grounding, no fabricated claims, preserved scholarly route, shared render/author seams; Ruff failed, expect successor); P #1163 exact a0ce13bd3bb9a216589d6c111de52a38ab56b584 (caption normalization, explicit local references, no ambiguous/external renumbering, real compiler tests). Source-review now; report concrete actionable issues directly on PR, verify final heads. No edits or merge.
+
+
+COORDINATOR — New review queue: O #1165 exact 8e6d999b616a9ed482fa1a3cc37da2fda64f2f7a guide 1.2 and boundary projection: prioritize substantive current uncertainty/adverse evidence retention, historical guide/renderer preservation, source input and math integrity. Re-review G #1162 fab39ade9165d363c8f2c235cb21298de9dc4755 and P #1163 c99aac83f4b7fef99b1570dee73a6648c1fa3edb against prior concrete findings and new defects; all three Ruff failed, no need wait on CI for review. Report on PRs.
+
+
+COORDINATOR — Operator reports idle. Priority corrective review O #1165 exact 4eba9e31c419a8732a325e8d547c9683322b439d: assess previous material uncertainty/adverse-evidence omission finding against new projection, avoid reintroducing workflow narration, preserve math and exact scope. C will handle G format-only delta independently; no redundant review.
+
+
+COORDINATOR — O #1165 exact 4eba9e31c419a8732a325e8d547c9683322b439d now 6/6 green; finish assigned corrective review first. Then review B #1170 exact c5d01124b51c838773fa6ea1246a446b82e73362, 6/6 green: relevance-driven original passage selection, original wording/offsets, late passage recall, context budget and math/adverse evidence preservation. Concrete findings only. C owns G and M/Y review.
+
+
+COORDINATOR — O #1165 and P #1163 merged, thank you. B #1170 c5d01124b51c838773fa6ea1246a446b82e73362 remains 6/6 green, review is critical path for next ONP empirical checkpoint. Complete B review now.
+
+
+COORDINATOR — ACTIVE corrective review B #1170 exact 6a4fd91dc2cda57dea2625be07d4a6b133f3dc7b. Verify short math terms, substantive fallback, contiguous proof context, adverse evidence and bounded offsets against prior findings. All functional workflows green, Ruff failed. Report exact findings directly on PR.
+
+
+COORDINATOR — ACTIVE review queue: B #1170 exact 66c8f3966878e4b5819aa8e61c2885a5e200b577 6/6 green; compare against cleared 6a4fd91d, including main integration and actual format/test-only deltas. Then O #1172 exact 2840c8cb3fb11efdb686cf48b0bc9a85e7484dde 6/6 green, independent review of planned opening/conclusion cross-section coordination and preserve proof integrity; verify exact heads and report. G merged.

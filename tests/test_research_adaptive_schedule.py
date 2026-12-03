@@ -1299,7 +1299,10 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
         await self._run_reopening_case("new_history")
 
     async def _run_reopening_case(self, scenario):
-        with TemporaryDirectory() as directory:
+        async with AsyncExitStack() as cleanup:
+            directory = cleanup.enter_context(TemporaryDirectory())
+            # Drain asynchronous transcript writes before deleting the fixture.
+            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
             path = Path(directory) / "parked.sigma"
             view, strategy, credential, config = await setup(path)
             configure_role_only(path)
