@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -125,3 +126,48 @@ def render_map(region: str) -> list[str] | None:
         ]
     )
     return result
+
+
+AUTHORING = (
+    "Optional geographic illustrations: choose a map only if the saved evidence makes a "
+    "broad physical geographic view materially useful to the reader. Use the maps field with "
+    "region, caption, evidence_refs, claim_ids, and optional placement_after_section. "
+    "Supported region names: " + ", ".join(REGIONS) + ". "
+    "Use the exact region name; omit maps when no supported view fits. "
+    "Do not invent coordinates, depict borders, operational routes, tactical locations, "
+    "or claim that the modern generalized coastline depicts historical conditions. "
+    "The map is contextual, not evidence of the findings. Write a complete evidence-linked caption."
+)
+
+
+def available(region: str) -> bool:
+    if region not in REGIONS:
+        return False
+    try:
+        return bool(_land())
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def placeholder(region: str) -> str:
+    return r"\SigmaGeographicMap{" + region + "}"
+
+
+def expand_placeholders(tex: str) -> str:
+    """Expand only trusted region names after proofreading, before compilation."""
+    pattern = re.compile(
+        r"\\begin\{figure\}(?:(?!\\begin\{figure\}).)*?"
+        r"\\SigmaGeographicMap\{([A-Za-z ]+)\}.*?\\end\{figure\}",
+        re.DOTALL,
+    )
+
+    def expand(match: re.Match[str]) -> str:
+        region = match.group(1)
+        geometry = render_map(region)
+        if geometry is None:
+            return ""
+        return match.group(0).replace(placeholder(region), "\n".join(geometry), 1)
+
+    if r"\SigmaGeographicMap{" not in tex:
+        return tex
+    return pattern.sub(expand, tex)
