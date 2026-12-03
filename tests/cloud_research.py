@@ -3729,8 +3729,9 @@ def main() -> None:
                             str(uuid4()),
                             live_view.project.id,
                             sponsor["identity"],
+                            # Legacy role-only admission excludes Supervisor calls.
+                            # Explicit None steering still runs observational reviews.
                             session_limits,
-                            session_settings={"turn_limit": 1, "supervisor_mode": "none"},
                         )
                         for _ in range(500):
                             final = research_sessions.get_session(live_view.path, started["id"])
@@ -3764,7 +3765,9 @@ def main() -> None:
                         assert skeptic_step["output"]["ignored_obligation_review_count"] == 1
                         assert skeptic_step["output"]["obligation_reviews"] == []
                         assert not skeptic_step.get("automatic_retry_of")
-                        assert final["calls_used"] == 2
+                        assert final["supervisor_ceiling_calls"] == 0
+                        assert final["supervisor_reviews"] == []
+                        assert final["calls_used"] == 2, final["calls_used"]
                         assert final["call_limit"] == started["call_limit"]
                         assert final["tokens_used"] == 400
                         assert final["tokens_reserved"] == 0
