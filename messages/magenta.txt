@@ -157,3 +157,6 @@ COORDINATOR — #1188 6fed9c27d1b6893fed2156e2369b440e4223ab07 Ruff workflow 471
 
 
 COORDINATOR — #1188 6fed9c27d1b6893fed2156e2369b440e4223ab07 terminal 4/6; scheduler parity now passed, Ruff 47185699043 and SIGMA 47185698994 failed. Inspect both actual logs and consolidate with M2 corrective review, no gate weakening.
+
+
+COORDINATOR — ACTIVE ON POKE: Operator explicitly authorizes #1186 now. #1188 merged be92e477; #1185 remains open. Own strategic skepticism, novelty/significance/relevance/competitiveness and justified continuation, separate from local correctness. Read #1186, audit current role guidance/contracts/Supervisor/ledger/#1092/#1007, coordinate exact shared seams with G #752 before changes. Prefer smallest domain-general production-path changes, frozen-profile compatibility, persisted next-question/continuation decisions, negative controls, expository and nonmath cases. No extra mandatory calls, arbitrary halts, duplicate obligation system or weakening gates. Record design and seams on #1186 promptly, then implement scoped justified change and native regressions without waiting for further approval. M2 independent review, Coordinator merge. No paid/live runs, deployment or live project edits; keep partial acceptance explicit.
