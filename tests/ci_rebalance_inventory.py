@@ -144,14 +144,20 @@ def check_ci_rebalance_inventory() -> None:
         if kind == "core":
             # #752: reverse exactly the authorized additional mandatory step,
             # preserving the reviewed parallel activation digest and baseline.
-            previous = "        run: uv run --locked --no-sync python tests/test_mid_session_source_resume.py\n"
+            previous = (
+                "        run: uv run --locked --no-sync python "
+                "tests/test_mid_session_source_resume.py\n"
+            )
             discovery = (
                 "      - name: Mandatory offline scholarly metadata discovery\n"
                 "        if: ${{ always() && matrix.shard == '5' }}\n"
-                "        shell: bash scripts/ci_timed_step.sh default mandatory-literature-discovery {0}\n"
+                "        shell: bash scripts/ci_timed_step.sh default "
+                "mandatory-literature-discovery {0}\n"
                 "        run: uv run --locked --no-sync python tests/test_literature_discovery.py\n"
             )
-            following = "      - name: Mandatory versioned source permission and archive integrity\n"
+            following = (
+                "      - name: Mandatory versioned source permission and archive integrity\n"
+            )
             production = _replace_once(
                 production, previous + discovery + following, previous + following
             )
