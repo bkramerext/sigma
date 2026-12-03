@@ -87,14 +87,33 @@
   min-width: 0;
   margin: 0;
 }
+/* Reserve the former active role column (116px + 6px gap + 12px dot)
+   for every role so the Markdown/Copy group does not jump with activity.
+   Like the Session title's status slot, keep the dot close to the actual
+   title with 4px clearance, not at the end of the reserved column. */
+.session-log-page .session-transcript-role-track {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: 4px;
+  min-width: min(134px, 100%);
+  max-width: 100%;
+  padding-inline-end: 8px;
+}
+.session-log-page .session-transcript-turn.is-brainstorm-turn .session-transcript-role-track {
+  min-width: min(158px, 100%);
+}
+.session-log-page .session-transcript-entry.chat-history-other .session-transcript-role-track {
+  min-width: 0;
+  padding-inline-end: 0;
+}
 .session-log-page .session-transcript-entry .chat-disclosure-button {
   box-sizing: border-box;
   display: inline-flex;
-  /* Keep the usual column, but allow the actual role glyphs to determine
-     its minimum content width when fonts or browser zoom differ. */
   flex: 0 1 auto;
   width: max-content;
-  min-width: min(116px, 100%);
+  min-width: 0;
   max-width: 100%;
   white-space: normal;
   align-items: center;
@@ -111,11 +130,6 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
-}
-/* A per-turn shared column sized to the Co-investigator label, without
-   adding extra space before Markdown compared with the normal Investigator row. */
-.session-log-page .session-transcript-turn.is-brainstorm-turn .chat-disclosure-button {
-  min-width: min(140px, 100%);
 }
 .session-log-page .session-transcript-entry .chat-disclosure-button strong {
   min-width: 0;
