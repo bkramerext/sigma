@@ -9,6 +9,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from sigma import paper_source_citations
+
 _WORDS = re.compile(r"[^\W_]+", re.UNICODE)
 _STOP = {
     "a",
@@ -80,8 +82,9 @@ class _Passage:
             "original_length": len(self.text),
             "text_encoding": self.encoding,
         }
-        if "source_material_disposition" in self.record:
-            row["source_material_disposition"] = self.record["source_material_disposition"]
+        for key in ("source_material_disposition", "source_origin"):
+            if key in self.record:
+                row[key] = self.record[key]
         return row
 
 
@@ -145,6 +148,7 @@ class PassageIndex:
         byte_limit: int,
         *,
         require_relevance: bool = False,
+        prefer_supplied: bool = False,
     ) -> list[dict[str, Any]]:
         if byte_limit < 2:
             return []
@@ -157,8 +161,9 @@ class PassageIndex:
         for passage in all_passages:
             by_field[(passage.record["source_ref"], passage.record["field"])].append(passage)
 
-        def rank(passage: _Passage) -> tuple[int, int, int, int, str, int]:
+        def rank(passage: _Passage) -> tuple[int, int, int, int, int, str, int]:
             return (
+                -int(prefer_supplied and "source_material_disposition" in passage.record),
                 -len(query & passage.terms),
                 -int(passage.adverse),
                 -int(bool(_SUBSTANTIVE.search(str(passage.record["field"])))),
@@ -329,4 +334,27 @@ def supplied_records(package: dict[str, Any]) -> list[dict[str, Any]]:
                     "source_material_disposition": disposition,
                 }
             )
+    return result
+
+
+def optional_records(package: dict[str, Any]) -> list[dict[str, Any]]:
+    """Expose only exact saved optional versions, without implying supplied status."""
+    result = []
+    for source in package.get("sources", []):
+        if source.get("kind") not in {"external_source", "external_scholarly_source"}:
+            continue
+        data = source.get("data")
+        if not isinstance(data, dict) or source.get("source_material_scope") is not None:
+            continue
+        ref = paper_source_citations.saved_optional_ref(data)
+        if ref is None or source.get("id") != ref:
+            continue
+        result.append(
+            {
+                "source_ref": ref,
+                "field": "excerpt",
+                "content": data["excerpt"],
+                "source_origin": "optional_external_evidence",
+            }
+        )
     return result

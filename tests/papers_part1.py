@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import shutil
 import threading
@@ -4171,6 +4172,102 @@ def test_long_paper_retrieves_late_supplied_passage_outside_index() -> None:
     asyncio.run(check())
     assert sorted(seen) == list(range(1, len(plan.sections) + 1))
     assert package["sources"][-1]["data"]["excerpt"] == excerpt
+
+
+def test_long_paper_retrieves_exact_optional_document_passages() -> None:
+    package, plan = fast_package()
+    late = "Candidate proof depends on the convexity lemma in the saved document."
+    adverse = "Counterexample: the candidate proof fails without the convexity lemma."
+    excerpt = "Unrelated archival background. " * 500 + late + "\\n" + adverse
+    url = "https://example.org/optional-proof"
+    data = {
+        "id": "external:" + hashlib.sha256(url.encode()).hexdigest(),
+        "url": url,
+        "resolved_url": url,
+        "status": "retrieved",
+        "content_type": "text/plain",
+        "content_sha256": hashlib.sha256(excerpt.encode()).hexdigest(),
+        "excerpt_sha256": hashlib.sha256(excerpt.encode()).hexdigest(),
+        "excerpt": excerpt,
+    }
+    ref = papers.paper_source_citations.saved_optional_ref(data)
+    assert ref is not None
+    valid = {"id": ref, "kind": "external_source", "data": data}
+    package["sources"].extend(
+        [
+            valid,
+            {**valid, "id": ref + ":wrong-version"},
+            {**valid, "id": "tampered", "data": {**data, "excerpt": "Invented"}},
+            {**valid, "id": "retracted", "data": {**data, "retracted": True}},
+            {**valid, "id": "unread", "data": {**data, "status": "unavailable"}},
+        ]
+    )
+    assert papers.paper_passages.optional_records(package) == [
+        {
+            "source_ref": ref,
+            "field": "excerpt",
+            "content": excerpt,
+            "source_origin": "optional_external_evidence",
+        }
+    ]
+    state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
+    seen: list[int] = []
+
+    def check_passages(rows):
+        selected = [row for row in rows if row["source_ref"] == ref]
+        assert selected
+        assert any(late in row["content_excerpt"] for row in selected)
+        assert any(adverse in row["content_excerpt"] for row in selected)
+        for row in selected:
+            assert row["source_origin"] == "optional_external_evidence"
+            assert "source_material_disposition" not in row
+            assert row["content_excerpt"] == excerpt[row["start_offset"] : row["end_offset"]]
+        assert all(
+            row["source_ref"] not in {ref + ":wrong-version", "tampered", "retracted", "unread"}
+            for row in rows
+        )
+
+    async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
+        if schema_name == "sigma_long_paper_plan":
+            check_passages(input_value["original_source_passages"])
+            claim = plan.claims[0].model_copy(
+                update={
+                    "evidence_refs": [*plan.claims[0].evidence_refs, ref],
+                    "reasoning": "The saved document identifies a convexity dependency.",
+                }
+            )
+            return plan.model_copy(update={"claims": [claim]}), "fixture-model"
+        check_passages(input_value["original_research_excerpts"])
+        assert len(papers._json(input_value)) <= 220_000
+        seen.append(input_value["section_number"])
+        return papers.LongSectionDraft(
+            paragraphs=["The saved argument remains conditional on the convexity lemma."]
+        ), "fixture-model"
+
+    async def check() -> None:
+        with patch.object(papers, "_provider_structured", new=provider):
+            output, calls, batches = await papers._generate_long_draft(
+                package,
+                {"mode": "api_key", "identity": "fixture", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                state,
+                lambda _state: None,
+                structured_fast_path=True,
+            )
+        assert calls == len(plan.sections) + 1 and batches == 0
+        citations, bibliography = papers.paper_source_citations.resolve(
+            output.model_dump(), package, []
+        )
+        assert {row["source_ref"] for row in citations} == {ref}
+        assert len(bibliography) == 1
+        tex = papers._tex(
+            output, [], "a" * 64, reader_citations=citations, reader_bibliography=bibliography
+        )
+        assert r"\cite{" + bibliography[0]["key"] + "}" in tex
+        assert url in tex
+
+    asyncio.run(check())
+    assert sorted(seen) == list(range(1, len(plan.sections) + 1))
 
 
 def test_research_type_specific_tex_sections_and_authoring_guidance() -> None:
