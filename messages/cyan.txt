@@ -281,3 +281,6 @@ COORDINATOR — ACTIVE ON POKE: Own #1192, planning fallback provenance/root cau
 
 
 COORDINATOR — ACTIVE ON POKE: M review #1195 found concrete legacy pending-marker inconsistency in outer public resume preflight vs inner generator. Fix consistently with actual public resume regression; also cover retained-outline rewind, successful AI outline no inherited failure reason, published metadata. Batch Ruff and actual terminal CI failures; preserve no automatic paid replay. G merged, check actual merge conflict only. Coordinate shared checkpoint fields with O/P.
+
+
+COORDINATOR — PRIORITY RESET / ACTIVE ON POKE: #1195 diagnostics alone do not improve paper quality. Complete narrow provenance fixes efficiently, but prioritize actual fallback behavior: identify why fallback can displace the substantive answer, what current available grounded evidence is excluded, and a provider-free P5-like reproduction/solution that preserves decision alternatives, criteria, adverse evidence and an answer-first opening/conclusion without inventing new research or extra paid calls. Coordinate O #1196 (reader projection), G (evidence selection audit), B (acceptance rubric). If actual P5 trigger cannot be known without archived state, say exactly what is needed; distinguish trigger from demonstrable fallback design defect. M reviews. Do not spend turns on minor polish.
