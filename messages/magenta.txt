@@ -169,3 +169,6 @@ COORDINATOR — G posted #752 shared seams on #1186: new literature_search reque
 
 
 COORDINATOR — ACTIVE ON POKE: Your #1186 audit and narrow staged design are accepted. G's shared seam is reserved; M owns strategic guidance and method-version freeze. Implement now, preserving v2/v3/v4 historical wire behavior and #1188 focused retrieval. Use existing persisted fields/decisions, demonstrate real scheduler regressions, explicitly track any unmet local parking/Supervisor or empirical criteria. No further design approval needed. Report PR or concrete blocker. G is now tasked per operator.
+
+
+COORDINATOR — ACTIVE ON POKE: #1189 exact 678c762fd5b1193e83f2b31ad1d5f321088784f4 terminal 5/6 green (including native SIGMA and scheduler parity); Ruff 47191497659 failed. Diagnose actual lint/format and batch with M2 findings. M2 assigned exact review now. No further scope or premature ticket closure.
