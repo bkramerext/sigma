@@ -54,8 +54,8 @@
   --pulse-shadow-rest: #55bd7040; --pulse-shadow-peak: #55bd7030;
 }
 .workspace-page .papers-pane :is(.paper-title-activity.paper-queued-indicator, .paper-stage-list li.is-queued) {
-  --paper-pulse-color: #e3b74d; --paper-pulse-border: #eac16a;
-  --pulse-shadow-rest: #e3b74d40; --pulse-shadow-peak: #e3b74d80;
+  --paper-pulse-color: var(--activity-queued-color); --paper-pulse-border: var(--activity-queued-border);
+  --pulse-shadow-rest: var(--activity-queued-shadow-rest); --pulse-shadow-peak: var(--activity-queued-shadow-peak);
 }
 .workspace-page .papers-pane .paper-title-activity {
   margin: 0; vertical-align: middle;

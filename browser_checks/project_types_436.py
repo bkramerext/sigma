@@ -1262,7 +1262,22 @@ with sync_playwright() as playwright:
             timeout=10000,
         )
 
+    def assert_project_heartbeat(queued=False):
+        indicator = page.locator(".project-header-title-action .research-running-indicator")
+        expect(indicator).to_be_visible(timeout=10000)
+        expect(indicator).to_have_css(
+            "background-color",
+            "rgb(227, 183, 77)" if queued else "rgb(85, 189, 112)",
+            timeout=15000,
+        )
+        expect(indicator).to_have_css(
+            "border-color",
+            "rgb(234, 193, 106)" if queued else "rgb(112, 200, 137)",
+            timeout=15000,
+        )
+
     assert_paper_heartbeat("Write sections")
+    assert_project_heartbeat()
     active_disclosure = active_draft.locator(".saved-paper-title-toggle")
     active_disclosure.click()
     expect(active_draft.locator(".paper-stage-list")).to_be_hidden()
@@ -1353,6 +1368,29 @@ with sync_playwright() as playwright:
     if queued_disclosure.get_attribute("aria-expanded") == "false":
         queued_disclosure.click()
     assert_paper_heartbeat("Starting", queued=True)
+    assert_project_heartbeat(queued=True)
+
+    # Mixed project activity: a running session wins over the queued paper.
+    # The live activity poll drives the real project header; the actual
+    # queued Paper card remains yellow throughout the change.
+    activity_case = {
+        "runs": [
+            {"kind": "paper", "status": "queued", "id": "fixture-paper", "number": 1},
+            {"kind": "session", "status": "active", "id": "fixture-session", "number": 1},
+        ]
+    }
+
+    def project_activity(route):
+        route.fulfill(json=activity_case)
+
+    page.route("**/api/projects/activity-runs?*", project_activity)
+    assert_project_heartbeat()
+    assert_paper_heartbeat("Starting", queued=True)
+    activity_case["runs"].pop()
+    assert_project_heartbeat(queued=True)
+    activity_case["runs"].clear()
+    page.unroute("**/api/projects/activity-runs?*", project_activity)
+
     page.emulate_media(reduced_motion="reduce")
     assert_paper_heartbeat("Starting", queued=True, reduced=True)
     page.emulate_media(reduced_motion="no-preference")
@@ -1360,6 +1398,7 @@ with sync_playwright() as playwright:
     progress_case.update(status="active", stage="planning")
     timeline = assert_unreached_paper_steps()
     assert_paper_heartbeat("Planning")
+    assert_project_heartbeat()
     expect(timeline.locator("[data-paper-step='Starting'].is-past")).to_be_visible()
     planning = timeline.get_by_role("button", name="Restart paper at step Planning")
     expect(planning).to_be_visible()
@@ -1390,6 +1429,10 @@ with sync_playwright() as playwright:
         )
         page.reload()
         timeline = assert_unreached_paper_steps()
+        expect(
+            page.locator(".project-header-title-action .research-running-indicator")
+        ).to_have_count(0)
+        expect(page.locator(".project-header-title-idle-action")).to_be_visible()
         expect(
             timeline.get_by_role("button", name="Restart paper at step Planning")
         ).to_be_visible()
