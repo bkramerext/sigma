@@ -2237,6 +2237,12 @@ def test_editorial_revision_local_numbering_and_claim_status() -> None:
         "Lemma 1.1 of Smith is a different author's result.",
         "Smith's Lemma 1.1 gives another result.",
         "Lemma 1.1 (Smith, 1997) gives another result.",
+        "According to Smith (1997), Lemma 1.1 gives a different result.",
+        "Smith proved a different result in Lemma 1.1.",
+        "The quoted passage reads 'Lemma 1.1'.",
+        "The quoted passage reads ‘Lemma 1.1’.",
+        "The literal label is ``Lemma 1.1``.",
+        "The literal label is ```Lemma 1.1```.",
     ):
         ambiguous = copy.deepcopy(original)
         ambiguous["sections"][1]["paragraphs"].append(extra)
@@ -2275,6 +2281,28 @@ def test_editorial_revision_local_numbering_and_claim_status() -> None:
             papers._repair_paper_references(candidate, {"project:pid"})
         )
         assert repaired.claims[0].status == status
+        package = {
+            "sources": [
+                {
+                    "id": "project:pid",
+                    "kind": "project",
+                    "data": {
+                        "verification_status": "incomplete",
+                        "negative_findings": ["A counterexample contradicts a dependency."],
+                    },
+                }
+            ],
+        }
+        warnings = papers._validate(candidate, package)
+        if status in {"derived", "conditional"}:
+            assert any(
+                f"labeled {status}" in item and "incomplete" in item for item in warnings
+            )
+            assert any(
+                f"labeled {status}" in item and "contradiction language" in item
+                for item in warnings
+            )
+        assert candidate.claims[0].status == status
         unsupported = papers.PaperDraft.model_validate(
             papers._repair_paper_references(candidate, set())
         )

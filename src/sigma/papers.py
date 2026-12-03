@@ -6248,7 +6248,7 @@ def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
             warnings.append(
                 f"{claim.id} has no source reference and is not independently supported."
             )
-        if claim.status == "established":
+        if claim.status in {"established", "derived", "conditional"}:
             statuses: list[str] = []
             for ref in claim.evidence_refs:
                 source = source_map[ref]
@@ -6263,7 +6263,9 @@ def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
                 for status in statuses
             ):
                 warnings.append(
-                    f"{claim.id} is labeled established, but cited saved evidence includes unverified, incomplete, or conjectural material."
+                    f"{claim.id} is labeled {claim.status}, but cited saved evidence includes "
+                    "unverified, incomplete, or conjectural material. Check the actual dependencies; "
+                    "absence of independent verification alone does not invalidate a derivation."
                 )
             if any(
                 marker in source_text
@@ -6276,7 +6278,9 @@ def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
                 )
             ):
                 warnings.append(
-                    f"{claim.id} is labeled established while the frozen evidence contains counterexample or contradiction language; inspect the cited sources before accepting it."
+                    f"{claim.id} is labeled {claim.status} while the frozen evidence contains "
+                    "counterexample or contradiction language; inspect the cited sources "
+                    "before accepting it."
                 )
     if _CITATION_LIKE.search(_draft_text(draft)):
         warnings.append(

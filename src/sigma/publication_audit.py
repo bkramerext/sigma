@@ -152,6 +152,16 @@ _LITERAL = re.compile(
 )
 _EXTERNAL_QUALIFIER = re.compile(r"\s+(?:of|from|in)\s+(?:\[|[A-Z])|\s*\([A-Z][^()\n]*\)|\s*\[\d")
 _EXTERNAL_PREFIX = re.compile(r"(?:[A-Z][\w-]*[’\']s|\[[^\]]+\])\s*$")
+# A changed label in a quotation/code-bearing or externally attributed field
+# cannot safely be bound by matching the number alone. Decline the entire
+# projection rather than modifying a possibly external statement.
+_ATTRIBUTION_CUE = re.compile(
+    r"\b(?:according to|as (?:stated|proved|shown|reported|described) (?:by|in)|"
+    r"(?:stated|proved|shown|reported|described|cited) (?:by|in)|"
+    r"(?:see|cf\.?)\s+[A-Z][a-z]+|(?:19|20)\d{2})\b",
+    re.IGNORECASE,
+)
+_QUOTATION_OR_CODE = re.compile(r"[\x60\"“”‘]|(?<!\w)'|(?<!\w)’")
 
 
 def _authored_text_slots(paper: dict[str, Any]) -> list[tuple[Any, Any]]:
@@ -264,7 +274,11 @@ def local_numbering(paper: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]
                 _EXTERNAL_QUALIFIER.match(text, match.end()) is not None
                 or _EXTERNAL_PREFIX.search(text[: match.start()]) is not None
             )
-            if ref in changes and (protected or attributed):
+            ambiguous_context = (
+                _ATTRIBUTION_CUE.search(text) is not None
+                or _QUOTATION_OR_CODE.search(text) is not None
+            )
+            if ref in changes and (protected or attributed or ambiguous_context):
                 return projected, [
                     (
                         "A local result label also occurs in literal or attributed text; "
