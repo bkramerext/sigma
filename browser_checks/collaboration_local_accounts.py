@@ -1558,6 +1558,67 @@ def exercise(ui: str, workspaces: Path) -> None:
 def verify_new_windows_inherit_latest_google_account(browser, ui: str) -> None:
     """One browser profile: each existing window stays put, a new one gets latest."""
     context = browser.new_context(viewport={"width": 1440, "height": 930})
+    auth_requests = []
+    auth_paths = {
+        ui + "/api/cloud-auth/window/adopt",
+        ui + "/api/cloud-auth/status",
+        ui + "/api/cloud-auth/mock/select",
+    }
+
+    def remember_auth_request(request):
+        if request.url.split("?", 1)[0] in auth_paths:
+            auth_requests.append(request)
+
+    # Observe completed requests without intercepting, retrying or changing
+    # browser behavior. Decode and report only if the inheritance check fails.
+    context.on("requestfinished", remember_auth_request)
+
+    def report_auth_failure(windows):
+        for request in auth_requests[-60:]:
+            try:
+                response = request.response()
+                headers = request.all_headers()
+                window_id = headers.get("x-sigma-window", "")
+                cookie_names = {
+                    cookie.partition("=")[0].strip()
+                    for cookie in headers.get("cookie", "").split(";")
+                }
+                path = request.url.split("?", 1)[0].removeprefix(ui)
+                record = {
+                    "window": next(
+                        (
+                            name
+                            for name, page in windows.items()
+                            if request.frame.page == page
+                        ),
+                        "other",
+                    ),
+                    "path": path,
+                    "http_status": response.status if response is not None else None,
+                    "window_header_present": bool(window_id),
+                    "latest_cookie_present": "sigma_session" in cookie_names,
+                    "scoped_cookie_present": bool(window_id)
+                    and f"sigma_session_{window_id}" in cookie_names,
+                }
+                if response is not None and path != "/api/cloud-auth/mock/select":
+                    data = response.json()
+                    if isinstance(data, dict):
+                        for key in ("ready", "authenticated", "scoped", "adopted"):
+                            if isinstance(data.get(key), bool):
+                                record[key] = data[key]
+                        if path == "/api/cloud-auth/status":
+                            user = data.get("user")
+                            email = user.get("email") if isinstance(user, dict) else None
+                            record["account"] = {
+                                OWNER: "owner",
+                                COLLABORATOR: "collaborator",
+                                None: "signed-out",
+                            }.get(email, "other")
+                print("AUTH INHERITANCE DIAGNOSTIC", record, flush=True)
+            except Exception as error:
+                # Never print raw URLs, headers, payloads or exception text.
+                print("AUTH INHERITANCE DIAGNOSTIC unavailable", type(error).__name__, flush=True)
+
     try:
 
         def open_window():
@@ -1606,7 +1667,10 @@ def verify_new_windows_inherit_latest_google_account(browser, ui: str) -> None:
         assert account(first) == OWNER
 
         third = open_window()
-        assert account(third) == COLLABORATOR
+        third_account = account(third)
+        if third_account != COLLABORATOR:
+            report_auth_failure({"first": first, "second": second, "third": third})
+        assert third_account == COLLABORATOR
 
         # window.open can copy sessionStorage. The child must get its own ID.
         with first.expect_popup() as popup_info:
