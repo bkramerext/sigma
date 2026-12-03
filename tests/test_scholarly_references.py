@@ -425,7 +425,20 @@ def test_reader_citations_for_saved_documents_and_exact_pdf_passages() -> None:
         "url": url,
         "resolved_url": url,
         "content_sha256": "b" * 64,
+        "content_type": "application/pdf",
+        "pages": 2,
     }
+    html_url = "https://example.org/html?token=private#secret"
+    html = {
+        **external,
+        "id": "external:" + hashlib.sha256(html_url.encode()).hexdigest(),
+        "url": html_url,
+        "resolved_url": html_url,
+        "content_sha256": "c" * 64,
+        "content_type": "text/html",
+    }
+    legacy = {**html, "sha256": html["content_sha256"]}
+    del legacy["content_sha256"]
     sources = [
         {"id": "pdf", "kind": "uploaded_pdf", "data": data},
         {
@@ -438,16 +451,20 @@ def test_reader_citations_for_saved_documents_and_exact_pdf_passages() -> None:
         {"id": "internal", "kind": "artifact", "data": data},
     ]
     paper_source_citations.freeze_optional_sources(
-        sources, [{"id": "session", "optional_external_evidence": [external]}]
+        sources, [{"id": "session", "optional_external_evidence": [external, html, legacy]}]
     )
-    ref = sources[-1]["id"]
+    assert len(sources) == 6
+    ref, html_ref = (source["id"] for source in sources[-2:])
     assert sources[-1]["kind"] == "external_source"
+    assert sources[-1]["data"]["url"] == html_url
+    assert paper_source_citations._public_url("https://example.org/doc#secret") == ""
+    assert paper_source_citations._public_url("https://example.org/doc?token=private") == ""
     claim = {
         "id": "C1",
         "status": "established",
         "statement": "The document states “The arrangement is limited to supplies.”",
         "reasoning": "This quotation is retained in the exact saved document extract.",
-        "evidence_refs": ["pdf", "unread", "bad", "internal", ref],
+        "evidence_refs": ["pdf", "unread", "bad", "internal", ref, html_ref],
     }
     draft = papers.PaperDraft.model_validate(
         {
@@ -476,17 +493,27 @@ def test_reader_citations_for_saved_documents_and_exact_pdf_passages() -> None:
             "validation_warnings": [],
         }
     )
-    citations, bibliography = paper_source_citations.resolve(draft.model_dump(), {"sources": sources}, [])
-    assert {row["source_ref"] for row in citations} == {"pdf", ref}
-    assert all(row["quoted_pdf_pages"] == [2] for row in citations)
-    assert len(bibliography) == 2
+    citations, bibliography = paper_source_citations.resolve(
+        draft.model_dump(), {"sources": sources}, []
+    )
+    assert {row["source_ref"]: row["quoted_pdf_pages"] for row in citations} == {
+        "pdf": [2],
+        ref: [2],
+        html_ref: [],
+    }
+    assert len(bibliography) == 3
+    private = next(entry for entry in bibliography if entry["content_sha256"] == "c" * 64)
+    assert private["locator"] == ""
+    assert private["excerpt_sha256"] == html["excerpt_sha256"]
     tex = papers._tex(
         draft, [], "a" * 64, reader_citations=citations, reader_bibliography=bibliography
     )
     assert "Official arrangement.pdf" in tex
     assert url in tex
+    assert "token=private" not in tex and "#secret" not in tex
     for entry in bibliography:
-        assert r"\cite[p. 2]{" + entry["key"] + "}" in tex
+        command = r"\cite{" if entry is private else r"\cite[p. 2]{"
+        assert command + entry["key"] + "}" in tex
         assert tex.count(r"\bibitem{" + entry["key"] + "}") == 1
     assert not papers._tex_static_diagnostics(tex)
 

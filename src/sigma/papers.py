@@ -7673,16 +7673,19 @@ def _tex(
             displayed_reader_keys.add(key)
             pages = sorted({page for locator in locators for page in locator})
             qualifier = (
-                "[" + ("p. " if len(pages) == 1 else "pp. ")
-                + ", ".join(str(page) for page in pages) + "]"
+                "["
+                + ("p. " if len(pages) == 1 else "pp. ")
+                + ", ".join(str(page) for page in pages)
+                + "]"
                 if pages and all(locators)
                 else ""
             )
             citations.append(r"\cite" + qualifier + "{" + key + "}")
-        return r"\par\smallskip\noindent\textit{Sources linked to these claims:} " + ", ".join(
-            citations
-        ) + ".\n"
-
+        return (
+            r"\par\smallskip\noindent\textit{Sources linked to these claims:} "
+            + ", ".join(citations)
+            + ".\n"
+        )
 
     def article_paragraph(text: str, claim_ids: list[str] | None = None) -> str:
         # Claim IDs are traceability metadata, not reader-facing citations.
@@ -8511,7 +8514,9 @@ def _tex(
             parts.append(r"\par " + esc(entry["locator"]))
         for entry in visible_reader_entries:
             details = entry["label"] + ". "
-            details += "Saved extract (partial). " if entry["incomplete_extract"] else "Saved extract. "
+            details += (
+                "Saved extract (partial). " if entry["incomplete_extract"] else "Saved extract. "
+            )
             details += "Document version " + entry["content_sha256"][:12] + "."
             parts.append(r"\bibitem{" + entry["key"] + "} " + esc(details))
             if entry["locator"]:

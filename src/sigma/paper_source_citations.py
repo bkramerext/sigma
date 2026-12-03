@@ -37,7 +37,7 @@ def _saved_extract(row: Mapping[str, Any]) -> bool:
     )
 
 
-def _public_url(value: Any) -> str:
+def _http_url(value: Any) -> str:
     if not isinstance(value, str):
         return ""
     try:
@@ -55,9 +55,14 @@ def _public_url(value: Any) -> str:
     return ""
 
 
-def freeze_optional_sources(
-    sources: list[dict[str, Any]], sessions: list[dict[str, Any]]
-) -> None:
+def _public_url(value: Any) -> str:
+    url = _http_url(value)
+    if not url or "?" in url or "#" in url:
+        return ""
+    return url
+
+
+def freeze_optional_sources(sources: list[dict[str, Any]], sessions: list[dict[str, Any]]) -> None:
     """Project saved non-scholarly optional extracts with their exact version IDs.
 
     The saved session is the provenance here; this does not re-fetch or claim
@@ -70,9 +75,13 @@ def freeze_optional_sources(
         if not isinstance(origin, str) or not isinstance(rows, list):
             continue
         for row in rows:
-            if not isinstance(row, dict) or not _saved_extract(row):
+            if (
+                not isinstance(row, dict)
+                or not _saved_extract(row)
+                or not _digest(row.get("content_sha256"))
+            ):
                 continue
-            url = _public_url(row.get("url"))
+            url = _http_url(row.get("url"))
             identifier = "external:" + hashlib.sha256(url.encode()).hexdigest()
             if not url or row.get("id") != identifier:
                 continue
@@ -102,9 +111,7 @@ def _quoted_pages(claim: Mapping[str, Any], excerpt: str) -> list[int]:
     pages: set[int] = set()
     for quote in quotes:
         matched = [
-            int(chunks[index])
-            for index in range(1, len(chunks), 2)
-            if quote in chunks[index + 1]
+            int(chunks[index]) for index in range(1, len(chunks), 2) if quote in chunks[index + 1]
         ]
         if len(matched) == 1:
             pages.add(matched[0])
@@ -137,7 +144,8 @@ def resolve(
         ):
             continue
         digest = row.get("content_sha256") or row["sha256"]
-        url = _public_url(row.get("resolved_url")) or _public_url(row.get("url"))
+        raw_url = row.get("resolved_url") or row.get("url")
+        url = _public_url(raw_url)
         filename = row.get("filename")
         if ref in metadata:
             info = metadata[ref]
@@ -148,9 +156,13 @@ def resolve(
         else:
             label = "Saved external document"
         identity = json.dumps(
-            [label, url, digest, row["excerpt_sha256"]], ensure_ascii=False, separators=(",", ":")
+            [label, url or raw_url, digest, row["excerpt_sha256"]],
+            ensure_ascii=False,
+            separators=(",", ":"),
         )
-        key = linked.get(ref) or "sigma-source-" + hashlib.sha256(identity.encode()).hexdigest()[:24]
+        key = (
+            linked.get(ref) or "sigma-source-" + hashlib.sha256(identity.encode()).hexdigest()[:24]
+        )
         documents[ref] = {
             "key": key,
             "label": label,
@@ -159,6 +171,7 @@ def resolve(
             "excerpt_sha256": row["excerpt_sha256"],
             "incomplete_extract": bool(row.get("incomplete_extract")),
             "excerpt": row["excerpt"],
+            "pdf": source["kind"] == "uploaded_pdf" or row.get("content_type") == "application/pdf",
         }
 
     citations: list[dict[str, Any]] = []
@@ -173,12 +186,14 @@ def resolve(
                     "claim_id": claim["id"],
                     "source_ref": ref,
                     "citation_key": document["key"],
-                    "quoted_pdf_pages": _quoted_pages(claim, document["excerpt"]),
+                    "quoted_pdf_pages": (
+                        _quoted_pages(claim, document["excerpt"]) if document["pdf"] else []
+                    ),
                 }
             )
             if ref not in linked:
                 bibliography.setdefault(
                     document["key"],
-                    {key: value for key, value in document.items() if key != "excerpt"},
+                    {key: value for key, value in document.items() if key not in {"excerpt", "pdf"}},
                 )
     return citations, list(bibliography.values())
