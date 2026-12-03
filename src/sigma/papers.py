@@ -7717,9 +7717,7 @@ def _tex(
             # merely the overall character count. Actual compiler and PDF
             # checks still decide whether the resulting layout is acceptable.
             if columns_count >= 5:
-                longest_word = max(
-                    (len(word) for word in re.findall(r"\w+", values[0])), default=0
-                )
+                longest_word = max((len(word) for word in re.findall(r"\w+", values[0])), default=0)
                 weight = max(weight, min(42, 3 * longest_word))
             return weight
 

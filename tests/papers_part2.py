@@ -5353,9 +5353,9 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
             "title": "Operation Narrow Passage Layout Fixture",
             "diagrams": [onp_diagram],
             "sections": [
-                draft("project:pid").sections[0].model_copy(
-                    update={"tables": [onp_table, risk_table]}
-                ),
+                draft("project:pid")
+                .sections[0]
+                .model_copy(update={"tables": [onp_table, risk_table]}),
                 draft("project:pid").sections[1],
             ],
         }
