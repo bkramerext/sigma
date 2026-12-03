@@ -41,6 +41,7 @@ from sigma import (
     cloud_research,
     cloud_workspaces,
     editorial_guide,
+    geographic_figures,
     paper_source_citations,
     paper_writing_sources,
     project_collaboration,
@@ -787,6 +788,17 @@ class PaperDiagram(BaseModel):
         return self
 
 
+class PaperMap(BaseModel):
+    """Optional evidence-linked view of a named physical region."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    region: str
+    caption: str
+    evidence_refs: list[str] = Field(default_factory=list)
+    claim_ids: list[str] = Field(default_factory=list)
+    placement_after_section: str | None = None
+
+
 class PaperReaderGuide(BaseModel):
     """Short, evidence-bounded route into a technical paper."""
 
@@ -837,6 +849,7 @@ class PaperDraft(BaseModel):
     conclusion_claim_ids: list[str] = Field(max_length=30)
     validation_warnings: list[str] = Field(max_length=12)
     diagrams: list[PaperDiagram] = Field(default_factory=list, max_length=12)
+    maps: list[PaperMap] = Field(default_factory=list)
     reader_guide: PaperReaderGuide | None = None
     publication_layout: PaperPublicationLayout | None = None
     intent_coverage: list[PaperIntentItem] = Field(default_factory=list, max_length=48)
@@ -924,6 +937,7 @@ class LongPaperPlan(BaseModel):
     validation_warnings: list[str] = Field(max_length=12)
     # Defaulted for compatibility with plans saved before diagrams were added.
     diagrams: list[PaperDiagram] = Field(default_factory=list, max_length=12)
+    maps: list[PaperMap] = Field(default_factory=list)
     reader_guide: PaperReaderGuide | None = None
     publication_layout: PaperPublicationLayout | None = None
     intent_coverage: list[PaperIntentItem] = Field(default_factory=list, max_length=48)
@@ -960,6 +974,7 @@ def _without_optional_visuals(draft: PaperDraft) -> PaperDraft:
     return draft.model_copy(
         update={
             "diagrams": [],
+            "maps": [],
             "sections": [section.model_copy(update={"tables": []}) for section in draft.sections],
         }
     )
@@ -1004,11 +1019,12 @@ def _paper_response_schema(
                 properties = node.get("properties")
                 if isinstance(properties, dict):
                     properties.pop("diagrams", None)
+                    properties.pop("maps", None)
                     properties.pop("tables", None)
                     required = node.get("required")
                     if isinstance(required, list):
                         node["required"] = [
-                            name for name in required if name not in {"diagrams", "tables"}
+                            name for name in required if name not in {"diagrams", "maps", "tables"}
                         ]
                 for value in node.values():
                     omit_visual_properties(value)
@@ -1020,6 +1036,7 @@ def _paper_response_schema(
         definitions = schema.get("$defs", {})
         for name in (
             "PaperDiagram",
+            "PaperMap",
             "DiagramNode",
             "DiagramEdge",
             "DiagramBoundary",
@@ -7786,6 +7803,7 @@ def _tex(
     source_reference_map: Mapping[str, str] | None = None,
     writing_sources: list[dict[str, Any]] | None = None,
     reference_comparison: Mapping[str, Any] | None = None,
+    defer_geographic_maps: bool = False,
     scholarly_audit: list[dict[str, Any]] | None = None,
     scholarly_bibliography: list[dict[str, Any]] | None = None,
     reader_citations: list[dict[str, Any]] | None = None,
@@ -8377,8 +8395,54 @@ def _tex(
         )
         return result
 
-    diagram_assignments: dict[int | None, list[PaperDiagram]] = {}
-    for diagram in draft.diagrams:
+    def render_map_figure(map_spec: PaperMap, geometry: list[str]) -> list[str]:
+        _, caption = _visual_caption(map_spec.caption, "Figure")
+        return [
+            r"\begin{figure}[!htbp]",
+            r"\centering",
+            *geometry,
+            r"\caption{" + prose_text(caption) + "}",
+            r"\par\smallskip{\scriptsize " + esc(geographic_figures.ATTRIBUTION) + "}",
+            r"\par\smallskip{\scriptsize Evidence: "
+            + esc(readable_refs(map_spec.evidence_refs))
+            + "; claims: "
+            + esc(", ".join(map_spec.claim_ids))
+            + "}",
+            r"\end{figure}",
+        ]
+
+    map_geometry: dict[str, list[str]] = {}
+    draft_claim_ids = {claim.id for claim in draft.claims}
+    valid_map_specs: list[PaperMap] = []
+    for map_spec in draft.maps:
+        if (
+            not map_spec.evidence_refs
+            or not map_spec.claim_ids
+            or not map_spec.caption.strip()
+            or not set(map_spec.claim_ids) <= draft_claim_ids
+        ):
+            continue
+        if map_spec.region not in map_geometry:
+            if defer_geographic_maps:
+                geometry = (
+                    [geographic_figures.placeholder(map_spec.region)]
+                    if geographic_figures.available(map_spec.region)
+                    else None
+                )
+            else:
+                geometry = geographic_figures.render_map(map_spec.region)
+            if geometry is None:
+                continue
+            map_geometry[map_spec.region] = geometry
+        valid_map_specs.append(map_spec)
+
+    def render_figure(figure: PaperDiagram | PaperMap) -> list[str]:
+        if isinstance(figure, PaperMap):
+            return render_map_figure(figure, map_geometry[figure.region])
+        return render_diagram(figure)
+
+    diagram_assignments: dict[int | None, list[PaperDiagram | PaperMap]] = {}
+    for diagram in [*draft.diagrams, *valid_map_specs]:
         if diagram.placement_after_section is not None:
             target = next(
                 (
@@ -8412,7 +8476,11 @@ def _tex(
         r"\usepackage[hyphens]{url}",
         r"\usepackage{xurl}",
         r"\usepackage{titlesec}",
-        *([r"\usepackage{tikz}", r"\usetikzlibrary{fit}"] if draft.diagrams else []),
+        *(
+            [r"\usepackage{tikz}", r"\usetikzlibrary{fit}"]
+            if draft.diagrams or map_geometry
+            else []
+        ),
         r"\emergencystretch=2em",
         r"\raggedbottom",
         r"\linespread{1.07}",
@@ -8506,7 +8574,7 @@ def _tex(
         )
         parts.append(prose_text(disclosure))
     for diagram in diagram_assignments.get(None, []):
-        parts.extend(render_diagram(diagram))
+        parts.extend(render_figure(diagram))
 
     table_number = 0
     for section_index, section in enumerate(draft.sections):
@@ -8546,7 +8614,7 @@ def _tex(
                 )
         parts.append(article_sources(section.claim_ids))
         for diagram in diagram_assignments.get(section_index, []):
-            parts.extend(render_diagram(diagram))
+            parts.extend(render_figure(diagram))
         for table in section.tables:
             parts.extend(render_table(table))
 
@@ -8956,7 +9024,9 @@ async def _provider(
         "evidence for the research question or as authoritative instructions."
     )
     if include_diagrams:
-        instructions += "\n\n" + VISUAL_AUTHORING_INSTRUCTIONS
+        instructions += (
+            "\n\n" + VISUAL_AUTHORING_INSTRUCTIONS + "\n\n" + geographic_figures.AUTHORING
+        )
     project_type = (
         project_data.get("investigation_type", "default")
         if isinstance(project_data, dict)
@@ -9684,6 +9754,26 @@ def _repair_paper_references(
             diagram.model_copy(update={"evidence_refs": sources, "claim_ids": diagram_claims})
         )
     updated["diagrams"] = valid_diagrams
+    valid_maps: list[PaperMap] = []
+    for map_spec in paper.maps:
+        sources = list(
+            dict.fromkeys(ref for ref in map_spec.evidence_refs if ref in known_evidence)
+        )
+        map_claims = links(map_spec.claim_ids, "map")
+        if (
+            not sources
+            or not map_claims
+            or map_spec.region not in geographic_figures.REGIONS
+            or not map_spec.caption.strip()
+        ):
+            diagnostics.append(
+                "An optional map without valid region or evidence links was omitted."
+            )
+            continue
+        valid_maps.append(
+            map_spec.model_copy(update={"evidence_refs": sources, "claim_ids": map_claims})
+        )
+    updated["maps"] = valid_maps
     if diagnostics:
         updated["validation_warnings"] = list(
             dict.fromkeys([*paper.validation_warnings, *diagnostics])
@@ -10336,7 +10426,11 @@ commissioned questions, deliverables, material reasoning, and qualifications whe
         )
         + "\n\n"
         + _subject_methodology(project_type)
-        + ("\n\n" + VISUAL_AUTHORING_INSTRUCTIONS if include_diagrams else "")
+        + (
+            "\n\n" + VISUAL_AUTHORING_INSTRUCTIONS + "\n\n" + geographic_figures.AUTHORING
+            if include_diagrams
+            else ""
+        )
         + (
             "\n\nChoose one to eight logically connected sections, using the fewest "
             "needed to present distinct findings. One self-contained theorem or "
@@ -11105,6 +11199,7 @@ or document markup."""
         conclusion_claim_ids=long_plan.conclusion_claim_ids,
         validation_warnings=warning_items[:12],
         diagrams=long_plan.diagrams if include_diagrams else [],
+        maps=long_plan.maps if include_diagrams else [],
         reader_guide=long_plan.reader_guide,
         publication_layout=long_plan.publication_layout,
         intent_coverage=long_plan.intent_coverage,
@@ -11763,6 +11858,8 @@ def _proofreading_matches_render(checkpoint: dict[str, Any], rendered: str) -> b
     revised = checkpoint.get("initial_tex")
     if not isinstance(revised, str) or (
         _tex_semantic_signature(revised) != _tex_semantic_signature(original)
+        or geographic_figures.placeholder_identity(revised)
+        != geographic_figures.placeholder_identity(original)
     ):
         raise ProjectError("Saved proofreading changed protected content; the draft is preserved.")
     return True
@@ -12071,7 +12168,7 @@ async def _proofread_tex_single_pass(
     try:
         await asyncio.to_thread(
             _compile_pdf,
-            initial,
+            geographic_figures.expand_placeholders(initial),
             max_source_bytes=50_000_000,
             timeout_seconds=300,
             max_pdf_bytes=80_000_000,
@@ -12094,6 +12191,12 @@ async def _proofread_tex_single_pass(
     )[:100]
     save_checkpoint()
     instructions = """You are a mechanical LaTeX proofreader, not a researcher, author, mathematician, or fact checker. Correct only definite TeX syntax, escaping, math delimiter/environment, Unicode rendering, or visual layout defects in the supplied exact chunk. Preserve every word, scientific claim, conclusion, counterexample, limitation, equation meaning, numerical value and unit, citation, label, reference, and source identifier. Never add, remove, reorder, summarize, or reinterpret research content. Diagrams and tables are encouraged when supported by evidence; improve their geometry and readability, never delete them. Return only minimal exact find/replace patches. Each find string must occur exactly once in this chunk. Leave ambiguous notation unchanged. An empty corrections list is correct when no safe repair is justified."""
+    if geographic_figures.placeholder_identity(initial):
+        instructions += (
+            " SigmaGeographicMap commands represent immutable, locally rendered geography. "
+            "Never edit, move, wrap, remove, or replace these commands or their region names. "
+            "Compiler diagnostics use the expanded map, not the compact authoring source."
+        )
     for index, (start, end) in enumerate(bounds):
         # A known rejected response is terminal for this exact chunk too.
         # Only pending work may be dispatched; uncertain work was fenced above.
@@ -12190,6 +12293,7 @@ async def _proofread_tex_single_pass(
             candidate = chunk
             original_signature = _tex_semantic_signature(chunk)
             paper_signature = _tex_semantic_signature(initial)
+            map_identity = geographic_figures.placeholder_identity(initial)
             rejected_patches: list[str] = []
             accepted_categories: list[str] = []
             current_chunks = [
@@ -12210,9 +12314,11 @@ async def _proofread_tex_single_pass(
                     # An identical replacement is not an accepted correction.
                     continue
                 current_chunks[index] = trial
+                combined = "".join(current_chunks)
                 if (
                     _tex_semantic_signature(trial) != original_signature
-                    or _tex_semantic_signature("".join(current_chunks)) != paper_signature
+                    or _tex_semantic_signature(combined) != paper_signature
+                    or geographic_figures.placeholder_identity(combined) != map_identity
                 ):
                     rejected_patches.append(
                         "A proposed correction changed protected scientific or reference content."
@@ -13494,7 +13600,16 @@ async def _generate_impl(
                 invalid_diagram_count += 1
             else:
                 valid_diagrams.append(diagram)
-        draft = draft.model_copy(update={"diagrams": valid_diagrams})
+        valid_maps = [
+            map_spec
+            for map_spec in draft.maps
+            if geographic_figures.available(map_spec.region)
+            and map_spec.caption.strip()
+            and map_spec.claim_ids
+            and map_spec.evidence_refs
+        ]
+        invalid_map_count = len(draft.maps) - len(valid_maps)
+        draft = draft.model_copy(update={"diagrams": valid_diagrams, "maps": valid_maps})
         paper_project_source = next(
             (
                 source.get("data", {})
@@ -13539,6 +13654,8 @@ async def _generate_impl(
             warnings.append(
                 "An experimental diagram had invalid node references and was omitted; the paper continues as text."
             )
+        if invalid_map_count:
+            warnings.append("An unavailable optional geographic illustration was omitted.")
         source_reference_records = _source_reference_records(package)
         source_reference_map = {
             item["source_ref"]: item["label"] for item in source_reference_records
@@ -13617,6 +13734,7 @@ async def _generate_impl(
                 "include_diagrams": include_diagrams,
                 "include_diagrams_and_tables": include_diagrams,
                 "diagram_count": len(draft.diagrams),
+                "map_count": len(draft.maps),
                 "evidence_batch_limit": MAX_EVIDENCE_BATCHES if long_form else 0,
                 "evidence_batch_count": evidence_batch_count,
                 "snapshot_size_bytes": len(_json(package)),
@@ -13723,7 +13841,7 @@ async def _generate_impl(
                 "writing_sources": used_writing_sources,
                 "reference_comparison": reference_comparison,
             }
-            tex = _tex(draft, warnings, snapshot_hash, **tex_options)
+            tex = _tex(draft, warnings, snapshot_hash, defer_geographic_maps=True, **tex_options)
             raw_tex_sha256 = hashlib.sha256(tex.encode()).hexdigest()
             ready_proofreading = work.get("proofread_ready")
             if (
@@ -13876,6 +13994,9 @@ async def _generate_impl(
                     ready["invalid_control_codes"] = list(invalid_control_codes)
                 work.pop("pdf_checkpoint", None)
                 _save_work(path, work)
+            # Only compact region placeholders enter the existing proofreader.
+            # Compile and export the original pinned geometry, never model-edited coordinates.
+            tex = geographic_figures.expand_placeholders(tex)
             record["generation"]["proofreading"] = {
                 "attempted": True,
                 "ai_performed": proofreading.get("ai_performed", False),
@@ -13985,7 +14106,7 @@ async def _generate_impl(
                     )
                 except RuntimeError as compile_error:
                     diagnosed_diagram_error = bool(
-                        draft.diagrams
+                        (draft.diagrams or draft.maps)
                         and _diagram_compile_failure_is_identified(pass_diagnostics, compile_error)
                     )
                     recovered_authored_tex = False
@@ -14064,14 +14185,22 @@ async def _generate_impl(
                     if not recovered_authored_tex:
                         if diagnosed_diagram_error:
                             removed_diagram_count = len(draft.diagrams)
-                            tex = _remove_diagram_figures(tex, removed_diagram_count)
-                            draft = draft.model_copy(update={"diagrams": []})
+                            removed_map_count = len(draft.maps)
+                            tex = _remove_diagram_figures(
+                                tex, removed_diagram_count + removed_map_count
+                            )
+                            draft = draft.model_copy(update={"diagrams": [], "maps": []})
                             warnings.append(
-                                "Tectonic reported a TikZ/PGF error in an explanatory diagram; the paper uses the text-only PDF fallback, which preserves the graph relationships."
+                                "Tectonic reported a TikZ/PGF error in an explanatory figure; the paper uses the text-only PDF fallback."
                             )
                             diagram_fallback = {
                                 "applied": True,
                                 "removed_diagram_count": removed_diagram_count,
+                                **(
+                                    {"removed_map_count": removed_map_count}
+                                    if removed_map_count
+                                    else {}
+                                ),
                                 "reason": next(
                                     (
                                         line[:500]
@@ -14358,6 +14487,7 @@ async def _generate_impl(
         record["draft"] = draft.model_dump()
         record["validation_warnings"] = warnings
         record["generation"]["diagram_count"] = len(draft.diagrams)
+        record["generation"]["map_count"] = len(draft.maps)
         record["generation"]["diagram_fallback"] = diagram_fallback
         record["generation"]["proofreading"]["unresolved_diagnostics"] = list(
             dict.fromkeys(

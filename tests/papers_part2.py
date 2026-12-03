@@ -5211,8 +5211,146 @@ def test_table_cell_math_escaping_and_currency_regression() -> None:
         assert pdf.startswith(b"%PDF-")
 
 
+def _check_optional_geographic_figures() -> None:
+    from sigma import geographic_figures
+
+    ordinary = draft("project:pid")
+    map_spec = papers.PaperMap(
+        region="Amazon basin",
+        caption="Generalized geographic context for the discussion of the Amazon basin.",
+        evidence_refs=["project:pid"],
+        claim_ids=["C1"],
+        placement_after_section="Evidence reviewed",
+    )
+    mapped = ordinary.model_copy(update={"maps": [map_spec]})
+    for model in (papers.PaperDraft, papers.LongPaperPlan):
+        enabled = papers._paper_response_schema(model, include_diagrams=True)
+        disabled = papers._paper_response_schema(model, include_diagrams=False)
+        assert "maps" in enabled["properties"]
+        assert "maps" not in disabled["properties"]
+        assert "PaperMap" not in disabled.get("$defs", {})
+
+    with patch.object(geographic_figures, "_land", side_effect=AssertionError("unexpected load")):
+        original_tex = papers._tex(ordinary, [], "fixture")
+        assert papers._tex(papers._without_optional_visuals(mapped), [], "fixture") == original_tex
+        unsupported = map_spec.model_copy(update={"region": "Unknown region"})
+        assert (
+            papers._tex(ordinary.model_copy(update={"maps": [unsupported]}), [], "fixture")
+            == original_tex
+        )
+    with patch.object(geographic_figures, "_land", side_effect=OSError("unavailable")):
+        assert papers._tex(mapped, [], "fixture") == original_tex
+
+    repaired = papers._repair_paper_references(
+        mapped.model_copy(
+            update={"maps": [map_spec.model_copy(update={"evidence_refs": ["missing"]})]}
+        ),
+        {"project:pid"},
+    )
+    assert not repaired.maps
+    deferred = papers._tex(mapped, [], "fixture", defer_geographic_maps=True)
+    rendered = papers._tex(mapped, [], "fixture")
+    assert r"\SigmaGeographicMap{Amazon basin}" in deferred
+    assert r"\begin{tikzpicture}" not in deferred
+    assert geographic_figures.expand_placeholders(deferred) == rendered
+    assert geographic_figures.expand_placeholders(rendered) == rendered
+    assert r"\begin{tikzpicture}" in rendered
+    assert r"\SigmaGeographicMap" not in rendered
+    assert "Made with Natural Earth" in rendered
+    assert r"\includegraphics" not in rendered
+    assert r"\input{" not in rendered
+    assert len(rendered) > len(deferred)
+    assert rendered.index("Evidence reviewed") < rendered.index(r"\begin{figure}")
+    assert rendered.index(r"\end{figure}") < rendered.index("Interpretation")
+    assert geographic_figures.render_map("World")
+    assert geographic_figures.render_map("Amazon basin") == geographic_figures.render_map(
+        "Amazon basin"
+    )
+
+    # Exercise the real proofreading checkpoint, not merely the final renderer.
+    # The synthetic provider sees only compact placeholders; the diagnostics
+    # compiler receives the expanded source. Resume must not replay a response.
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "map-proofreading.sigma"
+        view = initialize_project(path, "Map proofread fixture", "Explain geographic context.")
+        state = papers._new_work(
+            "a" * 64, view.project.id, "b" * 64, "fixture", "high", kind="one_shot"
+        )
+        compiler_inputs: list[str] = []
+        provider_inputs: list[str] = []
+        real_compile = papers._compile_pdf
+        has_compiler = bool(shutil.which("tectonic"))
+
+        def compile_diagnostic(tex, **kwargs):
+            compiler_inputs.append(tex)
+            assert r"\SigmaGeographicMap" not in tex
+            if has_compiler:
+                return real_compile(tex, **kwargs)
+            return b"%PDF-fixture"
+
+        async def provider(packet, *_args, **_kwargs):
+            chunk = packet["exact_tex_chunk"]
+            provider_inputs.append(chunk)
+            assert r"\begin{tikzpicture}" not in chunk
+            assert not any("Undefined control sequence" in line for line in packet["diagnostics"])
+            return papers.TeXProofreadResult(corrections=[]), "fixture"
+
+        async def report(*_args, **_kwargs):
+            pass
+
+        async def run():
+            return await papers._proofread_tex(
+                deferred,
+                state,
+                binding={"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                config={"model": "fixture", "reasoning_effort": "high"},
+                project_id=view.project.id,
+                project_path_value=str(path),
+                report=report,
+            )
+
+        with (
+            patch.object(papers, "_compile_pdf", new=compile_diagnostic),
+            patch.object(papers, "_provider_structured", new=provider),
+        ):
+            corrected, receipt = asyncio.run(run())
+            assert corrected == deferred and receipt["status"] == "complete"
+            assert compiler_inputs == [rendered]
+            assert "".join(provider_inputs) == deferred
+            before = len(provider_inputs)
+            assert papers._proofreading_matches_render(state["proofreading"], deferred)
+            resumed, reused = asyncio.run(run())
+            assert resumed == corrected and reused["status"] == "complete"
+            assert len(provider_inputs) == before and compiler_inputs == [rendered]
+        assert geographic_figures.placeholder_identity(deferred) != (
+            geographic_figures.placeholder_identity(
+                deferred.replace("Amazon basin}", "Congo basin}", 1)
+            )
+        )
+        assert geographic_figures.placeholder_identity(original_tex) == ()
+        if has_compiler:
+            print("PASS real geographic proofreading diagnostics and checkpoint resume")
+
+    if shutil.which("tectonic"):
+        # Compile the exported standalone source, without the package dataset.
+        with patch.object(geographic_figures, "_land", side_effect=AssertionError("dataset used")):
+            pdf = papers._compile_pdf(rendered, timeout_seconds=90)
+        assert pdf.startswith(b"%PDF")
+        document = pypdfium2.PdfDocument(pdf)
+        try:
+            text = " ".join(
+                document[index].get_textpage().get_text_range() for index in range(len(document))
+            )
+            assert "Amazon basin" in text
+            assert "Natural Earth" in text
+            print("PASS real geographic figure PDF from standalone exported TeX")
+        finally:
+            document.close()
+
+
 def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     """Compile realistic fixture PDFs and gate on width/layout warnings."""
+    _check_optional_geographic_figures()
     assert papers._visual_caption("Table 1. Synthetic comparison.", "Table") == (
         "1",
         "Synthetic comparison.",
