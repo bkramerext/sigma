@@ -376,3 +376,6 @@ Prior merged assignments superseded. Operator authorizes exactly three PQ implem
 
 
 COORDINATOR — #1137 all CI green at bbe1e4f9, I final delta review assigned. Reconcile feature against current main including P #1136 49bf5a28 with exact hunk preservation, rerun required CI on combined candidate, do not merge. This is necessary because previous green candidate predates P paper renderer changes. Report exact combined head and retain all prior tests.
+
+
+COORDINATOR — URGENT — #1137 bbe1e4f9 all six workflows green, mergeable=false. Existing reconciliation assignment remains active: resolve actual current-main conflicts preserving P and your exact editorial corrections, coordinate P on B-reported renderer regression, no overwrite or unrelated fixes. Submit combined exact candidate and full CI now; if P has a necessary shared correction, reconcile it subsequently. I delta review required. Do not self merge.
