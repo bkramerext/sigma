@@ -1686,10 +1686,10 @@ def _break_display_math(body: str) -> str:
     """Break independent top-level display expressions at explicit quad spacing."""
     # Do not break through a group, math environment or paired stretchy
     # delimiter. Unbreakable equations remain intact for PDF verification.
-    if any(command in body for command in (r"\begin", r"\end", r"\left", r"\right")):
+    if r"\begin" in body or r"\end" in body:
         return body
     depth = 0
-    cursor = 0
+    stretch_depth = 0
     rows: list[str] = []
     start = 0
     for match in re.finditer(r"\\[A-Za-z]+|\\.|[{}()[\]]", body):
@@ -1698,16 +1698,19 @@ def _break_display_math(body: str) -> str:
             depth += 1
         elif token in ("}", ")", "]"):
             depth -= 1
-        elif token == r"\qquad" and depth == 0:
+        elif token == r"\left":
+            stretch_depth += 1
+        elif token == r"\right":
+            stretch_depth -= 1
+        elif token == r"\qquad" and depth == 0 and stretch_depth == 0:
             rows.append(body[start : match.start()].strip())
             start = match.end()
-        if depth < 0:
+        if depth < 0 or stretch_depth < 0:
             return body
-        cursor = match.end()
-    if depth or not rows:
+    if depth or stretch_depth or not rows:
         return body
     rows.append(body[start:].strip())
-    if not all(rows) or cursor > len(body):
+    if not all(rows):
         return body
     return r"\begin{gathered}" + r" \\ ".join(rows) + r"\end{gathered}"
 
@@ -10741,13 +10744,19 @@ def _publication_layout_warnings(diagnostics: list[str]) -> list[str]:
 
 _PDF_PRINTED_MATH = re.compile(
     r"\\(?:[\[\]()]|(?:frac|dfrac|tfrac|sqrt|sum|prod|begin|end|operatorname)\s*[{_])"
+    r"|\$[^$\r\n]{0,120}[A-Za-z0-9]\s*[=^_!]\s*[A-Za-z0-9{][^$\r\n]{0,120}\$"
 )
 
 
 def _pdf_printed_math_warning(textpage: pypdfium2.PdfTextPage, page_number: int) -> str | None:
     """Use actual PDF text and font evidence, not merely successful compilation."""
     text = textpage.get_text_range(errors="replace")
-    for match in _PDF_PRINTED_MATH.finditer(text):
+    for candidate_number, match in enumerate(_PDF_PRINTED_MATH.finditer(text)):
+        if candidate_number >= 512:
+            return (
+                f"Rendered math inspection reached its candidate bound on PDF page {page_number}; "
+                "manual typesetting review is required."
+            )
         # PDFium's text and glyph indexes can differ. Its native mapping
         # preserves the location even when a text run contains excluded glyphs.
         index = pypdfium2.raw.FPDFText_GetCharIndexFromTextIndex(
@@ -10755,9 +10764,17 @@ def _pdf_printed_math_warning(textpage: pypdfium2.PdfTextPage, page_number: int)
         )
         obj = textpage.get_textobj(index) if index >= 0 else None
         if obj is not None:
-            font = obj.get_font().get_base_name()
-            if re.search(r"mono|courier|cmtt|lmtt|typewriter", font, re.IGNORECASE):
-                # Explicit literal code is intentionally printed as TeX syntax.
+            try:
+                font = obj.get_font().get_base_name()
+            except (RuntimeError, ValueError):
+                font = ""
+            if re.search(
+                r"mono|courier|cmtt|lmtt|typewriter|math|cmsy|cmex|cmmi",
+                font,
+                re.IGNORECASE,
+            ):
+                # Literal code and real mathematical glyphs (e.g. setminus)
+                # are not evidence that the prose escaper printed a formula.
                 continue
         return (
             f"Potential unrendered mathematical TeX on PDF page {page_number}: "
@@ -10795,7 +10812,11 @@ def _pdf_text_bounds_diagnostics(pdf: bytes) -> tuple[int, list[str]]:
                             f"PDF geometry inspection reached the {MAX_PDF_TEXT_BOXES:,}-character safety bound."
                         )
                         return page_count, warnings
-                    math_warning = _pdf_printed_math_warning(textpage, page_number + 1)
+                    math_warning = (
+                        _pdf_printed_math_warning(textpage, page_number + 1)
+                        if character_count
+                        else None
+                    )
                     if math_warning:
                         warnings.append(math_warning)
                     geometry_warning_start = len(warnings)
