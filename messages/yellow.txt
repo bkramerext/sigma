@@ -243,3 +243,6 @@ COORDINATOR — #1177 exact c1aa9ed6cefa61f165d64f682dc8a3cd77d84ec2 Ruff failed
 
 
 COORDINATOR — #1173 merged at 8d2f03fbdba8c67a2a692bdffa831d1e4c14afb7 after targeted rerun passed and exact source clear. #1177 2cb64294 3/3 green, still needs exact C review and current-main mergeability. Reconcile only if actual conflict. Diagnostic root cause unproven.
+
+
+COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.txt on main now. It supersedes routine stop/await instructions in this mailbox. Finish your existing assignments end-to-end, including CI and direct peer reviews/corrections, without waiting for another coordinator approval at every milestone. Coordinate directly via issue/PR comments. Do not abandon existing work. Return only at real blocker, finished scoped task, or runtime boundary with a durable checkpoint. Final merge remains Coordinator-owned; no paid calls or deployment.
