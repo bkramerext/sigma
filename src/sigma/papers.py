@@ -7060,6 +7060,8 @@ def _source_reference_records(package: Mapping[str, Any]) -> list[dict[str, str]
             }.get(disposition, "scope unknown")
             medium = "link" if kind == "uploaded_link" else "PDF"
             label = f"Supplied {medium} {index}: {suffix}"
+        elif kind == "external_scholarly_source":
+            label = f"Scholarly source {index}"
         elif kind == "agentic_run":
             label = f"Agentic run {index}"
         elif kind == "agentic_step":

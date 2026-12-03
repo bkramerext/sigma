@@ -201,7 +201,10 @@ def catalog(package: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
             set(metadata) != {"authors", *text_fields}
             or not isinstance(authors, list)
             or not 1 <= len(authors) <= scholarly_metadata.MAX_AUTHORS
-            or any(not isinstance(a, str) or not 0 < len(a) <= scholarly_metadata.MAX_VALUE for a in authors)
+            or any(
+                not isinstance(a, str) or not 0 < len(a) <= scholarly_metadata.MAX_VALUE
+                for a in authors
+            )
             or sum(map(len, authors)) > 4000
             or any(
                 not isinstance(metadata.get(key), str) or len(metadata[key]) > 2048
@@ -249,7 +252,8 @@ INSTRUCTIONS = (
 # advisory only; arbitrary theorem names cannot be identified exhaustively by regex.
 _NAMED_RESULT = re.compile(
     r"\b(?:[A-Z][A-Za-zÀ-ÖØ-öø-ÿ]+(?:[–—-][A-Z][A-Za-zÀ-ÖØ-öø-ÿ]+)+"
-    r"(?:\s+(?:theorem|lemma|inequality)|(?=\s+(?:gives|implies|settles|states|yields|establishes)))"
+    r"(?:\s+(?:theorem|lemma|inequality)|"
+    r"(?=\s+(?:gives|implies|settles|states|yields|establishes)))"
     r"|[A-Z][A-Za-zÀ-ÖØ-öø-ÿ]+[’']s\s+"
     r"(?:[a-z]+\s+){0,3}(?:theorem|lemma|inequality))\b"
 )

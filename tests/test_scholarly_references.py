@@ -147,7 +147,9 @@ def test_dependency_identity_deduplication_and_invalid_claim_links() -> None:
     assert audit[0]["reason"] == "missing_or_nonmatching_exact_quotation"
     claim = _claim("source-1")
     claim["scholarly_dependencies"] = []
-    claim["statement"] = "Hermite–Lindemann gives the first case; Ax’s differential theorem is needed."
+    claim["statement"] = (
+        "Hermite–Lindemann gives the first case; Ax’s differential theorem is needed."
+    )
     audit, bibliography = scholarly_references.resolve([claim], package)
     assert not bibliography
     assert {row["name"] for row in audit} == {
