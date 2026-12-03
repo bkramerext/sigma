@@ -156,8 +156,7 @@ _EXTERNAL_PREFIX = re.compile(r"(?:[A-Z][\w-]*[’\']s|\[[^\]]+\])\s*$")
 # cannot safely be bound by matching the number alone. Decline the entire
 # projection rather than modifying a possibly external statement.
 _ATTRIBUTION_CUE = re.compile(
-    r"\b(?:according to|as (?:stated|proved|shown|reported|described) (?:by|in)|"
-    r"(?:stated|proved|shown|reported|described|cited) (?:by|in)|"
+    r"\b(?:according to|attributed to|stated|proved|shown|reported|described|cited|"
     r"(?:see|cf\.?)\s+[A-Z][a-z]+|(?:19|20)\d{2})\b",
     re.IGNORECASE,
 )
