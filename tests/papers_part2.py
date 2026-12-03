@@ -5483,6 +5483,140 @@ def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     print("PASS real overprint negative control: overlapping glyph boxes require layout review")
 
 
+def test_factorial_math_and_literal_code_rendering() -> None:
+    """Synthetic scientific math regression; no private manuscript or provider call."""
+    inline = r"$n!=\prod_{j=1}^{n}j$"
+    cases = (
+        r"\[A_{n,k}=\begin{cases}\frac{n!}{k!(n-k)!},&0\le k\le n,"
+        r"\\0,&\text{otherwise}.\end{cases}\]"
+    )
+    nested = (
+        r"\[q(x)=\begin{cases}\begin{cases}1!,&x=0,\\2!,&x=1."
+        r"\end{cases},&x\ge0,\\0,&x<0.\end{cases}\]"
+    )
+    rows = [
+        r"A_{n}=\sum_{j=1}^{n}\frac{(j+1)!}{j!}",
+        r"B_{n}=\prod_{j=1}^{n}\frac{(j+2)!}{(j+1)!}",
+        r"C_{n}=\sum_{j=1}^{n}\frac{(j+3)!}{(j+2)!}",
+        r"D_{n}=\prod_{j=1}^{n}\frac{(j+4)!}{(j+3)!}",
+    ]
+    long_math = r"\[" + r"\qquad ".join(rows) + r"\]"
+    literal = r"\[\frac{1!}{2!}\]"
+    code = chr(96) + literal + chr(96)
+    rendered_code = r"\texttt{" + papers._latex(literal) + "}"
+    assert papers._latex_prose(inline) == inline
+    for opening, closing, expected in (
+        ("$", "$", inline),
+        ("$$", "$$", r"\[n!=\prod_{j=1}^{n}j\]"),
+        (r"\(", r"\)", inline),
+        (r"\[", r"\]", r"\[n!=\prod_{j=1}^{n}j\]"),
+    ):
+        doubled = opening + r"n!=\\prod_{j=1}^{n}j" + closing
+        assert papers._latex_table_cell(doubled) == expected
+    assert papers._latex_prose(cases) == cases
+    assert papers._latex_prose(nested) == nested
+    rendered_long = papers._latex_prose(long_math)
+    assert rendered_long == r"\[\begin{gathered}" + r" \\ ".join(rows) + r"\end{gathered}\]"
+    assert papers._latex_prose(code) == rendered_code
+    assert papers._latex_table_cell(code) == rendered_code
+    assert papers._restore_escaped_math_in_tex(rendered_code) == (rendered_code, 0)
+    for source in (inline, cases, nested, r"\(\frac{n!}{2}\)"):
+        restored, count = papers._restore_escaped_math_in_tex(papers._latex(source))
+        assert count == 1
+        assert restored == papers._latex_prose(source, display_long_math=True)
+    for unsafe in (
+        r"\[\input{private_file}\]",
+        r"\[\def\x{1}x!\]",
+        r"\[\begin{cases}n!,&x=0,\\\input{private_file},&x=1.\end{cases}\]",
+        r"\[\begin{cases}1!\end{array}\]",
+    ):
+        escaped = papers._latex(unsafe)
+        assert papers._latex_prose(unsafe) == escaped
+        assert papers._restore_escaped_math_in_tex(escaped) == (escaped, 0)
+
+    original = draft()
+    paragraphs = [
+        "The finite counting identity is " + inline + ".",
+        "The following expression separates two cases. " + cases,
+        "A nested case is also retained. " + nested,
+        "Independent finite expressions are displayed below. " + long_math,
+        "Literal notation for the renderer is " + code + ".",
+    ]
+    claim = original.claims[0].model_copy(
+        update={"statement": "The synthetic factorial relation is " + inline + "."}
+    )
+    paper = original.model_copy(
+        update={
+            "title": "A mathematician’s factorial fixture",
+            "claims": [claim],
+            "sections": [
+                original.sections[0].model_copy(update={"paragraphs": paragraphs}),
+                original.sections[1],
+            ],
+        }
+    )
+    tex = papers._tex(paper, [], "f" * 64, math_style=True, include_claim_details=True)
+    assert r"\title{A mathematician\textquoteright{}s factorial fixture}" in tex
+    assert cases in tex and nested in tex and rendered_long in tex
+    assert tex.count(inline) >= 2  # body and claim notes
+    assert rendered_code in tex
+    assert paper.sections[0].paragraphs == paragraphs
+    assert papers._restore_escaped_math_in_tex(tex) == (tex, 0)
+    assert not any(
+        "escaped into printable text" in item for item in papers._tex_static_diagnostics(tex)
+    )
+    if not shutil.which("tectonic"):
+        import os
+
+        assert os.environ.get("SIGMA_REQUIRE_REAL_PAPER_PDF") != "1", (
+            "Rendered math acceptance requires installed Tectonic"
+        )
+        return
+    diagnostics: list[str] = []
+    pdf = papers._compile_pdf(tex, timeout_seconds=90, diagnostics=diagnostics)
+    assert pdf.startswith(b"%PDF-")
+    _, warnings = papers._pdf_text_bounds_diagnostics(pdf)
+    assert not any(
+        "unrendered mathematical TeX" in item or "horizontal page bounds" in item
+        for item in warnings
+    ), warnings
+    assert not any(r"Overfull \hbox" in item for item in diagnostics), diagnostics
+    with pypdfium2.PdfDocument(pdf) as document:
+        extracted = ""
+        for page in document:
+            textpage = page.get_textpage()
+            try:
+                extracted += textpage.get_text_range()
+            finally:
+                textpage.close()
+                page.close()
+        assert literal in extracted, extracted
+        assert "mathematician’s" in extracted or "mathematician's" in extracted
+    # Real PDFs can compile successfully while displaying escaped math.
+    # Put both failures on separate pages: an earlier diagnostic must not
+    # suppress later geometry inspection.
+    damaged = tex.replace(
+        r"\end{document}",
+        r"\clearpage\noindent "
+        + papers._latex(cases)
+        + "\n"
+        + r"\clearpage\noindent "
+        + papers._latex("$n!$")
+        + "\n"
+        + r"\clearpage\noindent\hspace*{.95\textwidth}"
+        + r"\makebox[0pt][l]{$"
+        + "+".join([r"x^{123}"] * 30)
+        + r"$}"
+        + "\n"
+        + r"\end{document}",
+    )
+    bad_pdf = papers._compile_pdf(damaged, timeout_seconds=90)
+    _, bad_warnings = papers._pdf_text_bounds_diagnostics(bad_pdf)
+    assert sum("unrendered mathematical TeX" in item for item in bad_warnings) >= 2, bad_warnings
+    assert any("horizontal page bounds" in item for item in bad_warnings), bad_warnings
+    print("PASS real PDF factorial math, literal code, escaped-math and clipping controls")
+
+
 def test_fast_long_draft_obeys_combined_diagram_and_table_preference() -> None:
     package, plan = fast_package()
     plan = plan.model_copy(

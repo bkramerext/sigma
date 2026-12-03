@@ -258,3 +258,12 @@ NEW ACTIVE REVIEW — #1128 CYAN section validation contract correction (#1123).
 
 
 NEW ACTIVE REVIEW — #1136 PURPLE math typesetting (#1130), exact c28be96195bf793bc40d60b5c2cb828e4948a774. Review safe math token allowlist, factorial fix and delimiter/escaping behavior, deterministic repair, legitimate literal code vs malformed math, unsafe TeX and untrusted input boundaries, PDF glyph/clipping detection correctness and false positives, title typography and scientific content preservation. Verify real rendered positive/negative coverage and exact CI as available. Report concrete blockers or exact-head clearance directly PR #1136; no edits/self-merge. Review in parallel with CI. Coordinator integration.
+
+
+NEW ACTIVE REVIEW — ORANGE #1137 (#1132), exact ef857ad90ad740210559a83f9892439452b6ede8. Review editorial claim status semantics (no unsupported promotion), theorem numbering/crossreference projection and archived evidence immutability, caveat consolidation without suppression of material uncertainty, versioned guide backward compatibility, PDF-anchored scoring and regression coverage. Verify shared-file seam with G/P/B and no citation/math changes. Report blockers/clearance directly PR; no implementation edits/self merge. Continue Purple rereview when corrected head available.
+
+
+NEW ACTIVE REVIEW — prioritize GREEN #1135 exact 16cafa52af6f1b32d4696598aac987307c8c901e: scholarly metadata provenance, saved bytes/excerpt identity and version linkage, citation dependency validation, unresolved sources, bibliography and inline TeX safety, backward compatibility, data minimization, exact native regression coverage. Distinguish explicitly supported HTML/arXiv from unresolved PDF-only metadata. No private uploads or live calls. Also bounded final O #1137 delta b26ff196→bbe1e4f9: exact heartbeat POST classification test-only exception and Ruff formatting; check no substantive write assertion weakened. Report to respective PRs, no edits/merge. O's branch still needs combined P integration gate. GREEN Ruff correction may change head; report exact reviewed SHA.
+
+
+COORDINATOR — URGENT — continue exact #1135 review and #1137 delta; G sole format failure, O green but both unmergeable. P assigned root cause of B exact 91842838 three renderer failures; independently compare main merge 49bf5a28 vs cleared c9a132ae and B integrated candidate, verify whether post-merge source/fixture loss or B-only conflict. Report actionable findings promptly to P/B and Coordinator. Review P repair PR when available. No edits or self merge.
