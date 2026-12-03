@@ -15545,6 +15545,10 @@ async def _generate_impl(
                             tex = _remove_diagram_figures(
                                 tex, removed_diagram_count + removed_map_count
                             )
+                            if work["paper_render_revision"] >= 6:
+                                tex = paper_source_citations.prune_unused_reader_bibliography(
+                                    tex, {entry["key"] for entry in reader_bibliography}
+                                )
                             draft = draft.model_copy(update={"diagrams": [], "maps": []})
                             if work["paper_render_revision"] >= 5:
                                 # Preserve the accepted corrected TeX. Its

@@ -288,6 +288,39 @@ def _passage_pages(passage: Mapping[str, Any], excerpt: str) -> list[int]:
     return []
 
 
+def prune_unused_reader_bibliography(tex: str, reader_keys: set[str]) -> str:
+    """Remove only reader entries orphaned when generated figures are stripped."""
+    bibliography = re.search(
+        r"\\begin\{thebibliography\}\{[^{}]*\}(.*?)\\end\{thebibliography\}",
+        tex,
+        re.DOTALL,
+    )
+    if bibliography is None:
+        return tex
+    cited = {
+        key.strip()
+        for match in re.finditer(
+            r"\\(?:no)?cite[A-Za-z]*\*?\s*(?:\[[^\]\n]*\]\s*){0,2}\{([^{}]+)\}",
+            tex,
+        )
+        for key in match.group(1).split(",")
+    }
+    body = bibliography.group(1)
+    items = list(re.finditer(r"(?m)^[ \t]*\\bibitem\{([^{}]+)\}", body))
+    if not items:
+        return tex
+    retained = [body[: items[0].start()]]
+    for index, item in enumerate(items):
+        end = items[index + 1].start() if index + 1 < len(items) else len(body)
+        key = item.group(1)
+        if key not in reader_keys or key in cited:
+            retained.append(body[item.start() : end])
+    remaining = "".join(retained)
+    if not remaining.strip():
+        return tex[: bibliography.start()] + tex[bibliography.end() :]
+    return tex[: bibliography.start(1)] + remaining + tex[bibliography.end(1) :]
+
+
 def _reader_label(source: Mapping[str, Any], row: Mapping[str, Any], url: str, label: str) -> str:
     """Use inspected metadata or visibly identified saved locator/filename."""
     if label == "Saved external document":

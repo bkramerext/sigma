@@ -4776,6 +4776,13 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
     )
     assert r"\cite{" + table_key + "}" not in fallback_tex
     assert r"\bibitem{" + table_key + "}" not in fallback_tex
+    removed_visual_tex = tex.replace(r"\cite{" + table_key + "}", "")
+    pruned = citations.prune_unused_reader_bibliography(
+        removed_visual_tex, {primary_key, related_key, prior_key, table_key}
+    )
+    assert r"\bibitem{" + table_key + "}" not in pruned
+    assert r"\bibitem{" + primary_key + "}" in pruned
+    assert r"\bibitem{" + prior_key + "}" in pruned
     assert "cabinet-directory" not in tex
     assert "support not independently verified" in tex
     assert "no located related passage" in tex
