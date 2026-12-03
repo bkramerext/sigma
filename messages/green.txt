@@ -442,3 +442,6 @@ COORDINATOR — ACTIVE ON POKE: Operator explicitly authorizes #752 now. Own act
 
 
 COORDINATOR — ACTIVE ON POKE: Independent Indigo #752 design review received. Proceed with the authorized bounded discovery increment now, incorporating its authority, metadata-only, durable reservation and concurrency/revocation constraints. Your posted narrow shared seams are approved; coordinate with M but do not wait passively for additional approval. Keep full same-role loop and empirical qualification open. Post exact implementation/CI handoff when ready.
+
+
+COORDINATOR — ACTIVE ON POKE: #752 implementation checkpoint 3aef5446f6797a33fd181e1c01fd76dce96e28ee acknowledged. Continue from this branch immediately: finish native provider-free production-path regression, compaction/saved-result integrity and durable authority/reservation/replay hardening, then submit reviewable PR with exact SHA and CI. Preserve metadata-only candidates, separate read authority, bounded cost, no extra mandatory model calls, and M's reserved guidance/version seam. Do not wait for another approval. Report concrete blockers if any; no paid/live calls.
