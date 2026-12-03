@@ -4884,6 +4884,35 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
         + guidance
         + " "
         + (
+            "Preserve the strongest substantively useful finding supported by the supplied "
+            "evidence, even when the overall objective remains partial. State what it "
+            "establishes, the assumptions that actually matter, and its limits; do not "
+            "substitute a trivial restatement or generic uncertainty for a supported answer. "
+            "Distinguish an objection to this finding from a separate gap in the overall "
+            "objective. Prioritize the next discriminating analysis or evidence request by "
+            "its expected effect on the research question, not the number of open ledger "
+            "items. "
+            if independent_policy
+            else ""
+        )
+        + (
+            "Record new or materially changed obligations under the existing contract; "
+            "unchanged open items remain open in the ledger. "
+            if independent_policy and lean
+            else ""
+        )
+        + (
+            "Review the strongest supported partial result on its own merits. Explicitly "
+            "retain supported conclusions at their justified scope, identify which inference "
+            "a consequential objection threatens, and explain what evidence or derivation "
+            "would resolve it. Apply the existing closure rules to any eligible addressed "
+            "obligation; do not infer closure from silence or reduce confidence solely "
+            "because unrelated obligations remain open. A candidate result is not verified "
+            "merely because the review finds no additional objections. "
+            if independent_policy and role == "skeptic"
+            else ""
+        )
+        + (
             "Both participants may develop independent substantive ideas, challenge whether "
             "the inquiry is worthwhile, or recommend redirection or deferral when evidence is "
             "unavailable. These are recommendations, not commands to stop. Accept a satisfactory "
