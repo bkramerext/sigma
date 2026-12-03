@@ -3895,6 +3895,58 @@ def test_structured_fast_index_preserves_math_review_and_bounds_omissions() -> N
     assert any("No independent proof checker was run." in item.statement for item in bounded)
 
 
+def test_original_passage_retrieval_exact_late_text_and_scope() -> None:
+    from sigma import paper_passages
+
+    late = "Convexity lemma: every intersection is connected, under the stated hypotheses."
+    proof = ("Unrelated historical preamble. " * 500) + late + " Thus the induction follows."
+    negative = "Counterexample: convexity fails without the stated hypotheses."
+    records = [
+        {"source_ref": "session:a", "field": "proof", "content": proof},
+        {"source_ref": "session:b", "field": "negative_findings", "content": negative},
+        {"source_ref": "session:c", "field": "conclusion", "content": "An unrelated record."},
+    ]
+    original = copy.deepcopy(records)
+    index = paper_passages.PassageIndex(records, papers._json)
+    rows = index.select({"session:a", "session:b"}, "convexity lemma hypotheses", 5_000)
+    assert rows == index.select({"session:b", "session:a"}, "convexity lemma hypotheses", 5_000)
+    assert len(papers._json(rows)) <= 5_000
+    assert any(late in row["content_excerpt"] for row in rows)
+    assert any(negative in row["content_excerpt"] for row in rows)
+    for row in rows:
+        record = next(record for record in records if record["source_ref"] == row["source_ref"])
+        assert row["content_excerpt"] == record["content"][row["start_offset"] : row["end_offset"]]
+        assert row["original_length"] == len(record["content"])
+    assert records == original
+    assert index.select({"missing"}, "convexity", 5_000) == []
+    tight = index.select({"session:a"}, "convexity lemma", 650)
+    assert tight and len(papers._json(tight)) <= 650
+    assert "convexity lemma" in tight[0]["content_excerpt"].casefold()
+    package = {
+        "sources": [
+            {
+                "id": ref,
+                "data": {"excerpt": late, "status": "retrieved"},
+                "source_material_scope": {"disposition": disposition},
+            }
+            for ref, disposition in (
+                ("source:historical", "historical_only"),
+                ("source:matching", "prior_read_matches_selection"),
+                ("source:unread", "current_unread"),
+            )
+        ]
+    }
+    supplied = paper_passages.supplied_records(package)
+    assert {row["source_ref"] for row in supplied} == {"source:historical", "source:matching"}
+    scoped = paper_passages.PassageIndex(supplied, papers._json).select(
+        {"source:historical", "source:matching", "source:unread"}, "convexity", 5_000
+    )
+    assert {row["source_material_disposition"] for row in scoped} == {
+        "historical_only",
+        "prior_read_matches_selection",
+    }
+
+
 def test_bounded_index_keeps_constructive_proof_amid_many_objections() -> None:
     """Large skeptical transcripts must not crowd proof evidence out of the paper."""
     package, _ = fast_package()

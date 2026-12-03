@@ -41,6 +41,7 @@ from sigma import (
     cloud_research,
     cloud_workspaces,
     editorial_guide,
+    paper_passages,
     paper_writing_sources,
     project_collaboration,
     publication_reference_compiler,
@@ -6933,64 +6934,8 @@ def _section_original_excerpts(
     purpose: str,
     byte_limit: int,
 ) -> list[dict[str, Any]]:
-    """Retrieve bounded fragments of ORIGINAL saved research for section prose.
-
-    The structured index directs retrieval; this does not replace the complete
-    immutable evidence snapshot. Any truncated record is explicitly marked.
-    """
-    if byte_limit < 1_000:
-        return []
-    query = {
-        word
-        for word in re.findall(r"[a-z]{5,}", purpose.casefold())
-        if word not in {"research", "section", "evidence", "describe", "explain"}
-    }
-    eligible: list[tuple[int, int, dict[str, Any]]] = []
-    for index, record in enumerate(records):
-        if record.get("source_ref") not in source_refs:
-            continue
-        field = str(record.get("field", ""))
-        text = json.dumps(record.get("content"), ensure_ascii=False)
-        terms = set(re.findall(r"[a-z]{5,}", (field + " " + text[:1000]).casefold()))
-        relevance = len(query.intersection(terms))
-        priority = (
-            10
-            if any(
-                term in field.casefold()
-                for term in (
-                    "proof",
-                    "reasoning",
-                    "argument",
-                    "objection",
-                    "negative",
-                    "contradict",
-                    "failed",
-                    "conclusion",
-                    "obligation",
-                    "result",
-                )
-            )
-            else 0
-        )
-        eligible.append((priority + relevance, index, record))
-    eligible.sort(key=lambda item: (-item[0], item[1]))
-    result: list[dict[str, Any]] = []
-    used = 2
-    for _score, _index, record in eligible:
-        content = json.dumps(record.get("content"), ensure_ascii=False)
-        excerpted = len(content) > 9_000
-        candidate = {
-            "source_ref": record["source_ref"],
-            "field": record["field"],
-            "content_excerpt": content[:9_000],
-            "truncated": excerpted,
-        }
-        encoded = len(_json(candidate)) + (1 if result else 0)
-        if used + encoded > byte_limit:
-            continue
-        result.append(candidate)
-        used += encoded
-    return result
+    """Retrieve exact, bounded original passages, not only record prefixes."""
+    return paper_passages.PassageIndex(records, _json).select(source_refs, purpose, byte_limit)
 
 
 def _long_paper_integrity_records(
@@ -10107,6 +10052,7 @@ and never authorize unsupported external citations.
 Return the complete plan JSON matching the schema."""
     )
     indexed_refs = {ref for note in notes for ref in note.evidence_refs}
+    supplied_records = paper_passages.supplied_records(package) if fast_path else []
     if fast_path:
         preview, excluded_from_planner = _fast_planner_preview(notes)
         plan_input = _long_plan_input(project_data, preview, len(source_ids), len(batches))
@@ -10122,6 +10068,24 @@ Return the complete plan JSON matching the schema."""
         plan_input = _long_plan_input(project_data, index, len(source_ids), len(batches))
     plan_input["paper_writing_methodology"] = writing_methodology
     plan_input["domain_guidance_delivery"] = domain_guidance
+    if supplied_records:
+        purpose = " ".join(
+            str(project_data.get(key, ""))
+            for key in ("title", "problem", "desired_outcomes", "paper_requirements")
+        )
+        source_passages = paper_passages.PassageIndex(supplied_records, _json).select(
+            {row["source_ref"] for row in supplied_records},
+            purpose,
+            max(0, min(24_000, 194_000 - len(_json(plan_input)))),
+        )
+        plan_input["original_source_passages"] = source_passages
+        indexed_refs.update(row["source_ref"] for row in source_passages)
+        plan_instructions += (
+            "\n\nOriginal source passages are exact slices of saved retrieved text. "
+            "Use their exact source_ref to assign relevant sources to sections; offsets "
+            "refer to the stated original field, not an external page number. Respect "
+            "historical-only and prior-read scope. A passage is not independent verification."
+        )
     scholarly_catalog = scholarly_references.prompt_catalog(
         package, max_bytes=max(0, min(24_000, 218_000 - len(_json(plan_input))))
     )
@@ -10315,7 +10279,9 @@ or document markup."""
             "explain it in the prose rather than returning an invalid table."
         )
     saved_sections: dict[str, Any] = state.setdefault("section_drafts", {})
-    original_records = _research_integrity_records(package) if fast_path else []
+    passage_index = paper_passages.PassageIndex(
+        _research_integrity_records(package) + supplied_records if fast_path else [], _json
+    )
 
     def sanitize_section_tables(
         section: LongSectionPlan, draft: LongSectionDraft
@@ -10445,11 +10411,16 @@ or document markup."""
         )
         if fast_path:
             headroom = max(0, min(60_000, 214_000 - len(_json(section_input))))
-            section_input["original_research_excerpts"] = _section_original_excerpts(
-                original_records,
-                set(section.evidence_refs),
-                section.heading + " " + section.purpose,
-                headroom,
+            linked_claims = [claim for claim in long_plan.claims if claim.id in section.claim_ids]
+            passage_refs = set(section.evidence_refs) | {
+                ref for claim in linked_claims for ref in claim.evidence_refs
+            }
+            purpose = " ".join(
+                [section.heading, section.purpose]
+                + [claim.statement + " " + claim.reasoning for claim in linked_claims]
+            )
+            section_input["original_research_excerpts"] = passage_index.select(
+                passage_refs, purpose, headroom
             )
         logging.getLogger("sigma.lifecycle").info(
             "paper.section_input_prepared project_id=%s section=%d notes=%d "

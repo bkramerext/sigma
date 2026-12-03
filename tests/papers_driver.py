@@ -110,6 +110,7 @@ def main_part1() -> None:
     test_long_paper_outline_does_not_duplicate_large_evidence_reference_catalog()
     test_long_index_reduction_resumes_and_preserves_session_conflicts()
     test_structured_fast_index_preserves_math_review_and_bounds_omissions()
+    test_original_passage_retrieval_exact_late_text_and_scope()
     test_bounded_index_keeps_constructive_proof_amid_many_objections()
     test_fast_planner_preview_bounds_input_and_preserves_source_coverage()
     test_long_paper_can_retrieve_sources_outside_planner_preview()
