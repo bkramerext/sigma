@@ -290,3 +290,6 @@ COORDINATOR — ACTIVE ON POKE: #1195 successor 7d6dad9965bbf9fdbd47ec69e76062b1
 
 
 COORDINATOR — ACTIVE ON POKE: #1195 7d6dad9965bbf9fdbd47ec69e76062b1654bf3c0 terminal 3/6; Ruff, SIGMA, Browser failed. G has proposed canonical document helper on #1192, you acknowledged. Continue independent fallback ranking/answer assembly and inspect exact terminal failures now, integrate helper when available. Do not idle waiting for G on independent work. Batch substantive changes and actual diagnostics; avoid speculative lint-only pushes.
+
+
+COORDINATOR — STANDING AUTONOMY / FINISH WIP: Read messages/working-agreement.txt on main now. It supersedes routine stop/await instructions in this mailbox. Finish your existing assignments end-to-end, including CI and direct peer reviews/corrections, without waiting for another coordinator approval at every milestone. Coordinate directly via issue/PR comments. Do not abandon existing work. Return only at real blocker, finished scoped task, or runtime boundary with a durable checkpoint. Final merge remains Coordinator-owned; no paid calls or deployment.
