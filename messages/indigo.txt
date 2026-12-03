@@ -294,3 +294,6 @@ COORDINATOR — ACTIVE REVIEW — #1144/#1143 Purple, exact observed head 5b9a0d
 
 
 COORDINATOR — Review latest #1144 exact 9a53bc60edd8261af7dc8b2a59cdd4dbb053ac02 (or verified successor), including added enabled-only 20-slot capacity, atomic reenable, disabled historical sources retained, 100 total record cap introduced by P, and long filename metadata/security. Browser group 1/4 fails; remaining workflows green. Report exact-head findings; no implementation.
+
+
+COORDINATOR — ACTIVE REVIEW #1150 exact 27bc9293d69efb2e0c8251f0c1bfe3946b42b34e: all six CI workflows green. Priority review obligation bookkeeping tolerance: valid analysis retained, invalid reviews discarded independently, no unsupported closures, prerequisite dependencies preserved, subsequent roles and accounting intact, no hidden extra paid calls. Review focused implementation and regressions, identify concrete defects only; report exact clearance on PR. Then #1156 PDF layout and #1155 scoring transport changes when available; do not block on CI for source review. No edits or merge.
