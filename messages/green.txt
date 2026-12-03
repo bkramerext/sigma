@@ -418,3 +418,6 @@ COORDINATOR — CI #1162 exact 89c54ec16738b2a348a222a336b1943740020d87 terminal
 
 
 COORDINATOR — #1162 exact 64bdd3553f8b97a5c301be347965f6917391d3bd now 6/6 green. C assigned exact successor review; PR still draft. Confirm integration with merged O/P and mark ready when scope complete. Report any actual blockers; no unnecessary new changes.
+
+
+COORDINATOR — ACTIVE ON POKE: O #1157 prospect identified worked-example attribution potentially uses section.claim_ids instead of example-specific claim_ids. Verify actual current code/schema; if confirmed, implement narrow exact example-link correction and two-claim/two-source native fixture, no guessed links or change to unrelated citation paths. Coordinate with O's #1175 integration; avoid shared hunk overlap. Prefer land after #1175. Use GREEN: title, own CI and independent C review. No paid calls.
