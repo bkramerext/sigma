@@ -9729,6 +9729,49 @@ def _validate_long_plan_references(plan: LongPaperPlan, indexed_refs: set[str]) 
             raise ProjectError("Paper diagram must link to claims in the paper outline")
 
 
+def _section_editorial_context(
+    plan: LongPaperPlan, section_input: dict[str, Any], max_input_bytes: int
+) -> dict[str, Any]:
+    """Share planned surrounding prose using only spare section input capacity.
+
+    These are editorial allocations, not additional evidence. Keep complete
+    paragraphs and never evict original passages or the section's own claims.
+    """
+    context: dict[str, Any] = {}
+    remaining = max_input_bytes - len(_json(section_input))
+    if remaining <= 0:
+        return context
+    # Leave the existing evidence/claim budget intact. Prefer the closing
+    # judgment and its uncertainty, then front matter and optional reader aid.
+    regions = (
+        ("conclusions", plan.conclusions),
+        ("limitations", plan.limitations),
+        ("open_obligations", plan.open_obligations),
+        ("problem_framing", plan.problem_framing),
+        ("methods", plan.methods),
+    )
+    if plan.publication_layout is not None:
+        context["publication_layout"] = plan.publication_layout.model_dump()
+        if len(_json({**section_input, "planned_editorial_context": context})) > max_input_bytes:
+            context.clear()
+    for field, paragraphs in regions:
+        for paragraph in paragraphs:
+            selected = context.setdefault(field, [])
+            selected.append(paragraph)
+            if (
+                len(_json({**section_input, "planned_editorial_context": context}))
+                > max_input_bytes
+            ):
+                selected.pop()
+                if not selected:
+                    context.pop(field)
+    if plan.reader_guide is not None:
+        context["reader_guide"] = plan.reader_guide.model_dump()
+        if len(_json({**section_input, "planned_editorial_context": context})) > max_input_bytes:
+            context.pop("reader_guide")
+    return context
+
+
 def _provider_input_text(input_value: Any, schema_name: str, max_input_bytes: int) -> str:
     input_text = json.dumps(input_value, ensure_ascii=False, separators=(",", ":"))
     input_size = len(input_text.encode("utf-8"))
@@ -10554,6 +10597,16 @@ or document markup."""
         "Describe missing scholarly sources as unresolved rather than asserting their verification."
     )
     section_instructions += editorial_guide.instructions(package)
+    if package.get("editorial_guide", {}).get("version") == "1.2":
+        section_instructions += (
+            "\n\nThe optional planned_editorial_context shows prose already assigned to "
+            "the opening, limitations and closing judgment. It is not research evidence or "
+            "an authoritative conclusion. Develop the assigned section's reasoning rather "
+            "than repeating those passages. If a material qualification is needed to "
+            "understand this section's argument, include it here. If the evidence conflicts "
+            "with the planned thesis or conclusion, explain the conflict; never force agreement. "
+            "A proof must retain all indispensable logical steps and assumptions."
+        )
     section_instructions += (
         "\nThe author intent coverage entries are planned obligations, not evidence. "
         "Address the assigned requests explicitly, including what cannot be answered. "
@@ -10712,6 +10765,14 @@ or document markup."""
                 section.heading + " " + section.purpose,
                 headroom,
             )
+        if package.get("editorial_guide", {}).get("version") == "1.2":
+            # Allocate editorial context only after all substantive input has
+            # been selected. Do not displace relevant original evidence.
+            editorial_context = _section_editorial_context(
+                long_plan, section_input, min(218_000, len(_json(section_input)) + 6_000)
+            )
+            if editorial_context:
+                section_input["planned_editorial_context"] = editorial_context
         logging.getLogger("sigma.lifecycle").info(
             "paper.section_input_prepared project_id=%s section=%d notes=%d "
             "evidence_refs=%d claims=%d payload_bytes=%d",

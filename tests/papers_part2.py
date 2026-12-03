@@ -3429,6 +3429,27 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
         ),
     ]
     plan = plan.model_copy(update={"publication_layout": layout, "intent_coverage": coverage})
+    section_input = {
+        "evidence_notes": ["Distinct proof or decision evidence."],
+        "original_research_excerpts": ["The original supporting passage must survive."],
+    }
+    original_input = copy.deepcopy(section_input)
+    full_context = papers._section_editorial_context(plan, section_input, 218_000)
+    assert full_context["conclusions"] == plan.conclusions
+    assert full_context["limitations"] == plan.limitations
+    assert full_context["publication_layout"] == layout.model_dump()
+    no_room = len(papers._json(section_input))
+    assert papers._section_editorial_context(plan, section_input, no_room) == {}
+    for budget in (no_room + 100, no_room + 500):
+        selected = papers._section_editorial_context(plan, section_input, budget)
+        if selected:
+            assert (
+                len(papers._json({**section_input, "planned_editorial_context": selected}))
+                <= budget
+            )
+        for field in ("conclusions", "limitations", "open_obligations"):
+            assert all(item in getattr(plan, field) for item in selected.get(field, []))
+    assert section_input == original_input
     state = papers._new_work(digest, "fast-fixture", "b" * 64, "fixture-model", "high")
 
     dispatched: list[str] = []
@@ -3451,6 +3472,13 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
                 for item in coverage
                 if input_value["section_number"] in item.section_numbers
             ]
+            context = input_value["planned_editorial_context"]
+            assert context["publication_layout"] == layout.model_dump()
+            assert context["conclusions"] == plan.conclusions
+            assert context["limitations"] == plan.limitations
+            assert context["problem_framing"] == plan.problem_framing
+            assert "never force agreement" in payload["instructions"]
+            assert len(payload["input"].encode()) <= 220_000
             result = papers.LongSectionDraft(
                 paragraphs=["The candidate leaves a material proof obligation."]
             )
