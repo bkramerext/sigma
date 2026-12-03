@@ -3919,6 +3919,7 @@ def test_original_passage_retrieval_exact_late_text_and_scope() -> None:
         assert row["original_length"] == len(record["content"])
     assert records == original
     assert index.select({"missing"}, "convexity", 5_000) == []
+    assert index.select({"session:c"}, "convexity", 5_000, require_relevance=True) == []
     tight = index.select({"session:a"}, "convexity lemma", 650)
     assert tight and len(papers._json(tight)) <= 650
     assert "convexity lemma" in tight[0]["content_excerpt"].casefold()
@@ -4055,6 +4056,79 @@ def test_long_paper_can_retrieve_sources_outside_planner_preview() -> None:
     assert set(additional) <= indexed_refs
     assert all(sections_seen)
     assert any(additional[0] in note["evidence_refs"] for note in sections_seen[0])
+
+
+def test_long_paper_retrieves_late_supplied_passage_outside_index() -> None:
+    package, plan = fast_package()
+    ref = "uploaded-pdf:exact-version"
+    late = "The candidate proof depends on a convexity lemma; no evidence establishes the lemma."
+    excerpt = "Historical material unrelated to this topic. " * 500 + late
+    package["sources"].append(
+        {
+            "id": ref,
+            "kind": "uploaded_pdf",
+            "data": {"status": "retrieved", "excerpt": excerpt},
+            "source_material_scope": {
+                "disposition": "historical_only",
+                "descriptor": {"title": "Archived source"},
+            },
+        }
+    )
+    state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
+    original_index = papers._structured_evidence_index
+    seen: list[int] = []
+
+    def crowded_index(value):
+        notes, omissions = original_index(value)
+        # Model a source whose normalized notes were all crowded out of the
+        # index. The frozen original record is still present and readable.
+        return [note for note in notes if ref not in note.evidence_refs], omissions
+
+    async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
+        if schema_name == "sigma_long_paper_plan":
+            assert any(
+                row["source_ref"] == ref and late in row["content_excerpt"]
+                for row in input_value["original_source_passages"]
+            )
+            claim = plan.claims[0].model_copy(
+                update={
+                    "evidence_refs": [*plan.claims[0].evidence_refs, ref],
+                    "reasoning": "The candidate proof depends on an unverified convexity lemma.",
+                }
+            )
+            return plan.model_copy(update={"claims": [claim]}), "fixture-model"
+        rows = input_value["original_research_excerpts"]
+        assert any(
+            row["source_ref"] == ref
+            and late in row["content_excerpt"]
+            and row["source_material_disposition"] == "historical_only"
+            and row["start_offset"] > 9_000
+            for row in rows
+        )
+        assert len(papers._json(input_value)) <= 220_000
+        seen.append(input_value["section_number"])
+        return papers.LongSectionDraft(
+            paragraphs=["The saved argument remains conditional on the unresolved lemma."]
+        ), "fixture-model"
+
+    async def check() -> None:
+        with (
+            patch.object(papers, "_structured_evidence_index", new=crowded_index),
+            patch.object(papers, "_provider_structured", new=provider),
+        ):
+            output, calls, batches = await papers._generate_long_draft(
+                package,
+                {"mode": "api_key", "identity": "fixture", "token": "fixture"},
+                {"model": "fixture-model", "reasoning_effort": "high"},
+                state,
+                lambda _state: None,
+                structured_fast_path=True,
+            )
+        assert output.sections and calls == len(plan.sections) + 1 and batches == 0
+
+    asyncio.run(check())
+    assert sorted(seen) == list(range(1, len(plan.sections) + 1))
+    assert package["sources"][-1]["data"]["excerpt"] == excerpt
 
 
 def test_research_type_specific_tex_sections_and_authoring_guidance() -> None:

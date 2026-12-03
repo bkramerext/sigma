@@ -94,13 +94,14 @@ class PassageIndex:
             if not text.strip():
                 continue
             field = str(record["field"])
-            field_terms = _terms(field)
             for start in range(0, len(text), _WINDOW - _OVERLAP):
                 end = min(len(text), start + _WINDOW)
                 # Adjacent windows overlap; prefer a nearby natural break
                 # without losing any characters at a window boundary.
                 if end < len(text):
-                    boundary = max(text.rfind("\n", end - 400, end), text.rfind(" ", end - 400, end))
+                    boundary = max(
+                        text.rfind("\n", end - 400, end), text.rfind(" ", end - 400, end)
+                    )
                     if boundary > start:
                         end = boundary + 1
                 excerpt = text[start:end]
@@ -111,7 +112,7 @@ class PassageIndex:
                         encoding,
                         start,
                         end,
-                        field_terms | _terms(excerpt),
+                        _terms(excerpt),
                         bool(_ADVERSE.search(field) or _ADVERSE.search(excerpt)),
                         len(passages),
                     )
@@ -122,7 +123,7 @@ class PassageIndex:
         return passages
 
     def select(
-        self, source_refs: set[str], purpose: str, byte_limit: int
+        self, source_refs: set[str], purpose: str, byte_limit: int, *, require_relevance: bool = False
     ) -> list[dict[str, Any]]:
         if byte_limit < 2:
             return []
@@ -131,12 +132,14 @@ class PassageIndex:
             passage
             for ref in sorted(source_refs)
             for passage in self._passages(ref)
+            if not require_relevance or query & passage.terms
         ]
 
-        def rank(passage: _Passage) -> tuple[int, int, str, int]:
+        def rank(passage: _Passage) -> tuple[int, int, int, str, int]:
             return (
                 -len(query & passage.terms),
                 -int(passage.adverse),
+                -len(query & _terms(str(passage.record["field"]))),
                 passage.record["source_ref"],
                 passage.order,
             )
@@ -158,10 +161,7 @@ class PassageIndex:
         def take(passage: _Passage, budget: int) -> None:
             nonlocal used
             key = (passage.record["source_ref"], passage.record["field"])
-            if any(
-                start <= passage.start and passage.end <= end
-                for start, end in selected[key]
-            ):
+            if any(start <= passage.start and passage.end <= end for start, end in selected[key]):
                 return
             separator = int(bool(result))
             allowance = min(budget, byte_limit - used - separator)
@@ -194,13 +194,34 @@ class PassageIndex:
                         high = width - 1
                 if best is None or not best["content_excerpt"].strip():
                     return
+                if match and not (
+                    best["start_offset"] <= passage.start + match.start()
+                    and best["end_offset"] >= passage.start + match.end()
+                ):
+                    return
                 candidate, size = best, best_size
+            if any(
+                start <= candidate["start_offset"] and candidate["end_offset"] <= end
+                for start, end in selected[key]
+            ):
+                return
             result.append(candidate)
             selected[key].append((candidate["start_offset"], candidate["end_offset"]))
             used += size + separator
 
-        for index, passage in enumerate(first):
-            take(passage, (byte_limit - used) // (len(first) - index))
+        # Keep one distinct adverse passage per linked source in contention
+        # with constructive evidence, instead of letting repeated positive
+        # windows exhaust the budget before a material qualification appears.
+        adverse_refs = {row.record["source_ref"] for row in first if row.adverse}
+        adverse: list[_Passage] = []
+        for passage in rest:
+            ref = passage.record["source_ref"]
+            if passage.adverse and ref not in adverse_refs:
+                adverse.append(passage)
+                adverse_refs.add(ref)
+        priority = first + adverse
+        for index, passage in enumerate(priority):
+            take(passage, (byte_limit - used) // (len(priority) - index))
         for passage in rest:
             take(passage, byte_limit - used)
         # A small first-pass share is not a reason to lose available evidence.

@@ -10077,6 +10077,7 @@ Return the complete plan JSON matching the schema."""
             {row["source_ref"] for row in supplied_records},
             purpose,
             max(0, min(24_000, 194_000 - len(_json(plan_input)))),
+            require_relevance=True,
         )
         plan_input["original_source_passages"] = source_passages
         indexed_refs.update(row["source_ref"] for row in source_passages)
@@ -10279,8 +10280,21 @@ or document markup."""
             "explain it in the prose rather than returning an invalid table."
         )
     saved_sections: dict[str, Any] = state.setdefault("section_drafts", {})
+    scoped_refs = {
+        source["id"]
+        for source in package["sources"]
+        if isinstance(source.get("source_material_scope"), dict)
+    }
     passage_index = paper_passages.PassageIndex(
-        _research_integrity_records(package) + supplied_records if fast_path else [], _json
+        [
+            row
+            for row in _research_integrity_records(package)
+            if row["source_ref"] not in scoped_refs
+        ]
+        + supplied_records
+        if fast_path
+        else [],
+        _json,
     )
 
     def sanitize_section_tables(
