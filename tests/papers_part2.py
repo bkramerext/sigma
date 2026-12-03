@@ -3259,6 +3259,30 @@ def test_fallback_abstract_uses_complete_result_and_keeps_proposals_out_of_findi
         next(claim.id for claim in plan.claims if claim.statement == result)
     ]
 
+    current = papers._evidence_based_long_plan(
+        {
+            "title": "A partition and policy analysis",
+            "problem": "When can remote access remain safe?",
+        },
+        notes,
+        {result_ref, proposal_ref},
+        sources,
+        editorial_layout=True,
+        whole_statement_summaries=True,
+    )
+    assert "cached approval cannot guarantee immediate revocation" not in current.abstract
+    assert current.abstract_claim_ids == []
+    assert current.problem_framing_claim_ids == []
+    assert result in " ".join(current.conclusions)
+    assert "when the replica has neither authoritative information nor an earlier grant" in (
+        " ".join(current.conclusions)
+    )
+    claim = next(claim for claim in current.claims if claim.statement == result)
+    assert claim.id in current.conclusion_claim_ids
+    assert any(claim.id in section.claim_ids for section in current.sections)
+    assert proposal not in " ".join(current.conclusions)
+    assert len(current.abstract) <= 1600
+
 
 def test_paper_checkpoint_portability_keeps_saved_sections_and_call_history() -> None:
     """Provider changes reuse the exact frozen paper, not a new charged draft."""

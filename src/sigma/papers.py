@@ -2849,6 +2849,7 @@ def _evidence_based_long_plan(
     sources: list[dict[str, Any]] | None = None,
     *,
     editorial_layout: bool = False,
+    whole_statement_summaries: bool = False,
 ) -> LongPaperPlan:
     """Build a conservative, source-linked outline if paid planning fails.
 
@@ -3161,6 +3162,18 @@ def _evidence_based_long_plan(
     # report. Build a *specific but qualified* abstract from the saved index;
     # never infer a proof, experiment, or resolution from a result-shaped note.
     def complete_excerpt(kind: str) -> str | None:
+        if whole_statement_summaries:
+            # A sentence boundary is not necessarily a claim boundary: the
+            # following sentence may carry the indispensable hypothesis.
+            # Select only complete propositions already assigned to the body.
+            eligible_claims = [
+                claim
+                for claim in claims
+                if claim_kinds.get(claim.id) == kind
+                and len(claim.statement) <= 460
+                and claim.statement.endswith((".", "?", "!"))
+            ]
+            return eligible_claims[0].statement if eligible_claims else None
         eligible: list[tuple[int, str, str, tuple[str, ...]]] = []
         for note in notes:
             score, statement, field_path, refs = ranked_candidates[id(note)]
@@ -3214,7 +3227,15 @@ def _evidence_based_long_plan(
         if (reported_result and claim.statement.startswith(reported_result))
         or (recorded_failure and claim.statement.startswith(recorded_failure))
     ]
-    if not abstract_claim_ids:
+    if whole_statement_summaries:
+        # Unlike prefix matching, exact identity cannot associate a shorter
+        # statement with a longer and differently qualified proposition.
+        abstract_claim_ids = [
+            claim.id
+            for claim in claims
+            if claim.statement in (reported_result, recorded_failure)
+        ]
+    elif not abstract_claim_ids:
         abstract_claim_ids = [claim.id for claim in claims[:2]]
     conclusion_claims = [
         next((claim for claim in claims if claim_kinds.get(claim.id) == kind), None)
@@ -3227,6 +3248,12 @@ def _evidence_based_long_plan(
     # Keep complete research propositions in the claim register, but never
     # paste a multi-paragraph research field into the final conclusion.
     def conclusion_sentence(statement: str, limit: int = 320) -> str | None:
+        if whole_statement_summaries:
+            # Permit a complete, moderately longer proposition; a long
+            # argument belongs in its assigned body section, not a fragment
+            # in the conclusion. Keep the exact claim and scope together.
+            complete = statement.strip()
+            return complete if 35 <= len(complete) <= max(limit, 800) else None
         sentence = re.split(r"(?<=[.!?])\s+(?=[A-Z])", statement.strip(), maxsplit=1)[0]
         return sentence if 35 <= len(sentence) <= limit else None
 
@@ -3318,12 +3345,19 @@ def _evidence_based_long_plan(
         "checking the exact archived evidence and conducting any proposed "
         "verification before making empirical or deployment claims."
     )
+    if whole_statement_summaries:
+        # Use the actual complete propositions, not their shared prefixes,
+        # and avoid claiming that an unselected research task was resolved.
+        conclusion_claims = [
+            claim for claim in conclusion_claims
+            if any(claim.statement in paragraph for paragraph in conclusions)
+        ]
     return LongPaperPlan(
         title=title,
         abstract=abstract,
         abstract_claim_ids=abstract_claim_ids,
         problem_framing=[f"The investigation asks: {question}"],
-        problem_framing_claim_ids=[claims[0].id],
+        problem_framing_claim_ids=[] if whole_statement_summaries else [claims[0].id],
         methods=(
             []
             if editorial_layout
@@ -10380,6 +10414,9 @@ Return the complete plan JSON matching the schema."""
                 source_ids,
                 package["sources"],
                 editorial_layout="editorial_guide" in package,
+                whole_statement_summaries=(
+                    package.get("editorial_guide", {}).get("version") == "1.2"
+                ),
             )
         else:
             try:
@@ -10419,6 +10456,9 @@ Return the complete plan JSON matching the schema."""
                     source_ids,
                     package["sources"],
                     editorial_layout="editorial_guide" in package,
+                    whole_statement_summaries=(
+                        package.get("editorial_guide", {}).get("version") == "1.2"
+                    ),
                 )
         if progress:
             await progress("planning", None, None, "active", detail="Saving plan")

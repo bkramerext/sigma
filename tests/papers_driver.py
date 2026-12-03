@@ -69,6 +69,7 @@ def main_part1() -> None:
     test_maximum_regions_archived_one_session_stays_fast()
     test_easy_paper_avoids_unnecessary_long_form_calls()
     test_fallback_planner_ranks_complete_research_notes_over_operational_fields()
+    test_fallback_abstract_uses_complete_result_and_keeps_proposals_out_of_findings()
     test_paper_checkpoint_portability_keeps_saved_sections_and_call_history()
     test_frozen_snapshot_generation_gate_checks_identity_hash_and_source_uniqueness()
     test_invalid_planning_claim_reference_is_recoverable()
