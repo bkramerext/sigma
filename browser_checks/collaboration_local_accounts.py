@@ -581,8 +581,10 @@ def exercise(ui: str, workspaces: Path) -> None:
             has=member.locator(f'a[href="{toggle_url}"]')
         )
         with member.expect_response(
-            lambda response: response.url.endswith(f"/evidence/{toggle_id}/enabled")
-            and response.request.method == "PATCH"
+            lambda response: (
+                response.url.endswith(f"/evidence/{toggle_id}/enabled")
+                and response.request.method == "PATCH"
+            )
         ) as toggled:
             source_row.get_by_role("button", name=f"Disable {toggle_url}").click()
         assert toggled.value.ok, toggled.value.text()
@@ -603,8 +605,9 @@ def exercise(ui: str, workspaces: Path) -> None:
         with member.expect_file_chooser() as chooser:
             member.get_by_role("button", name="Attach a file").click()
         with member.expect_response(
-            lambda response: "/api/projects/evidence?" in response.url
-            and response.request.method == "POST"
+            lambda response: (
+                "/api/projects/evidence?" in response.url and response.request.method == "POST"
+            )
         ) as attachment:
             chooser.value.set_files(pdf_fixture)
         assert attachment.value.ok, attachment.value.text()
@@ -620,8 +623,9 @@ def exercise(ui: str, workspaces: Path) -> None:
         with member.expect_file_chooser() as invalid_chooser:
             member.get_by_role("button", name="Attach a file").click()
         with member.expect_response(
-            lambda response: "/api/projects/evidence?" in response.url
-            and response.request.method == "POST"
+            lambda response: (
+                "/api/projects/evidence?" in response.url and response.request.method == "POST"
+            )
         ) as invalid:
             invalid_chooser.value.set_files(
                 {"name": "invalid.pdf", "mimeType": "application/pdf", "buffer": b"not a PDF"}

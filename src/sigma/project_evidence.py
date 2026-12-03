@@ -17,7 +17,8 @@ import pypdfium2
 from sigma.projects import ProjectError, inspect_project, project_path, project_write_lock
 
 MAX_PDF_BYTES = 12 * 1024 * 1024
-MAX_FILES = 20
+MAX_FILES = 20  # Enabled links and attachments combined.
+MAX_RETAINED_FILES = 100  # Disabled records remain stored, subject to a separate bound.
 MAX_EXTRACT_CHARS = 512_000
 MANIFEST = "artifacts/source_material/manifest.json"
 _NAME = re.compile(r"[^\w .()\-]", re.UNICODE)
@@ -106,6 +107,16 @@ def list_evidence(path: str) -> list[dict]:
     )
 
 
+def _check_source_capacity(rows: list[dict], *, adding: bool) -> None:
+    if adding and len(rows) >= MAX_RETAINED_FILES:
+        raise ProjectError("The limit of 100 retained Source Material entries has been reached.")
+    if sum(row.get("enabled", True) for row in rows) >= MAX_FILES:
+        raise ProjectError(
+            "The limit of 20 enabled Source Material entries has been reached. "
+            "Disable a source to free a slot."
+        )
+
+
 def has_enabled_evidence(path: str) -> bool:
     return any(row.get("enabled", True) for row in list_evidence(path))
 
@@ -172,8 +183,9 @@ def add_evidence(path: str, filename: str, pdf: bytes) -> dict:
         duplicate = next((row for row in rows if row.get("sha256") == sha), None)
         if duplicate is not None:
             return duplicate
-        if len(rows) + len(inspect_project(path).project.source_material_links) >= MAX_FILES:
-            raise ProjectError("This project already has 20 Source Material entries.")
+        _check_source_capacity(
+            [*rows, *inspect_project(path).project.source_material_links], adding=True
+        )
         identifier = uuid4().hex
         entry = {
             "id": identifier,
@@ -256,8 +268,7 @@ def add_link(path: str, url: str) -> dict:
             if item["url"] == canonical:
                 selected = item
                 return project
-        if len(project.source_material_links) + len(_file_rows(path)) >= MAX_FILES:
-            raise ProjectError("This project already has 20 Source Material entries.")
+        _check_source_capacity([*project.source_material_links, *_file_rows(path)], adding=True)
         return replace(
             project,
             source_material_links=(*project.source_material_links, new_entry),
@@ -323,6 +334,8 @@ def set_enabled(path: str, identifier: str, enabled: bool) -> dict:
             current = next((row for row in rows if row["id"] == identifier), None)
             if current is None:
                 raise ProjectError("Source Material link not found.")
+            if enabled and current.get("enabled", True) is False:
+                _check_source_capacity([*rows, *_file_rows(path)], adding=False)
             selected = {**current, "enabled": enabled}
             return replace(
                 project,
@@ -338,6 +351,10 @@ def set_enabled(path: str, identifier: str, enabled: bool) -> dict:
         current = next((row for row in rows if row["id"] == identifier), None)
         if current is None:
             raise ProjectError("Source Material attachment not found.")
+        if enabled and current.get("enabled", True) is False:
+            _check_source_capacity(
+                [*rows, *inspect_project(path).project.source_material_links], adding=False
+            )
         selected = {**current, "enabled": enabled}
         updated = [selected if row["id"] == identifier else row for row in rows]
         _write(path, {MANIFEST: json.dumps(updated, sort_keys=True).encode()})
