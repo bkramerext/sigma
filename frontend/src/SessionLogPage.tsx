@@ -326,6 +326,7 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
               return <li key={entry.id} data-transcript-entry={entry.id}
                 className={'session-transcript-entry chat-history-entry chat-history-' + entry.role}>
                 <div className="session-transcript-entry-heading">
+                  <div className="session-transcript-role-track">
                   {entry.pending
                     ? <span className="chat-disclosure-button session-transcript-pending-heading" tabIndex={0} aria-describedby={metadataId} data-tooltip={getHoverText('transcriptPending')}>
                         <svg aria-hidden="true" className="disclosure-chevron" viewBox="0 0 12 12">
@@ -354,6 +355,7 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
                     }}>
                     <span className="research-running-indicator"/>
                   </a>}
+                  </div>
                   {!entry.pending && <button type="button" className={'session-transcript-entry-markdown' + (asMarkdown ? ' is-active' : '')}
                     aria-label={asMarkdown ? `Show ${name} as plain text` : `Render ${name} as Markdown`}
                     aria-pressed={asMarkdown}

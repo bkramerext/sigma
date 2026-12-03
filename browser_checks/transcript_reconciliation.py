@@ -29,6 +29,7 @@ def main():
                     throw new Error('React DOM createRoot unavailable in browser fixture');
                 const { default: SessionLogPage } = await import('/src/SessionLogPage.tsx');
                 const host = document.createElement('main');
+                host.className = 'workspace-page session-workspace';
                 document.body.replaceChildren(host);
                 const root = createRoot(host);
                 const stamp = '2026-01-01T00:00:00Z';
@@ -69,6 +70,10 @@ def main():
                                 { step_id: 'pending-step', request_id: 'pending-request',
                                     role: 'skeptic', strategy_id: strategy, round: 2,
                                     status: 'running', brainstorm_mode: true },
+                                ...['investigator', 'skeptic', 'supervisor'].map(role => ({
+                                    step_id: 'active-' + role, role, strategy_id: strategy,
+                                    round: 4, status: 'running', started_at: stamp,
+                                })),
                             ],
                             cursor: 91, project_id: 'presentation-fixture',
                             project_title: 'Presentation fixture', short_name: 'Presentation',
@@ -275,7 +280,9 @@ def main():
                     const intersects = (a, z) =>
                         a.left < z.right && z.left < a.right
                         && a.top < z.bottom && z.top < a.bottom;
-                    const fits = b.width + m.width + c.width + 12 <= h.width;
+                    const track = heading.querySelector('.session-transcript-role-track')
+                        .getBoundingClientRect();
+                    const fits = track.width + m.width + c.width + 12 <= h.width;
                     const inside = r => r.left >= row.left - 1 && r.right <= row.right + 1;
                     const valid = label.right <= b.right + 1 && label.left >= b.left - 1
                         && !intersects(b, m) && !intersects(b, c) && !intersects(m, c)
@@ -287,6 +294,37 @@ def main():
                 }"""
             )
             assert geometry["valid"], geometry
+            # Real reconstructed running rows exercise the clickable status
+            # link and Markdown/Copy together for every agent role.
+            active_rows = page.locator('[data-transcript-entry^="saved-active-"]')
+            expect(active_rows).to_have_count(3)
+            for row in active_rows.all():
+                expect(row.locator(".session-transcript-current-turn")).to_be_visible()
+                spacing = row.evaluate(
+                    """node => {
+                        const heading = node.querySelector('.session-transcript-entry-heading');
+                        const track = heading.querySelector('.session-transcript-role-track');
+                        const title = track.querySelector('strong').getBoundingClientRect();
+                        const link = track.querySelector('a').getBoundingClientRect();
+                        const markdown = heading.querySelector('.session-transcript-entry-markdown')
+                            .getBoundingClientRect();
+                        const copy = heading.querySelector('.session-transcript-entry-copy')
+                            .getBoundingClientRect();
+                        const reference = document.querySelector(
+                            '[data-transcript-entry="saved-12345678-1234-1234-1234-123456789abc"]'
+                        ).querySelector('.session-transcript-entry-markdown').getBoundingClientRect();
+                        return {titleGap: link.left - title.right,
+                            actionGap: markdown.left - link.right,
+                            copyGap: copy.left - markdown.right,
+                            aligned: Math.abs(markdown.left - reference.left) < 1,
+                            trackGap: getComputedStyle(track).columnGap};
+                    }"""
+                )
+                assert spacing["trackGap"] == "4px", spacing
+                assert 0 <= spacing["titleGap"] <= 9, spacing
+                assert spacing["actionGap"] >= 14, spacing
+                assert abs(spacing["copyGap"] - 6) < 0.1, spacing
+                assert spacing["aligned"], spacing
         disclosure.focus()
         disclosure.press("Enter")
         expect(disclosure).to_have_attribute("aria-expanded", "true")
