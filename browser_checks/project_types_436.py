@@ -1266,8 +1266,22 @@ with sync_playwright() as playwright:
     def assert_unreached_paper_steps():
         card = page.locator(".papers-pane .paper-draft-card").first
         timeline = card.locator(".paper-stage-list")
-        if not timeline.is_visible():
-            card.locator(".saved-paper-title-toggle").click()
+        # Wait for the requested progress to hydrate before inspecting the
+        # disclosure. The initial render can be collapsed before active
+        # progress automatically opens the card.
+        expected_status = {
+            "active": "Generating",
+            "interrupted": "Interrupted",
+            "cancelled": "Stopped",
+            "failed": "Failed",
+        }[progress_case["status"]]
+        expect(card.locator(".saved-paper-meta")).to_contain_text(
+            expected_status, timeout=10000
+        )
+        expect(timeline.locator("[data-paper-step='Planning'] strong")).to_have_text("Planning")
+        disclosure = card.locator(".saved-paper-title-toggle")
+        if disclosure.get_attribute("aria-expanded") == "false":
+            disclosure.click()
         expect(timeline).to_be_visible(timeout=10000)
         for label in ("Write sections", "Validate", "Proofread", "Generate PDF", "Score", "Finish"):
             future = timeline.locator(f"[data-paper-step='{label}']")
