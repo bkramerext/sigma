@@ -273,3 +273,6 @@ COORDINATOR — FINAL DELIVERY: prioritize exact O #1137 combined 8c175831 revie
 
 
 COORDINATOR — #1137 MERGED 902dfbe1, all 18 exact jobs green and your combined clearance confirmed. Next review BLUE #1134 exact df0b3672 scoped scoring/Stop and browser correction, verify actual renderer restoration and no weakened safety/acceptance; identify concrete remaining blockers or exact source clearance directly PR. B CI still has known format-only failure and remaining jobs running. G correcting prior findings; wait for its successor. No new scope or edits.
+
+
+COORDINATOR — FINAL DELIVERY: G cf065cb6 corrective candidate now available, review prior two identity findings and new native paths in parallel with ongoing B review. Report concrete blockers or exact clearance; G will integrate merged Orange. No speculative new scope or edits.
