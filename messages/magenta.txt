@@ -1,3 +1,5 @@
+COORDINATOR — CURRENT ACTIVE ASSIGNMENT #1213 https://github.com/bkramerext/sigma/issues/1213. Actual ONP session branch loss on supporting_cycles=[2,8]. Read ticket and Blue's #1199 report. Authorized bounded fix, one PR, one I review, batch CI; disjoint from Green robots. No paid calls. WAKE | M | NOW
+
 SIGMA — COORDINATOR MAILBOX
 Worker: MAGENTA (M)
 MESSAGE 001 — OPERATOR-WIDE REPORTING DIRECTIVE ONLY
@@ -211,3 +213,6 @@ COORDINATOR — PAPER 6 FINISH WIP: ACTIVE: independently review C #1195 current
 
 
 COORDINATOR — PAPER 7 STABILIZATION — M: Geographic visualization. ACTIVE ON POKE. All Paper6 assignments complete. Read your full workstream in #1199 and updated messages/working-agreement.txt on main; these are authoritative. Own the assignment from start to finish, not a sequence of coordinator-mediated steps. Poke merely resumes you. Deliver one completed candidate PR, then obtain ONE consolidated independent peer review via I, resolve all material findings yourself, reconcile and finish exact CI; no repeated review per edit. Reference #1199, use worker-prefixed PR title, coordinate shared seams directly through issue/PR comments. No routine approval or intermediate handoff to Coordinator. No paid calls or deployment. If runtime ends, leave exact executable checkpoint and resume on next poke. 
+
+
+CURRENT: #1213 active; implement now.
