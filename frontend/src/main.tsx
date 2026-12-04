@@ -27,6 +27,7 @@ import { activatePaperScoreStep, preferredPaperScore } from './paper-score-actio
 import { activeScoringPaperIds, automaticScorePhase, completedScoringPaperIds, savedPaperScoreDisplay } from './paper-score-handoff';
 import { PaperElapsedProjection, scoringActivityLabel } from './paper-elapsed';
 import { paperGenerationFailureNotice } from './paper-generation-error';
+import { createPollTask } from './poll-task';
 import { createRoot } from 'react-dom/client';
 import { AlpogePublicationPage, PublicNotFoundPage } from './PublicationPage';
 import './style.css';
@@ -1976,10 +1977,23 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     return () => window.removeEventListener('sigma-reveal-running-session', revealRunningSession);
   }, [sessions, path, onSectionOpened]);
 
+  const researchFullRead = useRef<AbortController | null>(null);
+  const researchFullReadVersion = useRef(0);
+  useEffect(() => () => researchFullRead.current?.abort(), [path, projectId]);
   const load = useCallback(async (preferredId?: string, signal?: AbortSignal) => {
+    if (signal?.aborted) return null;
+    researchFullRead.current?.abort();
+    const controller = new AbortController();
+    researchFullRead.current = controller;
+    researchFullReadVersion.current++;
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    const deadline = window.setTimeout(abort, 60_000);
+    try {
     const query = new URLSearchParams({ path });
-    const response = await fetch(`/api/projects/research-sessions?${query}`, { signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
+    const response = await fetch(`/api/projects/research-sessions?${query}`, { signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
     const data = await response.json();
+    if (controller.signal.aborted) return null;
     if (!response.ok) throw new Error(data.error ?? 'Could not read research sessions');
     if (!Array.isArray(data.sessions)) throw new Error('Research sessions response is missing its sessions array');
     const rawSessions = data.sessions as unknown[];
@@ -2037,6 +2051,14 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
       lastAnnouncement.current = transition;
     }
     return chosen;
+    } catch (cause) {
+      if (controller.signal.aborted) return null;
+      throw cause;
+    } finally {
+      window.clearTimeout(deadline);
+      signal?.removeEventListener('abort', abort);
+      if (researchFullRead.current === controller) researchFullRead.current = null;
+    }
   }, [path, projectId, onInitialActivity, reconcileSettingsRead]);
 
   const reportReadFailure = useCallback((cause: unknown) => {
@@ -2066,25 +2088,23 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     return () => controller.abort();
   }, [load, reportReadFailure]);
 
-  const sessionPollPending = useRef(false);
   useEffect(() => {
     if (!activeSession) return;
     const stopWatching = watchResearchProviderActivity(path, projectId);
-    let alive = true;
-    const poll = async () => {
-      if (!alive || document.visibilityState !== 'visible' || sessionPollPending.current) return;
-      sessionPollPending.current = true;
+    const poll = createPollTask(async signal => {
+      if (document.visibilityState !== 'visible' || researchFullRead.current) return;
+      const readVersion = researchFullReadVersion.current;
       try {
         // Read only the active session during frequent progress polling. The
         // full history and Current Understanding are rebuilt on meaningful
         // milestones, not every two seconds in every collaborator's browser.
         const response = await fetch(
           `/api/projects/research-sessions/${encodeURIComponent(activeSession.id)}?${new URLSearchParams({ path })}`,
-          { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } },
+          { cache: 'no-store', signal, headers: { 'X-Sigma-Error-Handled': 'true' } },
         );
         const data = await response.json();
+        if (signal.aborted || readVersion !== researchFullReadVersion.current) return;
         if (!response.ok) throw new Error(data.error ?? 'Could not read research progress');
-        if (!alive) return;
         const current = sessionForDisplay(data);
         if (!current) throw new Error('Research progress response was invalid');
         const reconciled = reconcileSettingsRead(current);
@@ -2095,15 +2115,13 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
           void load(current.id).catch(reportReadFailure);
         }
       } catch (cause) {
-        if (alive) reportReadFailure(cause);
-      } finally {
-        sessionPollPending.current = false;
+        if (!signal.aborted && readVersion === researchFullReadVersion.current) reportReadFailure(cause);
       }
-    };
-    const tick = () => { void poll(); };
+    });
+    const tick = () => { void poll.tick(); };
     const timer = window.setInterval(tick, 2000);
     document.addEventListener('visibilitychange', tick);
-    return () => { alive = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', tick); stopWatching(); };
+    return () => { poll.dispose(); window.clearInterval(timer); document.removeEventListener('visibilitychange', tick); stopWatching(); };
   }, [activeSession?.id, activeSession?.status, activeSession?.steps.length, activeSession?.artifacts.length, load, path, projectId, reportReadFailure, reconcileSettingsRead]);
 
   const sponsoredSession = cloud?.target === 'hosted'
@@ -4048,10 +4066,16 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     const timer = window.setTimeout(() => { setScoreError(''); setEli5Error(''); setCopyError(''); setSuccess(''); }, 8000);
     return () => window.clearTimeout(timer);
   }, [scoreError, eli5Error, copyError, success]);
+  const paperRefreshRead = useRef<AbortController | null>(null);
+  useEffect(() => () => paperRefreshRead.current?.abort(), [path, guest]);
   async function refresh(keepId?: string, silent = false) {
+    paperRefreshRead.current?.abort();
+    const controller = new AbortController();
+    paperRefreshRead.current = controller;
+    const deadline = window.setTimeout(() => controller.abort(), 60_000);
     const actionEpoch = paperActionEpoch.current;
     const refreshSerial = ++paperRefreshSerial.current;
-    const obsolete = () => actionEpoch !== paperActionEpoch.current || refreshSerial !== paperRefreshSerial.current;
+    const obsolete = () => controller.signal.aborted || actionEpoch !== paperActionEpoch.current || refreshSerial !== paperRefreshSerial.current;
     // Only an empty initial library needs a visible loading message. A
     // publication refresh is an in-place paper handoff, not a new page load.
     if (!silent && papers.length === 0 && paperRuns.length === 0 && !newPaperRequested) setLoading(true);
@@ -4060,7 +4084,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       // The library is independent of provider configuration, progress and
       // recovery. Show paper metadata immediately when its own request finishes.
       const listing = fetch(`/api/projects/papers?${new URLSearchParams({ path, include_runs: 'false' })}`, {
-        cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' },
+        cache: 'no-store', signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' },
       }).then(async listResponse => {
         const list = await listResponse.json();
         if (!listResponse.ok) throw new Error(list.error ?? 'Could not load papers.');
@@ -4084,8 +4108,8 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       });
       const [list, configResponse, progressResponse] = await Promise.all([
         listing,
-        fetch(`/api/projects/proposals/config?${query}`, { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } }),
-        fetch(`/api/projects/papers/progress?${query}`, { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } }),
+        fetch(`/api/projects/proposals/config?${query}`, { cache: 'no-store', signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' } }),
+        fetch(`/api/projects/papers/progress?${query}`, { cache: 'no-store', signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' } }),
       ]);
       const config = await configResponse.json();
       const savedProgress = progressResponse.ok ? await progressResponse.json() : null;
@@ -4151,7 +4175,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           mode: config.mode, model: config.model, reasoning_effort: config.reasoning_effort,
           ...(currentId ? { run_id: currentId } : {}),
         });
-        const preflightResponse = await fetch(`/api/projects/papers/preflight?${params}`, { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } });
+        const preflightResponse = await fetch(`/api/projects/papers/preflight?${params}`, { cache: 'no-store', signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
         const preflight = await preflightResponse.json();
         if (obsolete()) return;
         const resumable = Boolean(preflightResponse.ok && preflight.checkpoint_exists && preflight.resume_available);
@@ -4177,7 +4201,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         ? (expandedPaperIdRef.current || undefined)
         : keepId ?? (expandedPaperIdRef.current || undefined);
       if (nextId) {
-        const response = await fetch(`/api/projects/papers/${encodeURIComponent(nextId)}?${query}`, { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } });
+        const response = await fetch(`/api/projects/papers/${encodeURIComponent(nextId)}?${query}`, { cache: 'no-store', signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
         const record = await response.json();
         if (obsolete()) return;
         if (!response.ok) throw new Error(record.error ?? 'Could not open this paper version.');
@@ -4194,23 +4218,27 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       if (!obsolete()) setError(!configResponse.ok || !config.available ? (config.message ?? 'Connect an eligible AI provider to author a paper.') : '');
     } catch (cause) { if (!obsolete()) setError(errorMessage(cause)); }
     finally {
-      if (!initialPaperActivityReported.current) { initialPaperActivityReported.current = true; onInitialActivity(null); }
-      if (!obsolete()) setLoading(false);
+      window.clearTimeout(deadline);
+      if (paperRefreshRead.current === controller) paperRefreshRead.current = null;
+      if (!obsolete()) {
+        if (!initialPaperActivityReported.current) { initialPaperActivityReported.current = true; onInitialActivity(null); }
+        setLoading(false);
+      }
     }
   }
   useEffect(() => {
     // An immediate Stop can precede the first progress frame. Continue
     // polling its own durable run until cancellation is actually saved.
     if (!paperStopReconciliation && !['active', 'queued'].includes(paperProgress?.status ?? '')) return;
-    let stopped = false;
-    const poll = async () => {
+    const poll = createPollTask(async signal => {
       const actionEpoch = paperActionEpoch.current;
       try {
         const pending = paperStopAwaitingCheckpoint.current;
         const runId = pending ? pending.runId : selectedRunIdRef.current;
-        const response = await fetch(`/api/projects/papers/progress?${new URLSearchParams({ path, ...(runId ? { run_id: runId } : {}) })}`, { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } });
+        const response = await fetch(`/api/projects/papers/progress?${new URLSearchParams({ path, ...(runId ? { run_id: runId } : {}) })}`, { cache: 'no-store', signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
         const body = await response.json();
-        if (!stopped && response.ok && actionEpoch === paperActionEpoch.current) {
+        if (!signal.aborted && response.ok && actionEpoch === paperActionEpoch.current &&
+            (pending ? paperStopAwaitingCheckpoint.current?.runId === runId : selectedRunIdRef.current === runId)) {
           const runs = (body.runs ?? []) as PaperRun[];
           setPaperRuns(runs);
           const selected = runId ? runs.find(run => run.run_id === runId) : null;
@@ -4235,26 +4263,25 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           }
         }
       } catch { /* Preserve persisted state until connectivity returns. */ }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 1000);
-    return () => { stopped = true; window.clearInterval(timer); };
+    });
+    void poll.tick();
+    const timer = window.setInterval(() => void poll.tick(), 1000);
+    return () => { poll.dispose(); window.clearInterval(timer); };
   }, [path, paperProgress?.status, selectedRunId, paperStopReconciliation]);
   // Poll even when this collaborator is idle; another creator's Paper may
   // become active without changing the project's content revision.
   useEffect(() => {
-    if (guest || collaborationRevision === undefined ||
+    if (guest || collaborationRevision === undefined || paperStopReconciliation ||
         paperProgress?.status === 'active' || paperProgress?.status === 'queued') return;
-    let stopped = false;
-    const poll = async () => {
+    const poll = createPollTask(async signal => {
       const actionEpoch = paperActionEpoch.current;
       try {
         const runId = selectedRunIdRef.current;
         const response = await fetch(`/api/projects/papers/progress?${new URLSearchParams({ path, ...(runId ? { run_id: runId } : {}) })}`,
-          { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } });
-        if (!response.ok || stopped) return;
+          { cache: 'no-store', signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
+        if (!response.ok || signal.aborted) return;
         const body = await response.json();
-        if (stopped || actionEpoch !== paperActionEpoch.current) return;
+        if (signal.aborted || actionEpoch !== paperActionEpoch.current || selectedRunIdRef.current !== runId) return;
         const runs = (body.runs ?? []) as PaperRun[];
         setPaperRuns(runs);
         const chosen = runId ? runs.find(run => run.run_id === runId) : null;
@@ -4268,11 +4295,11 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           if (own.length) { selectPaperRun(own[own.length - 1].run_id); void refresh(undefined, true); }
         }
       } catch { /* Preserve the last known state during transient connectivity loss. */ }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 2000);
-    return () => { stopped = true; window.clearInterval(timer); };
-  }, [guest, collaborationRevision, path, paperProgress?.status, selectedRunId, newPaperRequested]);
+    });
+    void poll.tick();
+    const timer = window.setInterval(() => void poll.tick(), 2000);
+    return () => { poll.dispose(); window.clearInterval(timer); };
+  }, [guest, collaborationRevision, path, paperProgress?.status, selectedRunId, newPaperRequested, paperStopReconciliation]);
   // Notification links and Home star jumps select the exact saved paper
   // after listing hydration. Star jumps additionally isolate that paper and
   // defer scrolling until its full expanded contents have rendered.
@@ -5612,6 +5639,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     const pollRuns = async () => {
       if (pending || controller.signal.aborted) return;
       pending = true;
+      const actionEpoch = paperActionEpoch.current;
       try {
         const response = await fetch(`/api/projects/papers/progress?${new URLSearchParams({ path })}`, {
           signal: controller.signal, cache: 'no-store',
@@ -5619,7 +5647,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         });
         if (!response.ok) return;
         const data = await response.json() as { runs?: PaperRun[] };
-        if (!controller.signal.aborted && Array.isArray(data.runs)) {
+        if (!controller.signal.aborted && actionEpoch === paperActionEpoch.current && Array.isArray(data.runs)) {
           const finishedIds = completedScoringPaperIds(previouslyScoring, data.runs);
           previouslyScoring = activeScoringPaperIds(data.runs);
           // A collaborator may first observe a run already in Finishing,
@@ -7326,15 +7354,16 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
     void refresh();
     return () => { request.current?.abort(); formattingRequest.current?.abort(); };
   }, [guest, requestKey]);
-  async function refresh(silent = false): Promise<{ answers: ResearchQARecord[]; archiveAvailable: boolean } | null> {
+  async function refresh(silent = false, signal?: AbortSignal): Promise<{ answers: ResearchQARecord[]; archiveAvailable: boolean } | null> {
     if (!silent) setLoading(true);
     try {
       const q = new URLSearchParams({ path });
       const response = await fetch(`/api/projects/research-qa?${q}`, {
-        cache: 'no-store',
+        cache: 'no-store', signal,
         ...(silent ? { headers: { 'X-Sigma-Error-Handled': 'true' } } : {}),
       });
       const list = await response.json();
+      if (signal?.aborted) return null;
       if (!response.ok) throw new Error(list.error ?? 'Could not load Q/A answers.');
       const saved = (list.answers ?? []) as ResearchQARecord[];
       if (typeof list.archive_available !== 'boolean') throw new Error('Could not verify the Q/A archive.');
@@ -7395,21 +7424,20 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
 
   useEffect(() => {
     if (guest) return;
-    let closed = false;
-    const poll = async () => {
+    const poll = createPollTask(async signal => {
       try {
         const response = await fetch(`/api/projects/research-qa/activity?${new URLSearchParams({ path })}`,
-          { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } });
-        if (!closed && response.ok) {
+          { cache: 'no-store', signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
+        if (!signal.aborted && response.ok) {
           const data = await response.json();
-          if (!closed) setPendingAnswers(Array.isArray(data.active) ? data.active : []);
+          if (!signal.aborted) setPendingAnswers(Array.isArray(data.active) ? data.active : []);
         }
-        if (!closed) await refresh(true);
+        if (!signal.aborted) await refresh(true, signal);
       } catch { /* Keep saved and pending answers visible through transient disconnects. */ }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 2000);
-    return () => { closed = true; window.clearInterval(timer); };
+    });
+    void poll.tick();
+    const timer = window.setInterval(() => void poll.tick(), 2000);
+    return () => { poll.dispose(); window.clearInterval(timer); };
   }, [guest, path]);
   async function ask(event: React.FormEvent) {
     event.preventDefault();
