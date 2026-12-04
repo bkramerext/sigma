@@ -1988,71 +1988,76 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     researchFullReadVersion.current++;
     const abort = () => controller.abort();
     signal?.addEventListener('abort', abort, { once: true });
-    const deadline = window.setTimeout(abort, 60_000);
+    let timedOut = false;
+    const deadline = window.setTimeout(() => { timedOut = true; abort(); }, 60_000);
     try {
-    const query = new URLSearchParams({ path });
-    const response = await fetch(`/api/projects/research-sessions?${query}`, { signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
-    const data = await response.json();
-    if (controller.signal.aborted) return null;
-    if (!response.ok) throw new Error(data.error ?? 'Could not read research sessions');
-    if (!Array.isArray(data.sessions)) throw new Error('Research sessions response is missing its sessions array');
-    const rawSessions = data.sessions as unknown[];
-    const nextSessions: ResearchSession[] = rawSessions
-      .map(value => {
-        try { return sessionForDisplay(value); }
-        catch (cause) {
-          console.warn('Saved research session could not be normalized for display', {
-            id: value && typeof value === 'object' && 'id' in value ? value.id : undefined,
-            error: errorMessage(cause),
-          });
-          return null;
+      const query = new URLSearchParams({ path });
+      const response = await fetch(`/api/projects/research-sessions?${query}`, { signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
+      const data = await response.json();
+      if (controller.signal.aborted) throw controller.signal.reason;
+      if (!response.ok) throw new Error(data.error ?? 'Could not read research sessions');
+      if (!Array.isArray(data.sessions)) throw new Error('Research sessions response is missing its sessions array');
+      const rawSessions = data.sessions as unknown[];
+      const nextSessions: ResearchSession[] = rawSessions
+        .map(value => {
+          try { return sessionForDisplay(value); }
+          catch (cause) {
+            console.warn('Saved research session could not be normalized for display', {
+              id: value && typeof value === 'object' && 'id' in value ? value.id : undefined,
+              error: errorMessage(cause),
+            });
+            return null;
+          }
+        })
+        .filter((item: ResearchSession | null): item is ResearchSession => item !== null)
+        .map(reconcileSettingsRead);
+      setInvalidSessionCount(rawSessions.length - nextSessions.length);
+      setSessions(nextSessions.filter(item =>
+        !deletingSessionIds.current.has(item.id) && !deletedSessionIds.current.has(item.id)));
+      // Keep UI admission in sync with the limits snapshot used by the server.
+      setMaxConcurrentSessions(Number(data.max_concurrent_sessions) || 1);
+      setCurrentUnderstanding(data.current_understanding?.project_id === projectId ? data.current_understanding as CurrentUnderstanding : null);
+      readErrorReported.current = false;
+      setReadError('');
+      const requestedId = preferredId ?? selectedSessionId.current;
+      const firstLoad = !sessionsLoaded.current;
+      const chosen = (requestedId ? nextSessions.find(item => item.id === requestedId) : null)
+        ?? (!sessionsLoaded.current && !selectedSessionId.current
+          ? nextSessions.find(item => item.status === 'queued' || item.status === 'running' || item.status === 'paused') ?? nextSessions[0] ?? null
+          : null);
+      if (firstLoad) {
+        const active = nextSessions.find(item => item.status === 'running')
+          ?? nextSessions.find(item => item.status === 'queued');
+        onInitialActivity(active?.status === 'running' || active?.status === 'queued' ? active.status : null);
+        const requestedReveal = new URLSearchParams(window.location.search).get('reveal_session');
+        initialRevealSessionId.current = !titleResetOccurred.current && requestedReveal && nextSessions.some(item => item.id === requestedReveal)
+          ? requestedReveal : null;
+        if (!titleResetOccurred.current && requestedReveal && nextSessions.some(item => item.id === requestedReveal)) {
+          setExpanded(true); window.localStorage.setItem(`sigma.sessionsPane:${path}`, 'true');
+          setExpandedSessionIds(new Set([requestedReveal]));
         }
-      })
-      .filter((item: ResearchSession | null): item is ResearchSession => item !== null)
-      .map(reconcileSettingsRead);
-    setInvalidSessionCount(rawSessions.length - nextSessions.length);
-    setSessions(nextSessions.filter(item =>
-      !deletingSessionIds.current.has(item.id) && !deletedSessionIds.current.has(item.id)));
-    // Keep UI admission in sync with the limits snapshot used by the server.
-    setMaxConcurrentSessions(Number(data.max_concurrent_sessions) || 1);
-    setCurrentUnderstanding(data.current_understanding?.project_id === projectId ? data.current_understanding as CurrentUnderstanding : null);
-    readErrorReported.current = false;
-    setReadError('');
-    const requestedId = preferredId ?? selectedSessionId.current;
-    const firstLoad = !sessionsLoaded.current;
-    const chosen = (requestedId ? nextSessions.find(item => item.id === requestedId) : null)
-      ?? (!sessionsLoaded.current && !selectedSessionId.current
-        ? nextSessions.find(item => item.status === 'queued' || item.status === 'running' || item.status === 'paused') ?? nextSessions[0] ?? null
-        : null);
-    if (firstLoad) {
-      const active = nextSessions.find(item => item.status === 'running')
-        ?? nextSessions.find(item => item.status === 'queued');
-      onInitialActivity(active?.status === 'running' || active?.status === 'queued' ? active.status : null);
-      const requestedReveal = new URLSearchParams(window.location.search).get('reveal_session');
-      initialRevealSessionId.current = !titleResetOccurred.current && requestedReveal && nextSessions.some(item => item.id === requestedReveal)
-        ? requestedReveal : null;
-      if (!titleResetOccurred.current && requestedReveal && nextSessions.some(item => item.id === requestedReveal)) {
-        setExpanded(true); window.localStorage.setItem(`sigma.sessionsPane:${path}`, 'true');
-        setExpandedSessionIds(new Set([requestedReveal]));
       }
-    }
-    sessionsLoaded.current = true;
-    selectedSessionId.current = chosen?.id ?? '';
-    if (firstLoad && chosen && !titleResetOccurred.current) setExpandedSessionIds(current => current.size ? current : new Set([chosen.id]));
-    if (chosen) {
-      const transition = `${chosen.id}:${chosen.status}:${chosen.current_action}`;
-      if (chosen.status === 'failed' && lastAnnouncement.current.startsWith(`${chosen.id}:`) && /:(queued|running):/.test(lastAnnouncement.current)) {
-        // The failed session's in-flow card is the sole visible notice.
-        void recordClientError(chosen.message, 'session_failure', chosen.id);
+      sessionsLoaded.current = true;
+      selectedSessionId.current = chosen?.id ?? '';
+      if (firstLoad && chosen && !titleResetOccurred.current) setExpandedSessionIds(current => current.size ? current : new Set([chosen.id]));
+      if (chosen) {
+        const transition = `${chosen.id}:${chosen.status}:${chosen.current_action}`;
+        if (chosen.status === 'failed' && lastAnnouncement.current.startsWith(`${chosen.id}:`) && /:(queued|running):/.test(lastAnnouncement.current)) {
+          // The failed session's in-flow card is the sole visible notice.
+          void recordClientError(chosen.message, 'session_failure', chosen.id);
+        }
+        if (lastAnnouncement.current && transition !== lastAnnouncement.current) {
+          setAnnouncement(`Research session ${chosen.session_number}: ${chosen.status}. ${chosen.current_action}.`);
+        }
+        lastAnnouncement.current = transition;
       }
-      if (lastAnnouncement.current && transition !== lastAnnouncement.current) {
-        setAnnouncement(`Research session ${chosen.session_number}: ${chosen.status}. ${chosen.current_action}.`);
-      }
-      lastAnnouncement.current = transition;
-    }
-    return chosen;
+      return chosen;
     } catch (cause) {
-      if (controller.signal.aborted) return null;
+      if (controller.signal.aborted) {
+        if (timedOut && researchFullRead.current === controller && !signal?.aborted)
+          throw new Error('Research session read timed out.');
+        return null;
+      }
       throw cause;
     } finally {
       window.clearTimeout(deadline);
@@ -4072,10 +4077,13 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     paperRefreshRead.current?.abort();
     const controller = new AbortController();
     paperRefreshRead.current = controller;
-    const deadline = window.setTimeout(() => controller.abort(), 60_000);
+    let timedOut = false;
+    const deadline = window.setTimeout(() => { timedOut = true; controller.abort(); }, 60_000);
     const actionEpoch = paperActionEpoch.current;
     const refreshSerial = ++paperRefreshSerial.current;
-    const obsolete = () => controller.signal.aborted || actionEpoch !== paperActionEpoch.current || refreshSerial !== paperRefreshSerial.current;
+    const currentRead = () => paperRefreshRead.current === controller &&
+      actionEpoch === paperActionEpoch.current && refreshSerial === paperRefreshSerial.current;
+    const obsolete = () => controller.signal.aborted || !currentRead();
     // Only an empty initial library needs a visible loading message. A
     // publication refresh is an in-place paper handoff, not a new page load.
     if (!silent && papers.length === 0 && paperRuns.length === 0 && !newPaperRequested) setLoading(true);
@@ -4216,14 +4224,16 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         setSelected(null);
       }
       if (!obsolete()) setError(!configResponse.ok || !config.available ? (config.message ?? 'Connect an eligible AI provider to author a paper.') : '');
-    } catch (cause) { if (!obsolete()) setError(errorMessage(cause)); }
-    finally {
+    } catch (cause) {
+      if (!obsolete()) setError(errorMessage(cause));
+    } finally {
       window.clearTimeout(deadline);
-      if (paperRefreshRead.current === controller) paperRefreshRead.current = null;
-      if (!obsolete()) {
+      if (currentRead() && (!controller.signal.aborted || timedOut)) {
+        if (timedOut) setError('Paper library read timed out.');
         if (!initialPaperActivityReported.current) { initialPaperActivityReported.current = true; onInitialActivity(null); }
         setLoading(false);
       }
+      if (paperRefreshRead.current === controller) paperRefreshRead.current = null;
     }
   }
   useEffect(() => {
