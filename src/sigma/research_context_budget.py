@@ -461,6 +461,17 @@ def compact_dispatch_context(
     }
     ranked: list[tuple[tuple[int, ...], str, str, int]] = []
     modern = "current_peer_access" in context
+    paired_passages = {
+        row["passage_id"]
+        for row in context.get("paired_investigator_passage_access", [])
+        if row.get("status") == "selected_for_dispatch"
+    }
+    explicit_passages = {
+        identifier
+        for row in context.get("context_retrieval_results", [])
+        if row.get("status") == "available"
+        for identifier in row.get("passage_ids", [])
+    }
     if modern:
         terms = relevance_terms(
             str(context.get("question", "")) + " " + str(context.get("strategy", ""))
@@ -485,9 +496,12 @@ def compact_dispatch_context(
                 # All history competes in one budget. Keep explicit requests
                 # and counterevidence/material before routine relevant history;
                 # the immediate full peer and mandatory premise stay outside it.
+                # Paired citations must not crowd out independent adverse
+                # evidence or the Skeptic's own explicit inspection requests.
+                independent = bool(paired_passages) and (critical or requested)
                 priority = (
-                    2 if requested else int(material or critical),
-                    int(current_peer),
+                    3 if independent else 2 if requested else int(material or critical),
+                    int(current_peer or independent),
                     history_relevance(terms, row),
                     index,
                     field_rank,
@@ -506,17 +520,34 @@ def compact_dispatch_context(
             if isinstance(row, dict) and isinstance(row.get("id"), str):
                 # Explicitly requested trusted passages compete with historical
                 # evidence rather than being discarded before routine history.
-                ranked.append(((2, 0, 0, index, 3), "retrieved_source_passages", "id", index))
-    for _, field, id_field, index in sorted(ranked):
+                independent = bool(paired_passages) and row["id"] in explicit_passages
+                priority = 3 if independent or row["id"] in paired_passages else 2
+                ranked.append(
+                    (
+                        (priority, int(independent), 0, index, 3),
+                        "retrieved_source_passages",
+                        "id",
+                        index,
+                    )
+                )
+    for priority_key, field, id_field, index in sorted(ranked):
         if _bytes(context) <= limit:
             break
         entry = context[field][index]
         if preserve_requested and (
-            field == "retrieved_source_passages" or entry.get("retrieval_requested") is True
+            field == "retrieved_source_passages"
+            or entry.get("retrieval_requested") is True
+            or priority_key[0] == 3
         ):
             continue
         if field == "retrieved_source_passages":
             context[field][index] = None
+            for outcome in context.get("paired_investigator_passage_access", []):
+                if (
+                    outcome.get("passage_id") == entry[id_field]
+                    and outcome.get("status") == "selected_for_dispatch"
+                ):
+                    outcome["status"] = "omitted_dispatch_budget"
             for result in context.get("context_retrieval_results", []):
                 if result.get("status") == "available" and entry[id_field] in result.get(
                     "passage_ids", []

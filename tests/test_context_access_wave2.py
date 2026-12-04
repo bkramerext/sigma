@@ -645,6 +645,7 @@ def run() -> None:
     _test_final_note_pool()
     if find_spec("sigma.research_source_quality") is not None:
         _test_trusted_passage_pool(live)
+        _test_paired_cited_passages(live)
     asyncio.run(_test_personal_gateway_wire(live))
     _run_paired_acceptance()
     asyncio.run(_test_optional_preflight(live))
@@ -1124,6 +1125,181 @@ def _test_trusted_passage_pool(live: dict[str, Any]) -> None:
     assert not quality.passage_permissions(dangling, record=record)
     assert not quality.passage_permissions(wire)
     print("PASS trusted final-wire passage aliases retain independent source/version permission")
+
+
+def _test_paired_cited_passages(live: dict[str, Any]) -> None:
+    """Reproduce the two observed missing-span shapes on the exact role wire."""
+    quality = import_module("sigma.research_source_quality")
+    record = deepcopy(live)
+    excerpt = (
+        "opening sharedpremise ".ljust(1600, "a")
+        + "middle sharedpremise ".ljust(1600, "b")
+        + "final premise ".ljust(1600, "c")
+        + "footer ".ljust(88, "d")
+    )
+    digest = hashlib.sha256(excerpt.encode()).hexdigest()
+    source = {
+        "id": "synthetic-document",
+        "status": "retrieved",
+        "excerpt": excerpt,
+        "excerpt_sha256": digest,
+        "content_sha256": "a" * 64,
+    }
+    record["uploaded_project_evidence"] = [source]
+    record["current_question"] = "footer"
+    prefix = f"source-extract:synthetic-document:{'a' * 64}:{digest}:"
+    record["artifacts"][-1]["skeptic_output"]["context_requests"] = [
+        {"kind": "external_evidence", "target": prefix + "0"},
+        {"kind": "external_evidence", "target": prefix + "1600"},
+    ]
+    record["artifacts"][-1]["investigator_output"] = {
+        "context_requests": [{"kind": "external_evidence", "target": prefix + "3200"}]
+    }
+    record["steps"] = []
+    # Force the normal large-corpus pointer/seed policy on this small fixture,
+    # without inflating real production budgets or storing a private document.
+    with patch.object(sessions, "_large_source_corpus", return_value=True):
+        investigator = sessions._agent_context(record, "investigator", 20)
+        audit = sessions._role_input_audit(record, "investigator", investigator, None)
+        audit["status"] = "provider_response_received"
+        decoded = deepcopy(audit)
+        sessions._expand_role_input_audit(decoded)
+        wire = json.loads(decoded["request_body"]["input"])
+        passages = {
+            row["id"]: row for row in wire["retrieved_source_passages"] if row["start"] < 4800
+        }
+        # All substantive spans were actually on the Investigator wire.
+        assert {row["start"] for row in passages.values()} == {0, 1600, 3200}
+        record["steps"] = [
+            {
+                "id": "paired-i",
+                "strategy_id": "s",
+                "role": "investigator",
+                "cycle": 20,
+                "status": "completed",
+                "provider_input_audit": audit,
+            }
+        ]
+        record["pending_investigation"] = {
+            "claim": "A conditional premise",
+            "method": "Inspect exact saved evidence.",
+            "reasoning_steps": [{"basis_passage_ids": list(passages)}],
+        }
+        # With no restoration, the paired role would see only the footer.
+        with patch.object(sessions, "restore_paired_cited_passages"):
+            original = sessions._agent_context(record, "skeptic", 20)
+        assert {row["start"] for row in original["retrieved_source_passages"]} == {4800}
+        before = deepcopy(record)
+        skeptic = sessions._agent_context(record, "skeptic", 20)
+        assert record == before
+        actual = sessions._role_input_audit(record, "skeptic", skeptic, None)
+        sessions._expand_role_input_audit(actual)
+        body = sessions._serialized_role_request(actual["request_body"])
+        assert hashlib.sha256(body).hexdigest() == actual["request_body_sha256"]
+        received = json.loads(actual["request_body"]["input"])
+        assert set(passages) <= quality.passage_permissions(received, record=record)
+        assert all(
+            row["status"] == "selected_for_dispatch"
+            for row in received["paired_investigator_passage_access"]
+        )
+        for row in received["retrieved_source_passages"]:
+            if row["id"] in passages:
+                prior = passages[row["id"]]
+                assert row["passage_sha256"] == prior["passage_sha256"]
+                assert resolve_dispatch_source_excerpt(received, row["text"]) == (
+                    resolve_dispatch_source_excerpt(wire, prior["text"])
+                )
+        # The second observed case has no newly selected span at all.
+        one = deepcopy(record)
+        opening = next(row["id"] for row in passages.values() if row["start"] == 0)
+        one["pending_investigation"]["reasoning_steps"][0]["basis_passage_ids"] = [opening]
+        with (
+            patch.object(sessions, "_seed_large_source_passages"),
+            patch.object(sessions, "restore_paired_cited_passages"),
+        ):
+            absent = sessions._agent_context(one, "skeptic", 20)
+        assert not absent.get("retrieved_source_passages")
+        with patch.object(sessions, "_seed_large_source_passages"):
+            recovered = sessions._agent_context(one, "skeptic", 20)
+        restored_audit = sessions._role_input_audit(one, "skeptic", recovered, None)
+        sessions._expand_role_input_audit(restored_audit)
+        restored_wire = json.loads(restored_audit["request_body"]["input"])
+        assert quality.passage_permissions(restored_wire, record=one) == {opening}
+        # No independent authorization after the source has been retracted.
+        denied = deepcopy(record)
+        denied["uploaded_project_evidence"][0]["retracted"] = True
+        inaccessible = sessions._agent_context(denied, "skeptic", 20)
+        assert not quality.passage_permissions(inaccessible, record=denied)
+        assert all(
+            row["status"] != "selected_for_dispatch"
+            for row in inaccessible["paired_investigator_passage_access"]
+        )
+        missing = deepcopy(record)
+        missing["steps"][0]["provider_input_audit"] = {}
+        unavailable = sessions._agent_context(missing, "skeptic", 20)
+        assert all(
+            row["status"] == "investigator_wire_unavailable"
+            for row in unavailable["paired_investigator_passage_access"]
+        )
+        assert not set(passages) & quality.passage_permissions(unavailable, record=missing)
+        # Under real pressure, routine history goes first. If a cited
+        # premise must then give way, retain independent counterevidence and
+        # both kinds of explicit Skeptic inspection request.
+        literal_rows = [
+            {
+                **row,
+                "text": resolve_dispatch_source_excerpt(received, row["text"]),
+                "context": resolve_dispatch_source_excerpt(received, row["context"]),
+            }
+            for row in received["retrieved_source_passages"]
+            if row["id"] == opening or row["start"] == 4800
+        ]
+        footer = next(row["id"] for row in literal_rows if row["start"] == 4800)
+        adverse = {
+            "id": "counterexample",
+            "coordinator_decision": "stop_decisive_counterexample",
+            "method": "Independent contrary derivation " * 200,
+        }
+        requested = {
+            "id": "skeptic-request",
+            "retrieval_requested": True,
+            "method": "Independent requested analysis " * 200,
+        }
+        balanced = {
+            "current_peer_access": {"role": "investigator"},
+            "context_manifest": {"sources": []},
+            "prior_artifacts": [
+                {"id": "routine", "method": "Routine history " * 500},
+                adverse,
+                requested,
+            ],
+            "retrieved_source_passages": literal_rows,
+            "paired_investigator_passage_access": [
+                {"passage_id": opening, "status": "selected_for_dispatch"}
+            ],
+            "context_retrieval_results": [{"status": "available", "passage_ids": [footer]}],
+        }
+        target = sessions._json_bytes(balanced) - 9000
+        assert sessions.compact_dispatch_context(balanced, limit=target)
+        assert balanced["prior_artifacts"][0]["evidence_availability"] == (
+            "pointer_only_original_not_supplied"
+        )
+        assert balanced["prior_artifacts"][1:] == [adverse, requested]
+        assert quality.passage_permissions(balanced, record=record) == {footer}
+        assert balanced["context_retrieval_results"][0]["status"] == "available"
+        assert balanced["paired_investigator_passage_access"][0]["status"] == (
+            "omitted_dispatch_budget"
+        )
+        # Strict final compaction can still omit citations, but must say so.
+        pressure = deepcopy(skeptic)
+        sessions.compact_dispatch_context(pressure, limit=1)
+        reconcile_retrieval_results(pressure, record=record)
+        assert not set(passages) & quality.passage_permissions(pressure, record=record)
+        assert all(
+            row["status"] == "omitted_dispatch_budget"
+            for row in pressure["paired_investigator_passage_access"]
+        )
+    print("PASS paired cited source passages on exact serialized role wire")
 
 
 async def _test_personal_gateway_wire(live: dict[str, Any]) -> None:
