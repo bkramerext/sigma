@@ -3948,7 +3948,10 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 await self._exercise_attributable_peer_reopening(arm)
 
     async def _exercise_attributable_peer_reopening(self, arm):
-        with TemporaryDirectory() as directory:
+        async with AsyncExitStack() as cleanup:
+            directory = cleanup.enter_context(TemporaryDirectory())
+            # Drain independent transcript writes before removing the project.
+            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
             path = Path(directory) / "peer-reopen.sigma"
             view, first, credential, config = await setup(path)
             peer = create_strategy(
