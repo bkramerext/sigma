@@ -5858,7 +5858,7 @@ def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
         assert r"\begin{tabular}" not in saved["tex_source"]
         assert "no matching table is included in this paper" in saved["tex_source"]
         assert saved["generation"]["table_count"] == 0
-        assert saved["generation"]["paper_render_revision"] == 7
+        assert saved["generation"]["paper_render_revision"] == 8
         assert saved["generation"]["publication_status"] == "needs_review"
         if figure_mode == "survives":
             assert saved["generation"]["diagram_count"] == 1
@@ -6992,9 +6992,97 @@ def _check_optional_geographic_figures() -> None:
             document.close()
 
 
+def _check_longtable_annotation_pagination() -> None:
+    # Reduced P10 shape: six-column judgment audit, four substantial rows,
+    # twelve evidence references and an annotation long enough to wrap.
+    refs = [f"source:fixture-{index}" for index in range(1, 13)]
+    labels = {
+        ref: f"Research session {index % 5 + 1}, artifact {index}"
+        for index, ref in enumerate(refs, 1)
+    }
+    table = papers.PaperTable(
+        caption="Concise judgment audit fixture. Dispositions apply to the documentary judgment.",
+        headers=[
+            "Claim",
+            "Judgment examined",
+            "Disposition and reason",
+            "Effect on comparison",
+            "Remaining boundary",
+            "Evidence record",
+        ],
+        rows=[
+            [
+                f"Claim {index}",
+                "A prior comparison does not establish completed review or independent validation.",
+                "Retain substantiated corrections individually; make no global validation claim.",
+                "Preserve the partial assessment without claiming a completed grounded comparison.",
+                "Reconstructibility of one consequential judgment does not establish full readiness.",
+                "Research session 5, artifact 20; Research session 5, artifact 21",
+            ]
+            for index in range(1, 5)
+        ],
+        evidence_refs=refs,
+        claim_ids=["C1"],
+    )
+    paper = draft().model_copy(
+        update={
+            "sections": [draft().sections[0].model_copy(update={"tables": [table]})],
+        }
+    )
+    legacy = papers._tex(paper, [], "a" * 64, source_reference_map=labels, paper_render_revision=7)
+    current = papers._tex(paper, [], "a" * 64, source_reference_map=labels, paper_render_revision=8)
+    legacy_table = legacy.split(r"\begin{landscape}", 1)[1].split(r"\end{landscape}", 1)[0]
+    current_table = current.split(r"\begin{landscape}", 1)[1].split(r"\end{landscape}", 1)[0]
+    annotation = r"\par\smallskip{\footnotesize Evidence: "
+    assert legacy_table.index(r"\end{longtable}") < legacy_table.index(annotation)
+    assert current_table.index(annotation) < current_table.index(r"\end{longtable}")
+    assert current_table.count(r"\\*") == 1
+    assert r"\multicolumn{6}{@{}>{\raggedright\arraybackslash}p{\linewidth}@{}}{" in current_table
+    for label in labels.values():
+        assert label in legacy_table and label in current_table
+    if not shutil.which("tectonic"):
+        return
+    # Exercise the renderer's actual emitted environment at a controlled
+    # page-height boundary, with a short and a genuinely multipage variant.
+    preamble = current.split(r"\begin{document}", 1)[0]
+    for height in (240, 360):
+        tex = (
+            preamble
+            + "\n"
+            + r"\begin{document}\begin{landscape}"
+            + "\n"
+            + rf"\setlength{{\textheight}}{{{height}pt}}\setlength{{\vsize}}{{{height}pt}}"
+            + current_table
+            + r"\end{landscape}\end{document}"
+        )
+        diagnostics: list[str] = []
+        pdf = papers._compile_pdf(tex, timeout_seconds=90, diagnostics=diagnostics)
+        assert not papers._publication_layout_warnings(diagnostics), diagnostics
+        assert not papers._pdf_text_bounds_diagnostics(pdf)[1]
+        with pypdfium2.PdfDocument(pdf) as document:
+            extracted = []
+            for page in document:
+                textpage = page.get_textpage()
+                try:
+                    extracted.append(" ".join(textpage.get_text_range().split()))
+                finally:
+                    textpage.close()
+                    page.close()
+        assert sum("Evidence:" in page for page in extracted) == 1
+        annotation_page = next(page for page in extracted if "Evidence:" in page)
+        assert "Claim 4" in annotation_page, extracted
+        assert all(
+            any(f"Claim {index}" in page for page in extracted) for index in range(1, 5)
+        )
+        if height == 240:
+            assert len(extracted) >= 2
+    print("PASS real longtable final row and complete evidence annotation remain on one page")
+
+
 def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     """Compile realistic fixture PDFs and gate on width/layout warnings."""
     _check_optional_geographic_figures()
+    _check_longtable_annotation_pagination()
     identifier = "1234567890abcdef" * 4
     path = r"\path{" + identifier + "}"
     assert papers._latex_prose("Request: " + identifier + ".") == "Request: " + path + "."
@@ -8144,7 +8232,8 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 7
+    assert papers._paper_render_revision({}) == 8
+    assert papers._paper_render_revision({"paper_render_revision": 8}) == 8
     assert papers._paper_render_revision({"paper_render_revision": 7}) == 7
     assert papers._paper_render_revision({"paper_render_revision": 6}) == 6
     assert papers._paper_render_revision({"paper_render_revision": 5}) == 5

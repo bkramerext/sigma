@@ -4689,7 +4689,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     }
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
-        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7}
+        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7, 8}
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -7525,7 +7525,7 @@ def _paper_render_revision(work: dict[str, Any]) -> int:
         return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
-    return 7
+    return 8
 
 
 def _current_publication_boundary_projection(
@@ -9185,19 +9185,37 @@ def _tex(
             r"\bottomrule",
             r"\endlastfoot",
         ]
-        parts.extend(" & ".join(cell_text(cell) for cell in row) + r"\\" for row in table.rows)
-        parts.extend(
-            [
-                r"\end{longtable}",
-                r"\par\smallskip{\footnotesize Evidence: "
-                + esc(readable_refs(table.evidence_refs))
-                + "; claims: "
-                + esc(", ".join(table.claim_ids))
-                + "}",
-            ]
+        evidence_note = (
+            r"\par\smallskip{\footnotesize Evidence: "
+            + esc(readable_refs(table.evidence_refs))
+            + "; claims: "
+            + esc(", ".join(table.claim_ids))
+            + "}"
         )
-        if note := visual_sources(table):
-            parts.append(note)
+        note = visual_sources(table)
+        if paper_render_revision >= 8:
+            # The last data row and its annotation are indivisible, not the
+            # entire table. Earlier rows retain ordinary longtable pagination.
+            parts.extend(
+                " & ".join(cell_text(cell) for cell in row)
+                + (r"\\*" if index == len(table.rows) - 1 else r"\\")
+                for index, row in enumerate(table.rows)
+            )
+            parts.append(
+                r"\multicolumn{"
+                + str(columns_count)
+                + r"}{@{}>{\raggedright\arraybackslash}p{\linewidth}@{}}{"
+                + evidence_note
+                + note
+                + r"}\\"
+            )
+            parts.append(r"\end{longtable}")
+        else:
+            # Preserve the exact legacy render for paid proofreading resumes.
+            parts.extend(" & ".join(cell_text(cell) for cell in row) + r"\\" for row in table.rows)
+            parts.extend([r"\end{longtable}", evidence_note])
+            if note:
+                parts.append(note)
         if landscape:
             parts.append(r"\end{landscape}")
         return parts
