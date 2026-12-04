@@ -48,7 +48,9 @@ Disallow: /separate
     assert not research_robots.allowed(policy, "/public", "SIGMA-ResearchReferences/1.0")
 
 
-def _response(status: int, payload: bytes = b"", **headers: str) -> MagicMock:
+def _response(
+    status: int, payload: bytes = b"", *, retry_after: str | None = None, **headers: str
+) -> MagicMock:
     response = MagicMock()
     response.status = status
     values = {
@@ -56,6 +58,8 @@ def _response(status: int, payload: bytes = b"", **headers: str) -> MagicMock:
         "Content-Length": str(len(payload)),
         **headers,
     }
+    if retry_after is not None:
+        values["Retry-After"] = retry_after
     response.getheader.side_effect = lambda name, default=None: values.get(name, default)
     response.read1.side_effect = [payload, b""] if payload else [b""]
     return response
@@ -198,7 +202,7 @@ def test_user_directed_requires_real_roster_and_preserves_denials() -> None:
             (_response(401), "robots_http_401"),
             (_response(403), "robots_http_403"),
             (_response(429), "robots_policy_unavailable"),
-            (_response(503, b"", **{"Retry-After": "60"}), "robots_policy_unavailable"),
+            (_response(503, retry_after="60"), "robots_policy_unavailable"),
             (_response(200, b"User-agent: *\nDisallow: /\n"), "robots_disallowed"),
         ]:
             result, requests = _wire(
@@ -206,11 +210,17 @@ def test_user_directed_requires_real_roster_and_preserves_denials() -> None:
             )
             assert result["reason"] == reason, result
             assert len(requests) == 1
+        mismatched, requests = _wire(
+            [_response(503)],
+            lambda: research_supplied_evidence.compile_entry(path, {**entry, "url": target}),
+        )
+        assert mismatched["reason"] == "robots_policy_unavailable"
+        assert len(requests) == 1
+        project_evidence.set_enabled(path, link["id"], False)
         for unavailable in (
-            {**entry, "url": target},
+            entry,
             {**entry, "acquisition_intent": "user_directed", "robots_policy": "allowed"},
         ):
-            project_evidence.set_enabled(path, link["id"], False)
             result, requests = _wire(
                 [_response(503)],
                 lambda: research_supplied_evidence.compile_entry(path, unavailable),
@@ -227,6 +237,14 @@ def test_user_directed_requires_real_roster_and_preserves_denials() -> None:
         assert result["reason"] == "external_authority_revoked"
         assert len(requests) == 1
         project_evidence.set_enabled(path, link["id"], True)
+        for policy in (b"", b"# no rules for this origin"):
+            permitted, requests = _wire(
+                [_response(200, policy), _response(200, b"Permitted public document text.")],
+                lambda: research_supplied_evidence.compile_entry(path, entry),
+            )
+            assert permitted["status"] == "retrieved"
+            assert permitted["robots_policy"] == "allowed"
+            assert len(requests) == 2
         denied = _response(403, b"Denied document body.")
         result, requests = _wire(
             [_response(503), denied],
