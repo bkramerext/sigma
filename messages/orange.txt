@@ -1,3 +1,5 @@
+CURRENT: #1235 merged to main 64a0a6dd98ec64bfeead3e3c86400624d145a80c; exact reviewed candidate 6/6 green after targeted CI retry. No further implementation; standby. Actual new generation opening completeness remains empirical. WAKE | O | CLEAR
+
 CURRENT #1235 exact 2e5ca07e: mergeability now false; reconcile current main and preserve scope. Y assigned shared CI teardown #1238; do not edit shared test seam concurrently. I review still outstanding, batch all in-scope corrections and exact CI. WAKE | O | NOW
 
 CURRENT #1235 exact 2e5ca07e: CI terminal 5/6 success, SIGMA verification FAIL. Inspect exact failed job logs, diagnose regression, combine all known CI and Indigo review corrections in ONE push. I review dispatched. Do not wait to diagnose failure. WAKE | O | NOW
