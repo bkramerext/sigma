@@ -2502,250 +2502,425 @@ def test_public_resume_publishes_legacy_planning_provenance() -> None:
         assert papers._load_work(str(path)) is None
 
 
-def test_public_whitespace_stall_resume_preserves_saved_sections() -> None:
-    """Real bounded section SSE, persisted checkpoint, explicit Play-style recovery."""
+def _assert_public_whitespace_stall_resume(suffix: str) -> None:
+    """Exercise the exact saved outline, without loop-captured mock closures."""
     from sigma import global_research_settings, paper_scores
 
-    for suffix in (".sigma", ".json"):
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / ("whitespace-recovery" + suffix)
-            view = initialize_project(path, "Section recovery", "Assess the saved evidence.")
-            credential = {"identity": "chatgpt:fixture", "mode": "chatgpt", "token": "fixture"}
-            config = {
-                "available": True,
-                "binding": credential["identity"],
-                "model": "gpt-6.1-sol",
-                "reasoning_effort": "medium",
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / ("whitespace-recovery" + suffix)
+        view = initialize_project(path, "Section recovery", "Assess the saved evidence.")
+        credential = {"identity": "chatgpt:fixture", "mode": "chatgpt", "token": "fixture"}
+        config = {
+            "available": True,
+            "binding": credential["identity"],
+            "model": "gpt-6.1-sol",
+            "reasoning_effort": "medium",
+        }
+        package, digest = papers._snapshot(str(path))
+        binding = papers.hashlib.sha256(
+            (credential["mode"] + "\0" + credential["identity"]).encode()
+        ).hexdigest()
+        work = papers._new_work(
+            digest, view.project.id, binding, config["model"], config["reasoning_effort"]
+        )
+        # Seed a previously planned checkpoint; the public path must reuse it.
+        work.update(
+            {
+                "frozen_package": package,
+                "include_diagrams": True,
+                "evidence_strategy": "structured_v1",
+                "evidence_indexed": True,
+                "provider_calls": 1,
+                "provider_calls_total": 1,
+                "progress": {
+                    "run_id": "a" * 32,
+                    "status": "failed",
+                    "stage": "planning",
+                    "current": None,
+                    "total": None,
+                    "started_at": papers._now(),
+                    "updated_at": papers._now(),
+                    "elapsed_seconds": 10,
+                },
             }
-            package, digest = papers._snapshot(str(path))
-            binding = papers.hashlib.sha256(
-                (credential["mode"] + "\0" + credential["identity"]).encode()
-            ).hexdigest()
-            work = papers._new_work(
-                digest, view.project.id, binding, config["model"], config["reasoning_effort"]
-            )
-            # Resume the same already-indexed, interrupted planning checkpoint
-            # used by the existing public recovery test. Planning is local.
-            work.update(
+        )
+        # A sparse local fallback may contain only one section. Seed a
+        # deterministic three-section saved outline with frozen source IDs.
+        plan = papers._evidence_based_long_plan(
+            package["sources"][0]["data"],
+            [],
+            {source["id"] for source in package["sources"]},
+            package["sources"],
+        )
+        first = plan.sections[0]
+        plan.sections = [
+            first,
+            first.model_copy(update={"heading": "Independent evidence assessment"}),
+            first.model_copy(update={"heading": "Remaining evidence limitations"}),
+        ]
+        papers._validate_long_plan_references(
+            plan, {source["id"] for source in package["sources"]}
+        )
+        assert len(plan.sections) == 3
+        work["plan"] = plan.model_dump()
+        work["planning_origin"] = "fallback"
+        work["planning_fallback_reason"] = "legacy_pending"
+        papers._save_work(str(path), work)
+        stored = papers._load_work(str(path))
+        assert stored is not None and len(stored["plan"]["sections"]) == 3
+        sent: list[int] = []
+        proofreading_calls = 0
+        score_calls = 0
+        final_checkpoint: dict = {}
+        allow_recovery = False
+        real_structured = papers._provider_structured
+        real_client = httpx.AsyncClient
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content)
+            assert payload["text"]["format"]["name"] == "sigma_long_paper_section"
+            assert payload["text"]["format"]["strict"] is True
+            assert "tables, examples, paragraphs" in payload["instructions"]
+            assert "Close the object immediately" in payload["instructions"]
+            assert "max_output_tokens" not in payload
+            number = json.loads(payload["input"][0]["content"])["section_number"]
+            sent.append(number)
+            events = [
                 {
-                    "frozen_package": package,
-                    "include_diagrams": True,
-                    "evidence_strategy": "structured_v1",
-                    "evidence_indexed": True,
-                    "planning_fallback_pending": True,
-                    "provider_calls": 1,
-                    "provider_calls_total": 1,
-                    "progress": {
-                        "run_id": "a" * 32,
-                        "status": "failed",
-                        "stage": "planning",
-                        "current": None,
-                        "total": None,
-                        "started_at": papers._now(),
-                        "updated_at": papers._now(),
-                        "elapsed_seconds": 10,
-                    },
+                    "type": "response.created",
+                    "sequence_number": 0,
+                    "response": {"id": "section-fixture"},
+                }
+            ]
+            if number == 2 and not allow_recovery:
+                events.extend(
+                    [
+                        {
+                            "type": "response.output_text.delta",
+                            "sequence_number": 1,
+                            "delta": '{"tables":[],"examples":',
+                        },
+                        {
+                            "type": "response.output_text.delta",
+                            "sequence_number": 2,
+                            "delta": " " * (papers.JSONWhitespaceGuard.LIMIT + 1),
+                        },
+                    ]
+                )
+            else:
+                authored = {
+                    "tables": [],
+                    "examples": [],
+                    "paragraphs": [
+                        f"Saved evidence for section {number} does not verify a conclusion."
+                    ],
+                }
+                events.extend(
+                    [
+                        {
+                            "type": "response.output_text.delta",
+                            "sequence_number": 1,
+                            "delta": json.dumps(authored),
+                        },
+                        {
+                            "type": "response.completed",
+                            "sequence_number": 2,
+                            "response": {
+                                "id": "section-fixture",
+                                "status": "completed",
+                                "model": payload["model"],
+                                "output": [],
+                            },
+                        },
+                    ]
+                )
+            stream = "".join("data: " + json.dumps(event) + "\n\n" for event in events)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=stream.encode()
+            )
+
+        async def provider(*args, schema_name, response_model, **kwargs):
+            nonlocal proofreading_calls
+            if response_model is papers.TeXProofreadResult:
+                proofreading_calls += 1
+                return response_model(corrections=[]), config["model"]
+            assert schema_name == "sigma_long_paper_section"
+            return await real_structured(
+                *args, schema_name=schema_name, response_model=response_model, **kwargs
+            )
+
+        async def persist_score(path_value, paper_id, *_args, **_kwargs):
+            nonlocal score_calls
+            score_calls += 1
+            checkpoint = papers._load_work(path_value)
+            assert checkpoint is not None
+            final_checkpoint.update(checkpoint)
+            record = papers.get_paper(path_value, paper_id, include_tex=False)
+            judgment = paper_scores.PaperJudgment.model_validate(
+                {
+                    category: {
+                        "earned": 80,
+                        "explanation": "Fixture evaluation is sufficient.",
+                    }
+                    for category in paper_scores.WEIGHTS
                 }
             )
-            papers._save_work(str(path), work)
-            sent: list[int] = []
-            allow_recovery = False
-            real_structured = papers._provider_structured
-            real_client = httpx.AsyncClient
+            score = paper_scores._make_score(judgment, record["pdf_sha256"])
+            return paper_scores._save_score(path_value, paper_id, score)
 
-            async def handler(request: httpx.Request) -> httpx.Response:
-                payload = json.loads(request.content)
-                assert payload["text"]["format"]["name"] == "sigma_long_paper_section"
-                assert payload["text"]["format"]["strict"] is True
-                assert "tables, examples, paragraphs" in payload["instructions"]
-                assert "Close the object immediately" in payload["instructions"]
-                assert "max_output_tokens" not in payload
-                number = json.loads(payload["input"][0]["content"])["section_number"]
-                sent.append(number)
-                events = [
-                    {
-                        "type": "response.created",
-                        "sequence_number": 0,
-                        "response": {"id": "section-fixture"},
-                    }
-                ]
-                if number == 2 and not allow_recovery:
-                    events.extend(
-                        [
-                            {
-                                "type": "response.output_text.delta",
-                                "sequence_number": 1,
-                                "delta": '{"tables":[],"examples":',
-                            },
-                            {
-                                "type": "response.output_text.delta",
-                                "sequence_number": 2,
-                                "delta": " " * (papers.JSONWhitespaceGuard.LIMIT + 1),
-                            },
-                        ]
-                    )
-                else:
-                    authored = {
-                        "tables": [],
-                        "examples": [],
-                        "paragraphs": [
-                            f"Saved evidence for section {number} does not verify a conclusion."
-                        ],
-                    }
-                    events.extend(
-                        [
-                            {
-                                "type": "response.output_text.delta",
-                                "sequence_number": 1,
-                                "delta": json.dumps(authored),
-                            },
-                            {
-                                "type": "response.completed",
-                                "sequence_number": 2,
-                                "response": {
-                                    "id": "section-fixture",
-                                    "status": "completed",
-                                    "model": payload["model"],
-                                    "output": [],
-                                },
-                            },
-                        ]
-                    )
-                stream = "".join("data: " + json.dumps(event) + "\n\n" for event in events)
-                return httpx.Response(
-                    200, headers={"content-type": "text/event-stream"}, content=stream.encode()
+        async def run(**kwargs):
+            return await papers.generate(
+                str(path), credential["identity"], view.project.id, **kwargs
+            )
+
+        with (
+            patch.object(
+                papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)
+            ),
+            patch(
+                "sigma.openai_connection.auth_context",
+                new=lambda: asyncio.sleep(0, result=credential),
+            ),
+            patch.object(
+                papers,
+                "configuration",
+                new=lambda **_kwargs: asyncio.sleep(0, result=config),
+            ),
+            patch.object(
+                global_research_settings,
+                "load_config",
+                return_value={
+                    **global_research_settings.load_config(),
+                    "ai_model": config["model"],
+                    "reasoning_effort": config["reasoning_effort"],
+                },
+            ),
+            patch.object(papers, "_provider_structured", new=provider),
+            patch.object(papers, "FAST_SECTION_CONCURRENCY", 1),
+            patch(
+                "sigma.model_dispatch.private_response_if_selected",
+                new=lambda *_args, **_kwargs: asyncio.sleep(0, result=None),
+            ),
+            patch.object(
+                papers.httpx,
+                "AsyncClient",
+                side_effect=lambda **kwargs: real_client(
+                    transport=httpx.MockTransport(handler), **kwargs
+                ),
+            ),
+            patch("sigma.paper_scores.score_paper", new=persist_score),
+            patch.object(
+                papers.paper_writing_sources,
+                "select",
+                new=lambda *_args, **_kwargs: asyncio.sleep(0, result=([], "unavailable")),
+            ),
+            patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+            mock_pdf_inspection(),
+        ):
+            try:
+                asyncio.run(run(force_long_form=True))
+            except papers.JSONWhitespaceStall as exc:
+                assert "Paper section 2" in str(exc)
+                assert "use Resume" in str(exc)
+            else:
+                raise AssertionError("A whitespace-stalled request cannot publish")
+            assert sent == [1, 2]
+            assert papers.list_papers(str(path)) == []
+            saved = papers._load_work(str(path))
+            assert saved is not None
+            assert set(saved["section_drafts"]) == {"1"}
+            assert saved["section_dispatches"] == {"1": [2], "2": [3]}
+            assert saved["provider_calls_total"] == 3
+            section_hash = papers.hashlib.sha256(
+                papers._json(saved["section_drafts"]["1"])
+            ).hexdigest()
+            preflight = papers.preflight(
+                str(path),
+                expected_project_id=view.project.id,
+                expected_binding=credential["identity"],
+                mode=credential["mode"],
+                model=config["model"],
+                reasoning_effort=config["reasoning_effort"],
+            )
+            assert preflight["resume_available"] is True
+            assert preflight["completed_sections"] == 1
+            assert preflight["recovery_sections"] == [2]
+            allow_recovery = True
+            try:
+                asyncio.run(run())
+            except ProjectError as exc:
+                assert "no authored text" in str(exc)
+            else:
+                raise AssertionError(
+                    "Uncertain paid section replay requires explicit Resume"
                 )
-
-            async def provider(*args, schema_name, response_model, **kwargs):
-                if response_model is papers.TeXProofreadResult:
-                    return response_model(corrections=[]), config["model"]
-                assert schema_name == "sigma_long_paper_section"
-                return await real_structured(
-                    *args, schema_name=schema_name, response_model=response_model, **kwargs
-                )
-
-            async def persist_score(path_value, paper_id, *_args, **_kwargs):
-                record = papers.get_paper(path_value, paper_id, include_tex=False)
-                judgment = paper_scores.PaperJudgment.model_validate(
-                    {
-                        category: {
-                            "earned": 80,
-                            "explanation": "Fixture evaluation is sufficient.",
-                        }
-                        for category in paper_scores.WEIGHTS
-                    }
-                )
-                score = paper_scores._make_score(judgment, record["pdf_sha256"])
-                return paper_scores._save_score(path_value, paper_id, score)
-
-            async def run(**kwargs):
-                return await papers.generate(
-                    str(path), credential["identity"], view.project.id, **kwargs
-                )
-
-            with (
-                patch.object(
-                    papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)
-                ),
-                patch(
-                    "sigma.openai_connection.auth_context",
-                    new=lambda: asyncio.sleep(0, result=credential),
-                ),
-                patch.object(
-                    papers,
-                    "configuration",
-                    new=lambda **_kwargs: asyncio.sleep(0, result=config),
-                ),
-                patch.object(
-                    global_research_settings,
-                    "load_config",
-                    return_value={
-                        **global_research_settings.load_config(),
-                        "ai_model": config["model"],
-                        "reasoning_effort": config["reasoning_effort"],
-                    },
-                ),
-                patch.object(papers, "_provider_structured", new=provider),
-                patch.object(papers, "FAST_SECTION_CONCURRENCY", 1),
-                patch(
-                    "sigma.model_dispatch.private_response_if_selected",
-                    new=lambda *_args, **_kwargs: asyncio.sleep(0, result=None),
-                ),
-                patch.object(
-                    papers.httpx,
-                    "AsyncClient",
-                    side_effect=lambda **kwargs: real_client(
-                        transport=httpx.MockTransport(handler), **kwargs
-                    ),
-                ),
-                patch("sigma.paper_scores.score_paper", new=persist_score),
-                patch.object(
-                    papers.paper_writing_sources,
-                    "select",
-                    new=lambda *_args, **_kwargs: asyncio.sleep(0, result=([], "unavailable")),
-                ),
-                patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
-                mock_pdf_inspection(),
-            ):
+            for wrong_set in ([1], [2, 3], []):
                 try:
-                    asyncio.run(run(force_long_form=True))
-                except papers.JSONWhitespaceStall as exc:
-                    assert "Paper section 2" in str(exc)
-                    assert "use Resume" in str(exc)
-                else:
-                    raise AssertionError("A whitespace-stalled request cannot publish")
-                assert sent == [1, 2]
-                assert papers.list_papers(str(path)) == []
-                saved = papers._load_work(str(path))
-                assert saved is not None
-                assert set(saved["section_drafts"]) == {"1"}
-                assert saved["section_dispatches"] == {"1": [2], "2": [3]}
-                assert saved["provider_calls_total"] == 3
-                section_hash = papers.hashlib.sha256(
-                    papers._json(saved["section_drafts"]["1"])
-                ).hexdigest()
-                preflight = papers.preflight(
-                    str(path),
-                    expected_project_id=view.project.id,
-                    expected_binding=credential["identity"],
-                    mode=credential["mode"],
-                    model=config["model"],
-                    reasoning_effort=config["reasoning_effort"],
-                )
-                assert preflight["resume_available"] is True
-                assert preflight["completed_sections"] == 1
-                assert preflight["recovery_sections"] == [2]
-                allow_recovery = True
-                try:
-                    asyncio.run(run())
+                    asyncio.run(
+                        run(
+                            expected_snapshot_sha256=preflight["snapshot_sha256"],
+                            authorized_recovery_sections=wrong_set,
+                        )
+                    )
                 except ProjectError as exc:
-                    assert "no authored text" in str(exc)
+                    assert "no longer matches the saved checkpoint" in str(exc)
                 else:
-                    raise AssertionError(
-                        "Uncertain paid section replay requires explicit Resume"
-                    )
-                assert sent == [1, 2]
-                unchanged = papers._load_work(str(path))
-                assert unchanged is not None and unchanged["provider_calls_total"] == 3
-                assert unchanged["section_drafts"] == saved["section_drafts"]
-                assert unchanged["section_dispatches"] == saved["section_dispatches"]
-                result = asyncio.run(
-                    run(
-                        expected_snapshot_sha256=preflight["snapshot_sha256"],
-                        authorized_recovery_sections=preflight["recovery_sections"],
-                    )
+                    raise AssertionError("Wrong recovery set cannot authorize a request")
+            assert sent == [1, 2]
+            unchanged = papers._load_work(str(path))
+            assert unchanged is not None and unchanged["provider_calls_total"] == 3
+            assert unchanged["section_drafts"] == saved["section_drafts"]
+            assert unchanged["section_dispatches"] == saved["section_dispatches"]
+            result = asyncio.run(
+                run(
+                    expected_snapshot_sha256=preflight["snapshot_sha256"],
+                    authorized_recovery_sections=preflight["recovery_sections"],
                 )
-            published = papers.get_paper(str(path), result["paper_id"])
-            count = len(saved["plan"]["sections"])
-            assert sent == [1, 2, *range(2, count + 1)]
-            assert len(published["draft"]["sections"]) == count
-            first = published["draft"]["sections"][0]
-            restored = {key: first[key] for key in ("tables", "examples", "paragraphs")}
-            assert papers.hashlib.sha256(papers._json(restored)).hexdigest() == section_hash
-            assert published["generation"]["provider_calls_attempted"] >= count + 2
-            assert len(papers.list_papers(str(path))) == 1
-            assert papers._load_work(str(path)) is None
+            )
+        published = papers.get_paper(str(path), result["paper_id"])
+        count = len(saved["plan"]["sections"])
+        assert sent == [1, 2, *range(2, count + 1)]
+        assert len(published["draft"]["sections"]) == count
+        first = published["draft"]["sections"][0]
+        restored = {key: first[key] for key in ("tables", "examples", "paragraphs")}
+        assert papers.hashlib.sha256(papers._json(restored)).hexdigest() == section_hash
+        assert count == 3
+        assert score_calls == 1
+        assert final_checkpoint["section_dispatches"] == {
+            "1": [2],
+            "2": [3, 4],
+            "3": [5],
+        }
+        assert final_checkpoint["section_drafts"]["1"] == saved["section_drafts"]["1"]
+        assert final_checkpoint["provider_calls_total"] == count + 2
+        generation = published["generation"]
+        assert generation["provider_calls_lifetime_total"] == count + 2
+        assert generation["proofreading"]["provider_calls_attempted"] == proofreading_calls
+        assert generation["provider_calls_attempted"] == count + 2 + proofreading_calls
+        assert len(papers.list_papers(str(path))) == 1
+        assert papers._load_work(str(path)) is None
+
+
+def test_public_whitespace_stall_resume_preserves_saved_sections() -> None:
+    """Real bounded section SSE, persisted checkpoint, explicit Play-style recovery."""
+    for suffix in (".sigma", ".json"):
+        _assert_public_whitespace_stall_resume(suffix)
     print("PASS whitespace stall resumes only unsaved sections in both storage modes")
+
+
+def test_parallel_whitespace_stall_preserves_siblings_and_exact_recovery_set() -> None:
+    """Two uncertain dispatches coexist with valid, already-dispatched siblings."""
+    package, plan = fast_package(section_count=4)
+    state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "medium")
+    binding = {"identity": "fixture", "mode": "api_key", "token": "fixture"}
+    config = {"model": "fixture-model", "reasoning_effort": "medium"}
+    dispatched: list[int] = []
+
+    async def initial() -> None:
+        all_dispatched = asyncio.Event()
+
+        async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
+            if schema_name == "sigma_long_paper_plan":
+                return plan, "fixture-model"
+            assert schema_name == "sigma_long_paper_section"
+            number = input_value["section_number"]
+            dispatched.append(number)
+            if len(dispatched) == 4:
+                all_dispatched.set()
+            await asyncio.wait_for(all_dispatched.wait(), timeout=5)
+            if number in (2, 3):
+                guard = papers.JSONWhitespaceGuard()
+                guard.observe('{"tables":[],"examples":')
+                guard.observe(" " * (guard.LIMIT + 1))
+                raise AssertionError("Whitespace guard failed to stop malformed output")
+            await asyncio.sleep(0)
+            return papers.LongSectionDraft(
+                paragraphs=[f"Saved independent section {number}."]
+            ), "fixture-model"
+
+        with (
+            patch.object(papers, "_provider_structured", new=provider),
+            patch.object(papers, "FAST_SECTION_CONCURRENCY", 4),
+        ):
+            try:
+                await papers._generate_long_draft(
+                    package,
+                    binding,
+                    config,
+                    state,
+                    lambda _value: None,
+                    structured_fast_path=True,
+                )
+            except papers.JSONWhitespaceStall as exc:
+                assert "No automatic paid retry" in str(exc)
+            else:
+                raise AssertionError("Unfinished sections must not publish")
+
+    asyncio.run(initial())
+    assert sorted(dispatched) == [1, 2, 3, 4]
+    assert set(state["section_drafts"]) == {"1", "4"}
+    assert papers._recoverable_dispatched_sections(state) == [2, 3]
+    assert state["provider_calls_total"] == 5
+    saved = copy.deepcopy(state["section_drafts"])
+    receipts = copy.deepcopy(state["section_dispatches"])
+    assert receipts == {str(number): [index] for index, number in enumerate(dispatched, 2)}
+    recovered: list[int] = []
+
+    async def recovery(input_value, _binding, _config, *, schema_name, **_kwargs):
+        assert schema_name == "sigma_long_paper_section"
+        number = input_value["section_number"]
+        assert number in (2, 3), "Saved sibling must not be requested again"
+        recovered.append(number)
+        return papers.LongSectionDraft(
+            paragraphs=[f"Explicitly recovered section {number}."]
+        ), "fixture-model"
+
+    async def resume(authorization):
+        with patch.object(papers, "_provider_structured", new=recovery):
+            return await papers._generate_long_draft(
+                package,
+                binding,
+                config,
+                state,
+                lambda _value: None,
+                structured_fast_path=True,
+                authorized_recovery_sections=authorization,
+            )
+
+    for authorization in (None, (2,), (3, 2), (2, 3, 4)):
+        try:
+            asyncio.run(resume(authorization))
+        except ProjectError as exc:
+            assert "no authored text" in str(exc)
+        else:
+            raise AssertionError("Incorrect recovery authorization cannot dispatch")
+        assert recovered == []
+        assert state["provider_calls_total"] == 5
+        assert state["section_dispatches"] == receipts
+        assert state["section_drafts"] == saved
+
+    result, calls, batches = asyncio.run(resume((2, 3)))
+    assert len(result.sections) == 4 and calls == 7 and batches == 0
+    assert sorted(recovered) == [2, 3]
+    assert state["provider_calls_total"] == 7
+    assert state["section_dispatches"] == {
+        **receipts,
+        **{
+            str(number): [*receipts[str(number)], index]
+            for index, number in enumerate(recovered, 6)
+        },
+    }
+    assert all(state["section_drafts"][key] == value for key, value in saved.items())
+    assert papers._recoverable_dispatched_sections(state) == []
+    try:
+        asyncio.run(resume((2, 3)))
+    except ProjectError as exc:
+        assert "checkpoint changed" in str(exc)
+    else:
+        raise AssertionError("Completed recovery authorization must not be reused")
+    assert state["provider_calls_total"] == 7
+    assert sorted(recovered) == [2, 3]
+    print("PASS parallel whitespace stalls retain siblings and exact recovery receipts")
 
 
 def test_fast_long_draft_concurrency_ordered_checkpoints_and_resume() -> None:

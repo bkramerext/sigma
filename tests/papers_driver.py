@@ -159,6 +159,7 @@ def main_part1() -> None:
     test_planning_failure_provenance_survives_interrupted_fallback()
     test_public_resume_publishes_legacy_planning_provenance()
     test_public_whitespace_stall_resume_preserves_saved_sections()
+    test_parallel_whitespace_stall_preserves_siblings_and_exact_recovery_set()
     test_paper_failure_reason_survives_reopen()
     test_paper_progress_counts_keep_generation_resumable()
     test_paper_paused_progress_preserves_disconnect_reason()
