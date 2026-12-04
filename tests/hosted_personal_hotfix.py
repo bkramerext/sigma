@@ -120,7 +120,14 @@ class HostedPersonalHotfixTests(TestCase):
             "creator_email": "author@example.test",
         }
         key = f"{path}#paper:{run_id}"
-        live = {"status": "running", "stage": "scoring", "run_id": run_id}
+        live = {
+            "status": "running",
+            "stage": "scoring",
+            "run_id": run_id,
+            "elapsed_seconds": 540,
+            "started_at": "2026-12-03T09:00:00+00:00",
+            "updated_at": "2026-12-03T09:09:00+00:00",
+        }
         with (
             patch.object(project_collaboration, "list_execution_runs", return_value=[row]),
             patch.object(
@@ -129,8 +136,11 @@ class HostedPersonalHotfixTests(TestCase):
             patch.object(project_collaboration, "is_project_owner", return_value=True),
             patch.object(papers, "_read_progress_status", return_value=None),
             patch.dict(papers._active_progress, {key: live}),
+            patch.dict(papers._active_elapsed_anchor, {key: (live, 100.0)}),
+            patch.object(papers, "monotonic", return_value=280.0),
         ):
             result = papers.run_progress_list(path)
+        self.assertEqual(result[0]["progress"]["elapsed_seconds"], 720)
         self.assertEqual(result[0]["status"], "active")
         self.assertEqual(result[0]["progress"]["stage"], "scoring")
         self.assertEqual(result[0]["progress"]["paper_id"], paper_id)

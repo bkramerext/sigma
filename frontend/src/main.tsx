@@ -25,6 +25,7 @@ import { publicationAwaitingLibrary, publishedRunActivityLabel, publishedRunRead
 import { displayedPaperNumber, hasActualDraftIdentity, shouldShowPaperLoading, canRemoveDisplayedPaperRun, shouldAutoSelectUnfinishedPaper, orderPaperRunsDescending } from './paper-completion-transition';
 import { activatePaperScoreStep, preferredPaperScore } from './paper-score-action';
 import { activeScoringPaperIds, automaticScorePhase, completedScoringPaperIds, savedPaperScoreDisplay } from './paper-score-handoff';
+import { PaperElapsedProjection, scoringActivityLabel } from './paper-elapsed';
 import { paperGenerationFailureNotice } from './paper-generation-error';
 import { createRoot } from 'react-dom/client';
 import { AlpogePublicationPage, PublicNotFoundPage } from './PublicationPage';
@@ -3287,13 +3288,13 @@ function latestPaperModel(generation: PaperSummary['generation']): { model: stri
   return last ? { model: last.to_model, thinking: last.to_effort } : { model: generation.model, thinking: generation.reasoning_effort };
 }
 
-type PaperSummary = { score?: PaperScore | null; score_status?: 'current' | 'stale' | 'never_scored'; paper_id: string; paper_version: number; download_basename: string; title: string; created_at: string; snapshot_sha256: string; validation_warnings: string[]; author_review_warnings?: string[]; pdf_available?: boolean; pdf_sha256?: string; created_by?: string; generation: { mode: string; model: string; reasoning_effort: string; model_change_history?: { from_model: string; to_model: string; from_effort: string; to_effort: string; call_index: number }[]; call_limit: number; publication_status?: 'needs_review' | 'proofreading_complete'; layout_status?: 'needs_review' | 'no_severe_box_warnings_reported'; proofreading?: { status?: string; verification_status?: string; review_reason?: string }; provider_calls_attempted?: number; provider_calls_prior_runs?: number; provider_calls_lifetime_total?: number; generation_elapsed_seconds?: number; long_form?: boolean; evidence_batch_count?: number; evidence_fields_omitted?: number; omitted_evidence?: { field_ref: string; source_ref: string; field: string; reason: string }[]; evidence_note_compaction_events?: number; reduction_source_refs_omitted?: string[]; evidence_conflict_note_count?: number; evidence_conflicts?: { statement: string; evidence_refs: string[] }[]; writing_source_selection?: string; writing_sources?: { title: string; url: string; tier: string; type: string; branch: string; sha256: string }[]; sigma_issues?: string[]; sigma_issues_included?: boolean } };
+type PaperSummary = { score?: PaperScore | null; score_status?: 'current' | 'stale' | 'never_scored'; paper_id: string; paper_version: number; download_basename: string; title: string; created_at: string; snapshot_sha256: string; validation_warnings: string[]; author_review_warnings?: string[]; pdf_available?: boolean; pdf_sha256?: string; created_by?: string; generation: { mode: string; model: string; reasoning_effort: string; model_change_history?: { from_model: string; to_model: string; from_effort: string; to_effort: string; call_index: number }[]; call_limit: number; publication_status?: 'needs_review' | 'proofreading_complete'; layout_status?: 'needs_review' | 'no_severe_box_warnings_reported'; proofreading?: { status?: string; verification_status?: string; review_reason?: string }; provider_calls_attempted?: number; provider_calls_prior_runs?: number; provider_calls_lifetime_total?: number; generation_elapsed_seconds?: number; progress_run_id?: string; long_form?: boolean; evidence_batch_count?: number; evidence_fields_omitted?: number; omitted_evidence?: { field_ref: string; source_ref: string; field: string; reason: string }[]; evidence_note_compaction_events?: number; reduction_source_refs_omitted?: string[]; evidence_conflict_note_count?: number; evidence_conflicts?: { statement: string; evidence_refs: string[] }[]; writing_source_selection?: string; writing_sources?: { title: string; url: string; tier: string; type: string; branch: string; sha256: string }[]; sigma_issues?: string[]; sigma_issues_included?: boolean } };
 function paperModelThinkingLabel(generation: PaperSummary['generation']): string {
   const latest = latestPaperModel(generation);
   return modelThinkingLabel(latest.model, latest.thinking);
 }
 
-type PaperProgress = { status: 'queued' | 'active' | 'interrupted' | 'failed' | 'cancelled' | 'complete'; resume_stage?: PaperProgress['stage'] | null; stage: 'queued' | 'snapshot' | 'source_material' | 'publication_compilation' | 'writing' | 'evidence' | 'consolidation' | 'planning' | 'sections' | 'retry' | 'validation' | 'proofreading' | 'compile' | 'pdf_check' | 'scoring' | 'score_failed' | 'finishing' | 'complete'; current: number | null; total: number | null; started_at: string; elapsed_seconds: number; sections_total?: number; last_progress_at?: string | null; output_delta_count?: number; substep_started_at?: string | null; detail?: string; failure_reason?: string; activity_state?: 'active' | 'milestone' | 'complete'; model?: string; reasoning_effort?: string };
+type PaperProgress = { run_id?: string; status: 'queued' | 'active' | 'interrupted' | 'failed' | 'cancelled' | 'complete'; resume_stage?: PaperProgress['stage'] | null; stage: 'queued' | 'snapshot' | 'source_material' | 'publication_compilation' | 'writing' | 'evidence' | 'consolidation' | 'planning' | 'sections' | 'retry' | 'validation' | 'proofreading' | 'compile' | 'pdf_check' | 'scoring' | 'score_failed' | 'finishing' | 'complete'; current: number | null; total: number | null; started_at: string; elapsed_seconds: number; sections_total?: number; last_progress_at?: string | null; output_delta_count?: number; substep_started_at?: string | null; detail?: string; failure_reason?: string; activity_state?: 'active' | 'milestone' | 'complete'; model?: string; reasoning_effort?: string };
 type PaperRun = { run_id: string; number: number; creator_email: string; model: string; thinking: string; created_at: number; status: PaperProgress['status']; progress: Partial<PaperProgress> | null; paper_id?: string | null; can_control: boolean; stop_pending?: boolean; can_resume?: boolean; can_remove?: boolean; preflight_needed?: boolean };
 
 type PaperRecord = PaperSummary & { eli5?: { version?: number; source_sha256: string; markdown: string }; pdf_sha256?: string; draft: { title: string; abstract: string; abstract_claim_ids: string[]; problem_framing: string[]; problem_framing_claim_ids: string[]; methods: string[]; methods_claim_ids: string[]; claims: { id: string; statement: string; status: string; evidence_refs: string[]; reasoning: string }[]; sections: { heading: string; paragraphs: string[]; claim_ids: string[] }[]; limitations: string[]; open_obligations: string[]; conclusions: string[]; conclusion_claim_ids: string[] }; obligation_reconciliation?: { text: string; source_refs: string[]; status: string }[]; publication_requirement_reconciliation?: { text: string; status: 'missing' | 'needs_review'; note: string }[]; editorial_overlap_warnings?: string[]; snapshot: { sources: { id: string; kind: string }[] } };
@@ -3384,14 +3385,14 @@ function paperErrorSummary(message: string): string {
 }
 
 function paperActivityLabel(progress: PaperProgress, now: number): string {
-  if (['compile', 'pdf_check', 'scoring'].includes(progress.stage)) {
+  if (progress.stage === 'scoring') return scoringActivityLabel(progress.detail);
+  if (['compile', 'pdf_check'].includes(progress.stage)) {
     const start = Date.parse(progress.substep_started_at ?? progress.started_at);
     const elapsed = Number.isFinite(start) ? Math.max(0, Math.floor((now - start) / 1000)) : null;
     const duration = elapsed === null ? '' : elapsed < 60 ? ` · ${elapsed}s` : ` · ${Math.floor(elapsed / 60)}m`;
     const pass = progress.current !== null && progress.total !== null && progress.total > 0
       ? ` · Pass ${progress.current} of ${progress.total}` : '';
-    const fallback = progress.stage === 'scoring' ? 'Scoring in progress'
-      : progress.stage === 'compile' ? 'Compiling TeX' + pass : 'Checking PDF' + pass;
+    const fallback = progress.stage === 'compile' ? 'Compiling TeX' + pass : 'Checking PDF' + pass;
     return (progress.detail || fallback) + duration;
   }
   if (progress.stage === 'planning') {
@@ -3558,7 +3559,7 @@ function PaperTimeline({ metadata, progress, expanded, published = false, onSele
     {(message != null && message !== '' || detail) &&
       <div className="ai-paper-status ai-paper-progress paper-timeline-message" role="status" aria-live="polite">
         {message}
-        {detail && <span className="paper-progress-substep">{paperUserMessage(detail)}</span>}
+        {detail && <span className="paper-progress-substep">{visible.stage === 'scoring' && visible.status === 'active' ? scoringActivityLabel(detail) : paperUserMessage(detail)}</span>}
       </div>}
     <div className="ai-paper-status ai-paper-progress" role="status" hidden={!expanded}>
       <PaperStageSteps progress={visible} published={published} onSelectStep={onSelectStep}/>
@@ -3799,6 +3800,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
   const [restartingCheckpoint, setRestartingCheckpoint] = useState(false);
   const [phase, setPhase] = useState('');
   const [paperProgress, setPaperProgress] = useState<PaperProgress | null>(null);
+  const elapsedProjection = useRef(new PaperElapsedProjection());
   const [dismissedPaperNoticeKey, setDismissedPaperNoticeKey] = useState('');
   const initialPaperActivityReported = useRef(false);
   const [error, setError] = useState('');
@@ -5396,6 +5398,20 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
   // Existing unfinished work remains creator-only; any collaborator may start
   // genuinely new work (the server reserves ownership before dispatch).
   const selectedRun = paperRuns.find(run => run.run_id === selectedRunId);
+  // The same timing identity follows a reserved run through its saved-paper
+  // handoff. Separate Paper numbers never share an elapsed watermark.
+  const elapsedClock = elapsedProjection.current;
+  for (const run of paperRuns) {
+    elapsedClock.observe(run.run_id, run.progress, run.paper_id);
+  }
+  const selectedTimingId = selectedRun?.run_id ?? paperProgress?.run_id ?? selectedRunId ?? paperProgress?.started_at;
+  const selectedElapsed = selectedTimingId
+    ? elapsedClock.observe(selectedTimingId, paperProgress, selectedRun?.paper_id)
+    : 0;
+  // A legacy run may have no reservation; the terminal SSE binds it to the
+  // exact published paper, not to a guessed paper number.
+  const elapsedHandoff = paperPublishedHandoff.current;
+  if (elapsedHandoff) elapsedClock.link(selectedTimingId ?? elapsedHandoff.runId, elapsedHandoff.paperId);
   useEffect(() => {
     if (selectedRun?.number && selectedRunId)
       setReservedPaperNumber(previous => previous?.runId === selectedRunId &&
@@ -5807,7 +5823,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
                 : paperProgress?.status === 'cancelled' ? 'Stopped'
                 : paperProgress?.status === 'failed' ? 'Failed'
                 : 'Ready'}
-              {' · Elapsed '}{savedPaperElapsed(Math.max(0, paperProgress?.elapsed_seconds ?? 0))}
+              {' · Elapsed '}{savedPaperElapsed(selectedElapsed)}
             </>}
             message={stoppingSelectedPaper ? 'Stopping...'
               : paperRestartPending || paperStepRestartBusy || restartingCheckpoint ||
@@ -5902,7 +5918,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
                   : run.status === 'active' ? 'Generating' : run.status === 'queued' ? 'Queued'
                   : run.status === 'interrupted' ? 'Interrupted'
                   : run.status === 'cancelled' ? 'Stopped' : run.status === 'failed' ? 'Failed' : 'Saved'}
-                {' · Elapsed '}{savedPaperElapsed(Math.max(0, run.progress?.elapsed_seconds ?? 0))}
+                {' · Elapsed '}{savedPaperElapsed(elapsedClock.observe(run.run_id, run.progress, run.paper_id))}
               </>}
               progress={run.progress}
               onSelectStep={!guest && !run.paper_id && (run.can_resume || run.can_control)
@@ -5921,6 +5937,8 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           </div>
         </article>)}
         {orderedPapers.map(paper => {
+        if (paper.generation.progress_run_id) elapsedClock.link(paper.generation.progress_run_id, paper.paper_id);
+        const wholeElapsed = elapsedClock.saved(paper.paper_id, paper.generation.generation_elapsed_seconds);
         const scoreState = savedPaperScoreDisplay(
           paper.score?.total,
           scoringId === paper.paper_id,
@@ -5957,7 +5975,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
                   </div></div>}
                 </span>}
               </>}/>
-            <PaperTimeline published expanded={expandedPaperId === paper.paper_id} message={scoringId === paper.paper_id ? null : undefined} metadata={<><span>{dateLabel(paper.created_at)}</span>{typeof paper.generation.generation_elapsed_seconds === 'number' && Number.isFinite(paper.generation.generation_elapsed_seconds) && paper.generation.generation_elapsed_seconds >= 0 && <>{' · '}<span>Elapsed {savedPaperElapsed(paper.generation.generation_elapsed_seconds)}</span></>}{' · '}{(artifactAuthors?.[paper.paper_id] || paper.created_by) ? <span className="artifact-attribution">{formatRunAttribution({ kind: 'paper', creator: artifactAuthors?.[paper.paper_id] || paper.created_by, ...(() => { const last = latestPaperModel(paper.generation); return { model: last.model, thinking: last.thinking }; })() })}</span> : <span>{paperModelThinkingLabel(paper.generation)}</span>}{' · '}<button type="button" className="text-view-link paper-score-link paper-see-scoring-link paper-meta-score-action paper-inline-score" aria-busy={scoreState.busy} disabled={!!scoringId || scoreState.busy} onClick={() => guest && !paper.score ? setGuestScorePreview(true) : void scorePaper(paper)}>{scoreState.label}</button></>}
+            <PaperTimeline published expanded={expandedPaperId === paper.paper_id} message={scoringId === paper.paper_id ? null : undefined} metadata={<><span>{dateLabel(paper.created_at)}</span>{typeof paper.generation.generation_elapsed_seconds === 'number' && Number.isFinite(paper.generation.generation_elapsed_seconds) && paper.generation.generation_elapsed_seconds >= 0 && <>{' · '}<span>Elapsed {savedPaperElapsed(wholeElapsed)}</span></>}{' · '}{(artifactAuthors?.[paper.paper_id] || paper.created_by) ? <span className="artifact-attribution">{formatRunAttribution({ kind: 'paper', creator: artifactAuthors?.[paper.paper_id] || paper.created_by, ...(() => { const last = latestPaperModel(paper.generation); return { model: last.model, thinking: last.thinking }; })() })}</span> : <span>{paperModelThinkingLabel(paper.generation)}</span>}{' · '}<button type="button" className="text-view-link paper-score-link paper-see-scoring-link paper-meta-score-action paper-inline-score" aria-busy={scoreState.busy} disabled={!!scoringId || scoreState.busy} onClick={() => guest && !paper.score ? setGuestScorePreview(true) : void scorePaper(paper)}>{scoreState.label}</button></>}
               progress={{
                 status: scoreState.status,
                 stage: scoreState.stage,

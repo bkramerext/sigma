@@ -3201,6 +3201,7 @@ def test_paper_progress_endpoint_recovers_interrupted_checkpoint() -> None:
                 "total": 4,
                 "started_at": "2026-01-01T00:00:00+00:00",
                 "elapsed_seconds": 45,
+                "run_id": "c" * 32,
                 "model": "gpt-fixture",
                 "reasoning_effort": "high",
             }
@@ -5144,7 +5145,7 @@ def _run_publication_checkpoint_recovery_scenario(
             )
 
 
-def _assert_automatic_score_handoff_for_suffix(suffix: str) -> None:
+def _assert_automatic_score_handoff_for_suffix(suffix: str, *, busy_metadata: bool = False) -> None:
     """The Score step and saved-paper metadata share one durable evaluation."""
     from sigma import paper_scores
 
@@ -5166,6 +5167,9 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str) -> None:
         author_calls = 0
         score_calls = 0
         stages: list[str] = []
+        elapsed: list[int] = []
+        time_offset = 0
+        original_monotonic = papers.monotonic
 
         async def author(package, *_args):
             nonlocal author_calls
@@ -5185,10 +5189,12 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str) -> None:
 
         async def collect(event: papers.PaperProgressEvent) -> None:
             stages.append(event["stage"])
+            elapsed.append(event["elapsed_seconds"])
 
         async def persist_score(path_value, paper_id, *_args, **_kwargs):
-            nonlocal score_calls
+            nonlocal score_calls, time_offset
             score_calls += 1
+            time_offset += 180
             record = papers.get_paper(path_value, paper_id, include_tex=False)
             judgment = paper_scores.PaperJudgment.model_validate(
                 {
@@ -5214,6 +5220,16 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str) -> None:
                 new=lambda *_args, **_kwargs: asyncio.sleep(0, result=([], "unavailable")),
             ),
             patch("sigma.paper_scores.score_paper", new=persist_score),
+            patch.object(
+                papers,
+                "_persist_generation_elapsed",
+                side_effect=BlockingIOError("fixture metadata lock")
+                if busy_metadata
+                else papers._persist_generation_elapsed,
+            ),
+            patch.object(
+                papers, "monotonic", side_effect=lambda: original_monotonic() + time_offset
+            ),
             mock_pdf_inspection(),
         ):
             finished = asyncio.run(
@@ -5223,6 +5239,16 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str) -> None:
             )
 
         paper_id = finished["paper_id"]
+        raw = papers._read_one(str(path), paper_id)
+        if busy_metadata:
+            assert raw["generation"]["generation_elapsed_seconds"] < elapsed[-1]
+        else:
+            assert raw["generation"]["generation_elapsed_seconds"] == elapsed[-1]
+        receipt = papers._read_progress_status(str(path))
+        assert receipt is not None
+        assert receipt["status"] == "complete"
+        assert receipt["paper_id"] == paper_id
+        assert receipt["elapsed_seconds"] == elapsed[-1]
         saved = papers.get_paper(str(path), paper_id, include_tex=False)
         durable = paper_scores.cached_score(saved)
         assert durable is not None
@@ -5231,6 +5257,14 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str) -> None:
         assert score_calls == 1 and author_calls == 1
         assert stages.count("scoring") == 1
         assert stages.index("scoring") < stages.index("finishing") < stages.index("complete")
+        assert elapsed == sorted(elapsed)
+        assert elapsed[-1] >= elapsed[stages.index("scoring")] + 179
+        assert saved["generation"]["generation_elapsed_seconds"] == elapsed[-1]
+        assert finished["generation"]["generation_elapsed_seconds"] == elapsed[-1]
+        assert (
+            papers.list_papers(str(path))[0]["generation"]["generation_elapsed_seconds"]
+            == elapsed[-1]
+        )
         # Loading the completed paper through the scoring endpoint must not
         # perform another paid evaluation when force is false.
         assert (
@@ -5249,6 +5283,7 @@ def test_automatic_score_persists_once_and_handoff_reuses_saved_score() -> None:
     # The reported issue occurred in a .json workspace.
     for suffix in (".sigma", ".json"):
         _assert_automatic_score_handoff_for_suffix(suffix)
+        _assert_automatic_score_handoff_for_suffix(suffix, busy_metadata=True)
 
 
 def test_score_interruption_resumes_published_pdf_without_reauthoring() -> None:
