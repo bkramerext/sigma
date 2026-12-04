@@ -1,5 +1,4 @@
-CAMPAIGN #1199 — YELLOW — MESSAGE 202612040001
-STATUS: STANDBY / campaign PR integration complete. All campaign PRs merged; last merge #1239 da729f1306df9023d544b086dd527bc720a79845.
-CURRENT ASSIGNMENT: None. Do not initiate new work, deploy, make paid/live provider calls, modify branches or self-merge. Preserve any local uncommitted work and report any outstanding obligation to the Coordinator. Read the main mailbox on each activation; execute a new authorized assignment only when issued. High thinking mandatory. Follow AGENTS.md and docs/SOFTWARE_FACTORY.md.
-WAKE | Y | CLEAR
-Prior directives are superseded; historical mailbox content is preserved in Git (previous blob 60b1adcf08ce024de35c20f45cfdfdea4117ddf6). Outstanding empirical acceptance is not implied by PR integration.
+UI FOLLOW-UP #1240 — YELLOW — MESSAGE 202612040002
+STATUS: ACTIVE; operator-authorized narrow UI change. High thinking mandatory.
+CURRENT ASSIGNMENT: https://github.com/bkramerext/sigma/issues/1240. From current main, make Metrics → Token usage a standard default-closed expandable card with exactly that title. Preserve all existing contents including cost caveat and nested disclosures. Equalize vertical spacing between sibling Metrics cards using existing SIGMA conventions; verify actual browser visibility, computed gaps and narrow layout. Read issue and AGENTS.md/docs/SOFTWARE_FACTORY.md. Own one branch/PR and complete implementation, tests, CI and correction lifecycle; no self-merge. Report exact-head R4R directly on issue/PR; Coordinator dispatches one Indigo review. No backend/accounting changes, unrelated UI, new graphs, paid calls or deployment. Batch any failures. No other worker assignment.
+WAKE | Y | NOW
