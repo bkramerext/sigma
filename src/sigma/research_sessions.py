@@ -2225,6 +2225,8 @@ def _scientific_candidate_evaluation(
     steps = steps if isinstance(steps, list) else []
     issues: list[str] = []
     impacts: list[dict[str, Any]] = []
+    if artifact.get("invalid_supporting_cycles"):
+        issues.append("supporting_cycles_invalid")
     if isinstance(skeptic, dict) and isinstance(investigation, dict):
         evidence = skeptic.get("scientific_evidence_review") or {}
         # A formal combinatorial or software-correctness proof is mathematical
@@ -2536,7 +2538,8 @@ def _scientific_portfolio_assessment(
         if not (skeptic.get("objections") or artifact.get("objections")):
             continue
         if (
-            skeptic.get("negative_target") == "project_objective"
+            not artifact.get("invalid_supporting_cycles")
+            and skeptic.get("negative_target") == "project_objective"
             and skeptic.get("negative_evidence_basis_artifact_ids")
             and all(
                 str(identifier) in {str(item.get("id")) for item in artifacts}
@@ -4090,7 +4093,10 @@ SKEPTIC_GUIDANCE = (
     "counterexample must be stated in objections and tied to supporting cycle numbers; if you "
     "retract or reject a purported counterexample, do not choose that stop reason. Explicitly "
     "assess objective status, exact claim, argument, assumptions, distinct proof obligations, "
-    "supporting cycles, unresolved objections, and selected-strategy contribution. For achieved, "
+    "supporting cycles, unresolved objections, and selected-strategy contribution. "
+    "supporting_cycles contains only round numbers from this session and this strategy, "
+    "including the current round; cite prior-session results using their exact supplied artifact "
+    "IDs in the evidence-bearing fields, never a historical round number. For achieved, "
     "enumerate each distinct obligation and say which cited evidence establishes it; include the "
     "cycle reference with each obligation. If you cannot support an obligation or a material "
     "objection remains, use partial/not_achieved. A complete argument without an independent "
@@ -16448,6 +16454,36 @@ def _portfolio_decision(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _assessment_cycle_basis(
+    artifacts: list[dict[str, Any]],
+    output: dict[str, Any],
+    cycle: int,
+    artifact_id: str,
+) -> tuple[list[str], list[Any]]:
+    """Resolve only same-session, same-strategy cycles available when cited."""
+    valid = {item.get("strategy_cycle", item["sequence"]): item["id"] for item in artifacts}
+    valid[cycle] = artifact_id
+    basis: list[str] = []
+
+    def resolve(review: dict[str, Any], issued_cycle: int) -> list[Any]:
+        invalid = []
+        for number in review.get("supporting_cycles", []):
+            if type(number) is not int or number not in valid or number > issued_cycle:
+                invalid.append(number)
+            elif valid[number] not in basis:
+                basis.append(valid[number])
+        return invalid
+
+    for item in artifacts:
+        review = item.get("skeptic_output")
+        if isinstance(review, dict):
+            # An old future/foreign cycle must never become valid merely
+            # because this branch subsequently reaches that number.
+            resolve(review, item.get("strategy_cycle", item["sequence"]))
+    invalid = resolve(output, cycle)
+    return basis, invalid
+
+
 def _commit_portfolio_review(
     record: dict[str, Any], session_id: str, branch: dict[str, Any], cycle: int
 ) -> dict[str, Any]:
@@ -16507,6 +16543,19 @@ def _commit_portfolio_review(
             "reasoning_steps": reviewed_argument,
         },
     )
+    artifact_id = str(uuid4())
+    referenced_ids, invalid_cycles = _assessment_cycle_basis(
+        branch_artifacts, output, cycle, artifact_id
+    )
+    if invalid_cycles:
+        scientific_review["candidate_complete"] = False
+        scientific_review["blocking_reasons"].append("supporting_cycles_invalid")
+        _event(
+            record,
+            "coordinator.assessment_reference_invalid",
+            f"{branch['strategy_title']}: unsupported cycle references retained; "
+            "completion is not established.",
+        )
     objective_candidate = scientific_review["candidate_complete"]
     verification_followups = sorted(
         {
@@ -16786,24 +16835,17 @@ def _commit_portfolio_review(
             decision, next_question = "stop_no_progress", ""
         early_stop_deferred = False
 
-    artifact_id = str(uuid4())
-    valid_cycles = {
-        item.get("strategy_cycle", item["sequence"]): item["id"] for item in branch_artifacts
-    }
-    valid_cycles[cycle] = artifact_id
-    referenced_cycles = list(
-        dict.fromkeys(
-            item
-            for review in all_reviews
-            for item in review.get("supporting_cycles", [])
-            if type(item) is int
-        )
-    )
-    if not referenced_cycles and isinstance(output.get("supporting_cycles"), list):
-        referenced_cycles = output["supporting_cycles"]
-    if any(type(item) is not int or item not in valid_cycles for item in referenced_cycles):
-        raise ProjectError("Research assessment referenced an unknown strategy artifact")
-    referenced_ids = [valid_cycles[item] for item in referenced_cycles]
+    if invalid_cycles and decision in {
+        "stop_productive_conclusion",
+        "stop_decisive_counterexample",
+    }:
+        if cycle < record["cycle_limit"] and record["calls_used"] + 2 <= record["call_limit"]:
+            decision = "revise"
+            next_question = output["next_question"].strip() or (
+                "Review the unresolved evidence references using exact saved artifact IDs."
+            )
+        else:
+            decision, next_question = "stop_budget_exhausted", ""
     objective_complete = objective_candidate and bool(referenced_ids)
     resolved_review_notes = list(
         dict.fromkeys(
@@ -16844,6 +16886,7 @@ def _commit_portfolio_review(
         "objections": output["objections"],
         "open_obligations": list(output["remaining_obligations"]),
         "scientific_objective_review": scientific_review,
+        **({"invalid_supporting_cycles": invalid_cycles} if invalid_cycles else {}),
         "investigator_output": investigation,
         "skeptic_output": output,
         "reasoning_steps": [
@@ -25500,12 +25543,34 @@ async def _worker(session_id: str, path: str) -> None:
                     }
                 )
             artifact_id = str(uuid4())
+            referenced_ids, invalid_cycles = _assessment_cycle_basis(
+                prior_artifacts, output, cycle_num, artifact_id
+            )
+            if invalid_cycles:
+                objective_candidate = False
+                _event(
+                    record,
+                    "coordinator.assessment_reference_invalid",
+                    "Unsupported cycle references retained; completion is not established.",
+                )
+                if decision in {"stop_productive_conclusion", "stop_decisive_counterexample"}:
+                    if (
+                        cycle_num < record["cycle_limit"]
+                        and record["calls_used"] + 2 <= record["call_limit"]
+                    ):
+                        decision = "revise"
+                        next_question = output["next_question"].strip() or (
+                            "Review the unresolved evidence references using exact saved artifact IDs."
+                        )
+                    else:
+                        decision, next_question = "stop_budget_exhausted", ""
             artifact = {
                 "id": artifact_id,
                 "project_id": record["project_id"],
                 "session_id": session_id,
                 "strategy_id": record["strategy_id"],
                 "sequence": cycle_num,
+                **({"invalid_supporting_cycles": invalid_cycles} if invalid_cycles else {}),
                 "created_at": _now(),
                 "claim_or_question": investigation["claim"],
                 "method": investigation["method"],
@@ -25523,23 +25588,6 @@ async def _worker(session_id: str, path: str) -> None:
                 "next_question": next_question,
                 "note": "Unverified research note. No computational or formal tool was run.",
             }
-            valid_cycles = {item["sequence"]: item["id"] for item in record["artifacts"]}
-            valid_cycles[cycle_num] = artifact["id"]
-            referenced_cycles = list(
-                dict.fromkeys(
-                    cycle
-                    for review in all_reviews
-                    for cycle in review.get("supporting_cycles", [])
-                    if type(cycle) is int
-                )
-            )
-            if not referenced_cycles and type(output["supporting_cycles"]) is list:
-                referenced_cycles = output["supporting_cycles"]
-            if any(type(item) is not int or item not in valid_cycles for item in referenced_cycles):
-                raise ProjectError(
-                    "Research assessment referenced an unknown artifact; saved research was retained"
-                )
-            referenced_ids = [valid_cycles[item] for item in referenced_cycles]
             objective_complete = objective_candidate and bool(referenced_ids)
             resolved_review_notes = list(
                 dict.fromkeys(

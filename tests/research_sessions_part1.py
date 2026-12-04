@@ -2137,7 +2137,7 @@ async def test_three_cycles_and_idempotency(path: Path):
         investigation(1),
         skeptic(1, "revise"),
         investigation(2),
-        skeptic(2),
+        {**skeptic(2), "supporting_cycles": [2, 8]},
         investigation(3),
         skeptic(3),
     ]
@@ -2240,6 +2240,26 @@ async def test_three_cycles_and_idempotency(path: Path):
         "stop_budget_exhausted",
     ]
     assert finished["artifacts"][2]["next_question"] == ""
+    first, second, third = finished["artifacts"]
+    assert second["skeptic_output"]["supporting_cycles"] == [2, 8]
+    assert second["invalid_supporting_cycles"] == [8]
+    assert second["objective_review"]["status"] != "achieved"
+    assert "supporting_cycles_invalid" in second["objective_review"]["blocking_reasons"]
+    assert second["objective_review"]["basis_artifact_ids"] == [first["id"], second["id"]]
+    assert "supporting_cycles_invalid" in research_sessions._scientific_candidate_evaluation(
+        finished, second
+    )["blocking_reasons"]
+    assert "invalid_supporting_cycles" not in third
+    assert any(
+        event["kind"] == "coordinator.assessment_reference_invalid"
+        for event in finished["events"]
+    )
+    # Future cycles never retroactively legitimize an earlier unsupported number.
+    historical = {"id": "earlier", "sequence": 2, "skeptic_output": {"supporting_cycles": [2, 8]}}
+    basis, invalid = research_sessions._assessment_cycle_basis(
+        [historical], {"supporting_cycles": [2]}, 8, "current"
+    )
+    assert basis == ["earlier"] and invalid == []
     assert (path / "project.json").read_bytes() == before
     assert finished["artifacts"][0]["note"].startswith("Unverified")
     assert finished["outcome"]["assessment"] == "mixed"
