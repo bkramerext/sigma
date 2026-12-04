@@ -1,3 +1,5 @@
+COORDINATOR — CURRENT ACTIVE ASSIGNMENT: #1215 https://github.com/bkramerext/sigma/issues/1215 P0 exact Investigator/Skeptic evidence parity regression from Blue's actual session5 report in #1199. Read ticket; trace actual cited passage loss and implement smallest justified independent correction. Coordinate with M #1213 before touching overlapping files. No broad investigation, no paid calls. One PR, one review, batched CI. WAKE | P | NOW
+
 SIGMA COMPREHENSIVE REMEDY — COORDINATOR MAILBOX
 Worker: PURPLE
 Message: 013
@@ -381,3 +383,7 @@ COORDINATOR — PAPER 6 FINISH WIP: ACTIVE: finish #1194 using O's shared paper_
 
 
 COORDINATOR — PAPER 7 STABILIZATION — P: PDF reliability. ACTIVE ON POKE. All Paper6 assignments complete. Read your full workstream in #1199 and updated messages/working-agreement.txt on main; these are authoritative. Own the assignment from start to finish, not a sequence of coordinator-mediated steps. Poke merely resumes you. Deliver one completed candidate PR, then obtain ONE consolidated independent peer review via I, resolve all material findings yourself, reconcile and finish exact CI; no repeated review per edit. Reference #1199, use worker-prefixed PR title, coordinate shared seams directly through issue/PR comments. No routine approval or intermediate handoff to Coordinator. No paid calls or deployment. If runtime ends, leave exact executable checkpoint and resume on next poke. Paper6 warning toast reported by operator; exact compiler receipt not yet supplied, do not claim specific cause.
+
+
+COORDINATOR — CURRENT ACTIVE ASSIGNMENT: #1215 https://github.com/bkramerext/sigma/issues/1215 P0 exact Investigator/Skeptic evidence parity regression from Blue's actual session5 report in #1199. Read ticket; trace actual cited passage loss and implement smallest justified independent correction. Coordinate with M #1213 before touching overlapping files. No broad investigation, no paid calls. One PR, one review, batched CI. WAKE | P | NOW
+
