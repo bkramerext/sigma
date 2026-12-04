@@ -5239,6 +5239,16 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str, *, busy_metadata: bo
             )
 
         paper_id = finished["paper_id"]
+        raw = papers._read_one(str(path), paper_id)
+        if busy_metadata:
+            assert raw["generation"]["generation_elapsed_seconds"] < elapsed[-1]
+        else:
+            assert raw["generation"]["generation_elapsed_seconds"] == elapsed[-1]
+        receipt = papers._read_progress_status(str(path))
+        assert receipt is not None
+        assert receipt["status"] == "complete"
+        assert receipt["paper_id"] == paper_id
+        assert receipt["elapsed_seconds"] == elapsed[-1]
         saved = papers.get_paper(str(path), paper_id, include_tex=False)
         durable = paper_scores.cached_score(saved)
         assert durable is not None

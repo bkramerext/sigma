@@ -38,6 +38,9 @@ _EXPECTED_FAULT_LOGS = {
         # with their fenced siblings. Each is asserted in its fixture.
         "paper.section_failed": 12,
         "paper.checkpoint_progress_write_failed": 2,
+        # #1224 injects one terminal timing metadata lock failure per storage
+        # format; each fixture asserts the durable receipt still wins.
+        "paper.final_elapsed_metadata_unavailable": 2,
         # Four deliberately failed section responses in the existing paper fixtures.
         "paper.section_response_failed": 4,
         "paper.validation_recovered": 1,
