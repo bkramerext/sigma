@@ -1760,7 +1760,8 @@ def test_named_evidence_register_matches_retained_artifact_only() -> None:
     frozen = missing.model_dump()
     tex = papers._tex(missing, [], "a" * 64, paper_render_revision=9)
     disclosure = (
-        "The Document-level evidence register (no matching table is included in this paper)"
+        "The intended Document-level evidence register (not included in this paper) "
+        "would identify versions and passage coverage."
     )
     assert tex.count(disclosure) == 2
     assert "The Document-level evidence register (Table 1)" not in tex
@@ -1799,7 +1800,10 @@ def test_named_evidence_register_matches_retained_artifact_only() -> None:
         ],
         named_registers=True,
     )
-    assert "not uniquely resolved" in catalog.project(sentence)
+    assert catalog.project(sentence) == (
+        "The intended Document-level evidence register "
+        "(not uniquely resolved to an included table) would identify versions and passage coverage."
+    )
     assert "(Table 2)" in catalog.project(sentence, 1)
     protected = (
         "According to the Document-level evidence register, the source is incomplete. "
@@ -1809,6 +1813,25 @@ def test_named_evidence_register_matches_retained_artifact_only() -> None:
     assert catalog.project(protected, 1) == protected
     ordinary = "The evidence register identifies versions and passage coverage."
     assert catalog.project(ordinary, 1) == ordinary
+    external = (
+        "The document-level evidence register (Table 1) of the published report "
+        "identifies prior versions."
+    )
+    assert catalog.project(external, 1) == external
+    misleading = publication_visuals.ReferenceCatalog(
+        [
+            publication_visuals.Visual("table", "Missing document-level evidence register", 0, 1),
+            publication_visuals.Visual(
+                "table", "Document-level evidence register requirements", 0, 2
+            ),
+        ],
+        named_registers=True,
+    )
+    assert misleading.project(sentence, 0) == disclosure
+    assert misleading.project(wrong_number, 0) == disclosure
+    assert misleading.project("See the Document-level evidence register.", 0) == (
+        "See the intended Document-level evidence register (not included in this paper)."
+    )
 
 
 def test_paper_section_invalid_optional_table_is_dropped_without_losing_text() -> None:

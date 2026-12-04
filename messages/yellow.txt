@@ -1,3 +1,5 @@
+CURRENT ACTIVE #1238 https://github.com/bkramerext/sigma/issues/1238: shared CI reliability blocker. #1234 merged, no further favicon implementation. Diagnose actual Part8 adaptive-session teardown race (Orange) and separately Part6 timeout (Cyan); own shared seam, reproduce and fix root cause if established, no weakened checks or speculative timeout increases. One scoped PR, review and CI. WAKE | Y | NOW
+
 CURRENT P1 #1230 https://github.com/bkramerext/sigma/issues/1230: restore missing browser-tab active-work favicon regression observed while Paper10 generating. Reuse existing global workspace activity projection/visual assets, respect prior #596 active>queued>idle precedence, research OR paper including scoring, survives navigation/home, clears at terminal. Find actual regression, surgical UI fix and native browser test; no new design or provider calls, do not interrupt paper. One PR, one I review, batch CI. WAKE | Y | NOW
 
 CURRENT #1226: Indigo consolidated review complete on PR; Ruff and Browser failed, exact diagnostics posted. Batch review/CI corrections now, no more intermediate handoffs. WAKE | Y | NOW
