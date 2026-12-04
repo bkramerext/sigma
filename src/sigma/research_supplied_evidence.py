@@ -75,6 +75,7 @@ _SUPPORTED_MEDIA_TYPES = {"application/pdf", "text/plain", "text/html"} | _BINAR
 @dataclass(slots=True)
 class _SelectedDocument:
     url: str
+    authority_check: Callable[[], bool] | None = None
     policy: str | None = None
 
 
@@ -90,6 +91,16 @@ def _fetch_url_once(
     max_bytes: int = MAX_REMOTE_BYTES,
     authority_check: Callable[[], bool] | None = None,
 ) -> tuple[bytes, str, str]:
+    selected = _SELECTED_DOCUMENT.get()
+    if (
+        selected is None
+        or selected.url != url
+        or approved_urls is not None
+        or authority_check is not None
+    ):
+        selected = None
+    else:
+        authority_check = selected.authority_check
     current = url
     deadline = time.monotonic() + MAX_LINK_SECONDS
     for redirect_count in range(3):
@@ -101,16 +112,13 @@ def _fetch_url_once(
         host, host_header, _, path, address_info = endpoint
         family, socktype, proto, _, address = address_info
         use_tls = urlsplit(current).scheme == "https"
-        selected = _SELECTED_DOCUMENT.get()
-        if (
-            selected is not None
-            and current == selected.url
-            and redirect_count == 0
-            and approved_urls is None
-            and authority_check is None
-        ):
+        if selected is not None and redirect_count == 0:
             selected.policy = research_robots.check_user_directed(
-                endpoint, use_tls=use_tls, deadline=deadline, user_agent=_USER_AGENT
+                endpoint,
+                use_tls=use_tls,
+                deadline=deadline,
+                user_agent=_USER_AGENT,
+                authority_check=authority_check,
             )
         else:
             research_robots.require_allowed(
@@ -227,9 +235,11 @@ def _fetch_url(url: str) -> tuple[bytes, str, str]:
     raise AssertionError("unreachable source fetch retry state")
 
 
-def _fetch_selected_document(url: str) -> tuple[tuple[bytes, str, str], dict]:
+def _fetch_selected_document(
+    url: str, *, authority_check: Callable[[], bool] | None = None
+) -> tuple[tuple[bytes, str, str], dict]:
     """Scope trusted authority to the original URL and this retrieval only."""
-    selected = _SelectedDocument(url)
+    selected = _SelectedDocument(url, authority_check)
     token = _SELECTED_DOCUMENT.set(selected)
     try:
         fetched = _fetch_url(url)
@@ -244,14 +254,22 @@ def _fetch_selected_document(url: str) -> tuple[tuple[bytes, str, str], dict]:
 def _fetch_supplied_entry(path: str, entry: dict) -> tuple[tuple[bytes, str, str], dict]:
     """Only the server-owned enabled Source Material roster grants direct intent."""
     url = entry["url"]
-    if any(
-        row.get("kind") == "link"
-        and row.get("enabled", True)
-        and "uploaded-link:" + str(row.get("id")) == entry.get("id")
-        and row.get("url") == url
-        for row in project_evidence.list_evidence(path)
-    ):
-        return _fetch_selected_document(url)
+    identifier = entry.get("id")
+
+    def still_selected() -> bool:
+        try:
+            return any(
+                row.get("kind") == "link"
+                and row.get("enabled", True)
+                and "uploaded-link:" + str(row.get("id")) == identifier
+                and row.get("url") == url
+                for row in project_evidence.list_evidence(path)
+            )
+        except (OSError, ValueError, project_evidence.ProjectError):
+            return False
+
+    if still_selected():
+        return _fetch_selected_document(url, authority_check=still_selected)
     return _fetch_url(url), {}
 
 
@@ -498,8 +516,9 @@ def _source_import_metadata(raw: Any, retrieved_at: Any) -> dict:
         metadata["requested_url"] = requested_url
     if isinstance(raw, dict) and raw.get("acquisition_intent") == "user_directed":
         metadata["acquisition_intent"] = "user_directed"
-        if raw.get("robots_policy") in {"allowed", "absent", "unavailable_server_error"}:
-            metadata["robots_policy"] = raw["robots_policy"]
+        policy = raw.get("robots_policy")
+        if isinstance(policy, str) and policy in {"allowed", "absent", "unavailable_server_error"}:
+            metadata["robots_policy"] = policy
     return metadata
 
 
@@ -965,6 +984,12 @@ def compile_entry(
     port: EvidenceIOPort | None = None,
 ) -> dict:
     """Convert a frozen source entry into a content-bearing evidence record."""
+    # Acquisition receipts are assigned by the transport, never by source input.
+    entry = {
+        key: value
+        for key, value in entry.items()
+        if key not in {"acquisition_intent", "robots_policy"}
+    }
     if version_key is not None:
         if session_id is None:
             return _frozen_link_failure(entry, ValueError("source_version_identity_mismatch"))

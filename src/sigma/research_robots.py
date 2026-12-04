@@ -87,6 +87,29 @@ def allowed(document: bytes, path: str, user_agent: str) -> bool:
     return best[1]
 
 
+def _recognizable_policy(document: bytes) -> bool:
+    """Reject obvious non-policy bodies, not valid empty or comments-only files."""
+    recognized = False
+    nonempty = False
+    for line in document.decode("utf-8-sig").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        nonempty = True
+        field, separator, value = line.partition(":")
+        field, value = field.strip().casefold(), value.strip()
+        if field == "user-agent":
+            if not separator or not re.fullmatch(r"[A-Za-z_-]+|\*", value):
+                return False
+            recognized = True
+        elif field in {"allow", "disallow"}:
+            if not separator or (value and not value.startswith("/")):
+                return False
+        elif field == "sitemap" and separator and value.startswith(("https://", "http://")):
+            recognized = True
+    return recognized or not nonempty
+
+
 def _remaining(deadline: float) -> float:
     seconds = deadline - time.monotonic()
     if seconds <= 0:
@@ -172,6 +195,8 @@ def _check_policy(
                     raise ValueError("robots_policy_unavailable")
                 if not allowed(bytes(payload), path, user_agent):
                     raise ValueError("robots_disallowed")
+                if not _recognizable_policy(bytes(payload)):
+                    raise ValueError("robots_policy_unavailable")
                 return "allowed"
     except (OSError, ValueError, http.client.HTTPException) as exc:
         if str(exc) in {
@@ -209,12 +234,13 @@ def check_user_directed(
     use_tls: bool,
     deadline: float,
     user_agent: str,
+    authority_check: Callable[[], bool] | None = None,
 ) -> str:
     """Check one trusted user-selected document, not an origin-wide crawl grant.
 
     Only a definite transient policy HTTP server error without Retry-After
-    can fall back to ordinary document retrieval. Explicit denial, malformed
-    or ambiguous policy, network/TLS failures and policy redirects fail closed.
+    can fall back to ordinary document retrieval. Explicit denial, obvious
+    non-policy bodies, network/TLS failures and policy redirects fail closed.
     RFC 9309 section 2.3.1.4 still governs autonomous crawlers.
     """
     return _check_policy(
@@ -222,5 +248,6 @@ def check_user_directed(
         use_tls=use_tls,
         deadline=deadline,
         user_agent=user_agent,
+        authority_check=authority_check,
         user_directed=True,
     )
