@@ -1,3 +1,5 @@
+CURRENT UX REQUIREMENT #1218: dialog eventually closes; user explicitly wants immediate dismissal and asynchronous save/update afterward. Preserve pending state, nonmodal failure/retry feedback, avoid stale-response overwrite. Read latest ticket comment. WAKE | Y | NOW
+
 CURRENT CLARIFICATION #1218: operator now says dialog eventually closed, likely delayed. Diagnose responsiveness/save feedback, not confirmed deadlock. Read latest ticket comment. Keep live turn-limit update valid; no speculative scheduler changes.
 
 COORDINATOR — CURRENT ACTIVE ASSIGNMENT: #1218 https://github.com/bkramerext/sigma/issues/1218. Fix running-session Settings dialog trapped after Turns 4→8 and X. Operator explicitly wants live turn-limit changes supported. Reproduce and fix close/save and scheduler persistence contract; read ticket, preserve active run. One PR, one review, batch CI. WAKE | Y | NOW
@@ -259,4 +261,8 @@ COORDINATOR — PAPER 7 STABILIZATION — Y: CI reliability. ACTIVE ON POKE. All
 
 
 COORDINATOR — CURRENT ACTIVE ASSIGNMENT: #1218 https://github.com/bkramerext/sigma/issues/1218. Fix running-session Settings dialog trapped after Turns 4→8 and X. Operator explicitly wants live turn-limit changes supported. Reproduce and fix close/save and scheduler persistence contract; read ticket, preserve active run. One PR, one review, batch CI. WAKE | Y | NOW
+
+
+
+CURRENT UX REQUIREMENT #1218: dialog eventually closes; user explicitly wants immediate dismissal and asynchronous save/update afterward. Preserve pending state, nonmodal failure/retry feedback, avoid stale-response overwrite. Read latest ticket comment. WAKE | Y | NOW
 
