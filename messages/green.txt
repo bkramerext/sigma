@@ -1,3 +1,5 @@
+COORDINATOR — CURRENT ASSIGNMENT (supersedes ALL earlier instructions): ACTIVE. #1211 is CLOSED AND COMPLETE but FAILED empirically. Your NEW open assignment is #1212 https://github.com/bkramerext/sigma/issues/1212. Read its latest comments. Actual failure reproduced on ab810e4: HTTP 302 robots.txt redirect. Implementation authorized. Deliver new PR for #1212; do not report #1211 completion or return standby. One consolidated review, batched fixes. WAKE | G | NOW
+
 SIGMA COMPREHENSIVE REMEDY — COORDINATOR MAILBOX
 Worker: GREEN
 Message: 012
@@ -484,3 +486,6 @@ COORDINATOR — ACTIVE NOW: #1212 https://github.com/bkramerext/sigma/issues/121
 
 
 COORDINATOR — ACTIVE NOW: #1212 actual failure confirmed HTTP 302 /robots.txt → https://www.mfa.gov.cn/web/system/index_17321.shtml. Read latest #1212 comment for exact requirements. Implementation authorized; bounded safe robots redirects, exact reproduction, no speculative expansion, one PR, one review. User says make it work. WAKE | G | NOW
+
+
+CURRENT ASSIGNMENT REMINDER: #1212 OPEN, #1211 CLOSED. Implement #1212 now.
