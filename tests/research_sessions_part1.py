@@ -381,6 +381,22 @@ def test_transient_provider_failure_classes_are_bounded_and_permanent_errors_not
         "x-codex-primary-used-percent": "100"
     }
     assert research_sessions._transient_failure_kind(rate_limit) == "provider_rate_limited"
+    overload = research_sessions.ChatGPTProviderRejection(
+        "ChatGPT is temporarily overloaded",
+        state="unavailable",
+        code="server_is_overloaded",
+        http_status=200,
+        streamed=True,
+        stream_event="error",
+    )
+    assert research_sessions._provider_failure_fields(overload) == {
+        "failure_kind": "provider_temporary",
+        "provider_http_status": 200,
+        "provider_response_channel": "stream",
+        "provider_error_code": "server_is_overloaded",
+        "provider_stream_event": "error",
+    }
+    assert research_sessions._transient_failure_kind(overload) == "provider_temporary"
     account_limit = research_sessions.ChatGPTProviderRejection(
         "plan usage limit",
         state="limited",
@@ -643,6 +659,78 @@ async def test_transient_timeout_retries_as_a_new_accounted_turn(path: Path):
     assert "saved findings remain unverified research notes" in finished["message"]
 
 
+async def test_stream_overload_recovers_same_role_with_accounted_attempt(path: Path):
+    view, strategy, credential, config = await setup(path)
+    credential.update({"mode": "chatgpt", "identity": "chatgpt:fixture"})
+    research_sessions.save_limits(
+        str(path), {**research_sessions.DEFAULT_LIMITS, "research_rounds": 1, "model_calls": 4}
+    )
+    attempts = []
+
+    async def handler(request):
+        payload = json.loads(request.content)
+        role = payload["text"]["format"]["name"]
+        attempts.append(role)
+        if len(attempts) == 1:
+            events = [
+                {
+                    "type": "error",
+                    "sequence_number": 0,
+                    "error": {"code": "server_is_overloaded"},
+                }
+            ]
+        else:
+            value = (
+                investigation(1)
+                if role == "research_investigator"
+                else skeptic(1, "stop", "no_progress")
+            )
+            envelope = {
+                **provider_response(value),
+                "id": "response-1",
+                "status": "completed",
+            }
+            events = [
+                {
+                    "type": "response.created",
+                    "sequence_number": 0,
+                    "response": {"id": "response-1"},
+                },
+                {"type": "response.completed", "sequence_number": 1, "response": envelope},
+            ]
+        body = "".join(f"event: {item['type']}\ndata: {json.dumps(item)}\n\n" for item in events)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=body)
+
+    with (
+        patch.object(research_sessions, "auth_context", new=AsyncMock(return_value=credential)),
+        patch.object(research_sessions, "configuration", new=AsyncMock(return_value=config)),
+        patch.object(research_sessions, "_portfolio_retry_delay", return_value=0),
+        patch("sigma.plan_stream.inference_failure"),
+        patch(
+            "sigma.research_sessions.httpx.AsyncClient",
+            side_effect=lambda **kwargs: REAL_CLIENT(
+                transport=httpx.MockTransport(handler), **kwargs
+            ),
+        ),
+    ):
+        started = await research_sessions.start_session(
+            str(path), strategy.id, str(uuid4()), view.project.id, credential["identity"]
+        )
+        finished = await wait_for(path, started["id"])
+
+    assert attempts == ["research_investigator"] * 2 + ["research_skeptic"]
+    assert finished["calls_used"] == 3
+    failed, recovered, reviewed = finished["steps"]
+    assert failed["status"] == "failed"
+    assert failed["failure_kind"] == "provider_temporary"
+    assert failed["provider_http_status"] == 200
+    assert failed["provider_error_code"] == "server_is_overloaded"
+    assert "temporarily overloaded" in failed["failure_message"]
+    assert recovered["automatic_retry_of"] == failed["id"]
+    assert recovered["status"] == reviewed["status"] == "completed"
+    assert len(finished["artifacts"]) == 1
+
+
 async def test_repeated_transient_failures_are_isolated_and_explained(path: Path):
     view, strategy, credential, config = await setup(path)
     limits = dict(research_sessions.DEFAULT_LIMITS)
@@ -890,6 +978,19 @@ def test_rate_limit_retry_observes_provider_retry_after_and_minimum_backoff():
     assert (
         research_sessions._portfolio_retry_delay({"failure_kind": "provider_temporary"}, 0) == 0.25
     )
+    overload = {
+        "failure_kind": "provider_temporary",
+        "provider_error_code": "server_is_overloaded",
+    }
+    with patch.object(research_sessions.random, "uniform", return_value=0.0):
+        assert research_sessions._portfolio_retry_delay(overload, 0) == 15
+        assert research_sessions._portfolio_retry_delay(overload, 1) == 30
+        assert (
+            research_sessions._portfolio_retry_delay({**overload, "retry_after_seconds": 45}, 0)
+            == 45
+        )
+    with patch.object(research_sessions.random, "uniform", return_value=3.0):
+        assert research_sessions._portfolio_retry_delay(overload, 0) == 18
     from sigma.plan_stream import failure
 
     with patch("sigma.plan_stream.inference_failure"):

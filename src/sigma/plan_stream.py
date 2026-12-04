@@ -15,6 +15,10 @@ from sigma.projects import ProjectError
 
 MAX_STREAM_BYTES = 1000000
 KNOWN_ERRORS = {
+    "server_is_overloaded": (
+        "unavailable",
+        "ChatGPT is temporarily overloaded. Saved work is retained.",
+    ),
     "subscription_sharing_usage_limit_exceeded": (
         "limited",
         "ChatGPT plan or app usage limit reached. Manage usage at https://chatgpt.com/settings/usage; no API-key fallback occurred.",

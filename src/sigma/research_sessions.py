@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import stat
 import threading
@@ -4352,6 +4353,8 @@ def _provider_failure_fields(exc: Exception) -> dict[str, Any]:
             "provider_limited"
             if project_hard_limit
             or (exc.state == "limited" and exc.code == "subscription_sharing_usage_limit_exceeded")
+            else "provider_temporary"
+            if exc.code == "server_is_overloaded"
             else "provider_rate_limited"
             if exc.http_status == 429
             else "provider_rejected"
@@ -4444,6 +4447,8 @@ def _transient_failure_kind(exc: Exception) -> str | None:
         and exc.code == "subscription_sharing_usage_limit_exceeded"
     ):
         return None
+    if isinstance(exc, ChatGPTProviderRejection) and exc.code == "server_is_overloaded":
+        return "provider_temporary"
     if isinstance(exc, ChatGPTProviderRejection) and exc.http_status in {500, 502, 503, 504}:
         return "provider_temporary"
     if isinstance(exc, ChatGPTProviderRejection) and exc.http_status == 429:
@@ -19115,6 +19120,14 @@ def _portfolio_retry_delay(step: dict[str, Any], attempt: int) -> float:
     delay = min(0.25 * (2**attempt), 2.0)
     if step.get("failure_kind") == "provider_rate_limited":
         delay = max(5.0, float(step.get("retry_after_seconds") or 0.0))
+    elif (
+        step.get("failure_kind") == "provider_temporary"
+        and step.get("provider_error_code") == "server_is_overloaded"
+    ):
+        base = min(15.0 * (2**attempt), 60.0)
+        delay = max(base, float(step.get("retry_after_seconds") or 0.0))
+        # Spread concurrent strategy retries without shortening provider guidance.
+        delay += random.uniform(0.0, base * 0.2)
     return delay
 
 
