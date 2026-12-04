@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import stat
 import threading
@@ -4339,6 +4340,21 @@ def _completed_response_failure_kind(exc: Exception) -> str:
     )
 
 
+def _explicit_provider_overload(exc: ChatGPTProviderRejection) -> bool:
+    return (
+        exc.code == "server_is_overloaded"
+        and exc.state == "unavailable"
+        and (
+            (
+                exc.http_status == 200
+                and exc.streamed
+                and exc.stream_event in {"error", "response.failed"}
+            )
+            or exc.http_status in {500, 502, 503, 504}
+        )
+    )
+
+
 def _provider_failure_fields(exc: Exception) -> dict[str, Any]:
     """Persist bounded response classification without storing provider bodies."""
     if isinstance(exc, ChatGPTProviderRejection):
@@ -4352,6 +4368,8 @@ def _provider_failure_fields(exc: Exception) -> dict[str, Any]:
             "provider_limited"
             if project_hard_limit
             or (exc.state == "limited" and exc.code == "subscription_sharing_usage_limit_exceeded")
+            else "provider_temporary"
+            if _explicit_provider_overload(exc)
             else "provider_rate_limited"
             if exc.http_status == 429
             else "provider_rejected"
@@ -4444,6 +4462,8 @@ def _transient_failure_kind(exc: Exception) -> str | None:
         and exc.code == "subscription_sharing_usage_limit_exceeded"
     ):
         return None
+    if isinstance(exc, ChatGPTProviderRejection) and exc.code == "server_is_overloaded":
+        return "provider_temporary" if _explicit_provider_overload(exc) else None
     if isinstance(exc, ChatGPTProviderRejection) and exc.http_status in {500, 502, 503, 504}:
         return "provider_temporary"
     if isinstance(exc, ChatGPTProviderRejection) and exc.http_status == 429:
@@ -18331,6 +18351,12 @@ async def _portfolio_role_call(
                     }
                 )
                 retry_kind = _transient_failure_kind(exc)
+                if (
+                    isinstance(exc, ChatGPTProviderRejection)
+                    and _explicit_provider_overload(exc)
+                    and not response_received
+                ):
+                    step["attempt_status"] = "unknown"
                 if retry_kind is not None:
                     step["failure_kind"] = retry_kind
                 _record_guidance_interruption(record, step, "unacknowledged")
@@ -18423,6 +18449,18 @@ async def _portfolio_role_call(
                     not validation_recovery_already_scheduled
                     and retry_kind is not None
                     and prior_transient_retries < MAX_TRANSIENT_AUTO_RETRIES
+                    and (
+                        step.get("provider_error_code") != "server_is_overloaded"
+                        or (
+                            record.get("status") == "running"
+                            and not record.get("stop_advisory")
+                            and not record.get("turn_limit_stop_requested")
+                            and not (
+                                isinstance(record.get("hard_budget_ledger"), dict)
+                                and record["hard_budget_ledger"].get("blocked_reason")
+                            )
+                        )
+                    )
                     and remaining_turns >= (2 if role == "investigator" else 1)
                     and _call_timeout_seconds(record) >= 10
                     and not (
@@ -18441,6 +18479,15 @@ async def _portfolio_role_call(
                 if retry_kind is not None and not retry_allowed:
                     if prior_transient_retries >= MAX_TRANSIENT_AUTO_RETRIES:
                         branch["recovery_attempts_exhausted"] = True
+                    elif (
+                        step.get("provider_error_code") == "server_is_overloaded"
+                        and isinstance(record.get("hard_budget_ledger"), dict)
+                        and record["hard_budget_ledger"].get("blocked_reason")
+                    ):
+                        branch["retry_blocked_reason"] = (
+                            "Unknown provider usage retains its hard-budget reservation; "
+                            "automatic recovery is not authorized."
+                        )
                     elif remaining_turns < (2 if role == "investigator" else 1):
                         branch["retry_blocked_reason"] = (
                             "The remaining turn budget did not allow another safe recovery attempt."
@@ -19115,6 +19162,16 @@ def _portfolio_retry_delay(step: dict[str, Any], attempt: int) -> float:
     delay = min(0.25 * (2**attempt), 2.0)
     if step.get("failure_kind") == "provider_rate_limited":
         delay = max(5.0, float(step.get("retry_after_seconds") or 0.0))
+    elif (
+        step.get("failure_kind") == "provider_temporary"
+        and step.get("provider_error_code") == "server_is_overloaded"
+    ):
+        # The wrapper index includes other recovery types; mixed sequences
+        # can therefore start at a longer delay without increasing the cap.
+        base = min(15.0 * (2**attempt), 60.0)
+        delay = max(base, float(step.get("retry_after_seconds") or 0.0))
+        # Spread concurrent strategy retries without shortening provider guidance.
+        delay += random.uniform(0.0, base * 0.2)
     return delay
 
 

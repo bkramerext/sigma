@@ -15,6 +15,10 @@ from sigma.projects import ProjectError
 
 MAX_STREAM_BYTES = 1000000
 KNOWN_ERRORS = {
+    "server_is_overloaded": (
+        "unavailable",
+        "ChatGPT is temporarily overloaded. Saved work is retained.",
+    ),
     "subscription_sharing_usage_limit_exceeded": (
         "limited",
         "ChatGPT plan or app usage limit reached. Manage usage at https://chatgpt.com/settings/usage; no API-key fallback occurred.",
@@ -196,8 +200,15 @@ def failure(
                 response_shape=shape,
                 provider_limit_headers=safe_limit_headers,
             )
+        # An overload code must not override contradictory HTTP rejection status.
+        known_code = code if isinstance(code, str) else ""
+        if known_code == "server_is_overloaded" and not (
+            (status == 200 and streamed and stream_event in {"error", "response.failed"})
+            or status in {500, 502, 503, 504}
+        ):
+            known_code = ""
         state, message = KNOWN_ERRORS.get(
-            code if isinstance(code, str) else "",
+            known_code,
             {
                 401: (
                     "unauthorized",
@@ -244,7 +255,7 @@ def failure(
             )
         # A Responses stream is admitted at the outer HTTP status and can then
         # fail in-band; the provider error code is not a second HTTP response.
-        safe_code = code if isinstance(code, str) and code in KNOWN_ERRORS else None
+        safe_code = known_code if known_code in KNOWN_ERRORS else None
         if streamed:
             provenance = (
                 f" Provider error code: {safe_code} ({stream_event or 'streamed response'}; "
