@@ -906,7 +906,14 @@ _ACQUISITION_FAILURE_CAUSES = {
     "robots_disallowed",
     "robots_http_401",
     "robots_http_403",
+    "robots_policy_deadline",
     "robots_policy_unavailable",
+    "robots_redirect_invalid",
+    "robots_redirect_limit",
+    "robots_redirect_loop",
+    "robots_redirect_nonpolicy",
+    "robots_redirect_retry_after",
+    "robots_redirect_unsafe",
     "source_snapshot_integrity_failed",
     "too_many_redirects",
     "unapproved_external_destination",
@@ -918,7 +925,9 @@ _ACQUISITION_FAILURE_CAUSES = {
 def _acquisition_failure_cause(reason: Any) -> str | None:
     if not isinstance(reason, str):
         return None
-    if reason in _ACQUISITION_FAILURE_CAUSES or re.fullmatch(r"http_[1-5][0-9]{2}", reason):
+    if reason in _ACQUISITION_FAILURE_CAUSES or re.fullmatch(
+        r"(?:robots_redirect_)?http_[1-5][0-9]{2}", reason
+    ):
         return reason
     if reason in {"timed out", "timed_out"}:
         return "evidence_fetch_deadline"

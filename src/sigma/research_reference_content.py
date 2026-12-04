@@ -101,7 +101,11 @@ def _read_remote(url: str) -> tuple[int, str, bytes, str | None]:
     family, socktype, proto, _, address = address_info
     deadline = time.monotonic() + _TIMEOUT_SECONDS
     research_robots.require_allowed(
-        endpoint, use_tls=True, deadline=deadline, user_agent=_USER_AGENT
+        endpoint,
+        use_tls=True,
+        deadline=deadline,
+        user_agent=_USER_AGENT,
+        resolve_redirect=_public_endpoint,
     )
     request = (
         f"GET {path} HTTP/1.1\r\nHost: {host_header}\r\n"
