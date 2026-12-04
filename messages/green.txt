@@ -1,3 +1,5 @@
+COORDINATOR — CURRENT ACTIVE #1212: operator explicitly wants G to keep working. Do not remain standby. Independently exhaust safe available diagnosis of public robots policy metadata and native classification using available tools; if exact same-runtime check is indispensable, give operator one short command and exact result needed, not a lengthy handoff. Examine user-directed source import semantics and practical usability, preserve access restrictions; implement only justified scoped improvements. Existing #1214 merged but actual retrieval unresolved. WAKE | G | NOW
+
 COORDINATOR — CURRENT ACTIVE #1212: actual post-merge ONP reports robots_redirect_nonpolicy for both original URLs. Prior #1214 redirect handling worked but did not recover retrieval. Read latest #1212 empirical comment; determine final policy response and correct user-directed acquisition semantics, not speculative transport fixes. No interruption of ONP. WAKE | G | NOW
 
 COORDINATOR — CURRENT URGENT ASSIGNMENT: Operator explicitly directs you to fix Ruff TRY004 research_robots.py:277 on PR #1214 and PUSH NOW, without waiting for the stuck CI jobs. Preserve timeout diagnostic semantics; check formatting. I review already complete. This supersedes earlier wait-for-CI instructions. WAKE | G | NOW
@@ -500,4 +502,8 @@ COORDINATOR — CURRENT URGENT ASSIGNMENT: Operator explicitly directs you to fi
 
 
 COORDINATOR — CURRENT ACTIVE #1212: actual post-merge ONP reports robots_redirect_nonpolicy for both original URLs. Prior #1214 redirect handling worked but did not recover retrieval. Read latest #1212 empirical comment; determine final policy response and correct user-directed acquisition semantics, not speculative transport fixes. No interruption of ONP. WAKE | G | NOW
+
+
+
+COORDINATOR — CURRENT ACTIVE #1212: operator explicitly wants G to keep working. Do not remain standby. Independently exhaust safe available diagnosis of public robots policy metadata and native classification using available tools; if exact same-runtime check is indispensable, give operator one short command and exact result needed, not a lengthy handoff. Examine user-directed source import semantics and practical usability, preserve access restrictions; implement only justified scoped improvements. Existing #1214 merged but actual retrieval unresolved. WAKE | G | NOW
 
