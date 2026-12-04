@@ -2591,7 +2591,10 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(supervisors), expected_roles // 2)
 
     async def test_exhausted_strategy_does_not_consume_unused_pairs(self):
-        with TemporaryDirectory() as directory:
+        async with AsyncExitStack() as cleanup:
+            directory = cleanup.enter_context(TemporaryDirectory())
+            # Drain independent transcript writes before removing the fixture.
+            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
             path = Path(directory) / "schedule.sigma"
             view, first, credential, config = await setup(path)
             second = create_strategy(
@@ -3509,7 +3512,10 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_global_gate_shared_by_legacy_and_adaptive_sessions(self):
         """Two simultaneous real sessions share one process-wide dispatch cap."""
-        with TemporaryDirectory() as directory:
+        async with AsyncExitStack() as cleanup:
+            directory = cleanup.enter_context(TemporaryDirectory())
+            # Drain independent transcript writes before removing the fixture.
+            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
             root = Path(directory)
             cases = []
             ownership = {}
