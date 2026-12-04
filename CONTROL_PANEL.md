@@ -59,7 +59,7 @@ Initialize selection to due workers, not all active workers. Use stable letter o
 
 Each report starts a fresh Coordinator turn. The next panel may have different recommendations because it is based on new evidence. Old panels are historical snapshots, not authoritative current state. If an old panel produces a stale report, reconcile against current roster/assignments rather than replaying stale actions.
 
-**Operator shorthand:** `CP` means control panel. `Give CP` requests the full refreshed interactive panel and normal every-turn reconciliation/eligible integration, not just a static status report.
+**Operator shorthand:** `CP` means control panel. `Give CP` requests the full refreshed interactive panel and normal every-turn reconciliation/eligible integration, not just a static status report. `MQ` means merge queue; `Give MQ` requests the refreshed PR/CI/review/dependency queue and eligible merges, without the full worker table.
 
 ## 5. Every-turn decision loop
 
@@ -128,3 +128,4 @@ If a worker repeatedly misses actionable directives, fails to acknowledge assign
 | 2026-12-04 | Operator guidance: flag repeated nonresponsiveness or poor follow-through as a possible Medium-thinking issue; suggest High thinking while distinguishing actual blockers and unknown settings. |
 | 2026-12-04 | Operator clarified mandatory High thinking for every worker, not conditional escalation from Medium. |
 | 2026-12-04 | Added CP shorthand for the full refreshed control panel. |
+| 2026-12-04 | Added MQ shorthand for the refreshed merge queue. |
