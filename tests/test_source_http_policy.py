@@ -49,12 +49,17 @@ Disallow: /separate
 
 
 def _response(
-    status: int, payload: bytes = b"", *, retry_after: str | None = None, **headers: str
+    status: int,
+    payload: bytes = b"",
+    *,
+    retry_after: str | None = None,
+    media: str = "text/plain",
+    **headers: str,
 ) -> MagicMock:
     response = MagicMock()
     response.status = status
     values = {
-        "Content-Type": "text/plain",
+        "Content-Type": media,
         "Content-Length": str(len(payload)),
         **headers,
     }
@@ -114,10 +119,7 @@ def test_policy_denial_and_unavailable_are_not_document_denial() -> None:
         (_response(403), "robots_http_403"),
         (_response(401), "robots_http_401"),
         (_response(503), "robots_policy_unavailable"),
-        (
-            _response(302, Location="https://other.example.org/robots.txt"),
-            "robots_policy_unavailable",
-        ),
+        (_response(302), "robots_redirect_invalid"),
         (_response(200, b"User-agent: *\nDisallow: /\n"), "robots_disallowed"),
         (_response(200, b"short", **{"Content-Length": "100"}), "robots_policy_unavailable"),
         (_response(200, b"\xff"), "robots_policy_unavailable"),
@@ -330,6 +332,131 @@ def test_selected_source_provenance_round_trip() -> None:
         assert restored["retrieved_at"]
 
 
+def test_policy_redirects_keep_original_document_scope() -> None:
+    url = "https://www.fmprc.gov.cn/nanhai/eng/fyrbt_1/202407/t20240730_11463281.htm"
+    destination = "https://www.mfa.gov.cn/web/system/index_17321.shtml"
+    with TemporaryDirectory() as temporary:
+        path = str(Path(temporary) / "redirect.sigma")
+        initialize_project(Path(path), "Redirect policy", "Inspect selected public source.")
+        with patch("sigma.reference_titles.domain_status", return_value="valid"):
+            link = project_evidence.add_link(path, url)
+        entry = {"id": "uploaded-link:" + link["id"], "url": url}
+
+        def selected() -> dict:
+            return research_supplied_evidence.compile_entry(path, entry)
+
+        # Reproduce the actual observed 302 status and Location. The final
+        # HTML response here is a synthetic negative control, not a live claim.
+        def redirect() -> MagicMock:
+            return _response(302, media="text/html", Location=destination)
+
+        for action in (selected, lambda: research_supplied_evidence.read_link(url)):
+            nonpolicy = _response(200, b"<html>Not policy</html>", media="text/html")
+            result, requests = _wire([redirect(), nonpolicy], action)
+            assert result["reason"] == "robots_redirect_nonpolicy"
+            assert len(requests) == 2
+            assert requests[0].startswith("GET /robots.txt HTTP/1.1")
+            assert requests[1].startswith("GET /web/system/index_17321.shtml HTTP/1.1")
+            assert "Host: www.mfa.gov.cn" in requests[1]
+            nonpolicy.read1.assert_not_called()
+            assert not result.get("excerpt")
+            result, requests = _wire(
+                [redirect(), _response(200, b"User-agent: *\nDisallow: /nanhai/\n")],
+                action,
+            )
+            assert result["reason"] == "robots_disallowed"
+            assert len(requests) == 2
+            result, requests = _wire([redirect(), _response(403)], action)
+            assert result["reason"] == "robots_http_403"
+            assert len(requests) == 2
+            result, requests = _wire([redirect(), _response(503)], action)
+            assert result["reason"] == "robots_redirect_http_503"
+            assert len(requests) == 2
+            result, requests = _wire(
+                [
+                    redirect(),
+                    _response(200, b"User-agent: *\nDisallow: /web/system/\n"),
+                    _response(200, b"Public source permitted by the original path policy."),
+                ],
+                action,
+            )
+            assert result["status"] == "retrieved"
+            assert len(requests) == 3
+            assert "Host: www.fmprc.gov.cn" in requests[-1]
+            assert requests[-1].startswith("GET /nanhai/")
+            assert all("User-Agent: SIGMA-SuppliedEvidence/1.0" in req for req in requests)
+
+
+def test_policy_redirect_bounds_and_unsafe_destinations() -> None:
+    url = "https://example.org/document"
+
+    def fetch() -> dict:
+        return research_supplied_evidence.read_link(url)
+
+    result, requests = _wire([_response(302, Location="/robots.txt")], fetch)
+    assert result["reason"] == "robots_redirect_loop"
+    assert len(requests) == 1
+    result, requests = _wire(
+        [_response(302, Location=f"/policy-{index}") for index in range(6)],
+        fetch,
+    )
+    assert result["reason"] == "robots_redirect_limit"
+    assert len(requests) == 6
+    result, requests = _wire(
+        [
+            *[_response(302, Location=f"/policy-{index}") for index in range(5)],
+            _response(200, b"User-agent: *\nAllow: /\n"),
+            _response(200, b"Public document after five policy redirects."),
+        ],
+        fetch,
+    )
+    assert result["status"] == "retrieved"
+    assert len(requests) == 7
+    for target in ("http://example.org/policy", "https://user@example.org/policy"):
+        result, requests = _wire([_response(302, Location=target)], fetch)
+        assert result["reason"] == "robots_redirect_unsafe"
+        assert len(requests) == 1
+    result, requests = _wire([_response(302, retry_after="30", Location="/policy")], fetch)
+    assert result["reason"] == "robots_redirect_retry_after"
+    assert len(requests) == 1
+
+    # A fresh DNS lookup for the redirect must reject private or mixed results.
+    original = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+    private = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+    raw = MagicMock()
+    raw.__enter__.return_value = raw
+    tls = MagicMock()
+    tls.wrap_socket.return_value = raw
+    with (
+        patch.object(socket, "getaddrinfo", side_effect=[original, private]),
+        patch.object(socket, "socket", return_value=raw),
+        patch("ssl.create_default_context", return_value=tls),
+        patch(
+            "http.client.HTTPResponse",
+            return_value=_response(302, Location="https://other.example.org/policy"),
+        ),
+    ):
+        result = fetch()
+    assert result["reason"] == "robots_redirect_unsafe"
+    assert raw.connect.call_count == 1
+    assert raw.sendall.call_count == 1
+
+    # The original deadline, not a new budget per policy hop, is enforced.
+    with patch.object(research_robots.time, "monotonic", return_value=10.0):
+        endpoint = ("example.org", "example.org", 443, "/document", original[0])
+        try:
+            research_robots.require_allowed(
+                endpoint,
+                use_tls=True,
+                deadline=9.0,
+                user_agent="SIGMA-SuppliedEvidence/1.0",
+            )
+        except ValueError as exc:
+            assert str(exc) == "robots_policy_deadline"
+        else:
+            raise AssertionError("Expired robots deadline permitted a request")
+
+
 def run() -> None:
     test_robots_group_precedence_and_matching()
     test_direct_denial_never_retries_or_admits_body()
@@ -337,6 +464,8 @@ def run() -> None:
     test_redirect_target_policy_and_authority_are_checked_before_request()
     test_user_directed_requires_real_roster_and_preserves_denials()
     test_selected_source_provenance_round_trip()
+    test_policy_redirects_keep_original_document_scope()
+    test_policy_redirect_bounds_and_unsafe_destinations()
     print("Offline source HTTP and robots policy tests passed.")
 
 

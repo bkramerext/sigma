@@ -119,6 +119,9 @@ def _fetch_url_once(
                 deadline=deadline,
                 user_agent=_USER_AGENT,
                 authority_check=authority_check,
+                resolve_redirect=lambda target: research_reference_content._public_endpoint(
+                    target, allow_http=True
+                ),
             )
         else:
             research_robots.require_allowed(
@@ -127,6 +130,9 @@ def _fetch_url_once(
                 deadline=deadline,
                 user_agent=_USER_AGENT,
                 authority_check=authority_check,
+                resolve_redirect=lambda target: research_reference_content._public_endpoint(
+                    target, allow_http=True
+                ),
             )
         request = (
             f"GET {path} HTTP/1.1\r\nHost: {host_header}\r\n"

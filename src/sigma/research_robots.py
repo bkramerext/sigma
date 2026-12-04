@@ -1,4 +1,4 @@
-"""Bounded robots policy for the same DNS-pinned origin as a document request."""
+"""Bounded robots policy for a DNS-pinned document origin and policy redirects."""
 
 from __future__ import annotations
 
@@ -8,9 +8,13 @@ import socket
 import ssl
 import time
 from collections.abc import Callable
-from urllib.parse import quote
+from urllib.parse import quote, urldefrag, urljoin, urlsplit
 
 _MAX_POLICY_BYTES = 512_000
+_MAX_POLICY_REDIRECTS = 5
+_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+_PolicyEndpoint = tuple[str, str, int, str, tuple]
+_PolicyResolver = Callable[[str], _PolicyEndpoint]
 _UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 _PERCENT = re.compile(r"%([0-9a-fA-F]{2})")
 
@@ -118,86 +122,142 @@ def _remaining(deadline: float) -> float:
 
 
 def _check_policy(
-    endpoint: tuple[str, str, int, str, tuple],
+    endpoint: _PolicyEndpoint,
     *,
     use_tls: bool,
     deadline: float,
     user_agent: str,
     authority_check: Callable[[], bool] | None = None,
     user_directed: bool = False,
+    resolve_redirect: _PolicyResolver | None = None,
 ) -> str:
-    """Read only same-origin policy metadata using the already validated address.
+    """Read policy metadata, interpreting redirected rules for the original path.
 
-    No proxy, policy redirect, credential, retry or document-body fallback.
-    Missing policy (404/410) permits ordinary retrieval. The policy body is
-    never source evidence. The user-directed mode is for one trusted URL only.
+    RFC 9309 §2.3.1.2 allows policy redirects across authorities. Each redirect
+    requires a newly validated public endpoint, and shares the original deadline.
+    No credentials, proxy, downgrade, document authority or unbounded retry.
+    A redirected non-policy body never grants permission to fetch a document.
     """
-    host, host_header, _, path, address_info = endpoint
-    family, socktype, proto, _, address = address_info
-    request = (
-        f"GET /robots.txt HTTP/1.1\r\nHost: {host_header}\r\n"
-        "Accept: text/plain\r\nAccept-Encoding: identity\r\n"
-        f"User-Agent: {user_agent}\r\nConnection: close\r\n\r\n"
-    ).encode("ascii")
+    host, host_header, _, original_path, address_info = endpoint
+    current = f"{'https' if use_tls else 'http'}://{host}/robots.txt"
+    request_path = "/robots.txt"
+    visited = {current}
     try:
-        if authority_check is not None and not authority_check():
-            raise ValueError("external_authority_revoked")
-        with socket.socket(family, socktype, proto) as raw:
-            raw.settimeout(_remaining(deadline))
-            raw.connect(address)
-            raw.settimeout(_remaining(deadline))
-            connection = (
-                ssl.create_default_context().wrap_socket(raw, server_hostname=host)
-                if use_tls
-                else raw
-            )
-            with connection as secure:
-                secure.settimeout(_remaining(deadline))
+        for hop in range(_MAX_POLICY_REDIRECTS + 1):
+            _remaining(deadline)
+            location = None
+            if authority_check is not None and not authority_check():
+                raise ValueError("external_authority_revoked")
+            family, socktype, proto, _, address = address_info
+            request = (
+                f"GET {request_path} HTTP/1.1\r\nHost: {host_header}\r\n"
+                "Accept: text/plain\r\nAccept-Encoding: identity\r\n"
+                f"User-Agent: {user_agent}\r\nConnection: close\r\n\r\n"
+            ).encode("ascii")
+            with socket.socket(family, socktype, proto) as raw:
+                raw.settimeout(_remaining(deadline))
+                raw.connect(address)
+                raw.settimeout(_remaining(deadline))
+                connection = (
+                    ssl.create_default_context().wrap_socket(raw, server_hostname=host)
+                    if use_tls
+                    else raw
+                )
+                with connection as secure:
+                    secure.settimeout(_remaining(deadline))
+                    if authority_check is not None and not authority_check():
+                        raise ValueError("external_authority_revoked")
+                    secure.sendall(request)
+                    response = http.client.HTTPResponse(secure)
+                    response.begin()
+                    status = response.status
+                    if status in _REDIRECT_STATUSES:
+                        location = response.getheader("Location")
+                        if not location or resolve_redirect is None:
+                            raise ValueError("robots_redirect_invalid")
+                        if hop == _MAX_POLICY_REDIRECTS:
+                            raise ValueError("robots_redirect_limit")
+                        if response.getheader("Retry-After") is not None:
+                            raise ValueError("robots_redirect_retry_after")
+                    elif status in {401, 403}:
+                        raise ValueError(f"robots_http_{status}")
+                    elif status in {404, 410} and hop == 0:
+                        return "absent"
+                    elif (
+                        user_directed
+                        and hop == 0
+                        and status in {500, 502, 503, 504}
+                        and response.getheader("Retry-After") is None
+                    ):
+                        return "unavailable_server_error"
+                    elif status != 200:
+                        reason = (
+                            f"robots_redirect_http_{status}" if hop else "robots_policy_unavailable"
+                        )
+                        raise ValueError(reason)
+                    else:
+                        media = (response.getheader("Content-Type") or "").split(";")[0]
+                        if (
+                            media.strip().lower() != "text/plain"
+                            or response.getheader("Content-Encoding", "identity").lower()
+                            != "identity"
+                        ):
+                            raise ValueError(
+                                "robots_redirect_nonpolicy" if hop else "robots_policy_unavailable"
+                            )
+                        declared = response.getheader("Content-Length")
+                        if declared is not None and not 0 <= int(declared) <= _MAX_POLICY_BYTES:
+                            raise ValueError("robots_policy_unavailable")
+                        payload = bytearray()
+                        while len(payload) <= _MAX_POLICY_BYTES:
+                            secure.settimeout(_remaining(deadline))
+                            chunk = response.read1(
+                                min(16_384, _MAX_POLICY_BYTES + 1 - len(payload))
+                            )
+                            if not chunk:
+                                break
+                            payload.extend(chunk)
+                        if len(payload) > _MAX_POLICY_BYTES or (
+                            declared is not None and len(payload) != int(declared)
+                        ):
+                            raise ValueError("robots_policy_unavailable")
+                        if not allowed(bytes(payload), original_path, user_agent):
+                            raise ValueError("robots_disallowed")
+                        if not _recognizable_policy(bytes(payload)):
+                            raise ValueError(
+                                "robots_redirect_nonpolicy" if hop else "robots_policy_unavailable"
+                            )
+                        return "allowed"
+            # Close the previous socket before resolving or connecting to a new target.
+            assert location is not None and resolve_redirect is not None
+            if len(location) > 2048 or any(ord(char) < 33 or ord(char) == 127 for char in location):
+                raise ValueError("robots_redirect_invalid")
+            target = urldefrag(urljoin(current, location)).url
+            try:
+                parts = urlsplit(target)
+                if (
+                    parts.scheme not in {"http", "https"}
+                    or (use_tls and parts.scheme != "https")
+                    or parts.username is not None
+                    or parts.password is not None
+                ):
+                    raise ValueError("invalid_policy_destination")
                 if authority_check is not None and not authority_check():
                     raise ValueError("external_authority_revoked")
-                secure.sendall(request)
-                response = http.client.HTTPResponse(secure)
-                response.begin()
-                status = response.status
-                if status in {404, 410}:
-                    return "absent"
-                if (
-                    user_directed
-                    and status in {500, 502, 503, 504}
-                    and response.getheader("Retry-After") is None
-                ):
-                    # A single explicitly selected document is not autonomous crawling.
-                    # Do not interpret inaccessible metadata as access authorization.
-                    return "unavailable_server_error"
-                if status in {401, 403}:
-                    raise ValueError(f"robots_http_{status}")
-                if status != 200:
-                    raise ValueError("robots_policy_unavailable")
-                media = (response.getheader("Content-Type") or "").split(";")[0].strip().lower()
-                if (
-                    media != "text/plain"
-                    or response.getheader("Content-Encoding", "identity").lower() != "identity"
-                ):
-                    raise ValueError("robots_policy_unavailable")
-                declared = response.getheader("Content-Length")
-                if declared is not None and not 0 <= int(declared) <= _MAX_POLICY_BYTES:
-                    raise ValueError("robots_policy_unavailable")
-                payload = bytearray()
-                while len(payload) <= _MAX_POLICY_BYTES:
-                    secure.settimeout(_remaining(deadline))
-                    chunk = response.read1(min(16_384, _MAX_POLICY_BYTES + 1 - len(payload)))
-                    if not chunk:
-                        break
-                    payload.extend(chunk)
-                if len(payload) > _MAX_POLICY_BYTES or (
-                    declared is not None and len(payload) != int(declared)
-                ):
-                    raise ValueError("robots_policy_unavailable")
-                if not allowed(bytes(payload), path, user_agent):
-                    raise ValueError("robots_disallowed")
-                if not _recognizable_policy(bytes(payload)):
-                    raise ValueError("robots_policy_unavailable")
-                return "allowed"
+                _remaining(deadline)
+                host, host_header, _, request_path, address_info = resolve_redirect(target)
+                _remaining(deadline)
+            except TimeoutError:
+                raise
+            except (OSError, ValueError) as exc:
+                if str(exc) == "external_authority_revoked":
+                    raise
+                raise ValueError("robots_redirect_unsafe") from exc
+            use_tls = parts.scheme == "https"
+            current = f"{parts.scheme}://{host}{request_path}"
+            if current in visited:
+                raise ValueError("robots_redirect_loop")
+            visited.add(current)
     except (OSError, ValueError, http.client.HTTPException) as exc:
         if str(exc) in {
             "external_authority_revoked",
@@ -205,9 +265,18 @@ def _check_policy(
             "robots_http_403",
             "robots_disallowed",
             "robots_policy_unavailable",
-        }:
+            "robots_redirect_invalid",
+            "robots_redirect_limit",
+            "robots_redirect_loop",
+            "robots_redirect_nonpolicy",
+            "robots_redirect_retry_after",
+            "robots_redirect_unsafe",
+        } or re.fullmatch(r"robots_redirect_http_[1-5][0-9]{2}", str(exc)):
             raise
+        if isinstance(exc, TimeoutError):
+            raise ValueError("robots_policy_deadline") from exc
         raise ValueError("robots_policy_unavailable") from exc
+    raise AssertionError("unreachable policy redirect state")
 
 
 def require_allowed(
@@ -217,6 +286,7 @@ def require_allowed(
     deadline: float,
     user_agent: str,
     authority_check: Callable[[], bool] | None = None,
+    resolve_redirect: _PolicyResolver | None = None,
 ) -> None:
     """Strict crawler policy, including redirects and optional discovery."""
     _check_policy(
@@ -225,6 +295,7 @@ def require_allowed(
         deadline=deadline,
         user_agent=user_agent,
         authority_check=authority_check,
+        resolve_redirect=resolve_redirect,
     )
 
 
@@ -235,12 +306,14 @@ def check_user_directed(
     deadline: float,
     user_agent: str,
     authority_check: Callable[[], bool] | None = None,
+    resolve_redirect: _PolicyResolver | None = None,
 ) -> str:
     """Check one trusted user-selected document, not an origin-wide crawl grant.
 
     Only a definite transient policy HTTP server error without Retry-After
     can fall back to ordinary document retrieval. Explicit denial, obvious
-    non-policy bodies, network/TLS failures and policy redirects fail closed.
+    non-policy bodies and network/TLS failures fail closed. Redirected policy
+    must independently establish permission; it inherits no direct exception.
     RFC 9309 section 2.3.1.4 still governs autonomous crawlers.
     """
     return _check_policy(
@@ -250,4 +323,5 @@ def check_user_directed(
         user_agent=user_agent,
         authority_check=authority_check,
         user_directed=True,
+        resolve_redirect=resolve_redirect,
     )
