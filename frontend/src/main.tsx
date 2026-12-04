@@ -10570,7 +10570,11 @@ function App() {
     );
     return () => { cancelled = true; };
   }, [route.pathname]);
-  const [globalActivity, setGlobalActivity] = useState<'active' | 'queued' | null>(null);
+  // Keep activity associated with the authenticated workspace. A late
+  // response from an abandoned workspace must not paint its icon here.
+  const activityScope = `${cacheScope}:${cloud?.user?.email ?? ''}`;
+  const [activitySnapshot, setActivitySnapshot] = useState<{ scope: string; status: 'active' | 'queued' | null } | null>(null);
+  const globalActivity = activitySnapshot?.scope === activityScope ? activitySnapshot.status : null;
   useEffect(() => {
     // CSS animations begin on element insertion by default, leaving newly
     // mounted yellow/green pulses out of phase. Anchor every heartbeat to the
@@ -10610,7 +10614,7 @@ function App() {
   }, []);
   useEffect(() => {
     if (cloud?.enabled && (!cloud.authenticated || cloud.user?.role === 'guest')) {
-      setGlobalActivity(null);
+      setActivitySnapshot(null);
       return;
     }
     const controller = new AbortController();
@@ -10627,8 +10631,9 @@ function App() {
         // Home consumes this already-fetched activity summary. Never force a
         // paper-score or historical-paper scan just to refresh running icons.
         window.dispatchEvent(new CustomEvent('sigma-saved-activity', { detail: all }));
-        setGlobalActivity(all.some(row => row.research_running || row.answer_active || row.paper_generating || row.paper_activity === 'active')
-          ? 'active' : all.some(row => row.paper_activity === 'queued') ? 'queued' : null);
+        setActivitySnapshot({ scope: activityScope, status:
+          all.some(row => row.research_running || row.answer_active || row.paper_generating || row.paper_activity === 'active')
+            ? 'active' : all.some(row => row.paper_activity === 'queued') ? 'queued' : null });
       } catch { /* Keep the last known activity; a transient error must not clear it. */ }
       finally { pending = false; }
     };
@@ -10639,7 +10644,7 @@ function App() {
     return () => { controller.abort(); window.clearTimeout(firstPoll); window.clearInterval(timer); window.removeEventListener("focus", poll); };
   // Page navigation does not change the workspace identity or running jobs.
   // Do not trigger an extra full Saved-project scan every time a project opens.
-  }, [cloud?.enabled, cloud?.authenticated, cloud?.user?.role, cloud?.account?.workspace?.id]);
+  }, [cloud?.enabled, cloud?.authenticated, cloud?.user?.role, activityScope]);
   useEffect(() => globalActivity === 'active' ? runningFavicon() : globalActivity === 'queued' ? runningFavicon('yellow') : undefined, [globalActivity]);
   useEffect(() => {
     if (cloud?.enabled && (!cloud.authenticated || cloud.user?.role === 'guest')) return;

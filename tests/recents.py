@@ -984,6 +984,27 @@ def check_completed_paper_count_does_not_slow_activity(root: Path) -> None:
         ),
     ):
         assert papers.activity_status(view.path) is None
+        # PDF publication has removed the run from the unfinished index, but
+        # its live worker still owns Score/Finish. No historical I/O is needed.
+        key = f"{papers._paper_state_key(view.path)}#paper:{historical[0]['run_id']}"
+        unrelated = f"{papers._paper_state_key(view.path)}-other#paper:{historical[0]['run_id']}"
+        with patch.dict(papers._active_progress, {unrelated: {"status": "running"}}):
+            assert papers.activity_status(view.path) is None
+            with patch.dict(
+                papers._active_progress,
+                {key: {"status": "running", "stage": "scoring"}},
+            ):
+                assert papers.activity_status(view.path) == "active"
+            with patch.dict(
+                papers._active_progress,
+                {key: {"status": "complete", "stage": "complete"}},
+            ):
+                assert papers.activity_status(view.path) is None
+        with patch.dict(papers._queued_progress, {key: {"status": "queued"}}):
+            assert papers.activity_status(view.path) == "queued"
+            with patch.dict(papers._active_progress, {key: {"status": "running"}}):
+                assert papers.activity_status(view.path) == "active"
+        assert papers.activity_status(view.path) is None
 
     published = [
         {
