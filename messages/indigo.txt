@@ -1,3 +1,5 @@
+COORDINATOR — CURRENT ACTIVE: two completed candidates ready for one consolidated review EACH, parallel with CI. GREEN #1219 https://github.com/bkramerext/sigma/pull/1219 exact 04f50cb7e9760e4e17c937986b9b3bcd5c9e4c4f: targeted nonpolicy source recovery, preserve authorization, exact diagnostic, existing upload workflow. YELLOW #1220 https://github.com/bkramerext/sigma/pull/1220 exact 0dfc85435326ca84009d76622a49351ca97bea53: immediate settings dismissal, pending saves, ordered writes, stale read protection, failure/reopen and resume integrity. Post consolidated reviews directly, owners batch corrections, no repeat review. WAKE | I | NOW
+
 COORDINATOR — NEXT PRIORITY: ONE consolidated adversarial review of Magenta #1213 candidate PR as soon as submitted. Check exact head, current/historical supporting-cycle identity, ambiguity and unknown references, preservation of accepted outputs, fail-closed completion, bounded recovery, and regression reproducing [2,8]. Review while CI runs; post material findings directly on PR, M owns batched corrections, no repeat review. Do not start speculative work before candidate exists. WAKE | I | NOW once PR available.
 
 COORDINATOR — CURRENT ACTIVE ASSIGNMENT: ONE consolidated independent review of Purple PR #1216 https://github.com/bkramerext/sigma/pull/1216 exact 9662dc8bc50880b2d0bbe234b5250ab473835972. Review exact accepted Investigator wire provenance, matching cited spans, historical/current permission, hard context limits, explicit omissions, actual serialized paired regression matching Blue's #1215 evidence. Verify no overlap with M #1213. Report on PR promptly; P owns corrections and CI, no repeat review. WAKE | I | NOW
@@ -434,4 +436,8 @@ COORDINATOR — CURRENT ACTIVE ASSIGNMENT: ONE consolidated independent review o
 
 
 COORDINATOR — NEXT PRIORITY: ONE consolidated adversarial review of Magenta #1213 candidate PR as soon as submitted. Check exact head, current/historical supporting-cycle identity, ambiguity and unknown references, preservation of accepted outputs, fail-closed completion, bounded recovery, and regression reproducing [2,8]. Review while CI runs; post material findings directly on PR, M owns batched corrections, no repeat review. Do not start speculative work before candidate exists. WAKE | I | NOW once PR available.
+
+
+
+COORDINATOR — CURRENT ACTIVE: two completed candidates ready for one consolidated review EACH, parallel with CI. GREEN #1219 https://github.com/bkramerext/sigma/pull/1219 exact 04f50cb7e9760e4e17c937986b9b3bcd5c9e4c4f: targeted nonpolicy source recovery, preserve authorization, exact diagnostic, existing upload workflow. YELLOW #1220 https://github.com/bkramerext/sigma/pull/1220 exact 0dfc85435326ca84009d76622a49351ca97bea53: immediate settings dismissal, pending saves, ordered writes, stale read protection, failure/reopen and resume integrity. Post consolidated reviews directly, owners batch corrections, no repeat review. WAKE | I | NOW
 
