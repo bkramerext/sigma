@@ -18449,12 +18449,17 @@ async def _portfolio_role_call(
                     not validation_recovery_already_scheduled
                     and retry_kind is not None
                     and prior_transient_retries < MAX_TRANSIENT_AUTO_RETRIES
-                    and record.get("status") == "running"
-                    and not record.get("stop_advisory")
-                    and not record.get("turn_limit_stop_requested")
-                    and not (
-                        isinstance(record.get("hard_budget_ledger"), dict)
-                        and record["hard_budget_ledger"].get("blocked_reason")
+                    and (
+                        step.get("provider_error_code") != "server_is_overloaded"
+                        or (
+                            record.get("status") == "running"
+                            and not record.get("stop_advisory")
+                            and not record.get("turn_limit_stop_requested")
+                            and not (
+                                isinstance(record.get("hard_budget_ledger"), dict)
+                                and record["hard_budget_ledger"].get("blocked_reason")
+                            )
+                        )
                     )
                     and remaining_turns >= (2 if role == "investigator" else 1)
                     and _call_timeout_seconds(record) >= 10
@@ -18475,7 +18480,8 @@ async def _portfolio_role_call(
                     if prior_transient_retries >= MAX_TRANSIENT_AUTO_RETRIES:
                         branch["recovery_attempts_exhausted"] = True
                     elif (
-                        isinstance(record.get("hard_budget_ledger"), dict)
+                        step.get("provider_error_code") == "server_is_overloaded"
+                        and isinstance(record.get("hard_budget_ledger"), dict)
                         and record["hard_budget_ledger"].get("blocked_reason")
                     ):
                         branch["retry_blocked_reason"] = (

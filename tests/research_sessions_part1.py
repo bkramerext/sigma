@@ -818,14 +818,18 @@ async def test_overload_backoff_cancellation_and_deadline():
         lock = asyncio.Lock()
         entered = asyncio.Event()
 
-        async def cancelled_sleep(delay):
+        async def cancelled_sleep(
+            delay, seconds=seconds, semaphore=semaphore, lock=lock, entered=entered
+        ):
             assert delay == seconds
             assert not semaphore.locked() and not lock.locked()
             entered.set()
             await asyncio.Future()
 
         with (
-            patch.object(research_sessions, "_portfolio_role_call", new=AsyncMock(return_value="retry")) as call,
+            patch.object(
+                research_sessions, "_portfolio_role_call", new=AsyncMock(return_value="retry")
+            ) as call,
             patch.object(research_sessions, "_read", return_value=record),
             patch.object(research_sessions, "_call_timeout_seconds", return_value=120),
             patch.object(research_sessions, "_portfolio_retry_delay", return_value=seconds),
@@ -846,7 +850,9 @@ async def test_overload_backoff_cancellation_and_deadline():
                 raise AssertionError("Backoff ignored cancellation")
             assert call.await_count == 1
     with (
-        patch.object(research_sessions, "_portfolio_role_call", new=AsyncMock(return_value="retry")) as call,
+        patch.object(
+            research_sessions, "_portfolio_role_call", new=AsyncMock(return_value="retry")
+        ) as call,
         patch.object(research_sessions, "_read", return_value=record),
         patch.object(research_sessions, "_save"),
         patch.object(research_sessions, "_event"),
@@ -854,7 +860,13 @@ async def test_overload_backoff_cancellation_and_deadline():
         patch.object(research_sessions.random, "uniform", return_value=0.0),
     ):
         assert not await research_sessions._portfolio_role_call_with_recovery(
-            "session", "/unused", "strategy", "investigator", 1, asyncio.Semaphore(1), asyncio.Lock()
+            "session",
+            "/unused",
+            "strategy",
+            "investigator",
+            1,
+            asyncio.Semaphore(1),
+            asyncio.Lock(),
         )
         assert call.await_count == 1
         assert record["strategy_runs"][0]["retry_blocked_reason"]
