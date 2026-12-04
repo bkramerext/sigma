@@ -295,6 +295,94 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
             page.keyboard.press("Escape")
             dialog.get_by_role("button", name="Close Session Settings").click()
             expect(dialog).to_have_count(0)
+            # Exercise the live-settings UI contract with held HTTP acknowledgements.
+            # The historical archive is read-only; synthesize a running v2 projection
+            # at the browser boundary, with no provider calls or real session mutation.
+            saved_settings = {
+                "name": "",
+                "supervisor_mode": "light",
+                "unlimited_turns": False,
+                "brainstorm_mode": False,
+                "turn_limit": 4,
+            }
+            writes = []
+            pending = []
+
+            def settings_route(route):
+                writes.append(route.request.post_data_json["settings"])
+                pending.append(route)
+
+            def projected_session(value):
+                return {
+                    **value,
+                    "status": "running",
+                    "scheduler_version": 2,
+                    "cycle_limit": saved_settings["turn_limit"],
+                    "session_settings": dict(saved_settings),
+                }
+
+            def sessions_route(route):
+                response = route.fetch(
+                    url=route.request.url.replace(ui_url, api_url, 1),
+                    headers={**route.request.headers, "origin": "http://127.0.0.1:5173"},
+                )
+                body = response.json()
+                if "sessions" in body:
+                    body["sessions"] = [projected_session(item) for item in body["sessions"]]
+                else:
+                    body = projected_session(body)
+                route.fulfill(json=body)
+
+            page.route(re.compile(r"/api/projects/research-sessions/[^/]+/settings$"), settings_route)
+            page.route(re.compile(r"/api/projects/research-sessions(?:/[^/?]+)?\?path="), sessions_route)
+            page.reload()
+            expect(row.locator(".session-status")).to_have_text("running", timeout=20000)
+            row.locator(".session-settings-action").click()
+            expect(dialog.locator("#session-settings-turns")).to_have_value("4")
+            dialog.locator("#session-settings-turns").fill("8")
+            dialog.get_by_role("button", name="Close Session Settings").click()
+            expect(dialog).to_have_count(0, timeout=1000)
+            expect(row.get_by_role("status").filter(has_text="Saving session settings")).to_be_visible()
+            row.locator(".session-settings-action").click()
+            expect(dialog.locator("#session-settings-turns")).to_have_value("8")
+            dialog.locator("#session-settings-turns").fill("9")
+            dialog.get_by_role("button", name="Close Session Settings").click()
+            expect(dialog).to_have_count(0, timeout=1000)
+            # The original write must not overwrite the newer pending edit.
+            page.wait_for_timeout(100)
+            assert len(pending) == 1, writes
+            saved_settings.update(writes[0])
+            pending.pop(0).fulfill(json=projected_session(session))
+            expect(row.get_by_role("status").filter(has_text="Saving session settings")).to_be_visible()
+            page.wait_for_timeout(100)
+            assert len(pending) == 1 and writes[-1]["turn_limit"] == 9, writes
+            pending.pop(0).fulfill(status=400, json={"error": "Fixture settings rejected"})
+            failure = row.get_by_role("alert").filter(has_text="Fixture settings rejected")
+            expect(failure).to_be_visible()
+            row.locator(".session-settings-action").click()
+            expect(dialog.locator("#session-settings-turns")).to_have_value("9")
+            dialog.get_by_role("button", name="Close Session Settings").click()
+            expect(dialog).to_have_count(0)
+            failure.get_by_role("button", name="Retry", exact=True).click()
+            expect(row.get_by_role("status").filter(has_text="Saving session settings")).to_be_visible()
+            page.wait_for_timeout(100)
+            assert len(pending) == 1 and writes[-1]["turn_limit"] == 9, writes
+            saved_settings.update(writes[-1])
+            pending.pop(0).fulfill(json=projected_session(session))
+            expect(row.get_by_role("status").filter(has_text="Saving session settings")).to_have_count(0)
+            expect(failure).to_have_count(0)
+            row.locator(".session-settings-action").click()
+            expect(dialog.locator("#session-settings-turns")).to_have_value("9")
+            dialog.get_by_role("button", name="Close Session Settings").click()
+            expect(dialog).to_have_count(0)
+            assert [item["turn_limit"] for item in writes] == [8, 9, 9], writes
+            page.unroute(re.compile(r"/api/projects/research-sessions/[^/]+/settings$"), settings_route)
+            page.unroute(re.compile(r"/api/projects/research-sessions(?:/[^/?]+)?\?path="), sessions_route)
+            page.reload()
+            expect(row.locator(".session-status")).to_have_text("stopped", timeout=20000)
+            # Restore the original disclosure state for the remaining hover checks.
+            if understanding.get_attribute("open") is None:
+                understanding.locator(":scope > summary").click()
             page.set_viewport_size({"width": 390, "height": 844})
             check_hint(
                 page,

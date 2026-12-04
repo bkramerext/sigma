@@ -1762,6 +1762,24 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
   const [settingsDialog, setSettingsDialog] = useState<{ mode: 'start' | 'edit'; initial: SessionSettings; sessionId?: string } | null>(null);
   // Serialize auto-saves so a slower earlier request cannot overwrite newer edits.
   const sessionSettingsSaveQueue = useRef<Promise<void>>(Promise.resolve());
+  type SettingsWrite = { snapshot: SessionSettings; status: 'saving' | 'failed'; message?: string };
+  const sessionSettingsWrites = useRef<Record<string, SettingsWrite>>({});
+  const [settingsWrites, setSettingsWrites] = useState<Record<string, SettingsWrite>>({});
+  // Reject reads issued before a successful settings write if their saved
+  // timestamp predates its acknowledgement. Never regress newer worker state.
+  const settingsAcknowledgements = useRef<Record<string, ResearchSession>>({});
+  const reconcileSettingsRead = useCallback((incoming: ResearchSession, current?: ResearchSession) => {
+    const acknowledged = settingsAcknowledgements.current[incoming.id];
+    if (!acknowledged || incoming.updated_at >= acknowledged.updated_at) return incoming;
+    return current && current.updated_at >= acknowledged.updated_at ? current : acknowledged;
+  }, []);
+  function recordSettingsWrite(id: string, write?: SettingsWrite) {
+    const next = { ...sessionSettingsWrites.current };
+    if (write) next[id] = write;
+    else delete next[id];
+    sessionSettingsWrites.current = next;
+    setSettingsWrites(next);
+  }
   const [pendingStartSettings, setPendingStartSettings] = useState<SessionSettings | null>(null);
   const [guestSessionCard, setGuestSessionCard] = useState(false);
   const [confirmMissingType, setConfirmMissingType] = useState(false);
@@ -1932,8 +1950,9 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
       })
       .filter((item: ResearchSession | null): item is ResearchSession => item !== null);
     setInvalidSessionCount(rawSessions.length - nextSessions.length);
-    setSessions(nextSessions.filter(item =>
-      !deletingSessionIds.current.has(item.id) && !deletedSessionIds.current.has(item.id)));
+    setSessions(current => nextSessions.filter(item =>
+      !deletingSessionIds.current.has(item.id) && !deletedSessionIds.current.has(item.id))
+      .map(item => reconcileSettingsRead(item, current.find(previous => previous.id === item.id))));
     // Keep UI admission in sync with the limits snapshot used by the server.
     setMaxConcurrentSessions(Number(data.max_concurrent_sessions) || 1);
     setCurrentUnderstanding(data.current_understanding?.project_id === projectId ? data.current_understanding as CurrentUnderstanding : null);
@@ -1972,7 +1991,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
       lastAnnouncement.current = transition;
     }
     return chosen;
-  }, [path, projectId, onInitialActivity]);
+  }, [path, projectId, onInitialActivity, reconcileSettingsRead]);
 
   const reportReadFailure = useCallback((cause: unknown) => {
     const message = errorMessage(cause);
@@ -2022,7 +2041,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
         if (!alive) return;
         const current = sessionForDisplay(data);
         if (!current) throw new Error('Research progress response was invalid');
-        setSessions(sessions => sessions.map(item => item.id === current.id ? current : item));
+        setSessions(sessions => sessions.map(item => item.id === current.id ? reconcileSettingsRead(current, item) : item));
         if (current.status !== activeSession.status
           || current.steps.length !== activeSession.steps.length
           || current.artifacts.length !== activeSession.artifacts.length) {
@@ -2038,7 +2057,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     const timer = window.setInterval(tick, 2000);
     document.addEventListener('visibilitychange', tick);
     return () => { alive = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', tick); stopWatching(); };
-  }, [activeSession?.id, activeSession?.status, activeSession?.steps.length, activeSession?.artifacts.length, load, path, projectId, reportReadFailure]);
+  }, [activeSession?.id, activeSession?.status, activeSession?.steps.length, activeSession?.artifacts.length, load, path, projectId, reportReadFailure, reconcileSettingsRead]);
 
   const sponsoredSession = cloud?.target === 'hosted'
     || (cloud?.target === 'local' && cloud.funding.selectedConnection === 'sponsored');
@@ -2153,6 +2172,8 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
 
   async function control(action: 'pause' | 'resume' | 'stop', target: ResearchSession | null = null) {
     if (!target) return;
+    // An edit is not an authorization to Resume until the server confirms it.
+    if (action === 'resume' && sessionSettingsWrites.current[target.id]) return;
     if (action === 'stop' || action === 'pause')
       window.dispatchEvent(new CustomEvent('sigma-run-stop-intent', { detail: { kind: 'session', id: target.id } }));
     if (action === 'stop' && pendingSessionAction?.id === target.id && pendingSessionAction.action === 'resume') {
@@ -2424,7 +2445,12 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
 
   function saveSessionSettings(sessionId: string, settings: SessionSettings) {
     const snapshot = { ...settings };
+    const write: SettingsWrite = { snapshot, status: 'saving' };
+    recordSettingsWrite(sessionId, write);
     sessionSettingsSaveQueue.current = sessionSettingsSaveQueue.current.catch(() => {}).then(async () => {
+      // A queued intermediate edit need not be sent if a newer full snapshot
+      // already supersedes it. In-flight writes still finish in order.
+      if (sessionSettingsWrites.current[sessionId] !== write) return;
       try {
         const response = await fetch(
           `/api/projects/research-sessions/${encodeURIComponent(sessionId)}/settings`,
@@ -2437,15 +2463,36 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
         const result = await response.json();
         if (!response.ok) throw new Error(result.error ?? result.detail ?? 'Session settings could not be saved.');
         const saved = sessionForDisplay(result);
-        if (saved) setSessions(current => current.map(item => item.id === sessionId ? saved : item));
-        setError('');
+        if (!saved || saved.id !== sessionId) throw new Error('Session settings acknowledgement was invalid.');
+        settingsAcknowledgements.current[sessionId] = saved;
+        setSessions(current => current.map(item => item.id === sessionId && saved.updated_at >= item.updated_at ? saved : item));
+        if (sessionSettingsWrites.current[sessionId] === write) {
+          recordSettingsWrite(sessionId);
+          setAnnouncement('Session settings saved.');
+        }
       } catch (cause) {
         const message = errorMessage(cause);
-        setError(message);
+        if (sessionSettingsWrites.current[sessionId] === write)
+          recordSettingsWrite(sessionId, { snapshot, status: 'failed', message });
         void recordClientError(message, 'session_settings', sessionId);
       }
     });
     return sessionSettingsSaveQueue.current;
+  }
+
+  async function discardSessionSettings(sessionId: string, failed: SettingsWrite) {
+    if (sessionSettingsWrites.current[sessionId] !== failed) return;
+    const reconciling: SettingsWrite = { snapshot: failed.snapshot, status: 'saving' };
+    recordSettingsWrite(sessionId, reconciling);
+    try {
+      // An interrupted response may have committed. Read the server before
+      // exposing Resume or reopening with the confirmed settings.
+      await load(sessionId);
+      if (sessionSettingsWrites.current[sessionId] === reconciling) recordSettingsWrite(sessionId);
+    } catch (cause) {
+      if (sessionSettingsWrites.current[sessionId] === reconciling)
+        recordSettingsWrite(sessionId, { ...failed, message: errorMessage(cause) });
+    }
   }
 
   function existingSessionSettings(session: ResearchSession): SessionSettings {
@@ -2622,12 +2669,19 @@ className="text-view-link text-view-icon workspace-icon-button session-settings-
                     data-tooltip="Session settings" disabled={busy && !['queued', 'running'].includes(item.status)}
                     onClick={() => setSettingsDialog({
                       mode: 'edit',
-                      sessionId: item.id, initial: existingSessionSettings(item),
+                      sessionId: item.id, initial: sessionSettingsWrites.current[item.id]?.snapshot ?? existingSessionSettings(item),
                     })}>
                     <SlidersSettingsIcon/>
                   </button>;
+          const settingsWrite = settingsWrites[item.id];
+          const settingsFeedback = !guest && canControl && settingsWrite && (settingsWrite.status === 'saving'
+            ? <small className="session-progress-inline" role="status">Saving session settings…</small>
+            : <div className="error" role="alert">Session settings not confirmed: {settingsWrite.message}{' '}
+                <button type="button" className="text-view-link" onClick={() => void saveSessionSettings(item.id, settingsWrite.snapshot)}>Retry</button>{' '}
+                <button type="button" className="text-view-link" onClick={() => void discardSessionSettings(item.id, settingsWrite)}>Use saved settings</button>
+              </div>);
           const runControls = <>
-                  {!guest && canControl && (sessionOffersResume(item) || item.status === 'completed') && !(pendingSessionAction?.id === item.id && pendingSessionAction.action === 'resume') && <span className="session-resume-tooltip" data-tooltip={projectAtCapacity ? "Only one session at a time" : "Resume this session"}><button type="button" className="text-view-link text-view-icon workspace-icon-button process-control session-mini-process-control" aria-label={`Resume Session ${item.session_number}`} disabled={!sessionOffersResume(item) || busy || !!readError || projectAtCapacity} onClick={event => requestResume(item, event.currentTarget)}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.8v12.4L16 10 6 3.8Z"/></svg></button></span>}
+                  {!guest && canControl && (sessionOffersResume(item) || item.status === 'completed') && !(pendingSessionAction?.id === item.id && pendingSessionAction.action === 'resume') && <span className="session-resume-tooltip" data-tooltip={projectAtCapacity ? "Only one session at a time" : "Resume this session"}><button type="button" className="text-view-link text-view-icon workspace-icon-button process-control session-mini-process-control" aria-label={`Resume Session ${item.session_number}`} disabled={!sessionOffersResume(item) || busy || !!readError || projectAtCapacity || !!settingsWrite} onClick={event => requestResume(item, event.currentTarget)}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.8v12.4L16 10 6 3.8Z"/></svg></button></span>}
                   {!guest && canControl && (pendingAction === 'resume' || pendingAction === 'stop' || pendingAction === 'pause' || (!pendingAction && ['queued', 'running'].includes(item.status))) && <button type="button" className="text-view-link text-view-icon workspace-icon-button process-control session-mini-process-control" aria-label={pendingAction === 'stop' || pendingAction === 'pause' ? `Stopping Session ${item.session_number}` : `Stop Session ${item.session_number}`} data-tooltip={`Stop Session ${item.session_number}`} disabled={pendingAction === 'stop' || pendingAction === 'pause' || (busy && pendingAction !== 'resume')} onClick={() => void control('stop', item)}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5h10v10H5z"/></svg></button>}
           </>;
           return <SessionRenderBoundary key={item.id} sessionId={item.id} sessionNumber={item.session_number} revision={item.updated_at}><li className="session-row" data-session-id={item.id}>
@@ -2642,10 +2696,11 @@ className="text-view-link text-view-icon workspace-icon-button session-settings-
                   {!guest && canRemove && !pendingAction && !['queued', 'running'].includes(item.status) && confirmRemoveId === item.id && <div className="session-remove-actions"><div className="research-stop-confirm" role="group" aria-label={`Confirm remove Session ${item.session_number}`}><p>{['queued', 'running', 'paused'].includes(item.status) ? `Stop and remove session ${item.session_number}?` : `Remove session ${item.session_number} and its saved work?`}</p><div className="session-remove-confirm-actions"><button type="button" className="text-view-link" data-tooltip={`Confirm removal of Session ${item.session_number}`} disabled={busy} onClick={() => void removeSession(item)}>Confirm</button><button type="button" className="text-view-link" disabled={busy} onClick={() => setConfirmRemoveId('')}>Cancel</button></div></div></div>}
                 </div>
                 {sessionPageId === item.id && sessionHeaderTarget && createPortal(
-                  <div className="session-heading-actions" aria-label={`Session ${item.session_number} actions`}>{runControls}{settingsControl}</div>,
+                  <div className="session-heading-actions" aria-label={`Session ${item.session_number} actions`}>{runControls}{settingsControl}{settingsFeedback}</div>,
                   sessionHeaderTarget,
                 )}
                 </div>
+                {!sessionPageId && settingsFeedback}
                 <span className={`session-status session-${pendingAction === 'resume' ? 'running' : pendingAction ? 'stopped' : statusLabel}`} aria-label={`Lifecycle status: ${statusLabel}`} data-tooltip={pendingAction ? statusLabel : formatRunAttribution({ kind: 'session', number: item.session_number, creator, model: item.model, thinking: item.reasoning_effort, mode: 'hover' })}>{(() => {
                   const dot = !guest
                     ? <SessionLogButton sessionId={item.id} sessionNumber={item.session_number} path={path} indicator active={['running', 'resuming', 'queued'].includes(statusLabel)}/>
@@ -10317,7 +10372,7 @@ function ProjectScreen({ path, initialView, revalidateCached = false, onViewChan
     {guestPlayOpen && <GuestFeatureDialog title="Research sessions"
       message="A session needs at least one enabled strategy, which you can write manually. With member access and ChatGPT, Sessions coordinate Investigator and Skeptic turns across selected strategies, recording findings, objections, evidence and unanswered questions. Example sessions can be explored without executing a model."
       onClose={() => setGuestPlayOpen(false)}/>}
-    <ResearchWorkspace sessionPageId={sessionPageId} collaborationRevision={sharedActivity?.shared ? sharedActivity.revision : undefined} artifactAuthors={sharedActivity?.artifact_authors?.session} viewerEmail={sharedActivity?.you} projectOwnerEmail={sharedActivity?.owner} path={view.path} projectId={project.id} strategies={strategies} nextStrategyOrdinal={view.project.strategies.length + 1} missingType={missingProjectType} safeSavedTypeSettings={safeSavedTypeSettings} savedTypeName={savedTypeSnapshot?.name ?? project.investigation_type} onChooseReplacement={() => { if (enterMode('project-settings')) setProjectEditing(true); }} onInferredStrategy={(next, id) => { setView(next); showStrategy(id); setAnnouncement('Inferred strategy saved and added to Strategies.'); }} advancedOutcomeDetails={guest ? guestAdvancedOutcome : advancedOutcomeGlobal} onEnableAdvancedOutcome={async () => {
+    <ResearchWorkspace key={project.id} sessionPageId={sessionPageId} collaborationRevision={sharedActivity?.shared ? sharedActivity.revision : undefined} artifactAuthors={sharedActivity?.artifact_authors?.session} viewerEmail={sharedActivity?.you} projectOwnerEmail={sharedActivity?.owner} path={view.path} projectId={project.id} strategies={strategies} nextStrategyOrdinal={view.project.strategies.length + 1} missingType={missingProjectType} safeSavedTypeSettings={safeSavedTypeSettings} savedTypeName={savedTypeSnapshot?.name ?? project.investigation_type} onChooseReplacement={() => { if (enterMode('project-settings')) setProjectEditing(true); }} onInferredStrategy={(next, id) => { setView(next); showStrategy(id); setAnnouncement('Inferred strategy saved and added to Strategies.'); }} advancedOutcomeDetails={guest ? guestAdvancedOutcome : advancedOutcomeGlobal} onEnableAdvancedOutcome={async () => {
       if (guest) { setGuestAdvancedOutcome(true); return; }
       if (advancedOutcomeGlobal) return;
       const response = await fetch('/api/user-preferences/research-settings', {

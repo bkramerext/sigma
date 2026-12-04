@@ -35,8 +35,7 @@ export default function SessionSettingsDialog({ settings, mode, onClose, onApply
   const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState<SessionSettings>({ ...settings });
   const [turns, setTurns] = useState(String(settings.turn_limit));
-  const initialSettings = useRef(JSON.stringify({ ...settings, name: settings.name.trim() }));
-  const lastSubmitted = useRef(initialSettings.current);
+  const lastSubmitted = useRef(JSON.stringify({ ...settings, name: settings.name.trim() }));
   const onApplyRef = useRef(onApply);
   onApplyRef.current = onApply;
   const closing = useRef(false);
@@ -56,28 +55,23 @@ export default function SessionSettingsDialog({ settings, mode, onClose, onApply
     if (serialized === lastSubmitted.current) return;
     const timer = window.setTimeout(() => {
       lastSubmitted.current = serialized;
-      onApplyRef.current(next);
+      if (!closing.current) void onApplyRef.current(next);
     }, mode === 'edit' ? 500 : 150);
     return () => window.clearTimeout(timer);
   }, [draft, mode]);
 
-  const close = async () => {
+  const close = () => {
     if (closing.current) return;
     closing.current = true;
-    try {
-      const next = { ...latest.current, name: latest.current.name.trim() };
-      const serialized = JSON.stringify(next);
-      // Queue the final snapshot behind earlier auto-saves, and wait before
-      // exposing Resume; it must not run using stale Session settings.
-      if (serialized !== lastSubmitted.current ||
-        (mode === 'edit' && serialized !== initialSettings.current)) {
-        lastSubmitted.current = serialized;
-        await onApplyRef.current(next);
-      }
-      onClose(next);
-    } finally {
-      closing.current = false;
+    const next = { ...latest.current, name: latest.current.name.trim() };
+    const serialized = JSON.stringify(next);
+    // The parent owns the pending save after dismissal, including retries.
+    // Flush only the final unsent edit; never wait for the network here.
+    if (serialized !== lastSubmitted.current) {
+      lastSubmitted.current = serialized;
+      void onApplyRef.current(next);
     }
+    onClose(next);
   };
   const minAllowedTurns = 1;
   const updateTurns = (value: string) => {
