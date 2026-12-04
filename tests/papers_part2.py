@@ -7024,13 +7024,41 @@ def _check_longtable_annotation_pagination() -> None:
         evidence_refs=refs,
         claim_ids=["C1"],
     )
-    paper = draft().model_copy(
-        update={
-            "sections": [draft().sections[0].model_copy(update={"tables": [table]})],
-        }
-    )
-    legacy = papers._tex(paper, [], "a" * 64, source_reference_map=labels, paper_render_revision=7)
-    current = papers._tex(paper, [], "a" * 64, source_reference_map=labels, paper_render_revision=8)
+    def render(candidate: papers.PaperTable, reference_labels: dict[str, str], revision: int) -> str:
+        source_ref = candidate.evidence_refs[0]
+        paper = draft(source_ref).model_copy(
+            update={
+                "sections": [draft(source_ref).sections[0].model_copy(update={"tables": [candidate]})],
+            }
+        )
+        return papers._tex(
+            paper,
+            [],
+            "a" * 64,
+            source_reference_map=reference_labels,
+            reader_citations=[
+                {
+                    "claim_id": "C1",
+                    "source_ref": source_ref,
+                    "citation_key": "fixturepassage",
+                    "quoted_pdf_pages": [37],
+                    "passage_status": "exact_text",
+                }
+            ],
+            reader_bibliography=[
+                {
+                    "key": "fixturepassage",
+                    "label": "Fixture source document",
+                    "incomplete_extract": False,
+                    "content_sha256": "b" * 64,
+                    "locator": "",
+                }
+            ],
+            paper_render_revision=revision,
+        )
+
+    legacy = render(table, labels, 7)
+    current = render(table, labels, 8)
     legacy_table = legacy.split(r"\begin{landscape}", 1)[1].split(r"\end{landscape}", 1)[0]
     current_table = current.split(r"\begin{landscape}", 1)[1].split(r"\end{landscape}", 1)[0]
     annotation = r"\par\smallskip{\footnotesize Evidence: "
@@ -7040,25 +7068,71 @@ def _check_longtable_annotation_pagination() -> None:
     assert r"\multicolumn{6}{@{}>{\raggedright\arraybackslash}p{\linewidth}@{}}{" in current_table
     for label in labels.values():
         assert label in legacy_table and label in current_table
+    assert r"\cite[p. 37]{fixturepassage}" in legacy_table
+    assert r"\cite[p. 37]{fixturepassage}" in current_table
+
+    # A legitimate portrait longtable at the table schema's cell/reference
+    # limits; earlier rows must remain pageable even with this tall final row.
+    portrait_refs = [f"source:portrait-{index}" for index in range(1, 21)]
+    portrait_labels = {
+        ref: f"Document record {index}" for index, ref in enumerate(portrait_refs, 1)
+    }
+    full_cell = ("Recorded finding. " * 13 + "End text.").ljust(240, ".")
+    assert len(full_cell) == 240
+    portrait = papers.PaperTable(
+        caption="Portrait evidence register at the supported table limits.",
+        headers=["Claim", "Judgment", "Reason", "Record"],
+        rows=[
+            [f"Portrait row {index}", "Observed finding", "Bounded result", "Saved record"]
+            for index in range(1, 6)
+        ]
+        + [["Portrait final row", full_cell, full_cell, full_cell]],
+        evidence_refs=portrait_refs,
+        claim_ids=["C1"],
+    )
+    portrait_tex = render(portrait, portrait_labels, 8)
+    portrait_table = (
+        r"\begin{longtable}"
+        + portrait_tex.split(r"\begin{longtable}", 1)[1].split(r"\end{longtable}", 1)[0]
+        + r"\end{longtable}"
+    )
+    assert r"\begin{landscape}" not in portrait_tex
+    assert portrait_table.count(r"\\*") == 1
+    assert r"\cite[p. 37]{fixturepassage}" in portrait_table
     if not shutil.which("tectonic"):
         return
-    # Exercise the renderer's actual emitted environment at a controlled
-    # page-height boundary, with a short and a genuinely multipage variant.
-    preamble = current.split(r"\begin{document}", 1)[0]
-    for height in (240, 360):
+
+    def compile_fragment(
+        source: str,
+        fragment: str,
+        height: int,
+        *,
+        landscape: bool,
+    ) -> tuple[list[str], list[str]]:
+        preamble = source.split(r"\begin{document}", 1)[0]
+        bibliography = (
+            r"\begin{thebibliography}"
+            + source.split(r"\begin{thebibliography}", 1)[1].split(r"\end{thebibliography}", 1)[0]
+            + r"\end{thebibliography}"
+        )
         tex = (
             preamble
             + "\n"
-            + r"\begin{document}\begin{landscape}"
+            + r"\begin{document}"
+            + (r"\begin{landscape}" if landscape else "")
             + "\n"
             + rf"\setlength{{\textheight}}{{{height}pt}}\setlength{{\vsize}}{{{height}pt}}"
-            + current_table
-            + r"\end{landscape}\end{document}"
+            + fragment
+            + (r"\end{landscape}" if landscape else "")
+            + r"\clearpage"
+            + r"\setlength{\textheight}{600pt}\setlength{\vsize}{600pt}"
+            + bibliography
+            + r"\end{document}"
         )
         diagnostics: list[str] = []
         pdf = papers._compile_pdf(tex, timeout_seconds=90, diagnostics=diagnostics)
-        assert not papers._publication_layout_warnings(diagnostics), diagnostics
-        assert not papers._pdf_text_bounds_diagnostics(pdf)[1]
+        warnings = papers._publication_layout_warnings(diagnostics)
+        warnings.extend(papers._pdf_text_bounds_diagnostics(pdf)[1])
         with pypdfium2.PdfDocument(pdf) as document:
             extracted = []
             for page in document:
@@ -7068,12 +7142,42 @@ def _check_longtable_annotation_pagination() -> None:
                 finally:
                     textpage.close()
                     page.close()
+        return extracted, warnings
+
+    def assert_annotation(
+        extracted: list[str], final_row: str, reference_labels: dict[str, str]
+    ) -> None:
         assert sum("Evidence:" in page for page in extracted) == 1
         annotation_page = next(page for page in extracted if "Evidence:" in page)
-        assert "Claim 4" in annotation_page, extracted
+        assert final_row in annotation_page, extracted
+        for label in reference_labels.values():
+            assert f"[{label}]" in annotation_page, (label, extracted)
+        assert "Related saved source passages" in annotation_page
+        assert "[1, p. 37]" in annotation_page, extracted
+
+    for height in (240, 360):
+        extracted, warnings = compile_fragment(current, current_table, height, landscape=True)
+        assert not warnings, warnings
+        assert_annotation(extracted, "Claim 4", labels)
         assert all(any(f"Claim {index}" in page for page in extracted) for index in range(1, 5))
         if height == 240:
-            assert len(extracted) >= 2
+            assert sum("Claim" in page for page in extracted) >= 2
+
+    extracted, warnings = compile_fragment(portrait_tex, portrait_table, 600, landscape=False)
+    assert not warnings, warnings
+    assert_annotation(extracted, "Portrait final row", portrait_labels)
+    assert all(any(f"Portrait row {index}" in page for page in extracted) for index in range(1, 6))
+    assert " ".join(extracted).count("End text.") == 3
+
+    # At a deliberately impossible page height the existing layout diagnostic
+    # must surface the oversized unbreakable group; do not silently drop text
+    # or assert that the result is publication-ready.
+    extracted, warnings = compile_fragment(portrait_tex, portrait_table, 140, landscape=False)
+    assert any("Overfull" in warning or "bounds" in warning for warning in warnings), warnings
+    combined = " ".join(extracted)
+    assert all(f"[{label}]" in combined for label in portrait_labels.values())
+    assert combined.count("End text.") == 3
+    assert "[1, p. 37]" in combined
     print("PASS real longtable final row and complete evidence annotation remain on one page")
 
 
