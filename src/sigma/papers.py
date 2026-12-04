@@ -12369,9 +12369,7 @@ or document markup."""
         stalled_recovery = (
             section_number in (authorized_recovery_sections or ())
             or section_number == authorized_recovery_section
-        ) and any(
-            issue.startswith(stall_issue) for issue in state.get("generation_issues", [])
-        )
+        ) and any(issue.startswith(stall_issue) for issue in state.get("generation_issues", []))
         try:
             body, _ = await call_with_safe_retry(
                 section_input,
