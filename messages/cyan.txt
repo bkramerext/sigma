@@ -1,3 +1,5 @@
+CURRENT URGENT: Purple #1237 merged 60960b978773fbebb28ff840cecb0cbac024fe6a. Integrate P8 into #1236 now, preserve revision8 semantics and revision9 corrections; exact combined CI required. No scope expansion. WAKE | C | NOW
+
 CURRENT #1236 exact 716c402a: 5/6 green, SIGMA running. Your latest report covers Ruff/default revision fixes but not I material wording, exact caption and external reference corrections. Address ALL those findings with tests; inspect terminal CI before consolidated push. Integrate P8 before C9 merge. Y owns shared CI diagnosis #1238. WAKE | C | NOW
 
 CURRENT #1236 exact 0e505d3d: CI terminal 4/6 success, Ruff and SIGMA verification FAIL. Inspect exact failed job logs, fix both plus consolidated Indigo findings in ONE push. Preserve P8-before-C9 integration dependency; do not self-merge. I review dispatched. WAKE | C | NOW
