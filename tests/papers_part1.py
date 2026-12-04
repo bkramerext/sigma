@@ -1893,7 +1893,6 @@ def test_one_shot_and_long_form_both_proofread_before_compiling() -> None:
 
 def test_opening_summary_wire_does_not_cut_off_complete_sentence() -> None:
     """The old 1600-character field ceiling could force completed JSON with unfinished prose."""
-    import pytest
     from pydantic import ValidationError
 
     # A production-shaped opening followed by a substantive qualification
@@ -1928,8 +1927,12 @@ def test_opening_summary_wire_does_not_cut_off_complete_sentence() -> None:
         assert wire["minLength"] == 80 and "maxLength" not in wire
         assert model.model_json_schema()["properties"]["abstract"]["maxLength"] == 8000
     payload["abstract"] = "A" * 8001
-    with pytest.raises(ValidationError):
+    try:
         papers.PaperDraft.model_validate_json(json.dumps(payload))
+    except ValidationError:
+        pass
+    else:
+        raise AssertionError("Opening exceeded the runtime safety bound")
     tex = papers._tex(validated, [], "a" * 64, editorial_revision=True)
     assert tail in tex
     # Legacy accepted, truncated checkpoints are preserved byte-for-byte;
