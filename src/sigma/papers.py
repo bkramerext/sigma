@@ -4696,7 +4696,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     }
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
-        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7, 8}
+        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7, 8, 9}
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -7532,7 +7532,7 @@ def _paper_render_revision(work: dict[str, Any]) -> int:
         return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
-    return 8
+    return 9
 
 
 def _current_publication_boundary_projection(
@@ -9698,7 +9698,9 @@ def _tex(
                             table_number,
                         )
                     )
-        visual_catalog = publication_visuals.ReferenceCatalog(visuals)
+        visual_catalog = publication_visuals.ReferenceCatalog(
+            visuals, named_registers=paper_render_revision >= 9
+        )
 
     def assigned_figure_blocks(target: int | None) -> list[list[str]]:
         if paper_render_revision >= 5:

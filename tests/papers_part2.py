@@ -1724,6 +1724,116 @@ def test_publication_visual_integrity_retains_tables_and_discloses_missing_refer
         document.close()
 
 
+def test_named_evidence_register_matches_retained_artifact_only() -> None:
+    """A P10-shaped promise must not silently bind to an unrelated coverage table."""
+    from sigma import publication_visuals
+
+    authored = draft()
+    sentence = "The Document-level evidence register identifies versions and passage coverage."
+    wrong_number = (
+        "The Document-level evidence register (Table 1) identifies versions and passage coverage."
+    )
+    metadata = papers.PaperTable(
+        caption="Unresolved reference metadata and coverage",
+        headers=["Reference", "Status"],
+        rows=[["Example report", "Metadata unresolved"]],
+        evidence_refs=["project:pid"],
+        claim_ids=["C1"],
+    )
+    register = metadata.model_copy(
+        update={
+            "caption": "Document-level evidence register",
+            "headers": ["Document", "Warranted use"],
+            "rows": [["Example report", "Recorded excerpt only"]],
+        }
+    )
+    missing = authored.model_copy(
+        update={
+            "sections": [
+                authored.sections[0].model_copy(
+                    update={"paragraphs": [sentence, wrong_number], "tables": [metadata]}
+                ),
+                authored.sections[1],
+            ]
+        }
+    )
+    frozen = missing.model_dump()
+    tex = papers._tex(missing, [], "a" * 64, paper_render_revision=9)
+    disclosure = (
+        "The intended Document-level evidence register (not included in this paper) "
+        "would identify versions and passage coverage."
+    )
+    assert tex.count(disclosure) == 2
+    assert "The Document-level evidence register (Table 1)" not in tex
+    assert r"\caption{Unresolved reference metadata and coverage}" in tex
+    assert r"\caption{Document-level evidence register}" not in tex
+    assert "Metadata unresolved" in tex
+    assert missing.model_dump() == frozen
+    for revision in (5, 6, 7, 8):
+        legacy = papers._tex(missing, [], "a" * 64, paper_render_revision=revision)
+        assert sentence in legacy
+        assert wrong_number in legacy
+        assert disclosure not in legacy
+
+    retained = missing.model_copy(
+        update={
+            "sections": [
+                missing.sections[0].model_copy(update={"tables": [metadata, register]}),
+                missing.sections[1],
+            ]
+        }
+    )
+    tex = papers._tex(retained, [], "a" * 64, paper_render_revision=9)
+    assert tex.count("The Document-level evidence register (Table 2) identifies") == 2
+    assert disclosure not in tex
+    assert r"\caption{Document-level evidence register}" in tex
+    assert "Recorded excerpt only" in tex
+    disabled = papers._tex(
+        papers._without_optional_visuals(retained), [], "a" * 64, paper_render_revision=9
+    )
+    assert disabled.count(disclosure) == 2
+
+    catalog = publication_visuals.ReferenceCatalog(
+        [
+            publication_visuals.Visual("table", register.caption, 0, 1),
+            publication_visuals.Visual("table", register.caption, 1, 2),
+        ],
+        named_registers=True,
+    )
+    assert catalog.project(sentence) == (
+        "The intended Document-level evidence register "
+        "(not uniquely resolved to an included table) would identify versions and passage coverage."
+    )
+    assert "(Table 2)" in catalog.project(sentence, 1)
+    protected = (
+        "According to the Document-level evidence register, the source is incomplete. "
+        '"The Document-level evidence register identifies the versions." '
+        r"Math literal $the document-level evidence register identifies$ stays intact."
+    )
+    assert catalog.project(protected, 1) == protected
+    ordinary = "The evidence register identifies versions and passage coverage."
+    assert catalog.project(ordinary, 1) == ordinary
+    external = (
+        "The document-level evidence register (Table 1) of the published report "
+        "identifies prior versions."
+    )
+    assert catalog.project(external, 1) == external
+    misleading = publication_visuals.ReferenceCatalog(
+        [
+            publication_visuals.Visual("table", "Missing document-level evidence register", 0, 1),
+            publication_visuals.Visual(
+                "table", "Document-level evidence register requirements", 0, 2
+            ),
+        ],
+        named_registers=True,
+    )
+    assert misleading.project(sentence, 0) == disclosure
+    assert misleading.project(wrong_number, 0) == disclosure
+    assert misleading.project("See the Document-level evidence register.", 0) == (
+        "See the intended Document-level evidence register (not included in this paper)."
+    )
+
+
 def test_paper_section_invalid_optional_table_is_dropped_without_losing_text() -> None:
     package, plan = fast_package()
     state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
@@ -5858,7 +5968,7 @@ def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
         assert r"\begin{tabular}" not in saved["tex_source"]
         assert "no matching table is included in this paper" in saved["tex_source"]
         assert saved["generation"]["table_count"] == 0
-        assert saved["generation"]["paper_render_revision"] == 8
+        assert saved["generation"]["paper_render_revision"] == 9
         assert saved["generation"]["publication_status"] == "needs_review"
         if figure_mode == "survives":
             assert saved["generation"]["diagram_count"] == 1
@@ -8339,7 +8449,8 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 8
+    assert papers._paper_render_revision({}) == 9
+    assert papers._paper_render_revision({"paper_render_revision": 9}) == 9
     assert papers._paper_render_revision({"paper_render_revision": 8}) == 8
     assert papers._paper_render_revision({"paper_render_revision": 7}) == 7
     assert papers._paper_render_revision({"paper_render_revision": 6}) == 6

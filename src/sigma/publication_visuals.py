@@ -22,6 +22,35 @@ _REFERENCE = re.compile(
     r"(?P<kind>table|figure|diagram|map|risk register(?!\s+table\b))(?!\s+\d))\b",
     re.IGNORECASE,
 )
+# Only presentation predicates are rewritten, and only if their named
+# artifact cannot be established. All other prose remains as authored.
+_REGISTER_VERBS = {
+    "shows": "show",
+    "lists": "list",
+    "distinguishes": "distinguish",
+    "identifies": "identify",
+    "summarizes": "summarize",
+    "summarises": "summarise",
+    "separates": "separate",
+    "presents": "present",
+    "reports": "report",
+    "records": "record",
+    "compares": "compare",
+    "contains": "contain",
+    "keeps": "keep",
+    "sets out": "set out",
+    "illustrates": "illustrate",
+}
+# Qualified evidence-register titles can denote a structured table even when
+# the prose never uses the word "table". Keep the pre-revision-9 pattern intact.
+_REFERENCE_WITH_REGISTERS = re.compile(
+    rf"\b(?:the|this)\s+(?P<register_subject>{_WORD}(?:[ \t]+{_WORD}){{0,2}})"
+    r"[ \t]+evidence register\b(?![ \t]+table\b)"
+    r"(?P<register_suffix>[ \t]*\([ \t]*Table[ \t]+[1-9]\d*[ \t]*\))?"
+    rf"(?P<register_predicate>[ \t]+(?:{'|'.join(_REGISTER_VERBS)})\b)?"
+    r"|" + _REFERENCE.pattern,
+    re.IGNORECASE,
+)
 _ATTRIBUTION = re.compile(
     r"\b(?:according to|attributed to|quoted|cited|reported by|published by|"
     r"reproduced from|source's|source’s)\b",
@@ -67,8 +96,9 @@ class ReferenceCatalog:
     missing illustration from a source claim, and the archived draft is unchanged.
     """
 
-    def __init__(self, visuals: list[Visual]) -> None:
+    def __init__(self, visuals: list[Visual], *, named_registers: bool = False) -> None:
         self.visuals = visuals
+        self.named_registers = named_registers
 
     def project(self, text: str, section: int | None = None) -> str:
         literals = list(_LITERAL.finditer(text))
@@ -78,14 +108,20 @@ class ReferenceCatalog:
             if any(literal.start() <= match.start() < literal.end() for literal in literals):
                 return original
             before = re.split(r"[.!?;\n]", text[: match.start()])[-1]
-            after = text[match.end() :]
+            register_subject = match.groupdict().get("register_subject")
+            register_suffix = match.groupdict().get("register_suffix")
+            register_predicate = match.groupdict().get("register_predicate") or ""
+            # The locality guards must see the unmodified following predicate.
+            after = register_predicate + text[match.end() :]
             if (
                 _ATTRIBUTION.search(before)
                 or (match["number"] is not None and _EXTERNAL_AFTER.match(after))
                 or re.search(r"(?:[’']s|\[[^\]]+\])\s*$", before)
             ):
                 return original
-            subject = _normalized(match["subject"] or "")
+            if register_subject is not None and _EXTERNAL_AFTER.match(after):
+                return original
+            subject = _normalized(register_subject or match["subject"] or "")
             if set(subject.split()) & {"source", "external", "published", "original", "quoted"}:
                 return original
             # An accompanying/preceding *named* table still has a subject.
@@ -93,8 +129,14 @@ class ReferenceCatalog:
             local_modifier = bool(words and words[0] in _GENERIC)
             if local_modifier:
                 subject = " ".join(words[1:])
-            raw_kind = (match["number_kind"] or match["kind"]).casefold()
-            kind = "figure" if raw_kind == "fig." else raw_kind
+            if register_subject is not None:
+                if not subject:
+                    return original
+                kind = "table"
+                subject += " evidence register"
+            else:
+                raw_kind = (match["number_kind"] or match["kind"]).casefold()
+                kind = "figure" if raw_kind == "fig." else raw_kind
             if kind == "risk register":
                 kind = "table"
                 subject = "risk register"
@@ -115,6 +157,7 @@ class ReferenceCatalog:
             if (
                 number is None
                 and not local_modifier
+                and not register_suffix
                 and not _LOCAL_BEFORE.search(before)
                 and not _LOCAL_AFTER.match(after)
                 and not local_complement
@@ -123,6 +166,12 @@ class ReferenceCatalog:
             if number is None and re.match(r"\s*\((?:Table|Figure|Fig\.|Map)\s+\d+", after):
                 # The explicit number is checked separately, not twice.
                 return original
+            # A stated number is not evidence that a differently named table
+            # contains the promised register. Resolve the name first.
+            if register_subject is not None:
+                original = original[: len(original) - len(register_predicate)]
+                if register_suffix:
+                    original = original[: -len(register_suffix)]
             candidates = [
                 item
                 for item in self.visuals
@@ -142,7 +191,11 @@ class ReferenceCatalog:
                 candidates = [
                     item
                     for item in candidates
-                    if f" {subject} " in f" {_normalized(item.caption)} "
+                    if (
+                        _normalized(item.caption) == subject
+                        if register_subject is not None
+                        else f" {subject} " in f" {_normalized(item.caption)} "
+                    )
                 ]
                 local = [item for item in candidates if item.section == section]
                 if local:
@@ -151,6 +204,18 @@ class ReferenceCatalog:
                     local_modifier or re.match(r"\s+(?:below|above)\b", after, re.IGNORECASE)
                 ):
                     candidates = []
+            if register_subject is not None and len(candidates) != 1:
+                # Describe the intended artifact, not evidence from a table
+                # that the final publication cannot actually establish.
+                article, name = original.split(maxsplit=1)
+                notice = (
+                    "not included in this paper"
+                    if not candidates
+                    else "not uniquely resolved to an included table"
+                )
+                predicate = register_predicate.strip().casefold()
+                conditional = f" would {_REGISTER_VERBS[predicate]}" if predicate else ""
+                return f"{article} intended {name} ({notice}){conditional}"
             if not candidates:
                 return f"{original} (no matching {kind} is included in this paper)"
             if len(candidates) != 1:
@@ -159,7 +224,8 @@ class ReferenceCatalog:
             if candidate.number is None:
                 return f"{original} (presented as an unnumbered relationship list)"
             if number is None or kind in {"diagram", "map"}:
-                return f"{original} ({candidate.label})"
+                return f"{original} ({candidate.label}){register_predicate}"
             return original
 
-        return _REFERENCE.sub(replace, text)
+        pattern = _REFERENCE_WITH_REGISTERS if self.named_registers else _REFERENCE
+        return pattern.sub(replace, text)
