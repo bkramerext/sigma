@@ -31,12 +31,16 @@ _EXPECTED_FAULT_LOGS = {
     "papers": {
         # Includes the deliberate legacy DEL compile failure exercised
         # before verifying Resume repairs the cached TeX without AI replay.
-        "paper.exception": 5,
+        # #1227 adds explicit recovery and rejected authorization diagnostics
+        # for the real whitespace-stall fixtures in both storage formats.
+        "paper.exception": 15,
         "paper.score_failed": 22,
         # #1183 deliberately injects one pre-commit capacity failure,
         # one post-replace fsync failure, and two uncertain-commit failures
         # with their fenced siblings. Each is asserted in its fixture.
-        "paper.section_failed": 12,
+        # #1227 adds two real SSE stalls and two simultaneous guard failures.
+        "paper.section_failed": 16,
+        "paper.provider_whitespace_stall": 2,
         "paper.checkpoint_progress_write_failed": 2,
         # #1224 injects one terminal timing metadata lock failure per storage
         # format; each fixture asserts the durable receipt still wins.
