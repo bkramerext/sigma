@@ -2525,7 +2525,9 @@ def _assert_public_whitespace_stall_resume(suffix: str) -> None:
         )
         # Seed a previously planned checkpoint with the actual indexed source.
         # Outline validation uses the extracted index, not every frozen source.
-        project_source = next(source for source in package["sources"] if source["kind"] == "project")
+        project_source = next(
+            source for source in package["sources"] if source["kind"] == "project"
+        )
         notes = [
             papers.EvidenceNote(
                 statement="problem: " + project_source["data"]["problem"],
