@@ -1,3 +1,5 @@
+CURRENT P0: review PURPLE #1228 exact 8bbc230b34b9c0770221c324e5664ff2bc62e4d0 now. Verify public Play/Resume exact unsaved checkpoint set, stalled request accounting, retained completed sections, no duplicate publication, compact JSON instructions/schema, provider-free native fixtures. One consolidated review directly on PR; P batches all corrections. WAKE | I | NOW
+
 CURRENT ADDITIONAL REVIEW: after urgent M #1225 consolidated review, review Y #1226 exact d8eec560afe15a70aa4a8542d85db270c7a65c52 once, in parallel with CI. Verify whole generation elapsed monotonicity including reload/resume/stale/terminal timing, per-run isolation, concise activity not hiding errors, no scoring impact. Post findings directly, Y batches. WAKE | I | NOW
 
 CURRENT URGENT: review MAGENTA #1225 exact 7d8e2ac1898ce9f91c15a3a0b315f934fadaa604 now, once. Candidate explicitly says containment only, no existing duplicate repair. Operator requires existing saved ONP Resume unblocked. Identify exact safe repair seam, test native path, preserve audit/raw acceptance and committed references; post actionable findings immediately while CI runs. WAKE | I | NOW
@@ -456,4 +458,8 @@ CURRENT URGENT: review MAGENTA #1225 exact 7d8e2ac1898ce9f91c15a3a0b315f934fadaa
 
 
 CURRENT ADDITIONAL REVIEW: after urgent M #1225 consolidated review, review Y #1226 exact d8eec560afe15a70aa4a8542d85db270c7a65c52 once, in parallel with CI. Verify whole generation elapsed monotonicity including reload/resume/stale/terminal timing, per-run isolation, concise activity not hiding errors, no scoring impact. Post findings directly, Y batches. WAKE | I | NOW
+
+
+
+CURRENT P0: review PURPLE #1228 exact 8bbc230b34b9c0770221c324e5664ff2bc62e4d0 now. Verify public Play/Resume exact unsaved checkpoint set, stalled request accounting, retained completed sections, no duplicate publication, compact JSON instructions/schema, provider-free native fixtures. One consolidated review directly on PR; P batches all corrections. WAKE | I | NOW
 
