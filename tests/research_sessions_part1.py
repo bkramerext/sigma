@@ -3874,6 +3874,38 @@ def test_literature_research_prompts_use_interpretation_without_weakening_proven
     assert "develop a defensible interpretation" not in math_prompt
 
 
+
+def test_resume_rejected_pair_is_not_a_missing_provider_role() -> None:
+    """ONP recovery must not replay a completed but uncommitted pair."""
+    strategy = "institutional"
+    record = {
+        "id": "session",
+        "steps": [
+            {"strategy_id": strategy, "cycle": 2, "role": "investigator", "status": "completed"},
+            {"strategy_id": strategy, "cycle": 2, "role": "skeptic", "status": "completed"},
+            {"strategy_id": strategy, "cycle": 3, "role": "investigator", "status": "failed"},
+        ],
+        "artifacts": [
+            {"session_id": "session", "strategy_id": strategy, "strategy_cycle": 1},
+        ],
+    }
+    branch = {"strategy_id": strategy, "status": "failed", "cycle": 2}
+    before = deepcopy(record)
+    assert research_sessions._uncommitted_accepted_pair(record, branch)
+    assert research_sessions._accepted_role_slot(record, strategy, "investigator", 2)
+    assert research_sessions._accepted_role_slot(record, strategy, "skeptic", 2)
+    assert not research_sessions._accepted_role_slot(record, strategy, "investigator", 3)
+    assert record == before
+    record["artifacts"].append(
+        {"session_id": "foreign", "strategy_id": strategy, "strategy_cycle": 2}
+    )
+    assert research_sessions._uncommitted_accepted_pair(record, branch)
+    record["artifacts"].append(
+        {"session_id": "session", "strategy_id": strategy, "strategy_cycle": 2}
+    )
+    assert not research_sessions._uncommitted_accepted_pair(record, branch)
+
+
 if __name__ == "__main__":
     from research_sessions_split_runner import run
 
