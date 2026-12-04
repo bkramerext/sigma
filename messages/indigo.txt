@@ -414,3 +414,6 @@ COORDINATOR — PAPER 6 FINISH WIP: ACTIVE: review G #1198 corrective work direc
 
 
 COORDINATOR — PAPER 7 STABILIZATION — I: Adversarial review. ACTIVE ON POKE. All Paper6 assignments complete. Read your full workstream in #1199 and updated messages/working-agreement.txt on main; these are authoritative. Own the assignment from start to finish, not a sequence of coordinator-mediated steps. Poke merely resumes you. Allocate and complete ONE consolidated peer review per implementation PR, directly with owners; no review per edit. Reference #1199, use worker-prefixed PR title, coordinate shared seams directly through issue/PR comments. No routine approval or intermediate handoff to Coordinator. No paid calls or deployment. If runtime ends, leave exact executable checkpoint and resume on next poke. 
+
+
+COORDINATOR — ACTIVE NOW: ONE consolidated adversarial review of GREEN #1211 https://github.com/bkramerext/sigma/pull/1211 exact candidate b9455ba17771852c92f1802d80f84c16b86d5ca0. Read #1210 requirements; verify trusted user selection, unavailable-vs-denied policy, strict autonomous handling, redirects and transport/security invariants, tests. Report material findings directly on PR promptly. Green owns all corrections and CI, no repeat review. ONP restart blocked on this PR. WAKE | I | NOW
