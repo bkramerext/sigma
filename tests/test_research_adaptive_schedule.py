@@ -3054,7 +3054,11 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 await self._exercise_selected_mode(mode)
 
     async def _exercise_selected_mode(self, mode):
-        with TemporaryDirectory() as directory:
+        async with AsyncExitStack() as cleanup:
+            directory = cleanup.enter_context(TemporaryDirectory())
+            # Diagnostic appends are queued independently of the settled worker.
+            # Drain them before the temporary project's directory is removed.
+            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
             path = Path(directory) / "modes.sigma"
             view, strategy, credential, config = await setup(path)
             self.configure(path)
