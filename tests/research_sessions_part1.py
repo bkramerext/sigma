@@ -2137,7 +2137,7 @@ async def test_three_cycles_and_idempotency(path: Path):
         investigation(1),
         skeptic(1, "revise"),
         investigation(2),
-        skeptic(2),
+        {**skeptic(2), "supporting_cycles": [2, 8]},
         investigation(3),
         skeptic(3),
     ]
@@ -2240,6 +2240,48 @@ async def test_three_cycles_and_idempotency(path: Path):
         "stop_budget_exhausted",
     ]
     assert finished["artifacts"][2]["next_question"] == ""
+    first, second, third = finished["artifacts"]
+    assert second["skeptic_output"]["supporting_cycles"] == [2, 8]
+    assert second["invalid_supporting_cycles"] == [8]
+    assert second["objective_review"]["status"] != "achieved"
+    assert "supporting_cycles_invalid" in second["objective_review"]["blocking_reasons"]
+    assert second["objective_review"]["basis_artifact_ids"] == [first["id"], second["id"]]
+    assert (
+        "supporting_cycles_invalid"
+        in research_sessions._scientific_candidate_evaluation(finished, second)["blocking_reasons"]
+    )
+    assert "invalid_supporting_cycles" not in third
+    assert any(
+        event["kind"] == "coordinator.assessment_reference_invalid" for event in finished["events"]
+    )
+    # Future cycles never retroactively legitimize an earlier unsupported number.
+    historical = {
+        "id": "earlier",
+        "session_id": "session",
+        "strategy_id": "strategy",
+        "sequence": 2,
+        "skeptic_output": {"supporting_cycles": [2, 8]},
+    }
+    basis, invalid = research_sessions._assessment_cycle_basis(
+        [historical], {"supporting_cycles": [2]}, 8, "current", "session", "strategy"
+    )
+    assert basis == ["earlier"] and invalid == []
+    foreign = {**historical, "id": "foreign", "session_id": "historical"}
+    other = {**historical, "id": "other", "strategy_id": "other"}
+    basis, invalid = research_sessions._assessment_cycle_basis(
+        [historical, foreign, other],
+        {"supporting_cycles": [2, 8]},
+        3,
+        "current",
+        "session",
+        "strategy",
+    )
+    assert basis == ["earlier"] and invalid == [8]
+    duplicate = {**historical, "id": "duplicate"}
+    basis, invalid = research_sessions._assessment_cycle_basis(
+        [historical, duplicate], {"supporting_cycles": [2]}, 3, "current", "session", "strategy"
+    )
+    assert basis == [] and invalid == [2]
     assert (path / "project.json").read_bytes() == before
     assert finished["artifacts"][0]["note"].startswith("Unverified")
     assert finished["outcome"]["assessment"] == "mixed"
@@ -2292,7 +2334,18 @@ async def test_three_cycles_and_idempotency(path: Path):
 
 async def test_legacy_worker_aggregates_usage_and_audits_inputs(path: Path):
     view, strategy, credential, config = await setup(path)
+    limits = dict(research_sessions.DEFAULT_LIMITS)
+    limits.update({"research_rounds": 1, "model_calls": 2})
+    research_sessions.save_limits(str(path), limits)
     calls = [investigation(1), skeptic(1, "stop", "productive_conclusion")]
+    calls[1].update(
+        objective_status="achieved",
+        strategy_contribution="solution",
+        supporting_cycles=[1, 8],
+        objections=[],
+        remaining_obligations=[],
+        next_question="",
+    )
     calls[0]["method"] = "m" * 6000
     calls[1]["response"] = "r" * 6000
     calls[0]["open_obligations"] = []
@@ -2336,6 +2389,14 @@ async def test_legacy_worker_aggregates_usage_and_audits_inputs(path: Path):
     )
     assert finished["steps"][0]["potential_truncation_fields"] == ["method"]
     assert finished["steps"][1]["potential_truncation_fields"] == ["response"]
+    artifact = finished["artifacts"][0]
+    assert artifact["invalid_supporting_cycles"] == [8]
+    assert artifact["skeptic_output"]["supporting_cycles"] == [1, 8]
+    assert artifact["objective_review"]["status"] == "partial"
+    assert artifact["objective_review"]["blocking_reasons"] == ["supporting_cycles_invalid"]
+    assert artifact["strategy_review"]["assessment"] != "solution"
+    assert artifact["coordinator_decision"] == "stop_budget_exhausted"
+    assert not calls
 
 
 async def test_legacy_background_disconnect_after_gate_wait(path: Path) -> None:

@@ -1618,6 +1618,12 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
                     output["prior_opportunity_outcome"] = None
                     if cycle >= 2:
                         output["next_question"] = ""
+                        if strategy == first.id:
+                            output.update(
+                                assessment="stop",
+                                stop_reason="decisive_counterexample",
+                                supporting_cycles=[2, 8],
+                            )
                     self.assertEqual(
                         bool(context.get("retry_after_obligation_validation")),
                         affected and repeated,
@@ -1696,6 +1702,15 @@ class ScheduleWireTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(set(requests), expected)
             self.assertEqual(saved["calls_used"], 8)
             self.assertEqual(len(saved["artifacts"]), 4)
+            invalid = next(
+                item
+                for item in saved["artifacts"]
+                if item["strategy_id"] == first.id and item["strategy_cycle"] == 2
+            )
+            self.assertEqual(invalid["invalid_supporting_cycles"], [8])
+            self.assertEqual(invalid["skeptic_output"]["supporting_cycles"], [2, 8])
+            self.assertNotEqual(invalid["coordinator_decision"], "stop_decisive_counterexample")
+            self.assertNotEqual(invalid["objective_review"]["status"], "achieved")
             self.assertEqual(saved["tokens_used"], 1600)
             self.assertEqual(diagnostics(saved)["hard_budget"]["settled_calls"], 8)
             self.assertEqual(diagnostics(saved)["hard_budget"]["unknown_calls"], 0)
