@@ -1,7 +1,7 @@
 /** Presentation-only elapsed projection. Server cumulative receipts, not
  * stage durations or browser wall clocks, are the timing source. */
 type Timing = { started_at?: string; elapsed_seconds?: number; status?: string; stage?: string };
-type Clock = { seconds: number; started: string; terminal: boolean };
+type Clock = { seconds: number; started: number; terminal: boolean };
 
 function duration(value: number | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
@@ -9,27 +9,30 @@ function duration(value: number | undefined): number {
 
 export class PaperElapsedProjection {
   private runs = new Map<string, Clock>();
-  private papers = new Map<string, number>();
+  private papers = new Map<string, { seconds: number; terminal: boolean }>();
 
   observe(runId: string, progress: Timing | null | undefined, paperId?: string | null): number {
     let clock = this.runs.get(runId);
-    if (progress) {
+    if (progress && typeof progress.elapsed_seconds === 'number' && Number.isFinite(progress.elapsed_seconds)) {
       const seconds = duration(progress.elapsed_seconds);
-      const started = progress.started_at ?? '';
-      // A durable explicit rewind has zero elapsed and a new start. Ordinary
-      // Resume carries accumulated seconds; it does not reset the watermark.
-      const rewind = clock && started && started !== clock.started &&
-        progress.status === 'interrupted' && progress.elapsed_seconds === 0;
-      if (!clock || rewind) {
-        clock = { seconds, started, terminal: progress.status === 'complete' };
-      } else if (!clock.terminal) {
-        clock = {
-          seconds: Math.max(clock.seconds, seconds),
-          started: started || clock.started,
-          terminal: progress.status === 'complete',
-        };
+      const timestamp = Date.parse(progress.started_at ?? '');
+      const started = Number.isFinite(timestamp) ? timestamp : clock?.started ?? 0;
+      const stale = clock && started < clock.started;
+      // Only a strictly newer durable rewind resets this run. Delayed zero
+      // receipts from an old attempt cannot reset a newer active attempt.
+      const rewind = clock && started > clock.started &&
+        progress.status === 'interrupted' && seconds === 0;
+      const terminal = progress.status === 'complete';
+      if (!stale) {
+        if (!clock || rewind) {
+          clock = { seconds, started, terminal };
+        } else if (!clock.terminal || started > clock.started) {
+          // The frozen terminal receipt is authoritative, even if an old
+          // server or a wall-clock correction briefly inflated a live sample.
+          clock = { seconds: terminal ? seconds : Math.max(clock.seconds, seconds), started, terminal };
+        }
+        this.runs.set(runId, clock);
       }
-      this.runs.set(runId, clock);
     }
     if (paperId) this.link(runId, paperId);
     return clock?.seconds ?? 0;
@@ -37,12 +40,16 @@ export class PaperElapsedProjection {
 
   link(runId: string, paperId: string): void {
     const clock = this.runs.get(runId);
-    if (clock) this.papers.set(paperId, Math.max(this.papers.get(paperId) ?? 0, clock.seconds));
+    const prior = this.papers.get(paperId);
+    if (clock && (!prior?.terminal || clock.terminal)) {
+      this.papers.set(paperId, { seconds: clock.terminal ? clock.seconds : Math.max(prior?.seconds ?? 0, clock.seconds), terminal: clock.terminal });
+    }
   }
 
   saved(paperId: string, persisted: number | undefined): number {
-    const seconds = Math.max(this.papers.get(paperId) ?? 0, duration(persisted));
-    this.papers.set(paperId, seconds);
+    const prior = this.papers.get(paperId);
+    const seconds = prior?.terminal ? Math.max(prior.seconds, duration(persisted)) : Math.max(prior?.seconds ?? 0, duration(persisted));
+    this.papers.set(paperId, { seconds, terminal: prior?.terminal ?? false });
     return seconds;
   }
 }

@@ -1040,8 +1040,8 @@ def exercise(ui: str, workspaces: Path) -> None:
         stop = owner.get_by_role("button", name=f"Stop Paper {scoring_run['number']}")
         expect(stop).to_be_visible(timeout=20000)
         expect(
-            owner.locator(".paper-activity-line").filter(has_text="Waiting for scoring response")
-        ).to_be_visible(timeout=20000)
+            owner.locator(".paper-activity-line").filter(has_text="Waiting")
+        ).to_have_text("Waiting", timeout=20000)
         member.reload()
         member_disclosure = member.get_by_role("button", name="Papers", exact=True)
         if member_disclosure.get_attribute("aria-expanded") == "false":

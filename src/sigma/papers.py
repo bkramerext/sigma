@@ -387,6 +387,31 @@ async def _paper_operation(path: str, *, generating: bool):
 
 
 _active_progress: dict[str, dict[str, Any]] = {}
+# A process-local anchor is tied to the exact live state object. Never
+# extrapolate a persisted terminal receipt or a different worker's state.
+_active_elapsed_anchor: dict[str, tuple[dict[str, Any], float]] = {}
+
+
+def _live_elapsed(key: str, state: dict[str, Any]) -> int:
+    elapsed = int(state["elapsed_seconds"])
+    if state["status"] != "running":
+        return elapsed
+    anchor = _active_elapsed_anchor.get(key)
+    if anchor is not None and anchor[0] is state:
+        return elapsed + max(0, int(monotonic() - anchor[1]))
+    # Compatibility for pre-existing callers/fixtures without a live anchor.
+    updated = datetime.fromisoformat(state["updated_at"])
+    return elapsed + max(0, int((datetime.now(UTC) - updated).total_seconds()))
+
+
+def _set_live_progress(key: str, state: dict[str, Any]) -> None:
+    _active_progress[key] = state
+    _active_elapsed_anchor[key] = (state, monotonic())
+
+
+def _clear_live_progress(key: str) -> None:
+    _active_progress.pop(key, None)
+    _active_elapsed_anchor.pop(key, None)
 # Hold strong references to running authoring tasks independently of SSE clients.
 # Losing a browser connection must never cancel an already dispatched AI call.
 _generation_tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
@@ -4291,18 +4316,16 @@ def _align_published_creator(
 
 
 @project_collaboration.fenced_checkpoint
-def _persist_generation_elapsed(
-    path: str, paper_id: str, run_id: str, elapsed: int
-) -> None:
+def _persist_generation_elapsed(path: str, paper_id: str, run_id: str, elapsed: int) -> bool:
     """Update timing metadata only, preserving the immutable PDF and saved score."""
     descriptor = _paper_version_lock(path, nonblocking=True)
     try:
         record = _read_one(path, paper_id)
         generation = record["generation"]
-        if generation.get("progress_run_id") != run_id:
-            return
-        if elapsed <= generation.get("generation_elapsed_seconds", 0):
-            return
+        if generation.get("progress_run_id") not in {None, run_id}:
+            return False
+        if elapsed <= (generation.get("generation_elapsed_seconds") or 0):
+            return True
         generation["generation_elapsed_seconds"] = elapsed
         encoded = _stored_paper_record_json(record)
         if len(encoded) > MAX_PAPER_BYTES:
@@ -4325,6 +4348,7 @@ def _persist_generation_elapsed(
                     os.close(fd)
             finally:
                 staged.unlink(missing_ok=True)
+        return True
     finally:
         fcntl.flock(descriptor, fcntl.LOCK_UN)
         os.close(descriptor)
@@ -5785,9 +5809,16 @@ def run_progress_list(path: str) -> list[dict[str, Any]]:
                 )
                 key = f"{Path(path).expanduser().resolve()}#paper:{row['run_id']}"
                 live_progress = _active_progress.get(key) or _queued_progress.get(key)
-                # The normal projection advances the whole-generation clock
-                # between milestones. Do not return the raw frozen milestone.
-                live_display = progress_status(path) if live_progress is not None else None
+                # Use the same live elapsed projection as progress_status,
+                # without reopening checkpoint or queue metadata.
+                live_display = dict(live_progress) if live_progress is not None else None
+                if (
+                    live_display is not None
+                    and live_progress is not None
+                    and type(live_progress.get("elapsed_seconds")) is int
+                    and isinstance(live_progress.get("updated_at"), str)
+                ):
+                    live_display["elapsed_seconds"] = _live_elapsed(key, live_progress)
                 stopping = stop_request_pending(path) if live_progress is not None else False
             # The reservation receives its PDF artifact before Score begins.
             # It is not yet a finished pipeline: preserve the live Score step
@@ -5810,7 +5841,11 @@ def run_progress_list(path: str) -> list[dict[str, Any]]:
                 else "complete"
             )
             finished_progress = (
-                {**(live_display or live_progress), "status": projected_status, "paper_id": published_id}
+                {
+                    **(live_display or live_progress),
+                    "status": projected_status,
+                    "paper_id": published_id,
+                }
                 if scoring_live and live_progress is not None
                 else {
                     "status": "complete",
@@ -5821,6 +5856,7 @@ def run_progress_list(path: str) -> list[dict[str, Any]]:
                         if saved_progress is not None
                         and saved_progress.get("paper_id") == published_id
                         and saved_progress.get("run_id") == row["run_id"]
+                        and type(saved_progress.get("elapsed_seconds")) is int
                         else {}
                     ),
                 }
@@ -6071,9 +6107,8 @@ def progress_status(path: str) -> dict[str, Any] | None:
     elif status == "paused":
         status = "interrupted"
     elapsed = int(state["elapsed_seconds"])
-    if running_here and state["status"] == "running":
-        updated_at = datetime.fromisoformat(state["updated_at"])
-        elapsed += max(0, int((datetime.now(UTC) - updated_at).total_seconds()))
+    if running_here:
+        elapsed = _live_elapsed(key, state)
     detail = state.get("detail")
     if status == "cancelled" and isinstance(detail, str) and detail.startswith("Retrying "):
         detail = (
@@ -6094,6 +6129,7 @@ def progress_status(path: str) -> dict[str, Any] | None:
         "total": state["total"],
         "started_at": state["started_at"],
         "elapsed_seconds": elapsed,
+        **({"run_id": state["run_id"]} if isinstance(state.get("run_id"), str) else {}),
         **({"model": state["model"]} if isinstance(state.get("model"), str) else {}),
         **(
             {"reasoning_effort": state["reasoning_effort"]}
@@ -6170,10 +6206,7 @@ def finish_progress(
     now = _now()
     elapsed = int(state["elapsed_seconds"])
     if active and active.get("run_id") == state.get("run_id"):
-        elapsed += max(
-            0,
-            int((datetime.now(UTC) - datetime.fromisoformat(state["updated_at"])).total_seconds()),
-        )
+        elapsed = _live_elapsed(key, state)
     frozen = {
         **state,
         "status": status,
@@ -6212,7 +6245,7 @@ def finish_progress(
     else:
         _write_progress_status(path, frozen)
     if active and active.get("run_id") == state.get("run_id"):
-        _active_progress.pop(key, None)
+        _clear_live_progress(key)
 
 
 def _new_work(
@@ -6428,7 +6461,7 @@ async def _restart_work_locked(
     )
     _clear_work(path)
     _clear_queue_status(path)
-    _active_progress.pop(_paper_state_key(path), None)
+    _clear_live_progress(_paper_state_key(path))
     return {
         "provider_calls_attempted": 0,
         "provider_calls_previous_runs": sum(item["provider_calls_attempted"] for item in history),
@@ -6749,7 +6782,7 @@ async def restart_unfinished_step(
             "detail": "Restart checkpoint prepared · ready to resume",
         }
         _clear_queue_status(path)
-        _active_progress.pop(_paper_state_key(path), None)
+        _clear_live_progress(_paper_state_key(path))
         _save_work(path, next_work)
         persisted = _load_work(path)
         if (
@@ -13976,6 +14009,7 @@ async def _generate_impl(
         # Pre-fix versions deleted their authoring checkpoint before scoring,
         # but left a progress sidecar containing the published paper ID.
         legacy_scoring_id: str | None = None
+        legacy_progress = None
         if incoming_checkpoint is None:
             legacy_progress = _read_progress_status(path)
             if (
@@ -13989,7 +14023,10 @@ async def _generate_impl(
         previous = (incoming_checkpoint or {}).get("progress")
         if isinstance(previous, dict):
             elapsed_before = int(previous["elapsed_seconds"])
-            timing_receipt = _read_progress_status(path)
+            try:
+                timing_receipt = _read_progress_status(path)
+            except (OSError, ProjectError):
+                timing_receipt = None
             if (
                 timing_receipt is not None
                 and timing_receipt.get("run_id") == previous.get("run_id")
@@ -14099,7 +14136,7 @@ async def _generate_impl(
                 retry_section is None or section_number == int(retry_section.group(1))
             ):
                 updated.pop("detail", None)
-            _active_progress[project_key] = updated
+            _set_live_progress(project_key, updated)
             if work:
                 work["progress"] = updated
             try:
@@ -14230,7 +14267,7 @@ async def _generate_impl(
                 and published_progress_id
             ):
                 saved_progress["paper_id"] = published_progress_id
-            _active_progress[project_key] = saved_progress
+            _set_live_progress(project_key, saved_progress)
             if work:
                 work["progress"] = {
                     key: value for key, value in saved_progress.items() if key != "paper_id"
@@ -14256,6 +14293,7 @@ async def _generate_impl(
                         "current": current,
                         "total": total,
                         "started_at": started_at,
+                        "run_id": run_id,
                         "elapsed_seconds": elapsed,
                         "detail": detail,
                         "sections_total": saved_progress.get("sections_total"),
@@ -14291,7 +14329,7 @@ async def _generate_impl(
                     finish_progress(path, "failed", expected_run_id=run_id)
                 active = _active_progress.get(project_key)
                 if active and active.get("run_id") == run_id:
-                    _active_progress.pop(project_key, None)
+                    _clear_live_progress(project_key)
 
             task.add_done_callback(clear_active)
 
@@ -14604,10 +14642,11 @@ async def _generate_impl(
                 # Timing is advisory: a busy metadata lock must not turn a
                 # completed PDF and score into a generation failure.
                 try:
-                    _persist_generation_elapsed(path, paper_id, run_id, elapsed)
-                    saved_record["generation"]["generation_elapsed_seconds"] = max(
-                        elapsed, saved_record["generation"].get("generation_elapsed_seconds", 0)
-                    )
+                    if _persist_generation_elapsed(path, paper_id, run_id, elapsed):
+                        saved_record["generation"]["generation_elapsed_seconds"] = max(
+                            elapsed,
+                            saved_record["generation"].get("generation_elapsed_seconds") or 0,
+                        )
                 except (OSError, ProjectError):
                     logging.getLogger("sigma.lifecycle").warning(
                         "paper.final_elapsed_metadata_unavailable"
@@ -14618,6 +14657,9 @@ async def _generate_impl(
             _clear_reset_ledger(path)
             if completed is not None:
                 _write_progress_status(path, {**completed, "paper_id": paper_id})
+            # The same identity-checked receipt also projects the final
+            # duration if canonical metadata was temporarily locked.
+            _project_terminal_elapsed(path, saved_record)
             work.clear()
             return {
                 key: saved_record[key]
@@ -16719,25 +16761,29 @@ def _project_terminal_elapsed(path: str, record: dict[str, Any]) -> None:
     if not isinstance(generation, dict):
         return
     run_id = generation.get("progress_run_id")
-    if not isinstance(run_id, str) or not re.fullmatch(r"[0-9a-f]{32}", run_id):
-        return
+    receipt = None
     try:
-        with paper_run_scope(run_id):
-            receipt = _read_progress_status(path)
+        if isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{32}", run_id):
+            with paper_run_scope(run_id):
+                receipt = _read_progress_status(path)
         if receipt is None and _paper_run_id.get() is None:
+            receipt = _read_progress_status(path)
+        elif receipt is None and _paper_run_id.get() == run_id:
             receipt = _read_progress_status(path)
     except (OSError, ProjectError):
         return
     if (
         receipt is not None
-        and receipt.get("run_id") == run_id
+        and (run_id is None or receipt.get("run_id") == run_id)
         and receipt.get("paper_id") == record.get("paper_id")
         and receipt.get("status") in {"complete", "cancelled", "paused", "failed"}
     ):
         elapsed = receipt["elapsed_seconds"]
         record["generation"] = {
             **generation,
-            "generation_elapsed_seconds": max(elapsed, generation.get("generation_elapsed_seconds") or 0),
+            "generation_elapsed_seconds": max(
+                elapsed, generation.get("generation_elapsed_seconds") or 0
+            ),
         }
 
 

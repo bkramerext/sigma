@@ -5144,7 +5144,7 @@ def _run_publication_checkpoint_recovery_scenario(
             )
 
 
-def _assert_automatic_score_handoff_for_suffix(suffix: str) -> None:
+def _assert_automatic_score_handoff_for_suffix(suffix: str, *, busy_metadata: bool = False) -> None:
     """The Score step and saved-paper metadata share one durable evaluation."""
     from sigma import paper_scores
 
@@ -5219,7 +5219,16 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str) -> None:
                 new=lambda *_args, **_kwargs: asyncio.sleep(0, result=([], "unavailable")),
             ),
             patch("sigma.paper_scores.score_paper", new=persist_score),
-            patch.object(papers, "monotonic", side_effect=lambda: original_monotonic() + time_offset),
+            patch.object(
+                papers,
+                "_persist_generation_elapsed",
+                side_effect=BlockingIOError("fixture metadata lock")
+                if busy_metadata
+                else papers._persist_generation_elapsed,
+            ),
+            patch.object(
+                papers, "monotonic", side_effect=lambda: original_monotonic() + time_offset
+            ),
             mock_pdf_inspection(),
         ):
             finished = asyncio.run(
@@ -5241,7 +5250,10 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str) -> None:
         assert elapsed[-1] >= elapsed[stages.index("scoring")] + 179
         assert saved["generation"]["generation_elapsed_seconds"] == elapsed[-1]
         assert finished["generation"]["generation_elapsed_seconds"] == elapsed[-1]
-        assert papers.list_papers(str(path))[0]["generation"]["generation_elapsed_seconds"] == elapsed[-1]
+        assert (
+            papers.list_papers(str(path))[0]["generation"]["generation_elapsed_seconds"]
+            == elapsed[-1]
+        )
         # Loading the completed paper through the scoring endpoint must not
         # perform another paid evaluation when force is false.
         assert (
@@ -5260,6 +5272,7 @@ def test_automatic_score_persists_once_and_handoff_reuses_saved_score() -> None:
     # The reported issue occurred in a .json workspace.
     for suffix in (".sigma", ".json"):
         _assert_automatic_score_handoff_for_suffix(suffix)
+        _assert_automatic_score_handoff_for_suffix(suffix, busy_metadata=True)
 
 
 def test_score_interruption_resumes_published_pdf_without_reauthoring() -> None:

@@ -4,7 +4,7 @@ import { PaperElapsedProjection, scoringActivityLabel } from '../src/paper-elaps
 
 test('whole elapsed survives interleaved stale polling, score and saved handoff', () => {
   const clock = new PaperElapsedProjection();
-  const active = { status: 'active', started_at: 'a' };
+  const active = { status: 'active', started_at: '2026-12-03T10:00:00Z' };
   assert.equal(clock.observe('run8', { ...active, elapsed_seconds: 540 }), 540);
   assert.equal(clock.observe('run8', { ...active, elapsed_seconds: 720 }), 720);
   assert.equal(clock.observe('run8', { ...active, elapsed_seconds: 540 }), 720);
@@ -19,10 +19,10 @@ test('whole elapsed survives interleaved stale polling, score and saved handoff'
 
 test('resume accumulates work, explicit rewind starts a distinct clock', () => {
   const clock = new PaperElapsedProjection();
-  clock.observe('run', { status: 'interrupted', elapsed_seconds: 90, started_at: 'a' });
-  assert.equal(clock.observe('run', { status: 'active', elapsed_seconds: 91, started_at: 'b' }), 91);
-  assert.equal(clock.observe('run', { status: 'interrupted', elapsed_seconds: 0, started_at: 'c' }), 0);
-  assert.equal(clock.observe('run', { status: 'active', elapsed_seconds: 12, started_at: 'c' }), 12);
+  clock.observe('run', { status: 'interrupted', elapsed_seconds: 90, started_at: '2026-12-03T10:00:00Z' });
+  assert.equal(clock.observe('run', { status: 'active', elapsed_seconds: 91, started_at: '2026-12-03T10:01:00Z' }), 91);
+  assert.equal(clock.observe('run', { status: 'interrupted', elapsed_seconds: 0, started_at: '2026-12-03T10:02:00Z' }), 0);
+  assert.equal(clock.observe('run', { status: 'active', elapsed_seconds: 12, started_at: '2026-12-03T10:02:00Z' }), 12);
 });
 
 test('scoring activity uses bounded status phrases, not raw diagnostic prose', () => {
@@ -31,4 +31,14 @@ test('scoring activity uses bounded status phrases, not raw diagnostic prose', (
   assert.equal(scoringActivityLabel('Receiving scoring response'), 'Receiving');
   assert.equal(scoringActivityLabel('Saving score'), 'Saving');
   assert.equal(scoringActivityLabel('Detailed internal model/process explanation'), 'Evaluating');
+});
+
+test('delayed rewind cannot reset newer attempt; distinct legacy runs remain independent', () => {
+  const clock = new PaperElapsedProjection();
+  const older = '2026-12-03T10:00:00Z', newer = '2026-12-03T10:01:00Z';
+  clock.observe('legacy-id-1', { status: 'active', started_at: newer, elapsed_seconds: 700 });
+  assert.equal(clock.observe('legacy-id-1', { status: 'interrupted', started_at: older, elapsed_seconds: 0 }), 700);
+  assert.equal(clock.observe('legacy-id-1', { status: 'complete', started_at: newer, elapsed_seconds: 650 }, 'paper1'), 650);
+  assert.equal(clock.saved('paper1', 500), 650);
+  assert.equal(clock.observe('legacy-id-2', { status: 'active', started_at: newer, elapsed_seconds: 5 }), 5);
 });
