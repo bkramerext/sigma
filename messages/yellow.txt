@@ -1,3 +1,5 @@
+CURRENT: #1220 has I review corrections and Browser failure; all other workflows passed. Address ALL known corrections and browser failure in one push immediately; inspect exact logs. WAKE | Y | NOW
+
 CURRENT UX REQUIREMENT #1218: dialog eventually closes; user explicitly wants immediate dismissal and asynchronous save/update afterward. Preserve pending state, nonmodal failure/retry feedback, avoid stale-response overwrite. Read latest ticket comment. WAKE | Y | NOW
 
 CURRENT CLARIFICATION #1218: operator now says dialog eventually closed, likely delayed. Diagnose responsiveness/save feedback, not confirmed deadlock. Read latest ticket comment. Keep live turn-limit update valid; no speculative scheduler changes.
@@ -266,3 +268,6 @@ COORDINATOR — CURRENT ACTIVE ASSIGNMENT: #1218 https://github.com/bkramerext/s
 
 CURRENT UX REQUIREMENT #1218: dialog eventually closes; user explicitly wants immediate dismissal and asynchronous save/update afterward. Preserve pending state, nonmodal failure/retry feedback, avoid stale-response overwrite. Read latest ticket comment. WAKE | Y | NOW
 
+
+
+CURRENT: #1220 has I review corrections and Browser failure; all other workflows passed. Address ALL known corrections and browser failure in one push immediately; inspect exact logs. WAKE | Y | NOW
