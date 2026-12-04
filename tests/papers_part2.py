@@ -2803,11 +2803,16 @@ def _assert_public_whitespace_stall_resume(suffix: str) -> None:
             "3": [5],
         }
         assert final_checkpoint["section_drafts"]["1"] == saved["section_drafts"]["1"]
-        assert final_checkpoint["provider_calls_total"] == count + 2
+        # Lifetime includes proofreader dispatches; the section receipt
+        # sequence and authoring counter exclude those later calls.
+        assert final_checkpoint["provider_calls"] == count + 2
         generation = published["generation"]
-        assert generation["provider_calls_lifetime_total"] == count + 2
+        assert proofreading_calls > 0
         assert generation["proofreading"]["provider_calls_attempted"] == proofreading_calls
-        assert generation["provider_calls_attempted"] == count + 2 + proofreading_calls
+        expected_total = count + 2 + proofreading_calls
+        assert final_checkpoint["provider_calls_total"] == expected_total
+        assert generation["provider_calls_lifetime_total"] == expected_total
+        assert generation["provider_calls_attempted"] == expected_total
         assert len(papers.list_papers(str(path))) == 1
         assert papers._load_work(str(path)) is None
 
