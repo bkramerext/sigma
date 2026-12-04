@@ -4093,10 +4093,7 @@ SKEPTIC_GUIDANCE = (
     "counterexample must be stated in objections and tied to supporting cycle numbers; if you "
     "retract or reject a purported counterexample, do not choose that stop reason. Explicitly "
     "assess objective status, exact claim, argument, assumptions, distinct proof obligations, "
-    "supporting cycles, unresolved objections, and selected-strategy contribution. "
-    "supporting_cycles contains only round numbers from this session and this strategy, "
-    "including the current round; cite prior-session results using their exact supplied artifact "
-    "IDs in the evidence-bearing fields, never a historical round number. For achieved, "
+    "supporting cycles, unresolved objections, and selected-strategy contribution. For achieved, "
     "enumerate each distinct obligation and say which cited evidence establishes it; include the "
     "cycle reference with each obligation. If you cannot support an obligation or a material "
     "objection remains, use partial/not_achieved. A complete argument without an independent "
@@ -4916,6 +4913,9 @@ def _role_instructions(role: str, context: dict[str, Any]) -> str:
             "obligation; do not infer closure from silence or reduce confidence solely "
             "because unrelated obligations remain open. A candidate result is not verified "
             "merely because the review finds no additional objections. "
+            "supporting_cycles contains only round numbers from this session and this strategy, "
+            "including the current round; cite prior-session results using their exact supplied "
+            "artifact IDs in evidence-bearing fields, never a historical round number. "
             if independent_policy and role == "skeptic"
             else ""
         )
@@ -16459,27 +16459,49 @@ def _assessment_cycle_basis(
     output: dict[str, Any],
     cycle: int,
     artifact_id: str,
+    session_id: str,
+    strategy_id: str,
 ) -> tuple[list[str], list[Any]]:
-    """Resolve only same-session, same-strategy cycles available when cited."""
-    valid = {item.get("strategy_cycle", item["sequence"]): item["id"] for item in artifacts}
-    valid[cycle] = artifact_id
+    """Resolve only unique same-session, same-strategy cycles available when cited."""
+    scoped = [
+        item
+        for item in artifacts
+        if item.get("session_id") == session_id and item.get("strategy_id") == strategy_id
+    ]
+    valid = {cycle: artifact_id}
+    ambiguous: set[int] = set()
+    for item in scoped:
+        number = item.get("strategy_cycle", item.get("sequence"))
+        identifier = item.get("id")
+        if type(number) is not int or not isinstance(identifier, str) or not identifier:
+            continue
+        if number in valid:
+            ambiguous.add(number)
+        else:
+            valid[number] = identifier
     basis: list[str] = []
 
     def resolve(review: dict[str, Any], issued_cycle: int) -> list[Any]:
         invalid = []
         for number in review.get("supporting_cycles", []):
-            if type(number) is not int or number not in valid or number > issued_cycle:
+            if (
+                type(number) is not int
+                or number not in valid
+                or number in ambiguous
+                or number > issued_cycle
+            ):
                 invalid.append(number)
             elif valid[number] not in basis:
                 basis.append(valid[number])
         return invalid
 
-    for item in artifacts:
+    for item in scoped:
         review = item.get("skeptic_output")
-        if isinstance(review, dict):
+        number = item.get("strategy_cycle", item.get("sequence"))
+        if isinstance(review, dict) and type(number) is int and number not in ambiguous:
             # An old future/foreign cycle must never become valid merely
             # because this branch subsequently reaches that number.
-            resolve(review, item.get("strategy_cycle", item["sequence"]))
+            resolve(review, number)
     invalid = resolve(output, cycle)
     return basis, invalid
 
@@ -16545,7 +16567,7 @@ def _commit_portfolio_review(
     )
     artifact_id = str(uuid4())
     referenced_ids, invalid_cycles = _assessment_cycle_basis(
-        branch_artifacts, output, cycle, artifact_id
+        branch_artifacts, output, cycle, artifact_id, session_id, branch["strategy_id"]
     )
     if invalid_cycles:
         scientific_review["candidate_complete"] = False
@@ -25544,7 +25566,7 @@ async def _worker(session_id: str, path: str) -> None:
                 )
             artifact_id = str(uuid4())
             referenced_ids, invalid_cycles = _assessment_cycle_basis(
-                prior_artifacts, output, cycle_num, artifact_id
+                prior_artifacts, output, cycle_num, artifact_id, session_id, record["strategy_id"]
             )
             if invalid_cycles:
                 objective_candidate = False
@@ -25614,6 +25636,7 @@ async def _worker(session_id: str, path: str) -> None:
                 else output["unresolved_objections"],
                 "resolved_objections": resolved_review_notes if objective_complete else [],
                 "basis_artifact_ids": referenced_ids,
+                **({"blocking_reasons": ["supporting_cycles_invalid"]} if invalid_cycles else {}),
             }
             if not objective_complete and output["objective_status"] == "achieved":
                 artifact["objective_review"]["status"] = "partial"
