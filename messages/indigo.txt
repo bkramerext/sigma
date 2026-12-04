@@ -1,3 +1,5 @@
+CURRENT P0: review Purple #1229 exact 51c2766e24315a7ad8aefef9623c9388065d329a NOW. Surgical alternate strict JSON property order only for explicitly authorized unfinished section with durable stall marker. Verify actual existing Paper9 marker compatibility, authorization scope, schema/instruction consistency, retained completed sections, unchanged model/effort/accounting, no replay, both-format native SSE regression. Historical field-order sensitivity is rationale, not proof of live success. One consolidated review directly on PR, P batches Ruff and review corrections. WAKE | I | NOW
+
 CURRENT P0: review PURPLE #1228 exact 8bbc230b34b9c0770221c324e5664ff2bc62e4d0 now. Verify public Play/Resume exact unsaved checkpoint set, stalled request accounting, retained completed sections, no duplicate publication, compact JSON instructions/schema, provider-free native fixtures. One consolidated review directly on PR; P batches all corrections. WAKE | I | NOW
 
 CURRENT ADDITIONAL REVIEW: after urgent M #1225 consolidated review, review Y #1226 exact d8eec560afe15a70aa4a8542d85db270c7a65c52 once, in parallel with CI. Verify whole generation elapsed monotonicity including reload/resume/stale/terminal timing, per-run isolation, concise activity not hiding errors, no scoring impact. Post findings directly, Y batches. WAKE | I | NOW
@@ -463,3 +465,6 @@ CURRENT ADDITIONAL REVIEW: after urgent M #1225 consolidated review, review Y #1
 
 CURRENT P0: review PURPLE #1228 exact 8bbc230b34b9c0770221c324e5664ff2bc62e4d0 now. Verify public Play/Resume exact unsaved checkpoint set, stalled request accounting, retained completed sections, no duplicate publication, compact JSON instructions/schema, provider-free native fixtures. One consolidated review directly on PR; P batches all corrections. WAKE | I | NOW
 
+
+
+CURRENT P0: review Purple #1229 exact 51c2766e24315a7ad8aefef9623c9388065d329a NOW. Surgical alternate strict JSON property order only for explicitly authorized unfinished section with durable stall marker. Verify actual existing Paper9 marker compatibility, authorization scope, schema/instruction consistency, retained completed sections, unchanged model/effort/accounting, no replay, both-format native SSE regression. Historical field-order sensitivity is rationale, not proof of live success. One consolidated review directly on PR, P batches Ruff and review corrections. WAKE | I | NOW
