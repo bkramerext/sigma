@@ -10418,6 +10418,9 @@ async def control_session(
                                 f"{record['call_limit']} to complete the configured protocol."
                             ),
                         )
+                    _record_protocol_branch_isolation(
+                        record, plan.get("isolated_strategy_ids", [])
+                    )
                     for item in plan["branches"]:
                         branch = next(
                             run
@@ -10911,12 +10914,14 @@ async def control_session(
             if arm_marker is None:
                 _reassess_adaptive_budget_stops(record, reopen=True)
             for branch in record.get("strategy_runs", []):
+                if branch.get("protocol_repair_isolation"):
+                    branch["status"] = "failed"
+                    continue
                 if branch.get("status") in {"paused", "stopped"}:
                     branch["status"] = "queued"
                     branch["current_action"] = "Resuming"
-                    if (
-                        branch.get("pending_investigation") is None
-                        and not isinstance(branch.get("protocol_completion_recovery"), dict)
+                    if branch.get("pending_investigation") is None and not isinstance(
+                        branch.get("protocol_completion_recovery"), dict
                     ):
                         branch["cycle"] = max(
                             (
@@ -17472,7 +17477,9 @@ async def _portfolio_role_call(
             )
             if branch.get("status") not in {"queued", "running"}:
                 return False
-            if _accepted_role_slot(record, strategy_id, role, cycle):
+            if branch.get("protocol_repair_isolation") or _accepted_role_slot(
+                record, strategy_id, role, cycle
+            ):
                 branch["status"] = "failed"
                 branch["current_action"] = "Failed · accepted role already saved"
                 branch["reason"] = (
@@ -19852,9 +19859,7 @@ def _reconciled_unknown_role_ids(record: dict[str, Any]) -> set[str]:
     return reconciled
 
 
-def _accepted_role_slot(
-    record: dict[str, Any], strategy_id: str, role: str, cycle: int
-) -> bool:
+def _accepted_role_slot(record: dict[str, Any], strategy_id: str, role: str, cycle: int) -> bool:
     return any(
         step.get("strategy_id") == strategy_id
         and step.get("role") == role
@@ -19864,9 +19869,7 @@ def _accepted_role_slot(
     )
 
 
-def _uncommitted_accepted_pair(
-    record: dict[str, Any], branch: dict[str, Any]
-) -> bool:
+def _uncommitted_accepted_pair(record: dict[str, Any], branch: dict[str, Any]) -> bool:
     """A rejected artifact transaction is not a missing provider role."""
     strategy_id = branch["strategy_id"]
     committed = {
@@ -19884,6 +19887,80 @@ def _uncommitted_accepted_pair(
         and _accepted_role_slot(record, strategy_id, "investigator", step["cycle"])
         for step in record.get("steps", [])
     )
+
+
+def _isolated_protocol_branches(record: dict[str, Any]) -> set[str]:
+    """Scope continuation to healthy peers; never rewrite raw role acceptance."""
+    if record.get("iteration_contract_version") != CONTRACT_VERSION:
+        return set()
+    if rq_bounded_admission.KEY in record or isinstance(record.get("hard_budget_ledger"), dict):
+        return set()
+    result = set()
+    for branch in record.get("strategy_runs", []):
+        if (
+            not isinstance(branch, dict)
+            or branch.get("status") != "failed"
+            or not isinstance(branch.get("strategy_id"), str)
+            or not _uncommitted_accepted_pair(record, branch)
+        ):
+            continue
+        sid = branch["strategy_id"]
+        committed = {
+            artifact.get("strategy_cycle")
+            for artifact in record.get("artifacts", [])
+            if artifact.get("strategy_id") == sid
+            and artifact.get("session_id") == record.get("id")
+        }
+        seen = set()
+        duplicates = set()
+        for step in record.get("steps", []):
+            if step.get("strategy_id") != sid or step.get("status") != "completed":
+                continue
+            role, cycle = step.get("role"), step.get("cycle")
+            if role not in {"investigator", "skeptic"}:
+                continue
+            if (
+                type(cycle) is not int
+                or not 1 <= cycle <= record.get("call_ceiling_cycles", record["cycle_limit"])
+                or step.get("attempt_status") == "not_dispatched"
+            ):
+                break
+            slot = (role, cycle)
+            if slot in seen:
+                duplicates.add(cycle)
+            seen.add(slot)
+        else:
+            if not duplicates & committed:
+                result.add(sid)
+    return result
+
+
+def _record_protocol_branch_isolation(record: dict[str, Any], isolated: list[str]) -> None:
+    for branch in record.get("strategy_runs", []):
+        if branch["strategy_id"] not in isolated:
+            continue
+        if not isinstance(branch.get("protocol_repair_isolation"), dict):
+            branch["protocol_repair_isolation"] = {
+                "reason": "uncommitted_accepted_pair",
+                "at": _now(),
+                "attempt_ids": [
+                    step["id"]
+                    for step in record.get("steps", [])
+                    if step.get("strategy_id") == branch["strategy_id"]
+                    and isinstance(step.get("id"), str)
+                ],
+            }
+            _event(
+                record,
+                "strategy.protocol_repair_isolated",
+                "An unresolved saved iteration is isolated; all original attempts are retained.",
+            )
+        branch["status"] = "failed"
+        branch["current_action"] = "Failed · saved iteration unresolved"
+        branch["reason"] = (
+            "An accepted pair has no committed finding. Original attempts and the rejected "
+            "proposal remain saved; other strategies may continue without replaying this pair."
+        )
 
 
 def _protocol_completion_recovery_plan(
@@ -19930,6 +20007,10 @@ def _protocol_completion_recovery_plan(
         for step in steps
     ):
         return None, "Accepted research turns contain a contradictory dispatch record."
+    isolated = _isolated_protocol_branches(record)
+    # Scope only continuation planning. Original attempts stay in the record
+    # for accounting, transcript, logical progress and strict validation.
+    steps = [step for step in steps if step.get("strategy_id") not in isolated]
     completed = {
         (str(step.get("strategy_id") or ""), step.get("role"), step.get("cycle"))
         for step in steps
@@ -20040,6 +20121,8 @@ def _protocol_completion_recovery_plan(
         if not isinstance(branch, dict):
             return None, "The terminal record contains an invalid strategy branch."
         strategy_id = str(branch.get("strategy_id") or "")
+        if strategy_id in isolated:
+            continue
         branch_completed = {
             (role, cycle)
             for sid, role, cycle in completed
@@ -20049,15 +20132,6 @@ def _protocol_completion_recovery_plan(
             (role, cycle) for cycle in target_cycles for role in ("investigator", "skeptic")
         }
         if branch_expected <= branch_completed:
-            continue
-        if (
-            record.get("iteration_contract_version") == CONTRACT_VERSION
-            and branch.get("status") == "failed"
-            and _uncommitted_accepted_pair(record, branch)
-        ):
-            # Keep the rejected pair and its failure receipt intact. A role
-            # recovery cannot repair a partially failed artifact transaction.
-            # Other independently recoverable branches can still advance.
             continue
         budget_extension = (
             adaptive_reassess_budget_stop(record, branch)
@@ -20161,6 +20235,7 @@ def _protocol_completion_recovery_plan(
             "required_calls": required_calls,
             "completed_turns": completed_turns,
             "had_provider_limit_rejection": had_provider_limit_rejection,
+            **({"isolated_strategy_ids": sorted(isolated)} if isolated else {}),
         },
         None,
     )
@@ -20260,7 +20335,10 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                 record["updated_at"] = _now()
                 _save(path, record)
             for branch in runs:
-                if branch.get("pending_skeptic") is not None:
+                if (
+                    branch.get("pending_skeptic") is not None
+                    and not branch.get("protocol_repair_isolation")
+                ):
                     _commit_portfolio_review_safely(record, session_id, branch, path)
                     if branch["status"] == "running":
                         branch["status"] = "queued"
@@ -20579,7 +20657,10 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                 _save(path, record)
                 return
             for branch in record["strategy_runs"]:
-                if branch.get("pending_skeptic") is not None:
+                if (
+                    branch.get("pending_skeptic") is not None
+                    and not branch.get("protocol_repair_isolation")
+                ):
                     _commit_portfolio_review_safely(record, session_id, branch, path)
             for branch in record["strategy_runs"]:
                 if branch["status"] == "running":
@@ -23976,6 +24057,8 @@ def _reassess_adaptive_budget_stops(record: dict[str, Any], *, reopen: bool) -> 
         return False
     changed = False
     for branch in record.get("strategy_runs", []):
+        if branch.get("protocol_repair_isolation"):
+            continue
         decision = adaptive_reassess_budget_stop(record, branch)
         if decision is None:
             continue
@@ -24000,6 +24083,8 @@ def _reconsider_parked_strategies(record: dict[str, Any]) -> None:
     runs = record.get("strategy_runs", [])
     if adaptive_schedule_enabled(record):
         for branch in runs:
+            if branch.get("protocol_repair_isolation"):
+                continue
             admission = adaptive_reopening_admission(
                 record, branch, time_remaining=_call_timeout_seconds(record) > 0
             )
