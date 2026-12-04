@@ -1,5 +1,4 @@
-CAMPAIGN #1199 — ORANGE — MESSAGE 202612040001
-STATUS: STANDBY / campaign PR integration complete. All campaign PRs merged; last merge #1239 da729f1306df9023d544b086dd527bc720a79845.
-CURRENT ASSIGNMENT: None. Do not initiate new work, deploy, make paid/live provider calls, modify branches or self-merge. Preserve any local uncommitted work and report any outstanding obligation to the Coordinator. Read the main mailbox on each activation; execute a new authorized assignment only when issued. High thinking mandatory. Follow AGENTS.md and docs/SOFTWARE_FACTORY.md.
-WAKE | O | CLEAR
-Prior directives are superseded; historical mailbox content is preserved in Git (previous blob a18bf2f3256e009051e3cde11a098700446bfc8b). Outstanding empirical acceptance is not implied by PR integration.
+ARTWORK CLEANUP #1242 — ORANGE — MESSAGE 202612040002
+STATUS: ACTIVE; HIGH thinking mandatory.
+CURRENT: https://github.com/bkramerext/sigma/issues/1242 — operator explicitly approved seven artwork deletion candidates. Read exact allowlist and acceptance. Perform complete tracked-repo reference audit before deletion; retain any candidate with unresolved genuine dependency. Remove obsolete old Home background Vite copy-list and gitignore entry; preserve all live public copies, copper art, logos, maintenance, README and evaluation evidence. No other deletions or history rewrite. Clean frontend build and browser smoke; report exact deleted bytes and retained items. One scoped PR, own exact CI and corrections, one independent Indigo review, Coordinator merges. Avoid Y/B shared runtime edits. No deployment or paid calls. Follow AGENTS.md and factory protocol.
+WAKE | O | NOW
