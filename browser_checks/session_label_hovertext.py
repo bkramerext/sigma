@@ -307,6 +307,14 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
             }
             writes = []
             pending = []
+            projection = {"status": "running", "revision": 0}
+            public_session = {}
+
+            def wait_for_write():
+                deadline = time.monotonic() + 5
+                while not pending and time.monotonic() < deadline:
+                    page.wait_for_timeout(25)
+                assert len(pending) == 1, writes
 
             def settings_route(route):
                 writes.append(route.request.post_data_json["settings"])
@@ -315,10 +323,12 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
             def projected_session(value):
                 return {
                     **value,
-                    "status": "running",
+                    "status": projection["status"],
                     "scheduler_version": 2,
                     "cycle_limit": saved_settings["turn_limit"],
                     "session_settings": dict(saved_settings),
+                    "updated_at": f"2099-01-01T00:00:0{projection['revision']}+00:00",
+                    "explicit_resume_turn_available": projection["status"] == "paused",
                 }
 
             def sessions_route(route):
@@ -328,13 +338,19 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
                 )
                 body = response.json()
                 if "sessions" in body:
+                    for item in body["sessions"]:
+                        if item["id"] == session["id"]:
+                            public_session.update(item)
                     body["sessions"] = [projected_session(item) for item in body["sessions"]]
                 else:
+                    public_session.update(body)
                     body = projected_session(body)
                 route.fulfill(json=body)
 
-            page.route(re.compile(r"/api/projects/research-sessions/[^/]+/settings$"), settings_route)
-            page.route(re.compile(r"/api/projects/research-sessions(?:/[^/?]+)?\?path="), sessions_route)
+            settings_pattern = re.compile(r"/api/projects/research-sessions/[^/]+/settings$")
+            session_pattern = re.compile(r"/api/projects/research-sessions(?:/[^/?]+)?\?path=")
+            page.route(settings_pattern, settings_route)
+            page.route(session_pattern, sessions_route)
             page.reload()
             expect(row.locator(".session-status")).to_have_text("running", timeout=20000)
             row.locator(".session-settings-action").click()
@@ -342,20 +358,22 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
             dialog.locator("#session-settings-turns").fill("8")
             dialog.get_by_role("button", name="Close Session Settings").click()
             expect(dialog).to_have_count(0, timeout=1000)
-            expect(row.get_by_role("status").filter(has_text="Saving session settings")).to_be_visible()
+            saving = row.get_by_role("status").filter(has_text="Saving session settings")
+            expect(saving).to_be_visible()
+            wait_for_write()
             row.locator(".session-settings-action").click()
             expect(dialog.locator("#session-settings-turns")).to_have_value("8")
             dialog.locator("#session-settings-turns").fill("9")
             dialog.get_by_role("button", name="Close Session Settings").click()
             expect(dialog).to_have_count(0, timeout=1000)
             # The original write must not overwrite the newer pending edit.
-            page.wait_for_timeout(100)
-            assert len(pending) == 1, writes
+            assert len(pending) == 1 and writes[0]["turn_limit"] == 8, writes
             saved_settings.update(writes[0])
-            pending.pop(0).fulfill(json=projected_session(session))
-            expect(row.get_by_role("status").filter(has_text="Saving session settings")).to_be_visible()
-            page.wait_for_timeout(100)
-            assert len(pending) == 1 and writes[-1]["turn_limit"] == 9, writes
+            projection["revision"] += 1
+            pending.pop(0).fulfill(json=projected_session(public_session))
+            expect(saving).to_be_visible()
+            wait_for_write()
+            assert writes[-1]["turn_limit"] == 9, writes
             pending.pop(0).fulfill(status=400, json={"error": "Fixture settings rejected"})
             failure = row.get_by_role("alert").filter(has_text="Fixture settings rejected")
             expect(failure).to_be_visible()
@@ -364,20 +382,46 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
             dialog.get_by_role("button", name="Close Session Settings").click()
             expect(dialog).to_have_count(0)
             failure.get_by_role("button", name="Retry", exact=True).click()
-            expect(row.get_by_role("status").filter(has_text="Saving session settings")).to_be_visible()
-            page.wait_for_timeout(100)
-            assert len(pending) == 1 and writes[-1]["turn_limit"] == 9, writes
+            expect(saving).to_be_visible()
+            wait_for_write()
+            assert writes[-1]["turn_limit"] == 9, writes
             saved_settings.update(writes[-1])
-            pending.pop(0).fulfill(json=projected_session(session))
-            expect(row.get_by_role("status").filter(has_text="Saving session settings")).to_have_count(0)
+            projection["revision"] += 1
+            pending.pop(0).fulfill(json=projected_session(public_session))
+            expect(saving).to_have_count(0)
             expect(failure).to_have_count(0)
             row.locator(".session-settings-action").click()
             expect(dialog.locator("#session-settings-turns")).to_have_value("9")
             dialog.get_by_role("button", name="Close Session Settings").click()
             expect(dialog).to_have_count(0)
             assert [item["turn_limit"] for item in writes] == [8, 9, 9], writes
-            page.unroute(re.compile(r"/api/projects/research-sessions/[^/]+/settings$"), settings_route)
-            page.unroute(re.compile(r"/api/projects/research-sessions(?:/[^/?]+)?\?path="), sessions_route)
+            # Paused sessions must not Resume with a pending or rejected edit.
+            projection["status"] = "paused"
+            projection["revision"] += 1
+            page.reload()
+            expect(row.locator(".session-status")).to_have_text("stopped", timeout=20000)
+            resume = row.get_by_role("button", name="Resume Session 1", exact=True)
+            expect(resume).to_be_enabled()
+            row.locator(".session-settings-action").click()
+            dialog.locator("#session-settings-turns").fill("10")
+            # Let the autosave start, then close. It must not be duplicated.
+            wait_for_write()
+            dialog.get_by_role("button", name="Close Session Settings").click()
+            expect(dialog).to_have_count(0, timeout=1000)
+            expect(resume).to_be_disabled()
+            pending.pop(0).fulfill(status=400, json={"error": "Fixture settings rejected"})
+            expect(failure).to_be_visible()
+            expect(resume).to_be_disabled()
+            failure.get_by_role("button", name="Use saved settings", exact=True).click()
+            expect(failure).to_have_count(0)
+            expect(resume).to_be_enabled()
+            row.locator(".session-settings-action").click()
+            expect(dialog.locator("#session-settings-turns")).to_have_value("9")
+            dialog.get_by_role("button", name="Close Session Settings").click()
+            expect(dialog).to_have_count(0)
+            assert [item["turn_limit"] for item in writes] == [8, 9, 9, 10], writes
+            page.unroute(settings_pattern, settings_route)
+            page.unroute(session_pattern, sessions_route)
             page.reload()
             expect(row.locator(".session-status")).to_have_text("stopped", timeout=20000)
             # Restore the original disclosure state for the remaining hover checks.

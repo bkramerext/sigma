@@ -1762,7 +1762,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
   const [settingsDialog, setSettingsDialog] = useState<{ mode: 'start' | 'edit'; initial: SessionSettings; sessionId?: string } | null>(null);
   // Serialize auto-saves so a slower earlier request cannot overwrite newer edits.
   const sessionSettingsSaveQueue = useRef<Promise<void>>(Promise.resolve());
-  type SettingsWrite = { snapshot: SessionSettings; status: 'saving' | 'failed'; message?: string };
+  type SettingsWrite = { snapshot: SessionSettings; status: 'saving' | 'reconciling' | 'failed'; message?: string };
   const sessionSettingsWrites = useRef<Record<string, SettingsWrite>>({});
   const [settingsWrites, setSettingsWrites] = useState<Record<string, SettingsWrite>>({});
   // Reject reads issued before a successful settings write if their saved
@@ -2482,7 +2482,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
 
   async function discardSessionSettings(sessionId: string, failed: SettingsWrite) {
     if (sessionSettingsWrites.current[sessionId] !== failed) return;
-    const reconciling: SettingsWrite = { snapshot: failed.snapshot, status: 'saving' };
+    const reconciling: SettingsWrite = { snapshot: failed.snapshot, status: 'reconciling' };
     recordSettingsWrite(sessionId, reconciling);
     try {
       // An interrupted response may have committed. Read the server before
@@ -2666,16 +2666,20 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
           const settingsControl = !guest && canControl && <button type="button"
 className="text-view-link text-view-icon workspace-icon-button session-settings-action"
                     aria-label={`Session ${item.session_number} settings`}
-                    data-tooltip="Session settings" disabled={busy && !['queued', 'running'].includes(item.status)}
-                    onClick={() => setSettingsDialog({
-                      mode: 'edit',
-                      sessionId: item.id, initial: sessionSettingsWrites.current[item.id]?.snapshot ?? existingSessionSettings(item),
-                    })}>
+                    data-tooltip="Session settings" disabled={settingsWrites[item.id]?.status === 'reconciling' || (busy && !['queued', 'running'].includes(item.status))}
+                    onClick={() => {
+                      const pending = sessionSettingsWrites.current[item.id];
+                      if (pending?.status === 'reconciling') return;
+                      setSettingsDialog({
+                        mode: 'edit',
+                        sessionId: item.id, initial: pending?.snapshot ?? existingSessionSettings(item),
+                      });
+                    }}>
                     <SlidersSettingsIcon/>
                   </button>;
           const settingsWrite = settingsWrites[item.id];
-          const settingsFeedback = !guest && canControl && settingsWrite && (settingsWrite.status === 'saving'
-            ? <small className="session-progress-inline" role="status">Saving session settings…</small>
+          const settingsFeedback = !guest && canControl && settingsWrite && (settingsWrite.status !== 'failed'
+            ? <small className="session-progress-inline" role="status">{settingsWrite.status === 'saving' ? 'Saving session settings…' : 'Checking saved session settings…'}</small>
             : <div className="error" role="alert">Session settings not confirmed: {settingsWrite.message}{' '}
                 <button type="button" className="text-view-link" onClick={() => void saveSessionSettings(item.id, settingsWrite.snapshot)}>Retry</button>{' '}
                 <button type="button" className="text-view-link" onClick={() => void discardSessionSettings(item.id, settingsWrite)}>Use saved settings</button>
@@ -10372,7 +10376,7 @@ function ProjectScreen({ path, initialView, revalidateCached = false, onViewChan
     {guestPlayOpen && <GuestFeatureDialog title="Research sessions"
       message="A session needs at least one enabled strategy, which you can write manually. With member access and ChatGPT, Sessions coordinate Investigator and Skeptic turns across selected strategies, recording findings, objections, evidence and unanswered questions. Example sessions can be explored without executing a model."
       onClose={() => setGuestPlayOpen(false)}/>}
-    <ResearchWorkspace key={project.id} sessionPageId={sessionPageId} collaborationRevision={sharedActivity?.shared ? sharedActivity.revision : undefined} artifactAuthors={sharedActivity?.artifact_authors?.session} viewerEmail={sharedActivity?.you} projectOwnerEmail={sharedActivity?.owner} path={view.path} projectId={project.id} strategies={strategies} nextStrategyOrdinal={view.project.strategies.length + 1} missingType={missingProjectType} safeSavedTypeSettings={safeSavedTypeSettings} savedTypeName={savedTypeSnapshot?.name ?? project.investigation_type} onChooseReplacement={() => { if (enterMode('project-settings')) setProjectEditing(true); }} onInferredStrategy={(next, id) => { setView(next); showStrategy(id); setAnnouncement('Inferred strategy saved and added to Strategies.'); }} advancedOutcomeDetails={guest ? guestAdvancedOutcome : advancedOutcomeGlobal} onEnableAdvancedOutcome={async () => {
+    <ResearchWorkspace sessionPageId={sessionPageId} collaborationRevision={sharedActivity?.shared ? sharedActivity.revision : undefined} artifactAuthors={sharedActivity?.artifact_authors?.session} viewerEmail={sharedActivity?.you} projectOwnerEmail={sharedActivity?.owner} path={view.path} projectId={project.id} strategies={strategies} nextStrategyOrdinal={view.project.strategies.length + 1} missingType={missingProjectType} safeSavedTypeSettings={safeSavedTypeSettings} savedTypeName={savedTypeSnapshot?.name ?? project.investigation_type} onChooseReplacement={() => { if (enterMode('project-settings')) setProjectEditing(true); }} onInferredStrategy={(next, id) => { setView(next); showStrategy(id); setAnnouncement('Inferred strategy saved and added to Strategies.'); }} advancedOutcomeDetails={guest ? guestAdvancedOutcome : advancedOutcomeGlobal} onEnableAdvancedOutcome={async () => {
       if (guest) { setGuestAdvancedOutcome(true); return; }
       if (advancedOutcomeGlobal) return;
       const response = await fetch('/api/user-preferences/research-settings', {
