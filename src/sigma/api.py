@@ -1898,6 +1898,48 @@ async def research_presence_view(path: str):
     )
 
 
+class LoginInactivityPreference(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+
+
+@app.get("/api/user-preferences/login-inactivity")
+def login_inactivity_preference():
+    from sigma import login_sessions
+
+    principal = cloud_auth.current_principal()
+    cfg = cloud_auth.config()
+    if principal is None or principal.role == "guest" or not cfg.enabled or cfg.error:
+        return {"enabled": False, "available": False}
+    if principal.subject.startswith("local-admin:"):
+        return {"enabled": False, "available": False}
+    with cloud_auth._db(cfg) as db:
+        return {
+            "enabled": login_sessions.short_idle(db, principal.subject),
+            "available": True,
+        }
+
+
+@app.put("/api/user-preferences/login-inactivity")
+def update_login_inactivity_preference(body: LoginInactivityPreference, request: Request):
+    from sigma import login_sessions
+
+    principal = cloud_auth.current_principal()
+    cfg = cloud_auth.config()
+    raw = cloud_auth._raw_session(request, cfg)
+    if principal is None or principal.role == "guest" or not raw or cfg.error:
+        raise HTTPException(403, "Sign in with Google to change login inactivity.")
+    with cloud_auth._db(cfg) as db:
+        db.execute("BEGIN IMMEDIATE")
+        now = cloud_auth._now()
+        row = login_sessions.lookup(db, raw, now)
+        if row is None or row["subject"] != principal.subject:
+            raise HTTPException(401, "Authentication required.")
+        login_sessions.touch_subject(db, principal.subject, now)
+        login_sessions.set_short_idle(db, principal.subject, body.enabled, now)
+    return {"enabled": body.enabled, "available": True}
+
+
 class ProgressEmailPreference(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     enabled: bool

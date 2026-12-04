@@ -10,6 +10,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import logging
 import os
 import re
 import secrets
@@ -1279,6 +1280,59 @@ def _guest_secure_response(response: Response) -> Response:
     return response
 
 
+# Explicit successful human actions, not periodic presence/diagnostic POSTs,
+# read-only previews, initial page hydration, or token refresh.
+_ACTIVITY_PATH = re.compile(
+    r"^/api/(?:user-preferences/[\w-]+|project-types(?:/[^/]+)?|"
+    r"projects/(?:create|init|update|description|import|save-as|pin|guest-copy|"
+    r"recent/(?:pin|forget)|strategies(?:/[\w-]+)?|strategy-suggestions|"
+    r"strategy-inference|research-limits|research-qa(?:/[^/]+)?|"
+    r"research-sessions/(?:start|mock|[^/]+(?:/(?:settings|control|interventions"
+    r"(?:/[^/]+/withdraw)?))?)|research-executions|"
+    r"papers(?:/(?:cancel|discard|restart|[^/]+(?:/(?:rewind|score|eli5))?))?|"
+    r"evidence(?:/(?:link|[^/]+(?:/(?:enabled|link))?))?|"
+    r"proposals(?:/(?:cancel|agentic))?|collaboration/leave)|"
+    r"projects|chat/(?:session|message|turn|supervisor)|"
+    r"cloud-auth/admin/grants(?:/.*)?)$"
+)
+
+
+def meaningful_request(method: str, path: str) -> bool:
+    return method in {"POST", "PUT", "PATCH", "DELETE"} and bool(
+        _ACTIVITY_PATH.fullmatch(path)
+    ) and path not in {"/api/projects/papers/unfinished-checkpoints"}
+
+
+def record_login_activity(principal: Principal, raw: str | None = None) -> None:
+    """Only a verified account and current authorization may extend idle time."""
+    if principal.role not in {"member", "admin"}:
+        return
+    cfg = config()
+    if not cfg.enabled or cfg.error:
+        return
+    try:
+        with _db(cfg) as db:
+            db.execute("BEGIN IMMEDIATE")
+            if raw is not None:
+                row = login_sessions.lookup(db, raw, _now())
+                if row is None or row["subject"] != principal.subject:
+                    return
+            role = _authorization_in_db(db, cfg, principal.subject, principal.email)
+            if role is None and cfg.local:
+                from sigma import project_collaboration
+
+                if project_collaboration.has_invited_collaborator(principal.email):
+                    role = "member"
+            if role not in {"member", "admin"}:
+                return
+            login_sessions.touch_subject(db, principal.subject, _now())
+    except (OSError, RuntimeError, sqlite3.Error) as exc:
+        # An advisory idle-clock update must not invalidate paid work/results.
+        logging.getLogger("sigma.auth").warning(
+            "login.activity_update_unavailable error_type=%s", type(exc).__name__
+        )
+
+
 async def middleware(request: Request, call_next):
     cfg = config()
     if not cfg.enabled:
@@ -1552,6 +1606,10 @@ async def middleware(request: Request, call_next):
             )
             return JSONResponse({"error": message, "simulated": True}, status_code=403)
     request.state.cloud_principal = principal
+    if principal.role in {"member", "admin"} and meaningful_request(request.method, path):
+        raw = _raw_session(request, cfg)
+        if raw:
+            await run_in_threadpool(record_login_activity, principal, raw)
     principal_token = _CURRENT_PRINCIPAL.set(principal)
     try:
         response = await call_next(request)

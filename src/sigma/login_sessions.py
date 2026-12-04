@@ -57,13 +57,24 @@ def short_idle(db: sqlite3.Connection, subject: str) -> bool:
     return bool(row["short_idle"]) if row else False
 
 
-def set_short_idle(db: sqlite3.Connection, subject: str, enabled: bool) -> None:
+def set_short_idle(db: sqlite3.Connection, subject: str, enabled: bool, now: int) -> None:
     if type(enabled) is not bool:
         raise ValueError("Inactivity preference must be a boolean.")
+    # Retire expired sessions under the old policy before relaxing it.
+    prune_subject(db, subject, now)
     db.execute(
         "INSERT INTO login_inactivity_preferences(subject,short_idle) VALUES(?,?) "
         "ON CONFLICT(subject) DO UPDATE SET short_idle=excluded.short_idle",
         (subject, int(enabled)),
+    )
+    prune_subject(db, subject, now)
+
+
+def prune_subject(db: sqlite3.Connection, subject: str, now: int) -> None:
+    db.execute(
+        "DELETE FROM sessions WHERE subject=? AND (expires_at<=? OR "
+        "(created_at IS NOT NULL AND last_activity_at<=?))",
+        (subject, now, now - idle_seconds(db, subject)),
     )
 
 

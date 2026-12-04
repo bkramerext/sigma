@@ -27,7 +27,7 @@ type ResearchConfig = {
   show_advanced_outcome_details: boolean;
 };
 type EthosConfig = { markdown: string; is_override: boolean; version: string; sha256: string };
-type Preference = { allow_unattended_background_execution: boolean; expand_one_project_section_at_a_time: boolean; progress_email: boolean };
+type Preference = { allow_unattended_background_execution: boolean; expand_one_project_section_at_a_time: boolean; progress_email: boolean; short_login_idle: boolean };
 const tabs: { id: Tab; title: string }[] = [
   { id: 'types', title: 'Project Types' },
   { id: 'model', title: 'Model' },
@@ -140,8 +140,10 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
     allow_unattended_background_execution: false,
     expand_one_project_section_at_a_time: false,
     progress_email: false,
+    short_login_idle: false,
   });
   const [progressAvailable, setProgressAvailable] = useState(false);
+  const [inactivityAvailable, setInactivityAvailable] = useState(false);
   const [unattendedAvailable, setUnattendedAvailable] = useState(false);
   const [layoutAvailable, setLayoutAvailable] = useState(false);
   const [prefsLoaded, setPrefsLoaded] = useState(false);
@@ -198,21 +200,25 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
       readJson('/api/user-preferences/unattended-execution', controller.signal),
       readJson('/api/user-preferences/section-layout', controller.signal),
       readJson('/api/user-preferences/progress-email', controller.signal),
+      readJson('/api/user-preferences/login-inactivity', controller.signal),
     ]).then(results => {
       if (controller.signal.aborted) return;
       const unattended = results[0].status === 'fulfilled' ? results[0].value : null;
       const layout = results[1].status === 'fulfilled' ? results[1].value : null;
       const progress = results[2].status === 'fulfilled' ? results[2].value : null;
+      const inactivity = results[3].status === 'fulfilled' ? results[3].value : null;
       const next: Preference = {
         allow_unattended_background_execution: !!unattended?.allow_unattended_background_execution,
         expand_one_project_section_at_a_time: !!layout?.expand_one_project_section_at_a_time,
         progress_email: !!progress?.enabled,
+        short_login_idle: !!inactivity?.enabled,
       };
       savedPrefsSnapshot.current = JSON.stringify(next);
       setPrefs(next);
       setUnattendedAvailable(!!unattended);
       setLayoutAvailable(!!layout);
       setProgressAvailable(!!progress?.available);
+      setInactivityAvailable(!!inactivity?.available);
       setPrefsLoaded(true);
     });
     void readJson('/api/ai/models')
@@ -313,6 +319,11 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
         if (progressAvailable && prefs.progress_email !== prior.progress_email) {
           await putJson('/api/user-preferences/progress-email', { enabled: prefs.progress_email });
           completed.push('Progress email');
+        }
+        if (inactivityAvailable && prefs.short_login_idle !== prior.short_login_idle) {
+          const result = await putJson('/api/user-preferences/login-inactivity', { enabled: prefs.short_login_idle });
+          if (result.enabled !== prefs.short_login_idle) throw new Error('Login inactivity preference was not saved.');
+          completed.push('Login inactivity');
         }
         savedPrefsSnapshot.current = JSON.stringify(prefs);
       }
@@ -522,6 +533,11 @@ export default function GlobalSettingsDialog({ onClose }: { onClose: () => void 
             checked={prefs.allow_unattended_background_execution} disabled={!prefsLoaded || !unattendedAvailable}
             onChange={e => setPref({ allow_unattended_background_execution: e.target.checked })}/>Allow unattended background execution</label>
           <p className="settings-hint">Unattended execution may incur provider usage.</p>
+          <label className="project-preference-checkbox"><input type="checkbox"
+            checked={prefs.short_login_idle} disabled={!prefsLoaded || !inactivityAvailable}
+            aria-describedby="sigma-login-inactivity-help"
+            onChange={e => setPref({ short_login_idle: e.target.checked })}/>Sign out after one hour of inactivity</label>
+          <p className="settings-hint" id="sigma-login-inactivity-help">Normally, you are signed out after 7 days of inactivity or 30 days after signing in, whichever comes first. Running research and paper generation count as activity; passive polling does not.</p>
         </fieldset>}
         {tab === 'ethos' && !ethos && <section className="sigma-research-ethos" aria-label="Research Ethos">
           <p role={ethosError ? 'alert' : 'status'}>
