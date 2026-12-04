@@ -204,20 +204,6 @@ def main(part: int = 1):
         )
         asyncio.run(test_transient_timeout_retries_as_a_new_accounted_turn(root / "retry.sigma"))
         asyncio.run(
-            test_stream_overload_recovers_same_role_with_accounted_attempt(root / "overload.sigma")
-        )
-        asyncio.run(
-            test_stream_overload_recovers_same_role_with_accounted_attempt(
-                root / "overload-exhausted.sigma", failures=3, call_limit=6
-            )
-        )
-        asyncio.run(
-            test_stream_overload_recovers_same_role_with_accounted_attempt(
-                root / "overload-budget.sigma", call_limit=2
-            )
-        )
-        asyncio.run(test_overload_backoff_cancellation_and_deadline())
-        asyncio.run(
             test_repeated_transient_failures_are_isolated_and_explained(root / "repeat.sigma")
         )
         asyncio.run(
@@ -605,6 +591,20 @@ def main(part: int = 1):
         assert research_sessions.coordinate_decision(
             "continue", "recoverable_objection", "Next test", [], 3, 3, 6, 6
         ) == ("stop_budget_exhausted", "")
+        asyncio.run(
+            test_stream_overload_recovers_same_role_with_accounted_attempt(root / "overload.sigma")
+        )
+        asyncio.run(
+            test_stream_overload_recovers_same_role_with_accounted_attempt(
+                root / "overload-exhausted.sigma", failures=3, call_limit=6
+            )
+        )
+        asyncio.run(
+            test_stream_overload_recovers_same_role_with_accounted_attempt(
+                root / "overload-budget.sigma", call_limit=2
+            )
+        )
+        asyncio.run(test_overload_backoff_cancellation_and_deadline())
     print("Persistent research session scenarios passed.")  # CI retrigger
 
 
