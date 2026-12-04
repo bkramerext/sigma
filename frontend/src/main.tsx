@@ -20,7 +20,7 @@ import { openReusableTab } from './reusable-tabs';
 import ProjectDiagnosticsPanel, { type ProjectDiagnostic } from './ProjectDiagnosticsPanel';
 import { reportProjectDiagnostic } from './project-diagnostic-report';
 import { removeResearchSession } from './session-removal-request';
-import { sourceMaterialOverflowCopy, currentSourceMaterialWarnings, summarizeSourceMaterialWarnings, type SourceMaterialStage } from './source-material-error';
+import { sourceMaterialOverflowCopy, currentSourceMaterialWarnings, sourceMaterialWarningRecovery, summarizeSourceMaterialWarnings, type SourceMaterialStage } from './source-material-error';
 import { publicationAwaitingLibrary, publishedRunActivityLabel, publishedRunReadyForHandoff, publishedRunStillFinishing, savedPaperAwaitingGenerationFinish, unlistedPublicationIds } from './paper-publication-handoff';
 import { displayedPaperNumber, hasActualDraftIdentity, shouldShowPaperLoading, canRemoveDisplayedPaperRun, shouldAutoSelectUnfinishedPaper, orderPaperRunsDescending } from './paper-completion-transition';
 import { activatePaperScoreStep, preferredPaperScore } from './paper-score-action';
@@ -1033,12 +1033,14 @@ function SourceMaterialWarnings({ session, dismissed, onDismiss }: {
     <div id={detailsId} hidden={grouped && !expanded}>
       {warnings.map(warning => {
         const key = keyFor(warning.sequence);
+        const recovery = sourceMaterialWarningRecovery(warning.message, session.supplied_evidence_compilation?.status === 'completed');
         return <SessionNotice key={key} number={session.session_number}
           title="Source Material Warning" kind="stopped-session-guidance session-source-warning"
           ariaLabel={`Source Material warning for Session ${session.session_number}`}
           dismissLabel={`Dismiss source warning for Session ${session.session_number}`}
           onDismiss={() => onDismiss(key)}>
           <p>{warning.message}</p>
+          {recovery && <p>{recovery}</p>}
           <p>In Project → <a href="#sigma-supplied-evidence-heading" className="session-notice-source-link"
             onClick={event => {
               event.preventDefault();
