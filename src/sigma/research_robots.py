@@ -258,6 +258,8 @@ def _check_policy(
             if current in visited:
                 raise ValueError("robots_redirect_loop")
             visited.add(current)
+    except TimeoutError as exc:
+        raise ValueError("robots_policy_deadline") from exc
     except (OSError, ValueError, http.client.HTTPException) as exc:
         if str(exc) in {
             "external_authority_revoked",
@@ -273,8 +275,6 @@ def _check_policy(
             "robots_redirect_unsafe",
         } or re.fullmatch(r"robots_redirect_http_[1-5][0-9]{2}", str(exc)):
             raise
-        if isinstance(exc, TimeoutError):
-            raise ValueError("robots_policy_deadline") from exc
         raise ValueError("robots_policy_unavailable") from exc
     raise AssertionError("unreachable policy redirect state")
 
