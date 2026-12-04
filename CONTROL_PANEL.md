@@ -59,6 +59,8 @@ Initialize selection to due workers, not all active workers. Use stable letter o
 
 Each report starts a fresh Coordinator turn. The next panel may have different recommendations because it is based on new evidence. Old panels are historical snapshots, not authoritative current state. If an old panel produces a stale report, reconcile against current roster/assignments rather than replaying stale actions.
 
+**Operator shorthand:** `CP` means control panel. `Give CP` requests the full refreshed interactive panel and normal every-turn reconciliation/eligible integration, not just a static status report.
+
 ## 5. Every-turn decision loop
 
 1. Parse the operator's report (case-insensitive color letters, grouped letters, `all idle`, `poke`, etc.). Preserve unspecified execution states; do not infer a running worker from a mailbox commit. An idle report means inactive at the moment reported, not a failed ticket or a request to reassign.
@@ -125,3 +127,4 @@ If a worker repeatedly misses actionable directives, fails to acknowledge assign
 | 2026-12-04 | Initial durable specification based on operator-approved interactive panel: selectable workers, due-only selection, group idle/poked reports, all-idle shortcut, refresh/merge, PR CI checklist, evidence-driven action loop and recovery. Explicitly distinguish estimates from measured progress, execution reports from work completion, and mailbox writes from worker receipt. |
 | 2026-12-04 | Operator guidance: flag repeated nonresponsiveness or poor follow-through as a possible Medium-thinking issue; suggest High thinking while distinguishing actual blockers and unknown settings. |
 | 2026-12-04 | Operator clarified mandatory High thinking for every worker, not conditional escalation from Medium. |
+| 2026-12-04 | Added CP shorthand for the full refreshed control panel. |
