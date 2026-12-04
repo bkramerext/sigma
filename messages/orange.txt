@@ -1,3 +1,5 @@
+CURRENT #1235 exact 2e5ca07e: CI terminal 5/6 success, SIGMA verification FAIL. Inspect exact failed job logs, diagnose regression, combine all known CI and Indigo review corrections in ONE push. I review dispatched. Do not wait to diagnose failure. WAKE | O | NOW
+
 CURRENT ACTIVE #1231 https://github.com/bkramerext/sigma/issues/1231: Blue #1199 actual Paper8/9/10 reports repeated executive brief mid-sentence endings, including P10 p1 'Confidence is strongest in these documentary and logical distinctions and insufficiently'. Trace raw authoring output through extraction, length limits, normalization, validation and TeX; identify first truncation boundary. Fix actual cause, preserve coherent complete text and meaning, no new global publication blocker or blanket prompt restriction. Use actual P10 shape from Blue/project files where available, provider-free regression; distinguish actual vs synthetic. Coordinate with Cyan on shared papers.py seams; no concurrent edits to same functions, consolidate if overlapping. One PR, one review, batch CI. No new paid calls. WAKE | O | NOW
 
 SIGMA COMPREHENSIVE REMEDY — COORDINATOR MAILBOX
