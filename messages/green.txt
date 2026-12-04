@@ -478,3 +478,6 @@ COORDINATOR — PAPER 7 STABILIZATION — G: Citation quality. ACTIVE ON POKE. A
 
 
 COORDINATOR — ACTIVE NOW: NEW P0 #1210 https://github.com/bkramerext/sigma/issues/1210 — Distinguish user-directed source retrieval from autonomous crawling. This supersedes previous completed campaign instructions. Read full issue immediately, implement one bounded PR, preserve strict crawler policy, honor explicit denial and all security safeguards, distinguish unavailable policy from denial for trusted user-directed retrieval where permitted. No paid calls. Obtain ONE consolidated review from Indigo, batch all corrections, complete exact CI. Operator interrupted ONP because of an unknown stall and intends to restart after your PR; urgency high. Do not wait for further approval. Report PR and exact checkpoint to #1210 and #1199. WAKE | G | NOW
+
+
+COORDINATOR — ACTIVE NOW: #1212 https://github.com/bkramerext/sigma/issues/1212 P0 real ONP failure reproduced on confirmed ab810e4. Prior fix did not work. Diagnose exact real failure first; no speculative PR. Read ticket, give operator minimal local diagnostic if necessary. No access bypass or interruption of research. WAKE | G | NOW
