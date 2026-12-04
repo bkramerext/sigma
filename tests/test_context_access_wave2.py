@@ -1166,9 +1166,7 @@ def _test_paired_cited_passages(live: dict[str, Any]) -> None:
         sessions._expand_role_input_audit(decoded)
         wire = json.loads(decoded["request_body"]["input"])
         passages = {
-            row["id"]: row
-            for row in wire["retrieved_source_passages"]
-            if row["start"] < 4800
+            row["id"]: row for row in wire["retrieved_source_passages"] if row["start"] < 4800
         }
         # All substantive spans were actually on the Investigator wire.
         assert {row["start"] for row in passages.values()} == {0, 1600, 3200}
@@ -1244,6 +1242,54 @@ def _test_paired_cited_passages(live: dict[str, Any]) -> None:
             for row in unavailable["paired_investigator_passage_access"]
         )
         assert not set(passages) & quality.passage_permissions(unavailable, record=missing)
+        # Under real pressure, routine history goes first. If a cited
+        # premise must then give way, retain independent counterevidence and
+        # both kinds of explicit Skeptic inspection request.
+        literal_rows = [
+            {
+                **row,
+                "text": resolve_dispatch_source_excerpt(received, row["text"]),
+                "context": resolve_dispatch_source_excerpt(received, row["context"]),
+            }
+            for row in received["retrieved_source_passages"]
+            if row["id"] == opening or row["start"] == 4800
+        ]
+        footer = next(row["id"] for row in literal_rows if row["start"] == 4800)
+        adverse = {
+            "id": "counterexample",
+            "coordinator_decision": "stop_decisive_counterexample",
+            "method": "Independent contrary derivation " * 200,
+        }
+        requested = {
+            "id": "skeptic-request",
+            "retrieval_requested": True,
+            "method": "Independent requested analysis " * 200,
+        }
+        balanced = {
+            "current_peer_access": {"role": "investigator"},
+            "context_manifest": {"sources": []},
+            "prior_artifacts": [
+                {"id": "routine", "method": "Routine history " * 500},
+                adverse,
+                requested,
+            ],
+            "retrieved_source_passages": literal_rows,
+            "paired_investigator_passage_access": [
+                {"passage_id": opening, "status": "selected_for_dispatch"}
+            ],
+            "context_retrieval_results": [{"status": "available", "passage_ids": [footer]}],
+        }
+        target = sessions._json_bytes(balanced) - 9000
+        assert sessions.compact_dispatch_context(balanced, limit=target)
+        assert balanced["prior_artifacts"][0]["evidence_availability"] == (
+            "pointer_only_original_not_supplied"
+        )
+        assert balanced["prior_artifacts"][1:] == [adverse, requested]
+        assert quality.passage_permissions(balanced, record=record) == {footer}
+        assert balanced["context_retrieval_results"][0]["status"] == "available"
+        assert balanced["paired_investigator_passage_access"][0]["status"] == (
+            "omitted_dispatch_budget"
+        )
         # Strict final compaction can still omit citations, but must say so.
         pressure = deepcopy(skeptic)
         sessions.compact_dispatch_context(pressure, limit=1)
