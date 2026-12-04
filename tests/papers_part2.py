@@ -7024,11 +7024,16 @@ def _check_longtable_annotation_pagination() -> None:
         evidence_refs=refs,
         claim_ids=["C1"],
     )
-    def render(candidate: papers.PaperTable, reference_labels: dict[str, str], revision: int) -> str:
+
+    def render(
+        candidate: papers.PaperTable, reference_labels: dict[str, str], revision: int
+    ) -> str:
         source_ref = candidate.evidence_refs[0]
         paper = draft(source_ref).model_copy(
             update={
-                "sections": [draft(source_ref).sections[0].model_copy(update={"tables": [candidate]})],
+                "sections": [
+                    draft(source_ref).sections[0].model_copy(update={"tables": [candidate]})
+                ],
             }
         )
         return papers._tex(
