@@ -484,8 +484,13 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
             expect(progress).to_contain_text("of 11", timeout=10000)
             saved_settings["turn_limit"] = 9
             projection["revision"] -= 1
-            with page.expect_response(lambda response: "/research-sessions/" in response.url
-                                      and "?path=" in response.url and response.request.method == "GET"):
+            with page.expect_response(
+                lambda response: (
+                    "/research-sessions/" in response.url
+                    and "?path=" in response.url
+                    and response.request.method == "GET"
+                )
+            ):
                 pass
             expect(progress).to_contain_text("of 11")
             projection["revision"] += 2
@@ -539,7 +544,9 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
             saved_settings.update(writes[-1])
             projection["revision"] += 1
             pending.pop(0).fulfill(json=projected_session(public_session))
-            expect(page.get_by_text("A queued Session Settings edit was not sent", exact=False)).to_be_visible()
+            expect(
+                page.get_by_text("A queued Session Settings edit was not sent", exact=False)
+            ).to_be_visible()
             assert [item["turn_limit"] for item in writes] == [8, 9, 9, 10, 12], writes
             page.unroute(settings_pattern, settings_route)
             page.unroute(session_pattern, sessions_route)
