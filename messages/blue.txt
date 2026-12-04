@@ -1,3 +1,5 @@
+CURRENT URGENT: #1225 containment PR doesn't repair already duplicated accepted slots. In parallel with M implementation, identify exact current Resume preflight rejection and minimal safe existing-session repair from your actual ONP fixture; send M concrete repair guidance and acceptance test expectations in #1225 ASAP. No overlapping source edits, no paid runs. WAKE | B | NOW
+
 CURRENT: RQ report received. Return to #1222 now; all 6 CI green but Indigo required corrections remain. Implement/register tests and bounded eligibility/accounting/cancellation safeguards, one push. WAKE | B | NOW
 
 COORDINATOR — CURRENT ACTIVE ASSIGNMENT: operator will upload fresh ONP snapshot at slot 20/48. Evaluate actual RQ (research quality), not software reliability or paper scoring. Compare substantive findings and actual Investigator/Skeptic exchanges against prior session baseline, identify meaningful intellectual advances, material unresolved issues, productive skepticism and actual evidence parity, distinguish incremental refinement from original contribution. Give concrete examples and a concise recommendation on whether to continue unchanged. No paid calls, code changes, or defect prospecting unless a material blocker directly affects RQ. Report to operator and #1199. WAKE | B | NOW
@@ -471,3 +473,6 @@ COORDINATOR — CURRENT ACTIVE ASSIGNMENT: operator will upload fresh ONP snapsh
 
 
 CURRENT: RQ report received. Return to #1222 now; all 6 CI green but Indigo required corrections remain. Implement/register tests and bounded eligibility/accounting/cancellation safeguards, one push. WAKE | B | NOW
+
+
+CURRENT URGENT: #1225 containment PR doesn't repair already duplicated accepted slots. In parallel with M implementation, identify exact current Resume preflight rejection and minimal safe existing-session repair from your actual ONP fixture; send M concrete repair guidance and acceptance test expectations in #1225 ASAP. No overlapping source edits, no paid runs. WAKE | B | NOW
