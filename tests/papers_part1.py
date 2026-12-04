@@ -1891,6 +1891,57 @@ def test_one_shot_and_long_form_both_proofread_before_compiling() -> None:
         assert proofreader_calls == expected_proofreader_calls
 
 
+def test_opening_summary_wire_does_not_cut_off_complete_sentence() -> None:
+    """The old 1600-character field ceiling could force completed JSON with unfinished prose."""
+    from pydantic import ValidationError
+
+    # A production-shaped opening followed by a substantive qualification
+    # crossing the former wire cap. Keep every character, including the
+    # qualifying final clause, through runtime validation and rendering.
+    first = (
+        "The evidence supports a conditional comparison of distinct policy choices, "
+        "not an overall ranking. "
+    )
+    prefix = first * 15
+    tail = (
+        "Confidence is strongest in these documentary and logical distinctions and "
+        "insufficiently supported for an overall ranking of policy commitments."
+    )
+    opening = prefix + tail
+    assert len(prefix) < 1600 < len(opening) < 8000
+    assert not opening[:1600].endswith(".")
+    paper = draft()
+    payload = paper.model_dump()
+    payload["abstract"] = opening
+    validated = papers.PaperDraft.model_validate_json(json.dumps(payload))
+    assert validated.abstract == opening
+    _, plan = fast_package()
+    plan_payload = plan.model_dump()
+    plan_payload["abstract"] = opening
+    for model in (papers.LongPaperPlan, papers.FastLongPaperPlan):
+        parsed = model.model_validate_json(json.dumps(plan_payload))
+        assert parsed.abstract == opening
+    for model in (papers.PaperDraft, papers.LongPaperPlan, papers.FastLongPaperPlan):
+        schema = papers._paper_response_schema(model)
+        wire = schema["properties"]["abstract"]
+        assert wire["minLength"] == 80 and "maxLength" not in wire
+        assert model.model_json_schema()["properties"]["abstract"]["maxLength"] == 8000
+    payload["abstract"] = "A" * 8001
+    try:
+        papers.PaperDraft.model_validate_json(json.dumps(payload))
+    except ValidationError:
+        pass
+    else:
+        raise AssertionError("Opening exceeded the runtime safety bound")
+    tex = papers._tex(validated, [], "a" * 64, editorial_revision=True)
+    assert tail in tex
+    # Legacy accepted, truncated checkpoints are preserved byte-for-byte;
+    # we cannot infer the missing clause from an incomplete saved response.
+    payload["abstract"] = opening[:1600]
+    legacy = papers.PaperDraft.model_validate_json(json.dumps(payload))
+    assert legacy.abstract == opening[:1600]
+
+
 def test_strict_paper_schemas_require_all_properties() -> None:
     # Pydantic's default_factory fields are optional in its validation schema;
     # Responses strict JSON rejects them unless they are marked required.

@@ -931,7 +931,7 @@ class PaperIntentItem(BaseModel):
 class PaperDraft(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     title: str = Field(min_length=8, max_length=180)
-    abstract: str = Field(min_length=80, max_length=1600)
+    abstract: str = Field(min_length=80, max_length=8000)
     abstract_claim_ids: list[str] = Field(max_length=30)
     problem_framing: list[str] = Field(max_length=6)
     problem_framing_claim_ids: list[str] = Field(max_length=30)
@@ -1018,7 +1018,7 @@ class LongSectionPlan(BaseModel):
 class LongPaperPlan(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     title: str = Field(min_length=8, max_length=180)
-    abstract: str = Field(min_length=80, max_length=1600)
+    abstract: str = Field(min_length=80, max_length=8000)
     abstract_claim_ids: list[str] = Field(max_length=30)
     problem_framing: list[str] = Field(max_length=6)
     problem_framing_claim_ids: list[str] = Field(max_length=30)
@@ -1111,6 +1111,12 @@ def _paper_response_schema(
     wire schema. Nested objects and definitions follow the same contract.
     """
     schema = model.model_json_schema()
+    if issubclass(model, (PaperDraft, LongPaperPlan)):
+        # Constrained decoding can terminate the opening mid-sentence at a
+        # character ceiling while still returning a completed JSON response.
+        # Keep the generous runtime safety bound, but don't force a stop in
+        # the wire schema. The response byte/token budgets still apply.
+        schema["properties"]["abstract"].pop("maxLength", None)
     if not include_diagrams:
 
         def omit_visual_properties(node: Any) -> None:
@@ -1229,7 +1235,8 @@ and technical verification details are retained separately in the archived resea
 The opening summary states the motivating question, strongest supported finding or precisely
 bounded unresolved result, and why it matters. Use an abstract only where appropriate; put the
 answer first when the intended reader needs it. Keep the summary proportional to the deliverable;
-do not use it for provenance accounting or process narration.
+finish the final thought in the opening summary rather than leaving a sentence incomplete.
+Do not use it for provenance accounting or process narration.
 Set publication_layout for a genre that does not call for the legacy academic structure.
 Populate intent_coverage with one item per material question or deliverable, quoting an exact
 contiguous excerpt from problem, desired_outcomes or paper_requirements. Give supported,

@@ -101,6 +101,7 @@ def main_part1() -> None:
     test_chatgpt_schema_rejection_is_actionable_and_redacted()
     test_visual_preference_controls_one_shot_and_long_paper_wire_schemas()
     test_strict_paper_schemas_require_all_properties()
+    test_opening_summary_wire_does_not_cut_off_complete_sentence()
     test_paper_stage_accepts_completed_chatgpt_stream_with_trailing_usage()
     test_paper_sse_bounds_generated_text_not_redundant_transport()
     test_long_tex_compiler_source_bound_is_configurable()
