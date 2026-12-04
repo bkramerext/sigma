@@ -61,6 +61,7 @@ export default function SigmaSelect({ id, ariaLabel, value, options, onChange, d
   };
   const move = (next: number) => { if (options.length) setActive((next + options.length) % options.length); };
   return <div ref={root} className={'sigma-select ' + className}>
+    {className.split(' ').includes('sigma-select-compact') && <span className="sigma-select-size" aria-hidden="true">{options.map(item => <span key={item.value}>{item.label}</span>)}</span>}
     <button id={id} ref={trigger} type="button" className="sigma-select-trigger" role="combobox"
       aria-label={ariaLabel} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}
       disabled={disabled} onClick={() => { setActive(selectedIndex); setOpen(current => !current); }}
