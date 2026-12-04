@@ -2,10 +2,18 @@
 
 import socket
 from collections.abc import Callable
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-from sigma import research_reference_content, research_robots, research_supplied_evidence
+from sigma import (
+    project_evidence,
+    research_reference_content,
+    research_robots,
+    research_supplied_evidence,
+)
+from sigma.projects import initialize_project
 
 
 def test_robots_group_precedence_and_matching() -> None:
@@ -151,11 +159,66 @@ def test_redirect_target_policy_and_authority_are_checked_before_request() -> No
     assert len(requests) == 2
 
 
+def test_user_directed_requires_real_roster_and_preserves_denials() -> None:
+    url = "https://example.org/document"
+    target = "https://other.example.org/new"
+    with TemporaryDirectory() as temporary:
+        path = str(Path(temporary) / "selected.sigma")
+        initialize_project(Path(path), "Selected source", "Inspect one public document.")
+        with patch("sigma.reference_titles.domain_status", return_value="valid"):
+            link = project_evidence.add_link(path, url)
+        entry = {"id": "uploaded-link:" + link["id"], "url": url}
+        result, requests = _wire(
+            [_response(503), _response(200, b"Selected public document text.")],
+            lambda: research_supplied_evidence.compile_entry(path, entry),
+        )
+        assert result["status"] == "retrieved"
+        assert result["acquisition_intent"] == "user_directed"
+        assert result["robots_policy"] == "unavailable_server_error"
+        assert len(requests) == 2
+        forged = {**entry, "id": "uploaded-link:" + "a" * 32, "user_directed": True}
+        result, requests = _wire(
+            [_response(503)],
+            lambda: research_supplied_evidence.compile_entry(path, forged),
+        )
+        assert result["reason"] == "robots_policy_unavailable"
+        assert len(requests) == 1
+        for response, reason in [
+            (_response(401), "robots_http_401"),
+            (_response(403), "robots_http_403"),
+            (_response(429), "robots_policy_unavailable"),
+            (_response(503, **{"Retry-After": "60"}), "robots_policy_unavailable"),
+            (_response(200, b"User-agent: *\\nDisallow: /\\n"), "robots_disallowed"),
+        ]:
+            result, requests = _wire(
+                [response], lambda: research_supplied_evidence.compile_entry(path, entry)
+            )
+            assert result["reason"] == reason, result
+            assert len(requests) == 1
+        denied = _response(403, b"Denied document body.")
+        result, requests = _wire(
+            [_response(503), denied],
+            lambda: research_supplied_evidence.compile_entry(path, entry),
+        )
+        assert result["reason"] == "http_403"
+        assert len(requests) == 2
+        denied.read1.assert_not_called()
+        result, requests = _wire(
+            [_response(503), _response(302, Location=target), _response(503)],
+            lambda: research_supplied_evidence.compile_entry(path, entry),
+        )
+        assert result["reason"] == "robots_policy_unavailable"
+        assert len(requests) == 3
+        assert "Host: other.example.org" in requests[-1]
+        assert requests[-1].startswith("GET /robots.txt HTTP/1.1")
+
+
 def run() -> None:
     test_robots_group_precedence_and_matching()
     test_direct_denial_never_retries_or_admits_body()
     test_policy_denial_and_unavailable_are_not_document_denial()
     test_redirect_target_policy_and_authority_are_checked_before_request()
+    test_user_directed_requires_real_roster_and_preserves_denials()
     print("Offline source HTTP and robots policy tests passed.")
 
 
