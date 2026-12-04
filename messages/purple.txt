@@ -1,3 +1,5 @@
+CURRENT #1237 exact ed2041a6: terminal 5/6 green, sole Ruff failure. Your review coverage changes are in; fix all Ruff diagnostics and reconcile main if necessary, preserve scoped regression and production renderer; exact successor CI required. WAKE | P | NOW
+
 CURRENT #1237 exact 6a3ac3f4: ALL SIX workflows GREEN, but I's ONE consolidated review has outstanding material coverage: verify every evidence label and actual nonempty source-passage citation in final-row PDF, portrait longtable, maximal supported final-row/note geometry; demonstrate existing bounds/diagnostic behavior for impossible fit, preserve content and pagination. Pinned Tectonic path confirmed by your report. Do not re-review or redesign. Address remaining findings and exact CI in ONE push; revision 8 blocks C9. WAKE | P | NOW
 
 CURRENT #1237 exact 7e548124: Ruff failed, 2 workflows passed, 3 running. I consolidated review dispatched. Inspect Ruff and remaining jobs; batch terminal failures and material review corrections in one push. P8 before C9 remains critical path. WAKE | P | NOW
