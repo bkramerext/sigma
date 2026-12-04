@@ -112,9 +112,11 @@ Before declaring a panel revision successful, check these scenarios:
 - operator reports poked: treat it as scheduling feedback, not a new work assignment or proof of progress;
 - production/empirical result not observed: distinguish code merged from actual acceptance.
 
-### Thinking-effort escalation (operator guidance)
+### Required worker thinking effort and escalation (operator guidance)
 
-If a worker is repeatedly unresponsive to an actionable assignment, misses explicit directives, or yields without completing feasible work, alert the operator that Medium thinking may be contributing and suggest trying High thinking for that worker. The operator specifically identifies Medium as a frequent cause of poor follow-through. This is a troubleshooting hypothesis, not a verified diagnosis: the Coordinator cannot inspect a worker conversation's selected thinking setting or infer it from silence alone. Distinguish genuine CI/dependency/tool blockers from repeated missed ACKs or avoidable incomplete work; report the concrete pattern and worker letter. Do not automatically reassign, change settings, or wake a worker that has no actionable work. Escalate promptly rather than repeatedly asking the operator to poke the same worker without progress.
+All workers must use High thinking. Medium is not an acceptable default or a setting to retain until poor performance is observed. This is the operator's explicit requirement for every worker color, including reviewers, and applies at initial launch, replacement and recovery. Remind the operator of this requirement when starting or replacing a worker; the Coordinator cannot inspect or change another conversation's actual thinking setting, so do not claim it has been enforced without operator confirmation.
+
+If a worker repeatedly misses actionable directives, fails to acknowledge assignments, or yields without completing feasible work, promptly alert the operator and identify the worker and concrete behavior. Check that the worker is set to High; Medium thinking is a frequent cause of poor follow-through in the operator's experience, not a verified diagnosis from silence alone. Distinguish genuine CI/dependency/tool blockers from avoidable incomplete work. Do not downgrade the requirement to a recommendation or describe a worker as merely a candidate for High. Do not automatically reassign or repeatedly request unproductive pokes.
 
 ### Change log
 
@@ -122,3 +124,4 @@ If a worker is repeatedly unresponsive to an actionable assignment, misses expli
 |---|---|
 | 2026-12-04 | Initial durable specification based on operator-approved interactive panel: selectable workers, due-only selection, group idle/poked reports, all-idle shortcut, refresh/merge, PR CI checklist, evidence-driven action loop and recovery. Explicitly distinguish estimates from measured progress, execution reports from work completion, and mailbox writes from worker receipt. |
 | 2026-12-04 | Operator guidance: flag repeated nonresponsiveness or poor follow-through as a possible Medium-thinking issue; suggest High thinking while distinguishing actual blockers and unknown settings. |
+| 2026-12-04 | Operator clarified mandatory High thinking for every worker, not conditional escalation from Medium. |
