@@ -3873,6 +3873,7 @@ def test_literature_research_prompts_use_interpretation_without_weakening_proven
     assert "formalize exact objects" in math_prompt
     assert "develop a defensible interpretation" not in math_prompt
 
+
 def test_resume_rejected_pair_is_not_a_missing_provider_role() -> None:
     """ONP recovery must not replay a completed but uncommitted pair."""
     strategy = "institutional"
@@ -3907,15 +3908,17 @@ def test_resume_rejected_pair_is_not_a_missing_provider_role() -> None:
 async def test_resume_isolates_duplicate_uncommitted_pair(path: Path) -> None:
     """Exercise actual explicit Resume while preserving all duplicate attempts."""
     view, first, credential, config = await setup(path)
+    credential["mode"] = "chatgpt"
     second = create_strategy(
         path, "Independent peer", "Check independent evidence."
     ).project.strategies[-1]
     limits = research_sessions.save_limits(
         str(path),
         {
-            **research_sessions.DEFAULT_LIMITS,
+            **research_sessions.NEW_DEFAULT_LIMITS,
             "research_rounds": 3,
-            "model_calls": 16,
+            "turns_per_round": 1,
+            "model_calls": 6,
             "session_duration_minutes": None,
         },
     )
@@ -3967,6 +3970,11 @@ async def test_resume_isolates_duplicate_uncommitted_pair(path: Path) -> None:
                 "status": status,
                 "attempt_status": "unknown" if status == "failed" else "usage_estimated",
                 "call_number": index,
+                "started_at": record["created_at"],
+                "finished_at": record["created_at"],
+                "output": (investigation(2) if role == "investigator" else skeptic(2))
+                if status == "completed"
+                else None,
             }
             for index, (identifier, role, status) in enumerate(
                 [

@@ -10418,9 +10418,7 @@ async def control_session(
                                 f"{record['call_limit']} to complete the configured protocol."
                             ),
                         )
-                    _record_protocol_branch_isolation(
-                        record, plan.get("isolated_strategy_ids", [])
-                    )
+                    _record_protocol_branch_isolation(record, plan.get("isolated_strategy_ids", []))
                     for item in plan["branches"]:
                         branch = next(
                             run
@@ -19908,8 +19906,7 @@ def _isolated_protocol_branches(record: dict[str, Any]) -> set[str]:
         committed = {
             artifact.get("strategy_cycle")
             for artifact in record.get("artifacts", [])
-            if artifact.get("strategy_id") == sid
-            and artifact.get("session_id") == record.get("id")
+            if artifact.get("strategy_id") == sid and artifact.get("session_id") == record.get("id")
         }
         seen = set()
         duplicates = set()
@@ -20335,9 +20332,8 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                 record["updated_at"] = _now()
                 _save(path, record)
             for branch in runs:
-                if (
-                    branch.get("pending_skeptic") is not None
-                    and not branch.get("protocol_repair_isolation")
+                if branch.get("pending_skeptic") is not None and not branch.get(
+                    "protocol_repair_isolation"
                 ):
                     _commit_portfolio_review_safely(record, session_id, branch, path)
                     if branch["status"] == "running":
@@ -20657,9 +20653,8 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                 _save(path, record)
                 return
             for branch in record["strategy_runs"]:
-                if (
-                    branch.get("pending_skeptic") is not None
-                    and not branch.get("protocol_repair_isolation")
+                if branch.get("pending_skeptic") is not None and not branch.get(
+                    "protocol_repair_isolation"
                 ):
                     _commit_portfolio_review_safely(record, session_id, branch, path)
             for branch in record["strategy_runs"]:
