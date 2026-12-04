@@ -141,6 +141,7 @@ class PaperProgressEvent(TypedDict):
     last_progress_at: NotRequired[str | None]
     output_delta_count: NotRequired[int]
     substep_started_at: NotRequired[str | None]
+    run_id: NotRequired[str]
 
 
 PaperProgressCallback = Callable[[PaperProgressEvent], Awaitable[None]]
@@ -412,6 +413,8 @@ def _set_live_progress(key: str, state: dict[str, Any]) -> None:
 def _clear_live_progress(key: str) -> None:
     _active_progress.pop(key, None)
     _active_elapsed_anchor.pop(key, None)
+
+
 # Hold strong references to running authoring tasks independently of SSE clients.
 # Losing a browser connection must never cancel an already dispatched AI call.
 _generation_tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
@@ -16766,9 +16769,7 @@ def _project_terminal_elapsed(path: str, record: dict[str, Any]) -> None:
         if isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{32}", run_id):
             with paper_run_scope(run_id):
                 receipt = _read_progress_status(path)
-        if receipt is None and _paper_run_id.get() is None:
-            receipt = _read_progress_status(path)
-        elif receipt is None and _paper_run_id.get() == run_id:
+        if receipt is None and _paper_run_id.get() in {None, run_id}:
             receipt = _read_progress_status(path)
     except (OSError, ProjectError):
         return
