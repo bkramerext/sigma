@@ -605,6 +605,10 @@ def main(part: int = 1):
             )
         )
         asyncio.run(test_overload_backoff_cancellation_and_deadline())
+        test_resume_rejected_pair_is_not_a_missing_provider_role()
+        asyncio.run(
+            test_resume_isolates_duplicate_uncommitted_pair(root / "duplicate-resume.sigma")
+        )
     print("Persistent research session scenarios passed.")  # CI retrigger
 
 

@@ -3874,6 +3874,149 @@ def test_literature_research_prompts_use_interpretation_without_weakening_proven
     assert "develop a defensible interpretation" not in math_prompt
 
 
+def test_resume_rejected_pair_is_not_a_missing_provider_role() -> None:
+    """ONP recovery must not replay a completed but uncommitted pair."""
+    strategy = "institutional"
+    record = {
+        "id": "session",
+        "steps": [
+            {"strategy_id": strategy, "cycle": 2, "role": "investigator", "status": "completed"},
+            {"strategy_id": strategy, "cycle": 2, "role": "skeptic", "status": "completed"},
+            {"strategy_id": strategy, "cycle": 3, "role": "investigator", "status": "failed"},
+        ],
+        "artifacts": [
+            {"session_id": "session", "strategy_id": strategy, "strategy_cycle": 1},
+        ],
+    }
+    branch = {"strategy_id": strategy, "status": "failed", "cycle": 2}
+    before = deepcopy(record)
+    assert research_sessions._uncommitted_accepted_pair(record, branch)
+    assert research_sessions._accepted_role_slot(record, strategy, "investigator", 2)
+    assert research_sessions._accepted_role_slot(record, strategy, "skeptic", 2)
+    assert not research_sessions._accepted_role_slot(record, strategy, "investigator", 3)
+    assert record == before
+    record["artifacts"].append(
+        {"session_id": "foreign", "strategy_id": strategy, "strategy_cycle": 2}
+    )
+    assert research_sessions._uncommitted_accepted_pair(record, branch)
+    record["artifacts"].append(
+        {"session_id": "session", "strategy_id": strategy, "strategy_cycle": 2}
+    )
+    assert not research_sessions._uncommitted_accepted_pair(record, branch)
+
+
+async def test_resume_isolates_duplicate_uncommitted_pair(path: Path) -> None:
+    """Exercise actual explicit Resume while preserving all duplicate attempts."""
+    view, first, credential, config = await setup(path)
+    credential["mode"] = "chatgpt"
+    second = create_strategy(
+        path, "Independent peer", "Check independent evidence."
+    ).project.strategies[-1]
+    limits = research_sessions.save_limits(
+        str(path),
+        {
+            **research_sessions.NEW_DEFAULT_LIMITS,
+            "research_rounds": 3,
+            "turns_per_round": 1,
+            "model_calls": 6,
+            "session_duration_minutes": None,
+        },
+    )
+
+    async def idle_worker(*_args):
+        return None
+
+    with (
+        patch.object(research_sessions, "auth_context", new=AsyncMock(return_value=credential)),
+        patch.object(research_sessions, "configuration", new=AsyncMock(return_value=config)),
+        patch.object(research_sessions, "_worker", new=idle_worker),
+    ):
+        started = await research_sessions.start_session(
+            str(path),
+            first.id,
+            str(uuid4()),
+            view.project.id,
+            credential["identity"],
+            expected_limits=limits,
+            strategy_ids=[first.id, second.id],
+        )
+        await asyncio.sleep(0)
+        record = research_sessions._read(str(path), started["id"])
+        # The actual saved session has the iteration contract enabled.
+        assert record["iteration_contract_version"] == research_sessions.CONTRACT_VERSION
+        record["status"] = "failed"
+        record["cycle"] = 2
+        record["stopped_at"] = research_sessions._now()
+        damaged, peer = record["strategy_runs"]
+        damaged.update(
+            status="failed",
+            cycle=2,
+            pending_investigation=investigation(2),
+            pending_skeptic=None,
+            rejected_iteration_proposal={
+                "investigator_step_id": "old-i",
+                "skeptic_step_id": "old-s",
+            },
+            protocol_completion_recovery={"role": "investigator", "cycle": 3},
+        )
+        peer.update(status="failed", cycle=0)
+        record["steps"] = [
+            {
+                "id": identifier,
+                "attempt_id": identifier,
+                "strategy_id": first.id,
+                "role": role,
+                "cycle": 2,
+                "status": status,
+                "attempt_status": "unknown" if status == "failed" else "usage_estimated",
+                "call_number": index,
+                "started_at": record["created_at"],
+                "finished_at": record["created_at"],
+                "output": (investigation(2) if role == "investigator" else skeptic(2))
+                if status == "completed"
+                else None,
+            }
+            for index, (identifier, role, status) in enumerate(
+                [
+                    ("old-i", "investigator", "completed"),
+                    ("old-s", "skeptic", "completed"),
+                    ("unknown-i", "investigator", "failed"),
+                    ("new-i", "investigator", "completed"),
+                    ("new-s", "skeptic", "completed"),
+                ],
+                1,
+            )
+        ]
+        record["calls_used"] = len(record["steps"])
+        damaged["calls_used"] = record["calls_used"]
+        original_steps = deepcopy(record["steps"])
+        original_artifacts = deepcopy(record["artifacts"])
+        original_pending = deepcopy(damaged["pending_investigation"])
+        original_proposal = deepcopy(damaged["rejected_iteration_proposal"])
+        research_sessions._save(str(path), record)
+        plan, error = research_sessions._protocol_completion_recovery_plan(record)
+        assert error is None and plan is not None
+        assert plan["isolated_strategy_ids"] == [first.id]
+        assert [item["strategy_id"] for item in plan["branches"]] == [second.id]
+        resumed = await research_sessions.control_session(str(path), started["id"], "resume")
+        saved = research_sessions._read(str(path), started["id"])
+        assert resumed["status"] == "queued"
+        assert saved["steps"] == original_steps
+        assert saved["artifacts"] == original_artifacts
+        assert saved["calls_used"] == len(original_steps)
+        damaged, peer = saved["strategy_runs"]
+        assert damaged["status"] == "failed" and peer["status"] == "queued"
+        assert damaged["pending_investigation"] == original_pending
+        assert damaged["rejected_iteration_proposal"] == original_proposal
+        assert damaged["protocol_repair_isolation"]["attempt_ids"] == [
+            row["id"] for row in original_steps
+        ]
+        before = deepcopy(damaged["protocol_repair_isolation"])
+        research_sessions._record_protocol_branch_isolation(saved, [first.id])
+        assert damaged["protocol_repair_isolation"] == before
+        assert saved["steps"] == original_steps
+
+
 if __name__ == "__main__":
     from research_sessions_split_runner import run
 
