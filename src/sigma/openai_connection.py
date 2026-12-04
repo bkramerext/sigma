@@ -325,8 +325,17 @@ async def auth_context() -> AuthContext:
         return await _cloud_sponsored_context(subject_hash)
     from sigma import cloud_auth
 
-    local_principal = cloud_auth.local_sponsored_principal(require_selected=False)
     local_google_principal = cloud_auth.current_principal()
+    if cloud_auth.config().enabled and local_google_principal is not None:
+        try:
+            role = cloud_auth.account_role(local_google_principal)
+        except (RuntimeError, OSError):
+            role = None
+        if role not in {"member", "admin"}:
+            return AuthContext(
+                token="", mode="chatgpt", status="unavailable", identity="local_access_revoked"
+            )
+    local_principal = cloud_auth.local_sponsored_principal(require_selected=False)
     if (
         local_principal is not None
         and cloud_auth.model_access_for_subject(local_principal.subject) == "sponsored"

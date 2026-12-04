@@ -1935,6 +1935,7 @@ def update_login_inactivity_preference(body: LoginInactivityPreference, request:
         row = login_sessions.lookup(db, raw, now)
         if row is None or row["subject"] != principal.subject:
             raise HTTPException(401, "Authentication required.")
+        login_sessions.activate_legacy_member(db, row, now)
         login_sessions.touch_subject(db, principal.subject, now)
         login_sessions.set_short_idle(db, principal.subject, body.enabled, now)
     return {"enabled": body.enabled, "available": True}

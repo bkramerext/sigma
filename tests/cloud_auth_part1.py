@@ -1513,7 +1513,7 @@ class CloudAuthTests(CloudAuthFixture):
         session = signed_in.cookies[cloud_auth.SESSION_COOKIE]
         self.assertIn("Secure", signed_in.headers["set-cookie"])
         self.assertIn("HttpOnly", signed_in.headers["set-cookie"])
-        self.assertIn("Max-Age=28800", signed_in.headers["set-cookie"])
+        self.assertIn("Max-Age=2592000", signed_in.headers["set-cookie"])
         self.client.cookies.set(cloud_auth.SESSION_COOKIE, session)
         status = self.client.get("/api/cloud-auth/status").json()
         self.assertEqual(

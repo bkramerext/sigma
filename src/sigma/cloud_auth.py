@@ -1280,10 +1280,10 @@ def _guest_secure_response(response: Response) -> Response:
     return response
 
 
-# Explicit successful human actions, not periodic presence/diagnostic POSTs,
+# Explicit authenticated human actions, not periodic presence/diagnostic POSTs,
 # read-only previews, initial page hydration, or token refresh.
 _ACTIVITY_PATH = re.compile(
-    r"^/api/(?:user-preferences/[\w-]+|project-types(?:/[^/]+)?|"
+    r"^/api/(?:user-preferences/[\w-]+(?:/recover)?|project-types(?:/[^/]+)?|"
     r"projects/(?:create|init|update|description|import|save-as|pin|guest-copy|"
     r"recent/(?:pin|forget)|strategies(?:/[\w-]+)?|strategy-suggestions|"
     r"strategy-inference|research-limits|research-qa(?:/[^/]+)?|"
@@ -1291,16 +1291,35 @@ _ACTIVITY_PATH = re.compile(
     r"(?:/[^/]+/withdraw)?))?)|research-executions|"
     r"papers(?:/(?:cancel|discard|restart|[^/]+(?:/(?:rewind|score|eli5))?))?|"
     r"evidence(?:/(?:link|[^/]+(?:/(?:enabled|link))?))?|"
-    r"proposals(?:/(?:cancel|agentic))?|collaboration/leave)|"
+    r"proposals(?:/(?:cancel|agentic))?|collaboration(?:/leave)?)|"
     r"projects|chat/(?:session|message|turn|supervisor)|"
     r"cloud-auth/admin/grants(?:/.*)?)$"
 )
 
 
 def meaningful_request(method: str, path: str) -> bool:
-    return method in {"POST", "PUT", "PATCH", "DELETE"} and bool(
-        _ACTIVITY_PATH.fullmatch(path)
-    ) and path not in {"/api/projects/papers/unfinished-checkpoints"}
+    return (
+        method in {"POST", "PUT", "PATCH", "DELETE"}
+        and bool(_ACTIVITY_PATH.fullmatch(path))
+        and path != "/api/projects/papers/unfinished-checkpoints"
+    )
+
+
+def account_role(principal: Principal) -> str | None:
+    """Revalidate account grants independently of the browser login lifetime."""
+    cfg = config()
+    if not cfg.enabled or cfg.error:
+        return None
+    if cfg.local and principal.subject.startswith("local-admin:"):
+        return "admin" if resolve_session(None) == principal else None
+    with _db(cfg) as db:
+        role = _authorization_in_db(db, cfg, principal.subject, principal.email)
+    if role is None and cfg.local:
+        from sigma import project_collaboration
+
+        if project_collaboration.has_invited_collaborator(principal.email):
+            return "member"
+    return role
 
 
 def record_login_activity(principal: Principal, raw: str | None = None) -> None:
@@ -1325,7 +1344,10 @@ def record_login_activity(principal: Principal, raw: str | None = None) -> None:
                     role = "member"
             if role not in {"member", "admin"}:
                 return
-            login_sessions.touch_subject(db, principal.subject, _now())
+            now = _now()
+            if raw is not None and row is not None:
+                login_sessions.activate_legacy_member(db, row, now)
+            login_sessions.touch_subject(db, principal.subject, now)
     except (OSError, RuntimeError, sqlite3.Error) as exc:
         # An advisory idle-clock update must not invalidate paid work/results.
         logging.getLogger("sigma.auth").warning(
@@ -1935,7 +1957,9 @@ def adopt_window_session(request: Request):
     response = JSONResponse({"scoped": True, "adopted": False})
     response.headers["Cache-Control"] = "no-store"
     scoped = _window_session(request, cfg, window_id)
-    if scoped and resolve_session(scoped) is not None:
+    if scoped:
+        # An expired or revoked scoped account must reauthenticate; it
+        # must never silently adopt a different browser-profile account.
         return response
     latest = _window_session(request, cfg, None)
     if not latest or resolve_session(latest) is None:
@@ -1946,10 +1970,18 @@ def adopt_window_session(request: Request):
         source = login_sessions.lookup(db, latest, now)
         if source is None:
             return response
+        role = _authorization_in_db(db, cfg, source["subject"], source["email"])
+        if role is None and not (cfg.local and source["created_at"] is None):
+            return response
         raw = secrets.token_urlsafe(32)
         login_sessions.issue(
-            db, raw, source["subject"], source["email"], now,
-            persistent=source["created_at"] is not None, inherited=source,
+            db,
+            raw,
+            source["subject"],
+            source["email"],
+            now,
+            persistent=source["created_at"] is not None,
+            inherited=source,
         )
     ttl = max(1, source["expires_at"] - now)
     adopted = JSONResponse({"scoped": True, "adopted": True})
@@ -2019,17 +2051,22 @@ def status(request: Request, response: Response):
         try:
             raw = _raw_session(request, cfg)
             if raw and principal.role in {"member", "admin"}:
+                renewed = None
                 with _db(cfg) as db:
-                    db.execute("BEGIN IMMEDIATE")
-                    renewed = login_sessions.renew(db, raw, _now())
+                    due = login_sessions.renewal_due(db, raw, _now())
+                    if due:
+                        db.execute("BEGIN IMMEDIATE")
+                        row = login_sessions.lookup(db, raw, _now())
+                        if row is not None and _authorization_in_db(
+                            db, cfg, row["subject"], row["email"]
+                        ) in {"member", "admin"}:
+                            renewed = login_sessions.renew(db, raw, _now())
                 if renewed is not None:
                     proof, expires = renewed
                     response.set_cookie(
                         _proof_cookie_name(cfg, raw),
                         proof,
-                        **_cookie_options(
-                            cfg, SESSION_COOKIE, max_age=max(1, expires - _now())
-                        ),
+                        **_cookie_options(cfg, SESSION_COOKIE, max_age=max(1, expires - _now())),
                     )
             if principal.role == "guest":
                 with _db(cfg) as db:

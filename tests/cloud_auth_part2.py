@@ -2558,6 +2558,209 @@ class CloudAuthTests(CloudAuthFixture):
 
         self.assertFalse(cloud_auth.force_sponsored_mode_enabled())
 
+    def test_persistent_login_idle_absolute_rotation_and_replay(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from sigma import login_sessions
+
+        self.client.base_url = "https://127.0.0.1"
+        signed = self.finish()
+        raw = signed.cookies[cloud_auth.SESSION_COOKIE]
+        cfg = cloud_auth.config()
+        with cloud_auth._db(cfg) as db:
+            row = login_sessions.lookup(db, raw, cloud_auth._now())
+            self.assertIsNotNone(row)
+            created = row["created_at"]
+            self.assertEqual(row["expires_at"], created + login_sessions.ABSOLUTE_SECONDS)
+            self.assertEqual(row["last_activity_at"], created)
+        proof_name = cloud_auth._proof_cookie_name(cfg, raw)
+        rotate_at = created + login_sessions.ROTATION_SECONDS
+        clients = [
+            TestClient(app, base_url="https://127.0.0.1", client=("127.0.0.1", 12346)),
+            TestClient(app, base_url="https://127.0.0.1", client=("127.0.0.1", 12347)),
+        ]
+        for client in clients:
+            self.addCleanup(client.close)
+            client.cookies.set(cloud_auth.SESSION_COOKIE, raw)
+        with (
+            patch.object(cloud_auth, "_now", return_value=rotate_at),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            replies = list(
+                pool.map(lambda client: client.get("/api/cloud-auth/status"), clients)
+            )
+        for reply in replies:
+            self.assertTrue(reply.json()["authenticated"], reply.text)
+            self.assertNotIn(cloud_auth.SESSION_COOKIE, reply.cookies)
+            self.assertIn("HttpOnly", reply.headers["set-cookie"])
+            self.assertIn("Secure", reply.headers["set-cookie"])
+        proof = replies[0].cookies[proof_name]
+        self.assertEqual(proof, replies[1].cookies[proof_name])
+        combined = f"{raw}.{proof}"
+        with cloud_auth._db(cfg) as db:
+            row = db.execute(
+                "SELECT * FROM sessions WHERE token_hash=?", (login_sessions.digest(raw),)
+            ).fetchone()
+            self.assertEqual(row["proof_hash"], login_sessions.digest(proof))
+            self.assertEqual(row["last_activity_at"], created)
+            self.assertNotIn(proof, tuple(row))
+            self.assertNotIn(raw, tuple(row))
+        after_grace = rotate_at + login_sessions.ROTATION_GRACE_SECONDS
+        with patch.object(cloud_auth, "_now", return_value=after_grace):
+            self.assertIsNone(cloud_auth.resolve_session(raw))
+            self.assertIsNotNone(cloud_auth.resolve_session(combined))
+            self.assertIsNotNone(cloud_auth.revalidate_admitted_session(raw))
+        idle_end = created + login_sessions.IDLE_SECONDS
+        with patch.object(cloud_auth, "_now", return_value=idle_end):
+            self.assertIsNone(cloud_auth.resolve_session(combined))
+        # Activity can carry a login to, but never beyond, the absolute limit.
+        with cloud_auth._db(cfg) as db:
+            db.execute(
+                "UPDATE sessions SET last_activity_at=? WHERE token_hash=?",
+                (idle_end - 1, login_sessions.digest(raw)),
+            )
+            for day in range(7, 30):
+                login_sessions.touch_subject(db, "google-sub-1", created + day * 86400)
+        with patch.object(
+            cloud_auth, "_now", return_value=created + login_sessions.ABSOLUTE_SECONDS
+        ):
+            self.assertIsNone(cloud_auth.resolve_session(combined))
+
+    def test_login_inactivity_preference_account_isolation_and_meaningful_activity(self):
+        from sigma import login_sessions
+
+        self.client.base_url = "https://127.0.0.1"
+        signed = self.finish()
+        raw = signed.cookies[cloud_auth.SESSION_COOKIE]
+        cfg = cloud_auth.config()
+        endpoint = "/api/user-preferences/login-inactivity"
+        self.assertEqual(self.client.get(endpoint).json(), {"enabled": False, "available": True})
+        now = cloud_auth._now()
+        headers = {"Origin": ORIGIN}
+        self.assertEqual(
+            self.client.put(endpoint, json={"enabled": True}, headers=headers).json(),
+            {"enabled": True, "available": True},
+        )
+        with cloud_auth._db(cfg) as db:
+            row = login_sessions.lookup(db, raw, cloud_auth._now())
+            last = row["last_activity_at"]
+            other_raw = "different-account-fixture"
+            db.execute(
+                "INSERT INTO grants(kind,value,role,active,updated_at) VALUES('email',?,?,1,?)",
+                ("member@example.net", "member", now),
+            )
+            login_sessions.issue(
+                db, other_raw, "other-subject", "member@example.net", now, persistent=True
+            )
+        other = TestClient(app, base_url="https://127.0.0.1", client=("127.0.0.1", 12348))
+        self.addCleanup(other.close)
+        other.cookies.set(cloud_auth.SESSION_COOKIE, other_raw)
+        self.assertEqual(other.get(endpoint).json(), {"enabled": False, "available": True})
+        window = "c" * 32
+        adopted = self.client.post(
+            "/api/cloud-auth/window/adopt",
+            headers={**headers, "X-Sigma-Window": window},
+        )
+        self.assertEqual(adopted.json(), {"scoped": True, "adopted": True})
+        with patch.object(cloud_auth, "_now", return_value=last + 1800):
+            self.assertTrue(self.client.get("/api/cloud-auth/status").json()["authenticated"])
+            self.assertEqual(
+                self.client.get(endpoint, headers={"X-Sigma-Window": window}).json()["enabled"],
+                True,
+            )
+            # This explicitly changing user preference is qualifying activity.
+            self.assertEqual(
+                self.client.put(endpoint, json={"enabled": True}, headers=headers).status_code,
+                200,
+            )
+        with patch.object(cloud_auth, "_now", return_value=last + 3600):
+            self.assertTrue(self.client.get("/api/cloud-auth/status").json()["authenticated"])
+        with patch.object(cloud_auth, "_now", return_value=last + 5400):
+            self.assertFalse(self.client.get("/api/cloud-auth/status").json()["authenticated"])
+            self.assertTrue(other.get("/api/cloud-auth/status").json()["authenticated"])
+        with cloud_auth._db(cfg) as db:
+            self.assertTrue(login_sessions.short_idle(db, "google-sub-1"))
+            self.assertFalse(login_sessions.short_idle(db, "other-subject"))
+        # Login again reads the persisted preference, not a browser-local draft.
+        renewed = self.finish()
+        self.assertEqual(renewed.status_code, 303)
+        self.assertTrue(self.client.get(endpoint).json()["enabled"])
+        self.assertFalse(
+            cloud_auth.meaningful_request("POST", "/api/projects/research-presence/workspace")
+        )
+        self.assertFalse(cloud_auth.meaningful_request("GET", "/api/projects/papers/progress"))
+        self.assertFalse(
+            cloud_auth.meaningful_request("POST", "/api/projects/papers/unfinished-checkpoints")
+        )
+        self.assertTrue(cloud_auth.meaningful_request("POST", "/api/projects/strategies/edit"))
+
+    def test_running_login_activity_uses_captured_account_and_terminal_boundary(self):
+        import asyncio
+
+        from sigma import login_activity, login_sessions
+
+        signed = self.finish()
+        raw = signed.cookies[cloud_auth.SESSION_COOKIE]
+        cfg = cloud_auth.config()
+        clock = [cloud_auth._now()]
+        principal = cloud_auth.resolve_session(raw)
+        self.assertIsNotNone(principal)
+        with cloud_auth._db(cfg) as db:
+            login_sessions.set_short_idle(db, principal.subject, True, clock[0])
+            other = "other-running-fixture"
+            login_sessions.issue(db, other, "other", "other@example.net", clock[0], persistent=True)
+            login_sessions.set_short_idle(db, "other", True, clock[0])
+
+        async def exercise():
+            token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+            try:
+                activity = login_activity.RunningActivity()
+                await activity.start()
+                for _ in range(3):
+                    clock[0] += 1800
+                    await activity._touch()
+                    self.assertIsNotNone(cloud_auth.resolve_session(raw))
+                with cloud_auth._db(cfg) as db:
+                    self.assertIsNone(login_sessions.lookup(db, other, clock[0]))
+                clock[0] += 37
+                await activity.finish()
+                end = clock[0]
+                with cloud_auth._db(cfg) as db:
+                    self.assertEqual(
+                        login_sessions.lookup(db, raw, end)["last_activity_at"], end
+                    )
+                clock[0] = end + login_sessions.SHORT_IDLE_SECONDS - 1
+                self.assertIsNotNone(cloud_auth.resolve_session(raw))
+                clock[0] += 1
+                self.assertIsNone(cloud_auth.resolve_session(raw))
+            finally:
+                cloud_auth._CURRENT_PRINCIPAL.reset(token)
+
+        with patch.object(cloud_auth, "_now", side_effect=lambda: clock[0]):
+            asyncio.run(exercise())
+
+    def test_sensitive_admin_grant_change_requires_fresh_signin(self):
+        from sigma import login_sessions
+
+        self.client.base_url = "https://127.0.0.1"
+        signed = self.finish()
+        raw = signed.cookies[cloud_auth.SESSION_COOKIE]
+        with cloud_auth._db(cloud_auth.config()) as db:
+            created = login_sessions.lookup(db, raw, cloud_auth._now())["created_at"]
+        headers = {"Origin": ORIGIN}
+        endpoint = "/api/cloud-auth/admin/grants"
+        grant = {"kind": "email", "value": "new@example.net", "role": "member"}
+        with patch.object(
+            cloud_auth, "_now", return_value=created + login_sessions.ADMIN_FRESH_SECONDS
+        ):
+            self.assertEqual(self.client.get(endpoint).status_code, 200)
+            rejected = self.client.post(endpoint, json=grant, headers=headers)
+            self.assertEqual(rejected.status_code, 403)
+            self.assertIn("Sign in again", rejected.text)
+            self.assertEqual(self.finish().status_code, 303)
+            accepted = self.client.post(endpoint, json=grant, headers=headers)
+            self.assertEqual(accepted.status_code, 200, accepted.text)
+
     def test_session_expiration_is_enforced(self):
         signed_in = self.finish()
         raw = signed_in.cookies[cloud_auth.SESSION_COOKIE]

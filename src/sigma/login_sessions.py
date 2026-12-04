@@ -47,6 +47,7 @@ def initialize(db: sqlite3.Connection) -> None:
         "CHECK(short_idle IN (0,1)))"
     )
     db.execute("CREATE INDEX IF NOT EXISTS login_sessions_subject ON sessions(subject)")
+    db.execute("CREATE INDEX IF NOT EXISTS login_sessions_expiry ON sessions(expires_at)")
     db.commit()
 
 
@@ -68,6 +69,13 @@ def set_short_idle(db: sqlite3.Connection, subject: str, enabled: bool, now: int
         (subject, int(enabled)),
     )
     prune_subject(db, subject, now)
+    if enabled:
+        # Unconverted eight-hour cookies have no trustworthy idle history.
+        # The current authenticated action is migrated separately; other
+        # legacy cookies must sign in again rather than bypass the short limit.
+        db.execute(
+            "DELETE FROM sessions WHERE subject=? AND created_at IS NULL", (subject,)
+        )
 
 
 def prune_subject(db: sqlite3.Connection, subject: str, now: int) -> None:
@@ -112,6 +120,8 @@ def issue(
     else:
         expires = now + LEGACY_SECONDS
         created = last_activity = None
+    db.execute("DELETE FROM sessions WHERE expires_at<=?", (now,))
+    prune_subject(db, subject, now)
     token = digest(raw)
     db.execute(
         "INSERT INTO sessions(token_hash,subject,email,expires_at,created_at,"
@@ -165,6 +175,34 @@ def lookup(
     ):
         return row
     return None
+
+
+def activate_legacy_member(db: sqlite3.Connection, row: sqlite3.Row, now: int) -> None:
+    """Record a real qualifying action without extending an old fixed expiry."""
+    if row["created_at"] is not None:
+        return
+    db.execute(
+        "UPDATE sessions SET created_at=?,last_activity_at=?,rotated_at=?,"
+        "proof_hash=?,rotation_key=? WHERE token_hash=? AND created_at IS NULL",
+        (
+            row["expires_at"] - LEGACY_SECONDS,
+            now,
+            now,
+            row["token_hash"],
+            secrets.token_hex(32),
+            row["token_hash"],
+        ),
+    )
+
+
+def renewal_due(db: sqlite3.Connection, raw: str, now: int) -> bool:
+    row = lookup(db, raw, now)
+    if row is None or row["created_at"] is None:
+        return False
+    return (
+        now >= row["rotated_at"] + ROTATION_SECONDS
+        or not hmac.compare_digest(row["proof_hash"], digest(parts(raw)[1]))
+    )
 
 
 def _successor(row: sqlite3.Row, proof: str) -> str:
