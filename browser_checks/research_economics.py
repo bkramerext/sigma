@@ -117,8 +117,23 @@ def check_economics(page: Page, session_id: str) -> None:
         summary.press("Enter")
         panel = row.locator(".research-economics")
         expect(panel).to_be_visible()
-        expect(panel).to_contain_text("At least 5 recorded (1 of 2 identified attempts)")
-        expect(panel).to_contain_text("At least $0.002 recorded")
+        peers = panel.locator(":scope > details")
+        expect(peers).to_have_count(5)
+        assert peers.locator(":scope > summary").all_inner_texts() == [
+            "Operational",
+            "Research quality",
+            "Token usage",
+            "Supervisor dimensions over time",
+            "Research advisory",
+        ]
+        expect(panel.locator(":scope > details[open]")).to_have_count(0)
+        expect(panel.get_by_text("Session totals", exact=True)).not_to_be_visible()
+        expect(panel.get_by_text("Recorded blockers", exact=True)).not_to_be_visible()
+        gaps = peers.evaluate_all(
+            "nodes => nodes.slice(1).map((el, i) => "
+            "el.getBoundingClientRect().top - nodes[i].getBoundingClientRect().bottom)"
+        )
+        assert min(gaps) > 0 and max(gaps) - min(gaps) <= 1, gaps
         operational = row.locator(".outcome-metric-group").first
         quality = row.locator(".outcome-metric-group").last
         expect(operational).not_to_have_attribute("open", "")
@@ -131,16 +146,21 @@ def check_economics(page: Page, session_id: str) -> None:
         expect(page.get_by_role("tooltip")).to_contain_text("software commit")
         operational.locator(":scope > summary").click()
         expect(panel.locator(".economics-group[open]")).to_have_count(0)
-        panel.get_by_text("By role", exact=True).click()
+        token = peers.nth(2)
+        token.locator(":scope > summary").press("Enter")
+        expect(token).to_have_attribute("open", "")
+        expect(panel.locator(":scope > details[open]")).to_have_count(1)
+        expect(panel.get_by_text("Session totals", exact=True)).to_be_visible()
+        expect(token).to_contain_text("At least 5 recorded (1 of 2 identified attempts)")
+        expect(token).to_contain_text("At least $0.002 recorded")
+        panel.get_by_text("Usage breakdown", exact=True).click()
         expect(panel.locator(".economics-group[open]")).to_have_count(1)
-        role = panel.locator("summary").filter(has_text="Role · investigator")
-        role.focus()
-        role.press("Enter")
-        expect(role).to_be_focused()
-        expect(role.locator("..")).to_contain_text("Input tokens")
-        expect(role.locator("..").get_by_text("0", exact=True).first).to_be_visible()
-        panel.get_by_text("By strategy and turn", exact=True).click()
-        panel.get_by_text("Strategy · alpha", exact=True).click()
+        role = panel.locator(".economics-usage-row").filter(has_text="Role · investigator")
+        expect(role).to_be_visible()
+        expect(role).to_contain_text("Input tokens")
+        expect(role.get_by_text("0", exact=True).first).to_be_visible()
+        expect(panel.get_by_text("By strategy and turn", exact=True)).to_be_visible()
+        expect(panel.get_by_text("Strategy · alpha", exact=True)).to_be_visible()
         turn = panel.locator("summary").filter(has_text="Turn · alpha · cycle 2 · skeptic")
         turn.click()
         expect(turn.locator("..")).to_contain_text("Unavailable")
@@ -178,7 +198,10 @@ def check_economics(page: Page, session_id: str) -> None:
                 record.locator(":scope > summary").click()
                 expect(record.locator("dl")).to_be_visible()
         expect(panel.get_by_text("Not recorded", exact=True)).to_have_count(5)
-        panel.get_by_text("Recorded blockers", exact=True).click()
+        panel.get_by_text("Research advisory", exact=True).click()
+        expect(panel.get_by_text("Recorded blockers", exact=True)).to_be_visible()
+        expect(panel.get_by_text("Provider access and limits", exact=True)).to_be_visible()
+        expect(panel.get_by_text("rate limit", exact=True)).to_be_visible()
         input_label = panel.get_by_text("Input tokens", exact=True).first
         input_label.hover()
         expect(page.get_by_role("tooltip")).to_contain_text("Reported tokens sent")
