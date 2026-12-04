@@ -7077,7 +7077,7 @@ def _check_longtable_annotation_pagination() -> None:
     portrait_labels = {
         ref: f"Document record {index}" for index, ref in enumerate(portrait_refs, 1)
     }
-    full_cell = ("Recorded finding. " * 13 + "End text.").ljust(240, ".")
+    full_cell = "Recorded finding. " * 12 + "Recorded text. End text."
     assert len(full_cell) == 240
     portrait = papers.PaperTable(
         caption="Portrait evidence register at the supported table limits.",
