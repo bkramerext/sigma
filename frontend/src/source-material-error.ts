@@ -70,6 +70,18 @@ export function currentSourceMaterialWarnings(
   return [...warnings].map(([sequence, message]) => ({ sequence, message }));
 }
 
+/** Targeted recovery for a redirected response that is not a usable policy.
+ * Preserve the recorded failure code and never infer document access permission.
+ */
+export function sourceMaterialWarningRecovery(message: string, settled: boolean): string | null {
+  if (!/\(robots_redirect_nonpolicy\)\s*$/.test(message)) return null;
+  const guidance = 'The website redirected its robots policy request to a response that is not a usable policy. SIGMA did not retrieve the document; this does not establish an access denial. '
+    + 'If the document opens normally in your browser and saving is permitted, print it to a text-bearing PDF (up to 12 MiB), with the original URL, title and date visible, then upload the PDF under Source Material. ';
+  return guidance + (settled
+    ? 'Current research can continue without the unavailable document. Disable the failed link at the next intended source-selection change if the uploaded copy replaces it.'
+    : 'Disable the failed link if the uploaded copy replaces it, then Resume when ready.');
+}
+
 /** Summarize recorded reason codes without modifying or deduplicating source notices.
  * Historical free-text warnings without a recognizable trailing code remain counted.
  */
