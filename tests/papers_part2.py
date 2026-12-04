@@ -7071,9 +7071,7 @@ def _check_longtable_annotation_pagination() -> None:
         assert sum("Evidence:" in page for page in extracted) == 1
         annotation_page = next(page for page in extracted if "Evidence:" in page)
         assert "Claim 4" in annotation_page, extracted
-        assert all(
-            any(f"Claim {index}" in page for page in extracted) for index in range(1, 5)
-        )
+        assert all(any(f"Claim {index}" in page for page in extracted) for index in range(1, 5))
         if height == 240:
             assert len(extracted) >= 2
     print("PASS real longtable final row and complete evidence annotation remain on one page")
