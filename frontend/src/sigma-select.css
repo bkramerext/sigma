@@ -37,3 +37,7 @@
 .sigma-select-options [role="option"][aria-selected="true"]:hover {
   background: #241a16;
 }
+
+/* Compact pickers use an intrinsic width sufficient for their option labels. */
+.sigma-select.sigma-select-compact { width: max-content; max-width: 100%; }
+.sigma-select.sigma-select-compact .sigma-select-trigger { min-width: 0; }
