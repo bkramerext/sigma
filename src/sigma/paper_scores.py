@@ -26,6 +26,7 @@ import pypdfium2
 from pydantic import BaseModel, ConfigDict, Field
 
 from sigma import (
+    login_activity,
     memory_guard,
     paper_acceptance,
     paper_writing_sources,
@@ -987,7 +988,7 @@ async def score_paper(
                     )
                     return persisted
 
-            task = asyncio.create_task(evaluate())
+            task = asyncio.create_task(login_activity.run(evaluate))
             flight.task = task
             memory_guard.track_task(task)
             _tasks[key] = flight

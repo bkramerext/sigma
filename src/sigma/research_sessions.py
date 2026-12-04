@@ -35,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from sigma import (
     cloud_research,
     cloud_workspaces,
+    login_activity,
     obligation_lifecycle,
     project_evidence,
     reference_efficiency,
@@ -25322,6 +25323,7 @@ async def _prepare_worker_external_work(
 
 
 async def _worker(session_id: str, path: str) -> None:
+    login = login_activity.RunningActivity()
     worker_lock = _worker_lock_path(path, session_id)
     worker_fd = os.open(worker_lock, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     role: str | None = None
@@ -25351,6 +25353,7 @@ async def _worker(session_id: str, path: str) -> None:
                 return
         if not await _await_session_execution_slot(session_id, path):
             return
+        await login.start()
         route = await _prepare_worker_external_work(session_id, path)
         if route == "portfolio":
             await _portfolio_worker(session_id, path)
@@ -26060,3 +26063,4 @@ async def _worker(session_id: str, path: str) -> None:
             _control.pop(session_id, None)
         fcntl.flock(worker_fd, fcntl.LOCK_UN)
         os.close(worker_fd)
+        await login.finish()
