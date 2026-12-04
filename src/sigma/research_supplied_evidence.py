@@ -72,6 +72,18 @@ _BINARY_PDF_MEDIA_TYPES = {"application/octet-stream", "binary/octet-stream", "a
 _SUPPORTED_MEDIA_TYPES = {"application/pdf", "text/plain", "text/html"} | _BINARY_PDF_MEDIA_TYPES
 
 
+@dataclass(slots=True)
+class _SelectedDocument:
+    url: str
+    authority_check: Callable[[], bool] | None = None
+    policy: str | None = None
+
+
+_SELECTED_DOCUMENT: ContextVar[_SelectedDocument | None] = ContextVar(
+    "selected_source_document", default=None
+)
+
+
 def _fetch_url_once(
     url: str,
     *,
@@ -79,6 +91,16 @@ def _fetch_url_once(
     max_bytes: int = MAX_REMOTE_BYTES,
     authority_check: Callable[[], bool] | None = None,
 ) -> tuple[bytes, str, str]:
+    selected = _SELECTED_DOCUMENT.get()
+    if (
+        selected is None
+        or selected.url != url
+        or approved_urls is not None
+        or authority_check is not None
+    ):
+        selected = None
+    else:
+        authority_check = selected.authority_check
     current = url
     deadline = time.monotonic() + MAX_LINK_SECONDS
     for redirect_count in range(3):
@@ -90,13 +112,22 @@ def _fetch_url_once(
         host, host_header, _, path, address_info = endpoint
         family, socktype, proto, _, address = address_info
         use_tls = urlsplit(current).scheme == "https"
-        research_robots.require_allowed(
-            endpoint,
-            use_tls=use_tls,
-            deadline=deadline,
-            user_agent=_USER_AGENT,
-            authority_check=authority_check,
-        )
+        if selected is not None and redirect_count == 0:
+            selected.policy = research_robots.check_user_directed(
+                endpoint,
+                use_tls=use_tls,
+                deadline=deadline,
+                user_agent=_USER_AGENT,
+                authority_check=authority_check,
+            )
+        else:
+            research_robots.require_allowed(
+                endpoint,
+                use_tls=use_tls,
+                deadline=deadline,
+                user_agent=_USER_AGENT,
+                authority_check=authority_check,
+            )
         request = (
             f"GET {path} HTTP/1.1\r\nHost: {host_header}\r\n"
             "Accept: application/pdf, application/octet-stream, text/html, text/plain\r\n"
@@ -202,6 +233,44 @@ def _fetch_url(url: str) -> tuple[bytes, str, str]:
                 raise
             time.sleep(_RETRY_DELAYS_SECONDS[attempt])
     raise AssertionError("unreachable source fetch retry state")
+
+
+def _fetch_selected_document(
+    url: str, *, authority_check: Callable[[], bool] | None = None
+) -> tuple[tuple[bytes, str, str], dict]:
+    """Scope trusted authority to the original URL and this retrieval only."""
+    selected = _SelectedDocument(url, authority_check)
+    token = _SELECTED_DOCUMENT.set(selected)
+    try:
+        fetched = _fetch_url(url)
+    finally:
+        _SELECTED_DOCUMENT.reset(token)
+    metadata = {"acquisition_intent": "user_directed"}
+    if selected.policy is not None:
+        metadata["robots_policy"] = selected.policy
+    return fetched, metadata
+
+
+def _fetch_supplied_entry(path: str, entry: dict) -> tuple[tuple[bytes, str, str], dict]:
+    """Only the server-owned enabled Source Material roster grants direct intent."""
+    url = entry["url"]
+    identifier = entry.get("id")
+
+    def still_selected() -> bool:
+        try:
+            return any(
+                row.get("kind") == "link"
+                and row.get("enabled", True)
+                and "uploaded-link:" + str(row.get("id")) == identifier
+                and row.get("url") == url
+                for row in project_evidence.list_evidence(path)
+            )
+        except (OSError, ValueError, project_evidence.ProjectError):
+            return False
+
+    if still_selected():
+        return _fetch_selected_document(url, authority_check=still_selected)
+    return _fetch_url(url), {}
 
 
 def read_link(url: str, fetched: tuple[bytes, str, str] | None = None) -> dict:
@@ -325,6 +394,8 @@ def _imported_payload(path: str, url: str) -> tuple[tuple[bytes, str, str], dict
             return (payload, record["content_type"], record["resolved_url"]), {
                 "retrieved_at": record.get("retrieved_at"),
                 "requested_url": record.get("requested_url", url),
+                "acquisition_intent": record.get("acquisition_intent"),
+                "robots_policy": record.get("robots_policy"),
             }
     except (ValueError, KeyError, TypeError):
         pass
@@ -347,7 +418,7 @@ def import_link(
     if len(original) > 2048 or any(ord(char) < 32 for char in original):
         raise project_evidence.ProjectError("Invalid original Source Material URL.")
     try:
-        fetched = _fetch_url(canonical)
+        fetched, acquisition = _fetch_selected_document(canonical)
     except (ValueError, OSError, http.client.HTTPException) as exc:
         return {"status": "unavailable", "reason": str(exc)[:160]}
     result = read_link(canonical, fetched)
@@ -363,6 +434,7 @@ def import_link(
         "sha256": hashlib.sha256(payload).hexdigest(),
         "retrieved_at": result["retrieved_at"],
         "data": base64.b64encode(payload).decode("ascii"),
+        **acquisition,
     }
     with project_write_lock(path):
         # Publish the validated snapshot first, so a committed link never
@@ -442,6 +514,11 @@ def _source_import_metadata(raw: Any, retrieved_at: Any) -> dict:
         and not any(ord(char) < 32 for char in requested_url)
     ):
         metadata["requested_url"] = requested_url
+    if isinstance(raw, dict) and raw.get("acquisition_intent") == "user_directed":
+        metadata["acquisition_intent"] = "user_directed"
+        policy = raw.get("robots_policy")
+        if isinstance(policy, str) and policy in {"allowed", "absent", "unavailable_server_error"}:
+            metadata["robots_policy"] = policy
     return metadata
 
 
@@ -814,16 +891,18 @@ def _compile_versioned_entry(
             }
         else:
             if imported is None:
-                fetched = _fetch_url(descriptor["url"])
-                import_metadata = {}
+                fetched, import_metadata = _fetch_supplied_entry(path, descriptor)
             else:
                 fetched, import_metadata = imported
             raw = fetched[0]
             result = read_link(descriptor["url"], fetched)
             if result["status"] == "retrieved" and import_metadata:
-                result.update(
-                    _source_import_metadata(import_metadata, import_metadata.get("retrieved_at"))
+                acquisition = _source_import_metadata(
+                    import_metadata, import_metadata.get("retrieved_at")
                 )
+                if acquisition.get("retrieved_at") is None:
+                    acquisition.pop("retrieved_at", None)
+                result.update(acquisition)
             if port is not None and result.get("extraction_quality", {}).get("reason") in {
                 "navigation_or_index_only",
                 "headings_only",
@@ -905,6 +984,12 @@ def compile_entry(
     port: EvidenceIOPort | None = None,
 ) -> dict:
     """Convert a frozen source entry into a content-bearing evidence record."""
+    # Acquisition receipts are assigned by the transport, never by source input.
+    entry = {
+        key: value
+        for key, value in entry.items()
+        if key not in {"acquisition_intent", "robots_policy"}
+    }
     if version_key is not None:
         if session_id is None:
             return _frozen_link_failure(entry, ValueError("source_version_identity_mismatch"))
@@ -978,7 +1063,7 @@ def compile_entry(
                 try:
                     imported = _imported_payload(path, entry["url"])
                     if imported is None:
-                        fetched = _fetch_url(entry["url"])
+                        fetched, import_metadata = _fetch_supplied_entry(path, entry)
                     else:
                         fetched, import_metadata = imported
                     new_fetch = True
@@ -1001,7 +1086,9 @@ def compile_entry(
                 imported = _imported_payload(path, entry["url"])
                 if imported is not None:
                     fetched, import_metadata = imported
-            except (ValueError, OSError) as exc:
+                else:
+                    fetched, import_metadata = _fetch_supplied_entry(path, entry)
+            except (ValueError, OSError, http.client.HTTPException) as exc:
                 return {
                     **entry,
                     "status": "unavailable",
@@ -1013,6 +1100,8 @@ def compile_entry(
             import_metadata = _source_import_metadata(
                 import_metadata, import_metadata.get("retrieved_at")
             )
+            if import_metadata.get("retrieved_at") is None:
+                import_metadata.pop("retrieved_at", None)
         result = read_link(entry["url"], fetched)
         if result["status"] == "retrieved" and import_metadata:
             result.update(import_metadata)
