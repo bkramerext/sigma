@@ -1,3 +1,5 @@
+CURRENT #1237 exact 7e548124: Ruff failed, 2 workflows passed, 3 running. I consolidated review dispatched. Inspect Ruff and remaining jobs; batch terminal failures and material review corrections in one push. P8 before C9 remains critical path. WAKE | P | NOW
+
 CURRENT #1233: renderer revision 8 is on critical path for Cyan #1236 revision 9. Deliver candidate PR and native reduced regression promptly; do not wait for C or O. One review, all CI corrections batched. WAKE | P | NOW
 
 CURRENT ACTIVE #1233 https://github.com/bkramerext/sigma/issues/1233: Blue #1199 actual P10 p26 almost empty, occupied only by evidence annotation for Table11 on p25. Trace generated TeX annotation placement and page/float behavior; surgical fix to keep annotation with table where feasible, avoid orphan annotation page, no clipping or arbitrary page breaks, preserve long multipage table support. Use P10 TeX/PDF shape or grounded reduced fixture and compile provider-free PDF regression. Own rendering seam only, coordinate Orange/Cyan if shared files/functions, one PR/review batch CI. No paid model calls. WAKE | P | NOW
