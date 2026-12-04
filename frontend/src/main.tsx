@@ -1475,8 +1475,10 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
         <details className="outcome-subsection">
           <DiagnosticSummary id="metrics">Metrics</DiagnosticSummary>
           <div className="outcome-subsection-content">
-            {session.outcome.metrics ? <div className="outcome-metrics-groups">{renderMetricGroup('Operational', session.outcome.metrics.operational)}{renderMetricGroup('Research quality', session.outcome.metrics.research_quality)}</div> : <p className="outcome-unavailable">Metrics are not available for this historical session.</p>}
-            <ResearchEconomics value={session.outcome.metrics?.economics}/>
+            <ResearchEconomics value={session.outcome.metrics?.economics}>
+              {renderMetricGroup('Operational', session.outcome.metrics?.operational)}
+              {renderMetricGroup('Research quality', session.outcome.metrics?.research_quality)}
+            </ResearchEconomics>
           </div>
         </details>
           <details className="outcome-subsection">
