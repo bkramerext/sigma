@@ -404,7 +404,28 @@ from sigma.api import app
                         "The saved ledger supports a recorded resolution; this is not independent scientific proof.",
                     )
                     expect(obligations).to_contain_text("Currently supported addressed:")
-                    obligations.get_by_label("Status").select_option("blocked")
+                    status_picker = obligations.get_by_role("combobox", name="Status", exact=True)
+                    expect(status_picker).to_have_text("All")
+                    assert status_picker.evaluate(
+                        "el => el.getBoundingClientRect().width < el.closest('.knowledge-filter').clientWidth"
+                    )
+                    status_picker.focus()
+                    status_picker.press("ArrowDown")
+                    popup = page.get_by_role("listbox", name="Status", exact=True)
+                    expect(popup).to_be_visible()
+                    expect(popup.get_by_role("option")).to_have_count(8)
+                    assert popup.evaluate(
+                        "el => el.matches(':popover-open') && getComputedStyle(el).backgroundColor === 'rgb(9, 21, 34)'"
+                    )
+                    expect(popup.get_by_role("option", name="All", exact=True)).to_be_focused()
+                    for _ in range(3):
+                        page.keyboard.press("ArrowDown")
+                    expect(popup.get_by_role("option", name="Blocked", exact=True)).to_be_focused()
+                    page.keyboard.press("Enter")
+                    expect(status_picker).to_have_text("Blocked")
+                    expect(status_picker).to_be_focused()
+                    expect(popup).not_to_be_visible()
+                    expect(obligations.locator(".knowledge-rows > li .knowledge-row-status")).to_have_text(["Blocked"])
                     row = obligations.locator(".knowledge-rows > li").filter(
                         has_text="fixture bound applies"
                     )
@@ -480,6 +501,17 @@ from sigma.api import app
                         ).to_contain_text("unavailable")
                     page.set_viewport_size({"width": 320, "height": 900})
                     assert disclosure.evaluate("(el) => el.scrollWidth <= el.clientWidth + 1")
+                    status_picker.click()
+                    expect(popup).to_be_visible()
+                    assert popup.evaluate(
+                        """el => {
+                            const box = el.getBoundingClientRect();
+                            return box.left >= 0 && box.right <= innerWidth;
+                        }"""
+                    )
+                    page.keyboard.press("Escape")
+                    expect(popup).not_to_be_visible()
+                    expect(status_picker).to_be_focused()
                     page.set_viewport_size({"width": 1440, "height": 1000})
                     page.goto(ui_url + "/project?path=" + quote(str(empty_project), safe=""))
                     disclosure.locator(":scope > summary").click()
