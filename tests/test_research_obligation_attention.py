@@ -379,9 +379,9 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
                 await self._run_auxiliary_case(scenario, v2_restart=True)
 
     async def test_concurrent_auxiliary_failures_retain_shared_budget_liability(self):
-        async with AsyncExitStack() as cleanup:
-            directory = cleanup.enter_context(TemporaryDirectory())
-            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
+        async with AsyncExitStack() as fixture_log_stack:
+            directory = fixture_log_stack.enter_context(TemporaryDirectory())
+            fixture_log_stack.push_async_callback(asyncio.to_thread, session_log.flush)
             path = Path(directory) / "concurrent-curation.sigma"
             view, first, credential, config = await setup(path)
             second = create_strategy(
@@ -610,9 +610,9 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
         v2_restart=False,
         projection_restart=False,
     ):
-        async with AsyncExitStack() as cleanup:
-            directory = cleanup.enter_context(TemporaryDirectory())
-            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
+        async with AsyncExitStack() as fixture_log_stack:
+            directory = fixture_log_stack.enter_context(TemporaryDirectory())
+            fixture_log_stack.push_async_callback(asyncio.to_thread, session_log.flush)
             path = Path(directory) / "curation.sigma"
             view, strategy, credential, config = await setup(path)
             ledger = [
@@ -1166,9 +1166,9 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_attention_opt_in_changes_actual_wire_not_frozen_scientific_history(self):
-        async with AsyncExitStack() as cleanup:
-            directory = cleanup.enter_context(TemporaryDirectory())
-            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
+        async with AsyncExitStack() as fixture_log_stack:
+            directory = fixture_log_stack.enter_context(TemporaryDirectory())
+            fixture_log_stack.push_async_callback(asyncio.to_thread, session_log.flush)
             counts = {}
             for version in ("legacy-v1", "attention-v1"):
                 path = Path(directory) / f"{version}.sigma"
@@ -1299,10 +1299,10 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
             "Format the bibliography for optional cleanup",
         ]
         for scenario in ("valid", "hidden_alias", "archived"):
-            async with AsyncExitStack() as cleanup:
-                cleanup.enter_context(self.subTest(scenario=scenario))
-                directory = cleanup.enter_context(TemporaryDirectory())
-                cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
+            async with AsyncExitStack() as fixture_log_stack:
+                fixture_log_stack.enter_context(self.subTest(scenario=scenario))
+                directory = fixture_log_stack.enter_context(TemporaryDirectory())
+                fixture_log_stack.push_async_callback(asyncio.to_thread, session_log.flush)
                 path = Path(directory) / "closure.sigma"
                 view, strategy, credential, config = await setup(path)
                 prior_id = str(uuid4())
@@ -1507,9 +1507,9 @@ class AttentionProductionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((len(retained), len(added)), (151, 48))
         measurements = {}
         compacted_audits = 0
-        async with AsyncExitStack() as cleanup:
-            directory = cleanup.enter_context(TemporaryDirectory())
-            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
+        async with AsyncExitStack() as fixture_log_stack:
+            directory = fixture_log_stack.enter_context(TemporaryDirectory())
+            fixture_log_stack.push_async_callback(asyncio.to_thread, session_log.flush)
             for arm, treatment, active_limit in (
                 ("control48", False, 48),
                 ("curated48", True, 48),
