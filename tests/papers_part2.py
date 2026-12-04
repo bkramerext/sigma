@@ -2523,13 +2523,24 @@ def _assert_public_whitespace_stall_resume(suffix: str) -> None:
         work = papers._new_work(
             digest, view.project.id, binding, config["model"], config["reasoning_effort"]
         )
-        # Seed a previously planned checkpoint; the public path must reuse it.
+        # Seed a previously planned checkpoint with the actual indexed source.
+        # Outline validation uses the extracted index, not every frozen source.
+        project_source = next(source for source in package["sources"] if source["kind"] == "project")
+        notes = [
+            papers.EvidenceNote(
+                statement="problem: " + project_source["data"]["problem"],
+                kind="context",
+                evidence_refs=[project_source["id"]],
+            )
+        ]
+        indexed_refs = {ref for note in notes for ref in note.evidence_refs}
         work.update(
             {
                 "frozen_package": package,
                 "include_diagrams": True,
                 "evidence_strategy": "structured_v1",
                 "evidence_indexed": True,
+                "evidence_notes": [note.model_dump() for note in notes],
                 "provider_calls": 1,
                 "provider_calls_total": 1,
                 "progress": {
@@ -2547,9 +2558,9 @@ def _assert_public_whitespace_stall_resume(suffix: str) -> None:
         # A sparse local fallback may contain only one section. Seed a
         # deterministic three-section saved outline with frozen source IDs.
         plan = papers._evidence_based_long_plan(
-            package["sources"][0]["data"],
-            [],
-            {source["id"] for source in package["sources"]},
+            project_source["data"],
+            notes,
+            indexed_refs,
             package["sources"],
         )
         first = plan.sections[0]
@@ -2558,10 +2569,12 @@ def _assert_public_whitespace_stall_resume(suffix: str) -> None:
             first.model_copy(update={"heading": "Independent evidence assessment"}),
             first.model_copy(update={"heading": "Remaining evidence limitations"}),
         ]
-        papers._validate_long_plan_references(
-            plan, {source["id"] for source in package["sources"]}
+        plan = papers.LongPaperPlan.model_validate(
+            papers._repair_paper_references(plan, indexed_refs).model_dump()
         )
+        papers._validate_long_plan_references(plan, indexed_refs)
         assert len(plan.sections) == 3
+        assert all(section.evidence_refs for section in plan.sections)
         work["plan"] = plan.model_dump()
         work["planning_origin"] = "fallback"
         work["planning_fallback_reason"] = "legacy_pending"
@@ -2674,9 +2687,7 @@ def _assert_public_whitespace_stall_resume(suffix: str) -> None:
             )
 
         with (
-            patch.object(
-                papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)
-            ),
+            patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
             patch(
                 "sigma.openai_connection.auth_context",
                 new=lambda: asyncio.sleep(0, result=credential),
@@ -2751,9 +2762,7 @@ def _assert_public_whitespace_stall_resume(suffix: str) -> None:
             except ProjectError as exc:
                 assert "no authored text" in str(exc)
             else:
-                raise AssertionError(
-                    "Uncertain paid section replay requires explicit Resume"
-                )
+                raise AssertionError("Uncertain paid section replay requires explicit Resume")
             for wrong_set in ([1], [2, 3], []):
                 try:
                     asyncio.run(
