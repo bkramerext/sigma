@@ -15,6 +15,7 @@ UI = os.environ.get("SIGMA_RECENTS_UI_ORIGIN", "http://127.0.0.1:5173").rstrip("
 API = os.environ.get("SIGMA_RECENTS_API_ORIGIN", "http://127.0.0.1:8001").rstrip("/")
 REQUEST_ORIGIN = os.environ.get("SIGMA_BROWSER_REQUEST_ORIGIN", UI)
 running: set[str] = set()
+paper_activity: dict[str, str] = {}
 siblings = {"enabled": False, "project_id": "", "sibling_title": ""}
 unavailable_fixture = {"enabled": False}
 most_recent_activity = {"enabled": False, "active": True}
@@ -43,6 +44,16 @@ with sync_playwright() as playwright:
             data = response.json()
             for entry in data["projects"]:
                 entry["research_running"] = entry["id"] in running
+                entry["paper_activity"] = paper_activity.get(entry["id"])
+            # A second workspace project can be queued while this one runs.
+            data["projects"].append(
+                {
+                    "id": "favicon-queued-fixture",
+                    "paper_activity": paper_activity.get("favicon-queued-fixture"),
+                    "research_running": False,
+                    "answer_active": False,
+                }
+            )
             route.fulfill(response=response, body=json.dumps(data))
         elif endpoint == f"{UI}/api/projects/recent":
             data = response.json()
@@ -209,8 +220,27 @@ with sync_playwright() as playwright:
     activity = entry.locator("xpath=..").locator(".recent-activity-jump")
     expect(activity).to_have_count(0)
 
+    def expect_favicon(color: str) -> None:
+        if color == "idle":
+            page.wait_for_function(
+                """() => document.querySelector('link[rel="icon"]')?.getAttribute('href')
+                    === '/favicon.svg'""",
+                timeout=10000,
+            )
+        else:
+            page.wait_for_function(
+                """fill => {
+                    const href = document.querySelector('link[rel="icon"]')?.getAttribute('href');
+                    return href?.startsWith('data:image/svg+xml,')
+                        && decodeURIComponent(href).includes('fill="' + fill + '"');
+                }""",
+                arg=color,
+                timeout=10000,
+            )
+
     running.add(project_id)
     expect(activity).to_be_visible(timeout=10000)
+    expect_favicon("#55bd70")
     expect(metadata).to_contain_text("Hard difficulty · 3 strategies")
     category_indicator = recent_group.locator("summary .research-running-indicator")
     expect(category_indicator).to_have_count(0)
@@ -263,7 +293,23 @@ with sync_playwright() as playwright:
     activity = entry.locator("xpath=..").locator(".recent-activity-jump")
     expect(activity).to_be_visible(timeout=10000)
     expect(metadata).to_contain_text("Hard difficulty · 3 strategies")
+    # Research takes precedence over queued Paper in another project.
+    paper_activity["favicon-queued-fixture"] = "queued"
+    expect_favicon("#55bd70")
     running.clear()
+    expect_favicon("#ffff00")
+    # Paper-only activity (including the backend's scoring projection) must
+    # take precedence over a queued paper and survive ordinary navigation.
+    paper_activity[project_id] = "active"
+    expect_favicon("#55bd70")
+    entry.click()
+    expect(project_heading).to_be_visible(timeout=20000)
+    expect_favicon("#55bd70")
+    page.locator(".project-art-header .project-header-art").click()
+    expect(entry).to_be_visible(timeout=20000)
+    expect_favicon("#55bd70")
+    paper_activity.clear()
+    expect_favicon("idle")
     expect(activity).to_have_count(0, timeout=10000)
     expect(metadata).to_contain_text("Hard difficulty · 3 strategies", timeout=10000)
 

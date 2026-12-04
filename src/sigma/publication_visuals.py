@@ -28,8 +28,7 @@ _REFERENCE_WITH_REGISTERS = re.compile(
     rf"\b(?:the|this)\s+(?P<register_subject>{_WORD}(?:[ \t]+{_WORD}){{0,2}})"
     r"[ \t]+evidence register\b"
     r"(?P<register_suffix>[ \t]*\([ \t]*Table[ \t]+[1-9]\d*[ \t]*\))?"
-    r"|"
-    + _REFERENCE.pattern,
+    r"|" + _REFERENCE.pattern,
     re.IGNORECASE,
 )
 _ATTRIBUTION = re.compile(

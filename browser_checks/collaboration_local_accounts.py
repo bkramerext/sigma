@@ -1042,6 +1042,23 @@ def exercise(ui: str, workspaces: Path) -> None:
         expect(owner.locator(".paper-activity-line").filter(has_text="Waiting")).to_have_text(
             "Waiting", timeout=20000
         )
+        # The actual lightweight global endpoint must retain the paper's
+        # activity after PDF publication, not just the detailed project view.
+        for account in (owner_context, member_context):
+            activity_response = account.request.get(ui + "/api/projects/recent/activity")
+            assert activity_response.ok, activity_response.text()
+            global_row = next(
+                row for row in get_json(activity_response)["projects"] if row["id"] == project_id
+            )
+            assert global_row["paper_activity"] == "active", global_row
+        owner.wait_for_function(
+            """() => {
+                const href = document.querySelector('link[rel="icon"]')?.getAttribute('href');
+                return href?.startsWith('data:image/svg+xml,')
+                    && decodeURIComponent(href).includes('fill="#55bd70"');
+            }""",
+            timeout=10000,
+        )
         member.reload()
         member_disclosure = member.get_by_role("button", name="Papers", exact=True)
         if member_disclosure.get_attribute("aria-expanded") == "false":
@@ -1091,6 +1108,12 @@ def exercise(ui: str, workspaces: Path) -> None:
             time.sleep(0.1)
         owner.reload()
         expect(stop).to_have_count(0)
+        activity_response = owner_context.request.get(ui + "/api/projects/recent/activity")
+        assert activity_response.ok, activity_response.text()
+        global_row = next(
+            row for row in get_json(activity_response)["projects"] if row["id"] == project_id
+        )
+        assert global_row["paper_activity"] != "active", global_row
         response = owner_context.request.get(
             ui + f"/api/projects/papers/{scoring_run['paper_id']}/pdf",
             params={"path": path},

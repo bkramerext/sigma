@@ -5992,10 +5992,25 @@ def activity_status(path: str) -> Literal["queued", "active", "interrupted", "fa
         from sigma import project_collaboration
 
         states: list[str] = []
-        for row in project_collaboration.list_execution_runs(path, "paper", unfinished_only=True):
-            # Completed and discarded papers cannot contribute a live activity
-            # indicator. Do not probe their sidecar/checkpoint files on each
-            # global five-second Home activity poll as the library grows.
+        rows = project_collaboration.list_execution_runs(path, "paper", unfinished_only=True)
+        # The reservation is marked complete as soon as the PDF is published,
+        # before its original worker finishes Score and Finish. The live
+        # worker registry is authoritative during that interval. Match only
+        # this authorized project's exact run-key prefix; never probe completed
+        # paper records or sidecars on the global poll.
+        prefix = f"{_paper_state_key(path)}#paper:"
+        if any(key.startswith(prefix) for key in _generating_paper_projects.copy()):
+            return "active"
+        if any(
+            key.startswith(prefix) and state.get("status") == "running"
+            for key, state in _active_progress.copy().items()
+        ):
+            return "active"
+        if any(key.startswith(prefix) for key in _queued_progress.copy()):
+            states.append("queued")
+        for row in rows:
+            # Do not probe completed or discarded historical sidecars. The
+            # bounded live registry above already covers in-flight publication.
             if row["status"] in {"complete", "discarded"}:
                 continue
             with paper_run_scope(row["run_id"]):
