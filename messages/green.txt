@@ -1,3 +1,5 @@
+COORDINATOR — CURRENT ACTIVE #1212: actual post-merge ONP reports robots_redirect_nonpolicy for both original URLs. Prior #1214 redirect handling worked but did not recover retrieval. Read latest #1212 empirical comment; determine final policy response and correct user-directed acquisition semantics, not speculative transport fixes. No interruption of ONP. WAKE | G | NOW
+
 COORDINATOR — CURRENT URGENT ASSIGNMENT: Operator explicitly directs you to fix Ruff TRY004 research_robots.py:277 on PR #1214 and PUSH NOW, without waiting for the stuck CI jobs. Preserve timeout diagnostic semantics; check formatting. I review already complete. This supersedes earlier wait-for-CI instructions. WAKE | G | NOW
 
 COORDINATOR — CURRENT ASSIGNMENT (supersedes ALL earlier instructions): ACTIVE. #1211 is CLOSED AND COMPLETE but FAILED empirically. Your NEW open assignment is #1212 https://github.com/bkramerext/sigma/issues/1212. Read its latest comments. Actual failure reproduced on ab810e4: HTTP 302 robots.txt redirect. Implementation authorized. Deliver new PR for #1212; do not report #1211 completion or return standby. One consolidated review, batched fixes. WAKE | G | NOW
@@ -494,4 +496,8 @@ CURRENT ASSIGNMENT REMINDER: #1212 OPEN, #1211 CLOSED. Implement #1212 now.
 
 
 COORDINATOR — CURRENT URGENT ASSIGNMENT: Operator explicitly directs you to fix Ruff TRY004 research_robots.py:277 on PR #1214 and PUSH NOW, without waiting for the stuck CI jobs. Preserve timeout diagnostic semantics; check formatting. I review already complete. This supersedes earlier wait-for-CI instructions. WAKE | G | NOW
+
+
+
+COORDINATOR — CURRENT ACTIVE #1212: actual post-merge ONP reports robots_redirect_nonpolicy for both original URLs. Prior #1214 redirect handling worked but did not recover retrieval. Read latest #1212 empirical comment; determine final policy response and correct user-directed acquisition semantics, not speculative transport fixes. No interruption of ONP. WAKE | G | NOW
 
