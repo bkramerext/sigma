@@ -10914,7 +10914,10 @@ async def control_session(
                 if branch.get("status") in {"paused", "stopped"}:
                     branch["status"] = "queued"
                     branch["current_action"] = "Resuming"
-                    if branch.get("pending_investigation") is None:
+                    if (
+                        branch.get("pending_investigation") is None
+                        and not isinstance(branch.get("protocol_completion_recovery"), dict)
+                    ):
                         branch["cycle"] = max(
                             (
                                 artifact.get("strategy_cycle", 0)
@@ -17469,6 +17472,16 @@ async def _portfolio_role_call(
             )
             if branch.get("status") not in {"queued", "running"}:
                 return False
+            if _accepted_role_slot(record, strategy_id, role, cycle):
+                branch["status"] = "failed"
+                branch["current_action"] = "Failed · accepted role already saved"
+                branch["reason"] = (
+                    "Dispatch blocked: this strategy round already has an accepted role. "
+                    "Saved research remains intact."
+                )
+                _event(record, "strategy.failed", branch["reason"])
+                _save(path, record)
+                return False
             # Enforce the saved dependency state, not merely the absence of a
             # provider request. A second Investigator cannot start after its
             # result was saved but before the matching Skeptic has dispatched.
@@ -19839,6 +19852,40 @@ def _reconciled_unknown_role_ids(record: dict[str, Any]) -> set[str]:
     return reconciled
 
 
+def _accepted_role_slot(
+    record: dict[str, Any], strategy_id: str, role: str, cycle: int
+) -> bool:
+    return any(
+        step.get("strategy_id") == strategy_id
+        and step.get("role") == role
+        and step.get("cycle") == cycle
+        and step.get("status") == "completed"
+        for step in record.get("steps", [])
+    )
+
+
+def _uncommitted_accepted_pair(
+    record: dict[str, Any], branch: dict[str, Any]
+) -> bool:
+    """A rejected artifact transaction is not a missing provider role."""
+    strategy_id = branch["strategy_id"]
+    committed = {
+        artifact.get("strategy_cycle")
+        for artifact in record.get("artifacts", [])
+        if artifact.get("strategy_id") == strategy_id
+        and artifact.get("session_id") == record.get("id")
+    }
+    return any(
+        step.get("strategy_id") == strategy_id
+        and step.get("role") == "skeptic"
+        and step.get("status") == "completed"
+        and step.get("cycle") not in committed
+        and type(step.get("cycle")) is int
+        and _accepted_role_slot(record, strategy_id, "investigator", step["cycle"])
+        for step in record.get("steps", [])
+    )
+
+
 def _protocol_completion_recovery_plan(
     record: dict[str, Any],
 ) -> tuple[dict[str, Any] | None, str | None]:
@@ -20002,6 +20049,15 @@ def _protocol_completion_recovery_plan(
             (role, cycle) for cycle in target_cycles for role in ("investigator", "skeptic")
         }
         if branch_expected <= branch_completed:
+            continue
+        if (
+            record.get("iteration_contract_version") == CONTRACT_VERSION
+            and branch.get("status") == "failed"
+            and _uncommitted_accepted_pair(record, branch)
+        ):
+            # Keep the rejected pair and its failure receipt intact. A role
+            # recovery cannot repair a partially failed artifact transaction.
+            # Other independently recoverable branches can still advance.
             continue
         budget_extension = (
             adaptive_reassess_budget_stop(record, branch)
