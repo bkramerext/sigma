@@ -5166,6 +5166,9 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str) -> None:
         author_calls = 0
         score_calls = 0
         stages: list[str] = []
+        elapsed: list[int] = []
+        time_offset = 0
+        original_monotonic = papers.monotonic
 
         async def author(package, *_args):
             nonlocal author_calls
@@ -5185,10 +5188,12 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str) -> None:
 
         async def collect(event: papers.PaperProgressEvent) -> None:
             stages.append(event["stage"])
+            elapsed.append(event["elapsed_seconds"])
 
         async def persist_score(path_value, paper_id, *_args, **_kwargs):
-            nonlocal score_calls
+            nonlocal score_calls, time_offset
             score_calls += 1
+            time_offset += 180
             record = papers.get_paper(path_value, paper_id, include_tex=False)
             judgment = paper_scores.PaperJudgment.model_validate(
                 {
@@ -5214,6 +5219,7 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str) -> None:
                 new=lambda *_args, **_kwargs: asyncio.sleep(0, result=([], "unavailable")),
             ),
             patch("sigma.paper_scores.score_paper", new=persist_score),
+            patch.object(papers, "monotonic", side_effect=lambda: original_monotonic() + time_offset),
             mock_pdf_inspection(),
         ):
             finished = asyncio.run(
@@ -5231,6 +5237,11 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str) -> None:
         assert score_calls == 1 and author_calls == 1
         assert stages.count("scoring") == 1
         assert stages.index("scoring") < stages.index("finishing") < stages.index("complete")
+        assert elapsed == sorted(elapsed)
+        assert elapsed[-1] >= elapsed[stages.index("scoring")] + 179
+        assert saved["generation"]["generation_elapsed_seconds"] == elapsed[-1]
+        assert finished["generation"]["generation_elapsed_seconds"] == elapsed[-1]
+        assert papers.list_papers(str(path))[0]["generation"]["generation_elapsed_seconds"] == elapsed[-1]
         # Loading the completed paper through the scoring endpoint must not
         # perform another paid evaluation when force is false.
         assert (

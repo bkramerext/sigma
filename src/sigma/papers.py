@@ -4291,6 +4291,46 @@ def _align_published_creator(
 
 
 @project_collaboration.fenced_checkpoint
+def _persist_generation_elapsed(
+    path: str, paper_id: str, run_id: str, elapsed: int
+) -> None:
+    """Update timing metadata only, preserving the immutable PDF and saved score."""
+    descriptor = _paper_version_lock(path, nonblocking=True)
+    try:
+        record = _read_one(path, paper_id)
+        generation = record["generation"]
+        if generation.get("progress_run_id") != run_id:
+            return
+        if elapsed <= generation.get("generation_elapsed_seconds", 0):
+            return
+        generation["generation_elapsed_seconds"] = elapsed
+        encoded = _stored_paper_record_json(record)
+        if len(encoded) > MAX_PAPER_BYTES:
+            raise ProjectError("Saved paper metadata exceeds the storage limit.")
+        target = project_path(path)
+        identifier = _paper_id(paper_id)
+        if target.suffix == ".json":
+            from sigma.projects import save_project_artifacts
+
+            save_project_artifacts(target, {f"artifacts/papers/{identifier}.json": encoded})
+        else:
+            file = _paper_dir(path, create=False) / f"{identifier}.json"
+            staged = _stage(file.parent, encoded)
+            try:
+                os.replace(staged, file)
+                fd = os.open(file.parent, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            finally:
+                staged.unlink(missing_ok=True)
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
+
+
+@project_collaboration.fenced_checkpoint
 def _save(path: str, record: dict[str, Any], pdf: bytes) -> None:
     target = project_path(path)
     identifier = _paper_id(record["paper_id"])
@@ -5745,6 +5785,9 @@ def run_progress_list(path: str) -> list[dict[str, Any]]:
                 )
                 key = f"{Path(path).expanduser().resolve()}#paper:{row['run_id']}"
                 live_progress = _active_progress.get(key) or _queued_progress.get(key)
+                # The normal projection advances the whole-generation clock
+                # between milestones. Do not return the raw frozen milestone.
+                live_display = progress_status(path) if live_progress is not None else None
                 stopping = stop_request_pending(path) if live_progress is not None else False
             # The reservation receives its PDF artifact before Score begins.
             # It is not yet a finished pipeline: preserve the live Score step
@@ -5767,12 +5810,19 @@ def run_progress_list(path: str) -> list[dict[str, Any]]:
                 else "complete"
             )
             finished_progress = (
-                {**live_progress, "status": projected_status, "paper_id": published_id}
+                {**(live_display or live_progress), "status": projected_status, "paper_id": published_id}
                 if scoring_live and live_progress is not None
                 else {
                     "status": "complete",
                     "stage": "complete",
                     "paper_id": published_id,
+                    **(
+                        {"elapsed_seconds": saved_progress["elapsed_seconds"]}
+                        if saved_progress is not None
+                        and saved_progress.get("paper_id") == published_id
+                        and saved_progress.get("run_id") == row["run_id"]
+                        else {}
+                    ),
                 }
             )
             if (
@@ -6021,7 +6071,7 @@ def progress_status(path: str) -> dict[str, Any] | None:
     elif status == "paused":
         status = "interrupted"
     elapsed = int(state["elapsed_seconds"])
-    if running_here:
+    if running_here and state["status"] == "running":
         updated_at = datetime.fromisoformat(state["updated_at"])
         elapsed += max(0, int((datetime.now(UTC) - updated_at).total_seconds()))
     detail = state.get("detail")
@@ -13916,6 +13966,7 @@ async def _generate_impl(
 
         progress_notifications.bind_job(cloud_auth.current_principal(), f"paper:{run_id}")
         started_at = _now()
+        elapsed_started = monotonic()
         elapsed_before = 0
         work: dict[str, Any] = {}
         last_logged_stage: tuple[str, str] | None = None
@@ -13933,6 +13984,24 @@ async def _generate_impl(
                 and isinstance(legacy_progress.get("paper_id"), str)
             ):
                 legacy_scoring_id = legacy_progress["paper_id"]
+        # Recover elapsed work before emitting any new progress frame. A
+        # recent output-activity receipt can be newer than the full checkpoint.
+        previous = (incoming_checkpoint or {}).get("progress")
+        if isinstance(previous, dict):
+            elapsed_before = int(previous["elapsed_seconds"])
+            timing_receipt = _read_progress_status(path)
+            if (
+                timing_receipt is not None
+                and timing_receipt.get("run_id") == previous.get("run_id")
+                and timing_receipt.get("started_at") == previous.get("started_at")
+            ):
+                elapsed_before = max(elapsed_before, int(timing_receipt["elapsed_seconds"]))
+        elif legacy_scoring_id is not None and legacy_progress is not None:
+            elapsed_before = int(legacy_progress["elapsed_seconds"])
+
+        def whole_elapsed() -> int:
+            return elapsed_before + max(0, int(monotonic() - elapsed_started))
+
         # Older releases did not have a durable score-attempt fence. An
         # interrupted scoring checkpoint is not permission to charge again.
         uncertain_score_id = legacy_scoring_id
@@ -14015,6 +14084,7 @@ async def _generate_impl(
                 **active,
                 "stage": stage,
                 "updated_at": now,
+                "elapsed_seconds": whole_elapsed(),
                 "last_progress_at": now,
                 "output_delta_count": output_delta_count,
             }
@@ -14101,9 +14171,7 @@ async def _generate_impl(
                 )
             ):
                 output_delta_count = 0
-            elapsed = elapsed_before + max(
-                0, int((datetime.now(UTC) - datetime.fromisoformat(started_at)).total_seconds())
-            )
+            elapsed = whole_elapsed()
             saved_progress: dict[str, Any] = {
                 "run_id": run_id,
                 "status": "complete" if state == "complete" else "running",
@@ -14291,9 +14359,6 @@ async def _generate_impl(
             (initial_auth["mode"] + "\0" + initial_auth["identity"]).encode()
         ).hexdigest()
         if checkpoint is not None:
-            previous_progress = checkpoint.get("progress")
-            if previous_progress is not None:
-                elapsed_before = int(previous_progress["elapsed_seconds"])
             work = checkpoint
         long_form = _paper_long_form(package, force_long_form=force_long_form, existing=checkpoint)
         expected_kind = "long_form" if long_form else "one_shot"
@@ -14534,6 +14599,19 @@ async def _generate_impl(
             _schedule_progress_email(path, "paper_finished", paper_id)
             await report("complete", None, None, "complete", detail=score_failure_detail)
             completed = _read_progress_status(path)
+            if completed is not None:
+                elapsed = int(completed["elapsed_seconds"])
+                # Timing is advisory: a busy metadata lock must not turn a
+                # completed PDF and score into a generation failure.
+                try:
+                    _persist_generation_elapsed(path, paper_id, run_id, elapsed)
+                    saved_record["generation"]["generation_elapsed_seconds"] = max(
+                        elapsed, saved_record["generation"].get("generation_elapsed_seconds", 0)
+                    )
+                except (OSError, ProjectError):
+                    logging.getLogger("sigma.lifecycle").warning(
+                        "paper.final_elapsed_metadata_unavailable"
+                    )
             # No await between deleting in-flight artifacts and restoring the
             # bounded finished status, so Stop cannot expose a stale cursor.
             _clear_work(path)
@@ -15149,13 +15227,7 @@ async def _generate_impl(
                 "progress_run_id": run_id,
                 "rewind_origin": work.get("rewind_origin"),
                 **_planning_provenance(work),
-                "generation_elapsed_seconds": int(
-                    elapsed_before
-                    + max(
-                        0,
-                        (datetime.now(UTC) - datetime.fromisoformat(started_at)).total_seconds(),
-                    )
-                ),
+                "generation_elapsed_seconds": whole_elapsed(),
                 "long_form": long_form,
                 "include_research_details": include_research_details,
                 "include_claim_details": include_claim_details,
@@ -16022,10 +16094,7 @@ async def _generate_impl(
             tex.encode()
         ).hexdigest()
         record["tex_source"] = tex
-        record["generation"]["generation_elapsed_seconds"] = int(
-            elapsed_before
-            + max(0, (datetime.now(UTC) - datetime.fromisoformat(started_at)).total_seconds())
-        )
+        record["generation"]["generation_elapsed_seconds"] = whole_elapsed()
         # The identity and checksum are saved before publication. If the
         # process exits after _save but before Score, Continue finds this PDF.
         work["published_paper_id"] = record["paper_id"]
@@ -16645,6 +16714,33 @@ def _cached_paper_listing_summary(
         return None
 
 
+def _project_terminal_elapsed(path: str, record: dict[str, Any]) -> None:
+    generation = record.get("generation")
+    if not isinstance(generation, dict):
+        return
+    run_id = generation.get("progress_run_id")
+    if not isinstance(run_id, str) or not re.fullmatch(r"[0-9a-f]{32}", run_id):
+        return
+    try:
+        with paper_run_scope(run_id):
+            receipt = _read_progress_status(path)
+        if receipt is None and _paper_run_id.get() is None:
+            receipt = _read_progress_status(path)
+    except (OSError, ProjectError):
+        return
+    if (
+        receipt is not None
+        and receipt.get("run_id") == run_id
+        and receipt.get("paper_id") == record.get("paper_id")
+        and receipt.get("status") in {"complete", "cancelled", "paused", "failed"}
+    ):
+        elapsed = receipt["elapsed_seconds"]
+        record["generation"] = {
+            **generation,
+            "generation_elapsed_seconds": max(elapsed, generation.get("generation_elapsed_seconds") or 0),
+        }
+
+
 def list_papers(path: str) -> list[dict[str, Any]]:
     """List canonical paper metadata without reading PDF, TeX, or archived drafts.
 
@@ -16689,6 +16785,10 @@ def list_papers(path: str) -> list[dict[str, Any]]:
                 item = _cached_paper_listing_summary(str(file), signature)
                 if item is not None and item[0] == project.id:
                     records.append(dict(item[1]))
+    # Recover the final duration of older versions and metadata-write races
+    # from the tiny, identity-matched terminal receipt, never from stage clocks.
+    for item in records:
+        _project_terminal_elapsed(path, item)
     records.sort(key=lambda item: (item["created_at"], item["paper_id"]), reverse=True)
     slug = _paper_filename_slug(project.title)
     for index, item in enumerate(records):
@@ -16747,6 +16847,7 @@ def get_paper(path: str, paper_id: str, *, include_tex: bool = True) -> dict[str
         "current" if score else "stale" if record.get("score") else "never_scored"
     )
     record["score"] = score
+    _project_terminal_elapsed(path, record)
     return record
 
 
