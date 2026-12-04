@@ -22,6 +22,16 @@ _REFERENCE = re.compile(
     r"(?P<kind>table|figure|diagram|map|risk register(?!\s+table\b))(?!\s+\d))\b",
     re.IGNORECASE,
 )
+# Qualified evidence-register titles can denote a structured table even when
+# the prose never uses the word "table". Keep the pre-revision-9 pattern intact.
+_REFERENCE_WITH_REGISTERS = re.compile(
+    rf"\b(?:the|this)\s+(?P<register_subject>{_WORD}(?:[ \t]+{_WORD}){{0,2}})"
+    r"[ \t]+evidence register\b"
+    r"(?P<register_suffix>[ \t]*\([ \t]*Table[ \t]+[1-9]\d*[ \t]*\))?"
+    r"|"
+    + _REFERENCE.pattern,
+    re.IGNORECASE,
+)
 _ATTRIBUTION = re.compile(
     r"\b(?:according to|attributed to|quoted|cited|reported by|published by|"
     r"reproduced from|source's|source’s)\b",
@@ -67,8 +77,9 @@ class ReferenceCatalog:
     missing illustration from a source claim, and the archived draft is unchanged.
     """
 
-    def __init__(self, visuals: list[Visual]) -> None:
+    def __init__(self, visuals: list[Visual], *, named_registers: bool = False) -> None:
         self.visuals = visuals
+        self.named_registers = named_registers
 
     def project(self, text: str, section: int | None = None) -> str:
         literals = list(_LITERAL.finditer(text))
@@ -85,7 +96,9 @@ class ReferenceCatalog:
                 or re.search(r"(?:[’']s|\[[^\]]+\])\s*$", before)
             ):
                 return original
-            subject = _normalized(match["subject"] or "")
+            register_subject = match.groupdict().get("register_subject")
+            register_suffix = match.groupdict().get("register_suffix")
+            subject = _normalized(register_subject or match["subject"] or "")
             if set(subject.split()) & {"source", "external", "published", "original", "quoted"}:
                 return original
             # An accompanying/preceding *named* table still has a subject.
@@ -93,8 +106,14 @@ class ReferenceCatalog:
             local_modifier = bool(words and words[0] in _GENERIC)
             if local_modifier:
                 subject = " ".join(words[1:])
-            raw_kind = (match["number_kind"] or match["kind"]).casefold()
-            kind = "figure" if raw_kind == "fig." else raw_kind
+            if register_subject is not None:
+                if not subject:
+                    return original
+                kind = "table"
+                subject += " evidence register"
+            else:
+                raw_kind = (match["number_kind"] or match["kind"]).casefold()
+                kind = "figure" if raw_kind == "fig." else raw_kind
             if kind == "risk register":
                 kind = "table"
                 subject = "risk register"
@@ -115,6 +134,7 @@ class ReferenceCatalog:
             if (
                 number is None
                 and not local_modifier
+                and not register_suffix
                 and not _LOCAL_BEFORE.search(before)
                 and not _LOCAL_AFTER.match(after)
                 and not local_complement
@@ -123,6 +143,10 @@ class ReferenceCatalog:
             if number is None and re.match(r"\s*\((?:Table|Figure|Fig\.|Map)\s+\d+", after):
                 # The explicit number is checked separately, not twice.
                 return original
+            # A stated number is not evidence that a differently named table
+            # contains the promised register. Resolve the name first.
+            if register_suffix:
+                original = original[: -len(register_suffix)]
             candidates = [
                 item
                 for item in self.visuals
@@ -162,4 +186,5 @@ class ReferenceCatalog:
                 return f"{original} ({candidate.label})"
             return original
 
-        return _REFERENCE.sub(replace, text)
+        pattern = _REFERENCE_WITH_REGISTERS if self.named_registers else _REFERENCE
+        return pattern.sub(replace, text)
