@@ -2246,13 +2246,13 @@ async def test_three_cycles_and_idempotency(path: Path):
     assert second["objective_review"]["status"] != "achieved"
     assert "supporting_cycles_invalid" in second["objective_review"]["blocking_reasons"]
     assert second["objective_review"]["basis_artifact_ids"] == [first["id"], second["id"]]
-    assert "supporting_cycles_invalid" in research_sessions._scientific_candidate_evaluation(
-        finished, second
-    )["blocking_reasons"]
+    assert (
+        "supporting_cycles_invalid"
+        in research_sessions._scientific_candidate_evaluation(finished, second)["blocking_reasons"]
+    )
     assert "invalid_supporting_cycles" not in third
     assert any(
-        event["kind"] == "coordinator.assessment_reference_invalid"
-        for event in finished["events"]
+        event["kind"] == "coordinator.assessment_reference_invalid" for event in finished["events"]
     )
     # Future cycles never retroactively legitimize an earlier unsupported number.
     historical = {"id": "earlier", "sequence": 2, "skeptic_output": {"supporting_cycles": [2, 8]}}
