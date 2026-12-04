@@ -166,6 +166,7 @@ from sigma.research_context_access import (
     relevance_terms,
     requested_peer_argument,
     resolve_dispatch_source_excerpt,
+    restore_paired_cited_passages,
     role_retrieval_requests,
     select_requested_history,
 )
@@ -12716,6 +12717,10 @@ def _agent_context(
             context["literature_search_available"] = True
         _attach_requested_history(record, context, role, cycle)
         _seed_large_source_passages(record, context)
+        if role == "skeptic":
+            restore_paired_cited_passages(
+                record, context, cycle, decode_audit=_expand_role_input_audit
+            )
         from importlib import import_module
         from importlib.util import find_spec
 

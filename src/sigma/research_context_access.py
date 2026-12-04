@@ -872,6 +872,85 @@ def paired_investigator_binding(
     return matches[0] if len(matches) == 1 else None
 
 
+def restore_paired_cited_passages(
+    record: dict[str, Any],
+    context: dict[str, Any],
+    cycle: int,
+    *,
+    decode_audit: Callable[[dict[str, Any]], None],
+) -> None:
+    """Restore the cited spans, not a new query or a new evidence acquisition."""
+    output = context.get("investigator_output")
+    if not isinstance(output, dict):
+        return
+    cited = list(
+        dict.fromkeys(
+            identifier
+            for step in output.get("reasoning_steps", [])
+            if isinstance(step, dict)
+            for identifier in step.get("basis_passage_ids", [])
+            if isinstance(identifier, str)
+        )
+    )
+    if not cited:
+        return
+    access = context.get("current_peer_access", {})
+    matches = [
+        step
+        for step in record.get("steps", [])
+        if step.get("strategy_id") == record.get("strategy_id")
+        and step.get("role") == "investigator"
+        and step.get("cycle") == cycle
+        and step.get("status") == "completed"
+    ]
+    wire = (
+        _accepted_history_wire(record, matches[0], decode_audit)
+        if len(matches) == 1
+        and matches[0].get("id") == access.get("step_id")
+        and access.get("status") == "complete_saved_output_supplied"
+        else None
+    )
+    quality = import_module("sigma.research_source_quality")
+    historical = (
+        quality.passage_permissions(wire, record=record, historical=True) if wire else set()
+    )
+    originals = {
+        row["id"]: row
+        for row in (wire or {}).get("retrieved_source_passages", [])
+        if isinstance(row, dict) and row.get("id") in historical
+    }
+    restored = []
+    outcomes = []
+    for identifier in cited:
+        outcome = {"passage_id": identifier, "status": "investigator_wire_unavailable"}
+        if wire is not None:
+            row = originals.get(identifier)
+            outcome["status"] = "not_authorized_in_investigator_wire"
+            if row is not None:
+                exact = {
+                    **deepcopy(row),
+                    "text": resolve_dispatch_source_excerpt(wire, row.get("text")),
+                    "context": resolve_dispatch_source_excerpt(wire, row.get("context")),
+                }
+                # The historical source may have been removed, replaced or
+                # retracted before the Skeptic. It is not current authority.
+                candidate = {**context, "retrieved_source_passages": [exact]}
+                if identifier in quality.passage_permissions(candidate, record=record):
+                    restored.append(exact)
+                    outcome["status"] = "selected_for_dispatch"
+                else:
+                    outcome["status"] = "not_authorized_current_source"
+        outcomes.append(outcome)
+    context["paired_investigator_passage_access"] = outcomes
+    if restored:
+        restored_ids = {row["id"] for row in restored}
+        context["retrieved_source_passages"] = [
+            row
+            for row in context.get("retrieved_source_passages", [])
+            if row.get("id") not in restored_ids
+        ] + restored
+
+
 def ledger_history_requests(
     record: Mapping[str, Any],
     context: Mapping[str, Any],
@@ -1388,6 +1467,12 @@ def reconcile_retrieval_results(
             row for row in context["retrieved_source_passages"] if row.get("id") in permissions
         ]
         prune_dispatch_source_pool(context)
+    for outcome in context.get("paired_investigator_passage_access", []):
+        if (
+            outcome.get("status") == "selected_for_dispatch"
+            and outcome.get("passage_id") not in permissions
+        ):
+            outcome["status"] = "omitted_or_invalid_passage"
     for result in context.get("context_retrieval_results", []):
         if result.get("status") == "available" and result.get("passage_ids"):
             if not set(result["passage_ids"]) <= permissions:

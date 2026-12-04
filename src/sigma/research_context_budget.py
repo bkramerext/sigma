@@ -502,11 +502,19 @@ def compact_dispatch_context(
                 )
             ranked.append((priority, field, id_field, index))
     if modern:
+        paired_passages = {
+            row["passage_id"]
+            for row in context.get("paired_investigator_passage_access", [])
+            if row.get("status") == "selected_for_dispatch"
+        }
         for index, row in enumerate(context.get("retrieved_source_passages", [])):
             if isinstance(row, dict) and isinstance(row.get("id"), str):
                 # Explicitly requested trusted passages compete with historical
                 # evidence rather than being discarded before routine history.
-                ranked.append(((2, 0, 0, index, 3), "retrieved_source_passages", "id", index))
+                priority = 3 if row["id"] in paired_passages else 2
+                ranked.append(
+                    ((priority, 0, 0, index, 3), "retrieved_source_passages", "id", index)
+                )
     for _, field, id_field, index in sorted(ranked):
         if _bytes(context) <= limit:
             break
@@ -517,6 +525,12 @@ def compact_dispatch_context(
             continue
         if field == "retrieved_source_passages":
             context[field][index] = None
+            for outcome in context.get("paired_investigator_passage_access", []):
+                if (
+                    outcome.get("passage_id") == entry[id_field]
+                    and outcome.get("status") == "selected_for_dispatch"
+                ):
+                    outcome["status"] = "omitted_dispatch_budget"
             for result in context.get("context_retrieval_results", []):
                 if result.get("status") == "available" and entry[id_field] in result.get(
                     "passage_ids", []
