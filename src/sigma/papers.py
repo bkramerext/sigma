@@ -10519,6 +10519,18 @@ async def _provider_structured(
             len(input_text.encode("utf-8")),
         )
     stage_timeout_seconds = _long_paper_call_timeout(schema_name)
+    if schema_name == "sigma_long_paper_section":
+        # The schema already puts support fields before the substantive prose.
+        # Make the final instruction agree with that order: an earlier isolated
+        # provider probe implicated a whitespace stall between required fields.
+        field_order = "tables, examples, paragraphs" if include_diagrams else "examples, paragraphs"
+        instructions += (
+            "\n\nFINAL JSON OUTPUT: Emit one compact JSON object with the required keys "
+            f"in this order: {field_order}. Use empty arrays for unused supporting fields. "
+            "Write no indentation, padding, or repeated whitespace between JSON tokens. "
+            "Preserve the full substantive prose inside the paragraph strings. "
+            "Close the object immediately after the paragraphs array and end the response."
+        )
     payload: dict[str, Any] = {
         "model": config["model"],
         "store": False,
@@ -12347,7 +12359,12 @@ or document markup."""
                     "completed sections remain available. No automatic replay is permitted.",
                 )
                 save_state(state)
-                raise
+                raise JSONWhitespaceStall(
+                    f"Paper section {section_number} entered a JSON whitespace-output stall. "
+                    "Saved sections are intact. No automatic paid retry will occur. "
+                    "The stopped request may have consumed allowance; use Resume to authorize "
+                    "a fresh attempt for the unfinished sections only."
+                ) from exc
             if not recoverable_section_failure(exc):
                 raise
             # A failed or malformed AI response is *not* authored prose. Preserve
