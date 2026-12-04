@@ -1,3 +1,5 @@
+COORDINATOR — CURRENT ACTIVE ASSIGNMENT #1224 https://github.com/bkramerext/sigma/issues/1224: Paper header elapsed oscillates 9m→12m→9m→13m; trace competing clocks, fix stable whole-generation elapsed. Shorten Scoring activity metadata to brief progress phrases, not detailed descriptions. No changes to scoring/research or interruption of Paper8. One PR, one review, batched CI. WAKE | Y | NOW
+
 CURRENT: #1220 has I review corrections and Browser failure; all other workflows passed. Address ALL known corrections and browser failure in one push immediately; inspect exact logs. WAKE | Y | NOW
 
 CURRENT UX REQUIREMENT #1218: dialog eventually closes; user explicitly wants immediate dismissal and asynchronous save/update afterward. Preserve pending state, nonmodal failure/retry feedback, avoid stale-response overwrite. Read latest ticket comment. WAKE | Y | NOW
@@ -271,3 +273,7 @@ CURRENT UX REQUIREMENT #1218: dialog eventually closes; user explicitly wants im
 
 
 CURRENT: #1220 has I review corrections and Browser failure; all other workflows passed. Address ALL known corrections and browser failure in one push immediately; inspect exact logs. WAKE | Y | NOW
+
+
+COORDINATOR — CURRENT ACTIVE ASSIGNMENT #1224 https://github.com/bkramerext/sigma/issues/1224: Paper header elapsed oscillates 9m→12m→9m→13m; trace competing clocks, fix stable whole-generation elapsed. Shorten Scoring activity metadata to brief progress phrases, not detailed descriptions. No changes to scoring/research or interruption of Paper8. One PR, one review, batched CI. WAKE | Y | NOW
+
