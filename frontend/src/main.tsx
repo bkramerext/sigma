@@ -20,7 +20,7 @@ import { openReusableTab } from './reusable-tabs';
 import ProjectDiagnosticsPanel, { type ProjectDiagnostic } from './ProjectDiagnosticsPanel';
 import { reportProjectDiagnostic } from './project-diagnostic-report';
 import { removeResearchSession } from './session-removal-request';
-import { sourceMaterialOverflowCopy, currentSourceMaterialWarnings, summarizeSourceMaterialWarnings, type SourceMaterialStage } from './source-material-error';
+import { sourceMaterialOverflowCopy, currentSourceMaterialWarnings, sourceMaterialWarningRecovery, summarizeSourceMaterialWarnings, type SourceMaterialStage } from './source-material-error';
 import { publicationAwaitingLibrary, publishedRunActivityLabel, publishedRunReadyForHandoff, publishedRunStillFinishing, savedPaperAwaitingGenerationFinish, unlistedPublicationIds } from './paper-publication-handoff';
 import { displayedPaperNumber, hasActualDraftIdentity, shouldShowPaperLoading, canRemoveDisplayedPaperRun, shouldAutoSelectUnfinishedPaper, orderPaperRunsDescending } from './paper-completion-transition';
 import { activatePaperScoreStep, preferredPaperScore } from './paper-score-action';
@@ -239,6 +239,41 @@ function sessionForDisplay(value: unknown): ResearchSession | null {
       provisional: typeof outcome?.provisional === 'boolean' ? outcome.provisional : true,
     },
   } as ResearchSession;
+}
+
+// Server records use ISO timestamps with microsecond precision. Date.parse
+// normalizes offsets; retain the sub-millisecond fraction when times tie.
+function compareSessionTimes(left: string, right: string): number {
+  const a = Date.parse(left), b = Date.parse(right);
+  if (!Number.isFinite(a)) return Number.isFinite(b) ? -1 : 0;
+  if (!Number.isFinite(b)) return 1;
+  if (a !== b) return a - b;
+  const fraction = (value: string) => (value.match(/\.(\d+)(?:Z|[+-]\d\d:\d\d)$/)?.[1] ?? '').padEnd(6, '0').slice(3, 6);
+  return Number(fraction(left)) - Number(fraction(right));
+}
+
+function confirmedSettingsSession(value: unknown, id: string, projectId: string): ResearchSession {
+  const raw = value as Partial<ResearchSession> | null;
+  const saved = sessionForDisplay(value);
+  if (!saved || saved.id !== id || !raw || raw.project_id !== projectId
+    || !Number.isFinite(Date.parse(saved.updated_at))
+    || !['queued', 'running', 'paused', 'stopped', 'completed', 'ended', 'failed'].includes(raw.status ?? '')
+    || !Array.isArray(raw.steps) || !Array.isArray(raw.artifacts) || !Array.isArray(raw.events)
+    || !raw.outcome || !raw.session_settings || typeof raw.session_settings.name !== 'string'
+    || !Number.isInteger(raw.session_settings.turn_limit)
+    || typeof raw.session_settings.unlimited_turns !== 'boolean'
+    || typeof raw.session_settings.brainstorm_mode !== 'boolean'
+    || !['none', 'light', 'medium', 'heavy'].includes(raw.session_settings.supervisor_mode))
+    throw new Error('Session settings could not be confirmed from the server.');
+  return saved;
+}
+
+function matchesRequestedSettings(saved: ResearchSession, requested: SessionSettings): boolean {
+  const settings = saved.session_settings;
+  return !!settings && settings.name === requested.name && settings.turn_limit === requested.turn_limit
+    && settings.unlimited_turns === requested.unlimited_turns && settings.brainstorm_mode === requested.brainstorm_mode
+    && settings.supervisor_mode === requested.supervisor_mode
+    && (!requested.supervisor_steering_policy_version || settings.supervisor_steering_policy_version === requested.supervisor_steering_policy_version);
 }
 
 /**
@@ -1033,12 +1068,14 @@ function SourceMaterialWarnings({ session, dismissed, onDismiss }: {
     <div id={detailsId} hidden={grouped && !expanded}>
       {warnings.map(warning => {
         const key = keyFor(warning.sequence);
+        const recovery = sourceMaterialWarningRecovery(warning.message, session.supplied_evidence_compilation?.status === 'completed');
         return <SessionNotice key={key} number={session.session_number}
           title="Source Material Warning" kind="stopped-session-guidance session-source-warning"
           ariaLabel={`Source Material warning for Session ${session.session_number}`}
           dismissLabel={`Dismiss source warning for Session ${session.session_number}`}
           onDismiss={() => onDismiss(key)}>
           <p>{warning.message}</p>
+          {recovery && <p>{recovery}</p>}
           <p>In Project → <a href="#sigma-supplied-evidence-heading" className="session-notice-source-link"
             onClick={event => {
               event.preventDefault();
@@ -1765,13 +1802,21 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
   type SettingsWrite = { snapshot: SessionSettings; status: 'saving' | 'reconciling' | 'failed'; message?: string };
   const sessionSettingsWrites = useRef<Record<string, SettingsWrite>>({});
   const [settingsWrites, setSettingsWrites] = useState<Record<string, SettingsWrite>>({});
-  // Reject reads issued before a successful settings write if their saved
-  // timestamp predates its acknowledgement. Never regress newer worker state.
-  const settingsAcknowledgements = useRef<Record<string, ResearchSession>>({});
-  const reconcileSettingsRead = useCallback((incoming: ResearchSession, current?: ResearchSession) => {
-    const acknowledged = settingsAcknowledgements.current[incoming.id];
-    if (!acknowledged || incoming.updated_at >= acknowledged.updated_at) return incoming;
-    return current && current.updated_at >= acknowledged.updated_at ? current : acknowledged;
+  // ProjectScreen is keyed by location. No writes or feedback from a disposed
+  // workspace may be applied to the next workspace.
+  const settingsWorkspaceMounted = useRef(true);
+  useLayoutEffect(() => {
+    settingsWorkspaceMounted.current = true;
+    return () => { settingsWorkspaceMounted.current = false; };
+  }, []);
+  // Keep the latest observed server record, not merely the last PUT receipt.
+  // The state updater alone is too late to validate a discard/read receipt.
+  const latestSessionSnapshots = useRef<Record<string, ResearchSession>>({});
+  const reconcileSettingsRead = useCallback((incoming: ResearchSession) => {
+    const current = latestSessionSnapshots.current[incoming.id];
+    if (current && compareSessionTimes(incoming.updated_at, current.updated_at) < 0) return current;
+    latestSessionSnapshots.current[incoming.id] = incoming;
+    return incoming;
   }, []);
   function recordSettingsWrite(id: string, write?: SettingsWrite) {
     const next = { ...sessionSettingsWrites.current };
@@ -1948,11 +1993,11 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
           return null;
         }
       })
-      .filter((item: ResearchSession | null): item is ResearchSession => item !== null);
+      .filter((item: ResearchSession | null): item is ResearchSession => item !== null)
+      .map(reconcileSettingsRead);
     setInvalidSessionCount(rawSessions.length - nextSessions.length);
-    setSessions(current => nextSessions.filter(item =>
-      !deletingSessionIds.current.has(item.id) && !deletedSessionIds.current.has(item.id))
-      .map(item => reconcileSettingsRead(item, current.find(previous => previous.id === item.id))));
+    setSessions(nextSessions.filter(item =>
+      !deletingSessionIds.current.has(item.id) && !deletedSessionIds.current.has(item.id)));
     // Keep UI admission in sync with the limits snapshot used by the server.
     setMaxConcurrentSessions(Number(data.max_concurrent_sessions) || 1);
     setCurrentUnderstanding(data.current_understanding?.project_id === projectId ? data.current_understanding as CurrentUnderstanding : null);
@@ -2041,7 +2086,8 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
         if (!alive) return;
         const current = sessionForDisplay(data);
         if (!current) throw new Error('Research progress response was invalid');
-        setSessions(sessions => sessions.map(item => item.id === current.id ? reconcileSettingsRead(current, item) : item));
+        const reconciled = reconcileSettingsRead(current);
+        setSessions(sessions => sessions.map(item => item.id === current.id ? reconciled : item));
         if (current.status !== activeSession.status
           || current.steps.length !== activeSession.steps.length
           || current.artifacts.length !== activeSession.artifacts.length) {
@@ -2209,7 +2255,10 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
             ? await post<ResearchSession>(`research-sessions/${target.id}/control`, { path, action: 'stop', request_only: true }, undefined, true)
             : accepted;
           const acknowledged = sessionForDisplay(resolved);
-          if (acknowledged) setSessions(current => current.map(item => item.id === target.id ? acknowledged : item));
+          if (acknowledged) {
+            const reconciled = reconcileSettingsRead(acknowledged);
+            setSessions(current => current.map(item => item.id === target.id ? reconciled : item));
+          }
           void load(target.id).catch(reportReadFailure);
           break;
         } catch (cause) {
@@ -2269,7 +2318,10 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
         try {
           const stopped = await post<ResearchSession>(`research-sessions/${target.id}/control`, { path, action: 'stop', request_only: true }, undefined, true);
           const acknowledged = sessionForDisplay(stopped);
-          if (acknowledged) setSessions(current => current.map(item => item.id === target.id ? acknowledged : item));
+          if (acknowledged) {
+            const reconciled = reconcileSettingsRead(acknowledged);
+            setSessions(current => current.map(item => item.id === target.id ? reconciled : item));
+          }
           void load(target.id).catch(reportReadFailure);
           return;
         } catch { /* Show the original failure and reconcile the saved state. */ }
@@ -2451,6 +2503,10 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
       // A queued intermediate edit need not be sent if a newer full snapshot
       // already supersedes it. In-flight writes still finish in order.
       if (sessionSettingsWrites.current[sessionId] !== write) return;
+      if (!settingsWorkspaceMounted.current) {
+        reportRequestFailure('A queued Session Settings edit was not sent because its project was closed. Reopen the session to check its saved settings.');
+        return;
+      }
       try {
         const response = await fetch(
           `/api/projects/research-sessions/${encodeURIComponent(sessionId)}/settings`,
@@ -2462,16 +2518,22 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
         );
         const result = await response.json();
         if (!response.ok) throw new Error(result.error ?? result.detail ?? 'Session settings could not be saved.');
-        const saved = sessionForDisplay(result);
-        if (!saved || saved.id !== sessionId) throw new Error('Session settings acknowledgement was invalid.');
-        settingsAcknowledgements.current[sessionId] = saved;
-        setSessions(current => current.map(item => item.id === sessionId && saved.updated_at >= item.updated_at ? saved : item));
+        if (!settingsWorkspaceMounted.current) return;
+        const saved = confirmedSettingsSession(result, sessionId, projectId);
+        const reconciled = reconcileSettingsRead(saved);
+        setSessions(current => current.map(item => item.id === sessionId ? reconciled : item));
         if (sessionSettingsWrites.current[sessionId] === write) {
+          if (!matchesRequestedSettings(saved, snapshot) || !matchesRequestedSettings(reconciled, snapshot))
+            throw new Error('The server did not confirm the requested settings. Retry or use the saved settings.');
           recordSettingsWrite(sessionId);
           setAnnouncement('Session settings saved.');
         }
       } catch (cause) {
         const message = errorMessage(cause);
+        if (!settingsWorkspaceMounted.current) {
+          reportRequestFailure('Session settings save could not be confirmed after leaving the project: ' + message);
+          return;
+        }
         if (sessionSettingsWrites.current[sessionId] === write)
           recordSettingsWrite(sessionId, { snapshot, status: 'failed', message });
         void recordClientError(message, 'session_settings', sessionId);
@@ -2487,10 +2549,22 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     try {
       // An interrupted response may have committed. Read the server before
       // exposing Resume or reopening with the confirmed settings.
-      await load(sessionId);
-      if (sessionSettingsWrites.current[sessionId] === reconciling) recordSettingsWrite(sessionId);
+      const response = await fetch(
+        `/api/projects/research-sessions/${encodeURIComponent(sessionId)}?${new URLSearchParams({ path })}`,
+        { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } },
+      );
+      const result = await response.json();
+      if (!settingsWorkspaceMounted.current || sessionSettingsWrites.current[sessionId] !== reconciling) return;
+      if (!response.ok) throw new Error(result.error ?? 'Saved session settings could not be read.');
+      const saved = confirmedSettingsSession(result, sessionId, projectId);
+      const latest = latestSessionSnapshots.current[sessionId];
+      if (latest && compareSessionTimes(saved.updated_at, latest.updated_at) < 0)
+        throw new Error('The server returned an older session snapshot. Check saved settings again.');
+      const reconciled = reconcileSettingsRead(saved);
+      setSessions(current => current.map(item => item.id === sessionId ? reconciled : item));
+      recordSettingsWrite(sessionId);
     } catch (cause) {
-      if (sessionSettingsWrites.current[sessionId] === reconciling)
+      if (settingsWorkspaceMounted.current && sessionSettingsWrites.current[sessionId] === reconciling)
         recordSettingsWrite(sessionId, { ...failed, message: errorMessage(cause) });
     }
   }

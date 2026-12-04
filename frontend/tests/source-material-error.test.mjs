@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { sourceMaterialOverflowCopy, currentSourceMaterialWarnings, summarizeSourceMaterialWarnings } from '../src/source-material-error.ts';
+import { sourceMaterialOverflowCopy, currentSourceMaterialWarnings, sourceMaterialWarningRecovery, summarizeSourceMaterialWarnings } from '../src/source-material-error.ts';
 
 const exact = 'Source Material contains 279,835 extracted characters; the session supports at most 60,000. Split or shorten the supplied documents.';
 
@@ -94,4 +94,23 @@ test('warning summary counts every source and retains distinct recorded failure 
     'HTTP 403: 1 · timeout: 1 · HTTP 404: 1 · Other recorded failure: 1');
   assert.equal(summarizeSourceMaterialWarnings([]), '');
   assert.equal(summarizeSourceMaterialWarnings([messages[0], messages[0]]), 'HTTP 403: 2');
+});
+
+
+test('nonpolicy redirect recovery explains the gap and offers a permitted PDF import', () => {
+  const message = 'https://example.org/article (robots_redirect_nonpolicy)';
+  const settled = sourceMaterialWarningRecovery(message, true);
+  assert.match(settled, /not a usable policy/);
+  assert.match(settled, /did not retrieve the document/);
+  assert.match(settled, /does not establish an access denial/);
+  assert.match(settled, /saving is permitted/);
+  assert.match(settled, /12 MiB/);
+  assert.match(settled, /original URL/);
+  assert.match(settled, /next intended source-selection change/);
+  assert.match(sourceMaterialWarningRecovery(message, false), /Resume when ready/);
+  assert.equal(sourceMaterialWarningRecovery('https://example.org/denied (robots_disallowed)', true), null);
+  assert.equal(sourceMaterialWarningRecovery('https://example.org/denied (http_403)', true), null);
+  assert.equal(sourceMaterialWarningRecovery('https://example.org/other (robots_policy_unavailable)', true), null);
+  const warnings = [{ message }];
+  assert.equal(summarizeSourceMaterialWarnings(warnings), 'robots_redirect_nonpolicy: 1');
 });
