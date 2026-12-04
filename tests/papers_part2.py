@@ -2584,6 +2584,7 @@ def _assert_public_whitespace_stall_resume(suffix: str) -> None:
         stored = papers._load_work(str(path))
         assert stored is not None and len(stored["plan"]["sections"]) == 3
         sent: list[int] = []
+        stalled_payload: dict = {}
         proofreading_calls = 0
         score_calls = 0
         final_checkpoint: dict = {}
@@ -2595,10 +2596,21 @@ def _assert_public_whitespace_stall_resume(suffix: str) -> None:
             payload = json.loads(request.content)
             assert payload["text"]["format"]["name"] == "sigma_long_paper_section"
             assert payload["text"]["format"]["strict"] is True
-            assert "tables, examples, paragraphs" in payload["instructions"]
             assert "Close the object immediately" in payload["instructions"]
             assert "max_output_tokens" not in payload
             number = json.loads(payload["input"][0]["content"])["section_number"]
+            schema = payload["text"]["format"]["schema"]
+            order = list(schema["properties"])
+            expected_order = ["tables", "examples", "paragraphs"]
+            if number == 2 and allow_recovery:
+                expected_order = ["examples", "tables", "paragraphs"]
+                assert payload["input"] == stalled_payload["input"]
+                assert payload["model"] == stalled_payload["model"]
+                assert payload["reasoning"] == stalled_payload["reasoning"]
+                original = stalled_payload["text"]["format"]["schema"]
+                assert {**schema, "required": original["required"]} == original
+            assert order == schema["required"] == expected_order
+            assert ", ".join(expected_order) in payload["instructions"]
             sent.append(number)
             events = [
                 {
@@ -2607,7 +2619,8 @@ def _assert_public_whitespace_stall_resume(suffix: str) -> None:
                     "response": {"id": "section-fixture"},
                 }
             ]
-            if number == 2 and not allow_recovery:
+            if number == 2 and order[0] == "tables":
+                stalled_payload.update(payload)
                 events.extend(
                     [
                         {
@@ -2635,7 +2648,7 @@ def _assert_public_whitespace_stall_resume(suffix: str) -> None:
                         {
                             "type": "response.output_text.delta",
                             "sequence_number": 1,
-                            "delta": json.dumps(authored),
+                            "delta": json.dumps({key: authored[key] for key in order}),
                         },
                         {
                             "type": "response.completed",

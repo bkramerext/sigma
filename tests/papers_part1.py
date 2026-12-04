@@ -1942,6 +1942,16 @@ def test_long_section_wire_schema_finishes_with_primary_prose() -> None:
     assert without_visuals["required"] == list(without_visuals["properties"])
     assert "PaperTable" in with_visuals.get("$defs", {})
     assert "PaperTable" not in without_visuals.get("$defs", {})
+    for enabled, original, order in (
+        (True, with_visuals, ["examples", "tables", "paragraphs"]),
+        (False, without_visuals, ["paragraphs", "examples"]),
+    ):
+        recovery = papers._paper_response_schema(
+            papers.LongSectionDraft, include_diagrams=enabled, section_stall_recovery=True
+        )
+        assert list(recovery["properties"]) == recovery["required"] == order
+        # Order alone changes; compare all nested constraints and required keys.
+        assert {**recovery, "required": original["required"]} == original
 
     # Persisted drafts and explicitly authored examples remain ordinary
     # validated models, with no synthesized or discarded content.
