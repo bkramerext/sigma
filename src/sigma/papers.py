@@ -1095,7 +1095,10 @@ def _section_table_wire_schema(schema: dict[str, Any]) -> None:
 
 
 def _paper_response_schema(
-    model: type[BaseModel], *, include_diagrams: bool = False
+    model: type[BaseModel],
+    *,
+    include_diagrams: bool = False,
+    section_stall_recovery: bool = False,
 ) -> dict[str, Any]:
     """Turn Pydantic validation schemas into valid strict provider schemas.
 
@@ -1154,6 +1157,16 @@ def _paper_response_schema(
 
     if model is LongSectionDraft and include_diagrams:
         _section_table_wire_schema(schema)
+    if model is LongSectionDraft and section_stall_recovery:
+        # A controlled live probe (#641) demonstrated sensitivity to field
+        # order. Try a different order only for an explicitly recovered stall;
+        # retain every required field, constraint, and runtime validator.
+        properties = schema["properties"]
+        if include_diagrams:
+            order = ["examples", "tables", "paragraphs"]
+        else:
+            order = ["paragraphs", "examples"]
+        schema["properties"] = {key: properties[key] for key in order}
     normalize(schema)
     return schema
 
@@ -10497,6 +10510,7 @@ async def _provider_structured(
     usage_sink: dict[str, Any] | None = None,
     on_output_delta: Callable[[], Awaitable[None]] | None = None,
     on_transport_phase: Callable[[str], None] | None = None,
+    section_stall_recovery: bool = False,
 ) -> tuple[BaseModel, str]:
     """One bounded structured provider call for a long-paper stage."""
     proofread_call = schema_name == "sigma_tex_proofread_patches"
@@ -10519,18 +10533,29 @@ async def _provider_structured(
             len(input_text.encode("utf-8")),
         )
     stage_timeout_seconds = _long_paper_call_timeout(schema_name)
+    schema = _paper_response_schema(
+        response_model,
+        include_diagrams=include_diagrams,
+        section_stall_recovery=section_stall_recovery and schema_name == "sigma_long_paper_section",
+    )
     if schema_name == "sigma_long_paper_section":
-        # The schema already puts support fields before the substantive prose.
-        # Make the final instruction agree with that order: an earlier isolated
-        # provider probe implicated a whitespace stall between required fields.
-        field_order = "tables, examples, paragraphs" if include_diagrams else "examples, paragraphs"
+        # Keep the instruction aligned with the actual strict wire order.
+        fields = list(schema["properties"])
+        field_order = ", ".join(fields)
         instructions += (
             "\n\nFINAL JSON OUTPUT: Emit one compact JSON object with the required keys "
             f"in this order: {field_order}. Use empty arrays for unused supporting fields. "
             "Write no indentation, padding, or repeated whitespace between JSON tokens. "
             "Preserve the full substantive prose inside the paragraph strings. "
-            "Close the object immediately after the paragraphs array and end the response."
+            f"Close the object immediately after the {fields[-1]} array and end the response."
         )
+        if section_stall_recovery:
+            logging.getLogger("sigma.lifecycle").info(
+                "paper.section_stall_recovery_layout project_id=%s section=%s fields=%s",
+                project_id or "unknown",
+                input_value.get("section_number") if isinstance(input_value, dict) else None,
+                field_order,
+            )
     payload: dict[str, Any] = {
         "model": config["model"],
         "store": False,
@@ -10543,7 +10568,7 @@ async def _provider_structured(
                 "type": "json_schema",
                 "name": schema_name,
                 "strict": True,
-                "schema": _paper_response_schema(response_model, include_diagrams=include_diagrams),
+                "schema": schema,
             }
         },
     }
@@ -11292,6 +11317,7 @@ async def _generate_long_draft(
         response_model: type[BaseModel],
         max_input_bytes: int,
         legacy: bool = False,
+        section_stall_recovery: bool = False,
     ) -> tuple[BaseModel, str]:
         """Retry only definite pre-generation failures, at most three attempts.
 
@@ -11403,6 +11429,7 @@ async def _generate_long_draft(
                             include_diagrams
                             and schema_name in {"sigma_long_paper_plan", "sigma_long_paper_section"}
                         ),
+                        section_stall_recovery=section_stall_recovery,
                     )
             except TimeoutError as exc:
                 log.warning(
@@ -12331,6 +12358,20 @@ or document markup."""
             len(section.claim_ids),
             len(_json(section_input)),
         )
+        # The durable diagnostic from the original guard is also present in
+        # pre-upgrade checkpoints. Never change ordinary or merely uncertain
+        # requests; the exact authorized recovery set is checked before dispatch.
+        stall_issue = (
+            f"Paper section {section_number} ({section.heading}) entered a JSON "
+            "whitespace-output stall."
+        )
+        stall_issue = " ".join(stall_issue.split())
+        stalled_recovery = (
+            section_number in (authorized_recovery_sections or ())
+            or section_number == authorized_recovery_section
+        ) and any(
+            issue.startswith(stall_issue) for issue in state.get("generation_issues", [])
+        )
         try:
             body, _ = await call_with_safe_retry(
                 section_input,
@@ -12344,6 +12385,7 @@ or document markup."""
                 response_model=LongSectionDraft,
                 max_input_bytes=220_000,
                 legacy=not fast_path,
+                section_stall_recovery=stalled_recovery,
             )
             section_draft = sanitize_section_tables(section, LongSectionDraft.model_validate(body))
             # A completed, schema-valid response is paid authored content.
