@@ -5,9 +5,9 @@ from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from uuid import uuid4
 from typing import Any
 from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 from sigma import (
     project_evidence,
@@ -223,7 +223,9 @@ def test_user_directed_requires_real_roster_and_preserves_denials() -> None:
         ):
             result, requests = _wire(
                 [_response(503)],
-                lambda: research_supplied_evidence.compile_entry(path, unavailable),
+                lambda unavailable=unavailable: research_supplied_evidence.compile_entry(
+                    path, unavailable
+                ),
             )
             assert result["reason"] == "robots_policy_unavailable"
             assert "acquisition_intent" not in result
