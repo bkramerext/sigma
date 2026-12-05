@@ -1,4 +1,3 @@
-ENGINEERING CAMPAIGN #1263 — ORANGE
-STATUS ACTIVE READ-ONLY; HIGH mandatory. Own package3 deterministic duplication/limitations trace. Determine whether assembly/projection adds exactly equivalent duplicate independently of editorial choice; preserve distinct content/evidence/qualifications/provenance. If editorial or uncertain, defer to architecture explicitly. No heuristic dedup, phrase bans, authoring/scoring/map work. No patch until coordinator approves demonstrated seam and disjoint ownership with M. Post concrete evidence/disposition #1263. No private artifacts on GitHub, paid calls/deployment. One bounded round.
-MESSAGE 202612050010
-WAKE | O | NOW
+ENGINEERING #1263 — ORANGE — MESSAGE 202612050011
+STATUS STANDBY; HIGH mandatory. Package3 read-only disposition accepted: no demonstrated deterministic duplication, distinct disclosures retained, overlapping visual utility/editorial repetition deferred to architecture. No patch. No further work, paid calls/deploy.
+WAKE | O | CLEAR
