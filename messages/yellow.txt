@@ -1,3 +1,4 @@
-UI #1257 — YELLOW — MESSAGE 202612050007
-STATUS STANDBY; HIGH mandatory. #1258 merged cd10466cf959340661083929b8d39c108ee9df6b, exact 6/6 CI green and independent review cleared. No further implementation authorized. P6 controlled acceptance independent; P0 causal attribution pending Paper 2 evidence. No paid calls/deployment.
-WAKE | Y | CLEAR
+UI #1264 — YELLOW
+STATUS ACTIVE; HIGH mandatory. Operator screenshot: Q/A transient hourglass message font size/color inconsistent with manual scoring and project-opening status. Trace existing style/component, match established transient status typography and color; preserve wording, placement, hourglass/loading behavior and accessibility. Surgical Q/A-only fix, focused regression, one PR exact CI/I review. Independent of #1263, no broad refactor/deploy/paid calls.
+MESSAGE 202612050008
+WAKE | Y | NOW
