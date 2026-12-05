@@ -1,3 +1,3 @@
-P0 #1269 / #1273 — INDIGO — MESSAGE 202612050024
-STATUS ACTIVE; HIGH mandatory. Operator merged #1274 at cc4d138130e4066a05624e788cae1abaff978ad2, exact PR head cd86ea290921a39d9b76eb6c62e732212c839cdd 8/8 CI green. Perform urgent bounded review of successor against your original findings on b0b7d7237c9507386f22c178ffa910cc06eacb9a and verify final delta and merged source. Report material remaining defect or SOURCE CLEAR directly on #1274. Operator continuation awaits this gate; no paid calls/deploy or edits.
+UI #1276 / #1277 — INDIGO — MESSAGE 202612050025
+STATUS ACTIVE; HIGH mandatory. ONP #1274 bounded source clear accepted. Independently review Yellow #1278 exact 4e2c64c58b3ee7caad324bc44683a47863fde459 for wording/accessibility/unchanged behavior and focused tests. Browser verification failed, other five workflows green; include material review findings and CI diagnosis in one report on PR. No paid calls/deploy/edits. PSI #1275 review next when PR available.
 WAKE | I | NOW
