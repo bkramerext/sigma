@@ -909,19 +909,19 @@ class PaperSection(BaseModel):
 class DiagramNode(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,23}$")
-    label: str = Field(min_length=1, max_length=80)
+    label: str = Field(min_length=1, max_length=240)
 
 
 class DiagramEdge(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     source: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,23}$")
     target: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,23}$")
-    label: str = Field(default="", max_length=60)
+    label: str = Field(default="", max_length=240)
 
 
 class DiagramBoundary(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    label: str = Field(min_length=1, max_length=80)
+    label: str = Field(min_length=1, max_length=240)
     node_ids: list[str] = Field(min_length=1, max_length=8)
 
 
@@ -1178,6 +1178,13 @@ def _paper_response_schema(
         # Keep the generous runtime safety bound, but don't force a stop in
         # the wire schema. The response byte/token budgets still apply.
         schema["properties"]["abstract"].pop("maxLength", None)
+    if include_diagrams:
+        # Do not make constrained decoding end a diagram label mid-word.
+        # Runtime bounds and the response byte budget still protect storage.
+        for name in ("DiagramNode", "DiagramEdge", "DiagramBoundary"):
+            definition = schema.get("$defs", {}).get(name)
+            if definition is not None:
+                definition["properties"]["label"].pop("maxLength", None)
     if not include_diagrams:
 
         def omit_visual_properties(node: Any) -> None:
@@ -4913,7 +4920,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     }
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
-        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
+        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -7819,7 +7826,7 @@ def _paper_render_revision(work: dict[str, Any]) -> int:
         return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
-    return 11
+    return 12
 
 
 def _current_publication_boundary_projection(
@@ -10335,10 +10342,17 @@ def _tex(
         abstract = " ".join(draft.abstract.split())
         conclusions = [text for text in conclusions if " ".join(text.split()) != abstract]
 
+    def heading_text(heading: str) -> str:
+        rendered = esc(readable_source_text(_publication_heading(heading)))
+        if paper_render_revision >= 12:
+            for symbol, marker in _UNICODE_TEXT.items():
+                rendered = rendered.replace(symbol, _UNICODE_TEXT_TEX[marker])
+        return rendered
+
     def narrative_heading(heading: str | None, *, unnumbered: bool = False) -> None:
         if heading:
             command = r"\section*{" if unnumbered else r"\section{"
-            parts.append(command + esc(readable_source_text(_publication_heading(heading))) + "}")
+            parts.append(command + heading_text(heading) + "}")
 
     if layout is None or layout.academic_abstract:
         parts += [
@@ -10440,9 +10454,7 @@ def _tex(
                 aliases[label] = str(table_number)
         for label in duplicate_labels:
             aliases.pop(label, None)
-        parts.append(
-            r"\section{" + esc(readable_source_text(_publication_heading(section.heading))) + "}"
-        )
+        parts.append(r"\section{" + heading_text(section.heading) + "}")
         for paragraph_number, paragraph in enumerate(section.paragraphs, start=1):
             paragraph = _local_table_references(paragraph, aliases)
             parts.append(
