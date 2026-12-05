@@ -2450,6 +2450,11 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
 
 def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_accounting() -> None:
     """TikZ fallback preserves accepted proofreading patches and exact PDF source."""
+    _exercise_diagram_compile_fallback(mixed=False)
+    _exercise_diagram_compile_fallback(mixed=True)
+
+
+def _exercise_diagram_compile_fallback(*, mixed: bool) -> None:
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "diagram-compile-fallback.json"
         view = initialize_project(
@@ -2493,6 +2498,18 @@ def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_account
                 ],
             }
         )
+        text_figure = figure
+        if mixed:
+            text_figure = figure.model_copy(
+                update={
+                    "caption": "Reciprocal review relationships in the saved evidence.",
+                    "edges": [
+                        *figure.edges,
+                        papers.DiagramEdge(source="claim", target="source", label="Reviews"),
+                    ],
+                }
+            )
+            authored = authored.model_copy(update={"diagrams": [figure, text_figure]})
         provider_calls = 0
         compile_tex: list[str] = []
         successful_tex: list[str] = []
@@ -2525,6 +2542,8 @@ def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_account
 
         def tex_with_mechanical_defect(*args, **kwargs):
             source = real_tex(*args, **kwargs)
+            if mixed and r"\begin{tikzpicture}" not in source:
+                return source
             return source.replace(r"\end{document}", r"$\\alpha=3$" + "\n" + r"\end{document}")
 
         def fail_diagram_then_compile(tex: str, **kwargs):
@@ -2541,8 +2560,12 @@ def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_account
                         "error: report.tex: Package pgfkeys Error: TikZ node geometry failed."
                     )
                 raise RuntimeError("Package pgfkeys Error: TikZ node geometry failed.")
-            assert r"$\alpha=3$" in tex, "fallback must retain accepted math correction"
-            assert r"\\alpha" not in tex
+            if mixed:
+                assert "Reciprocal review relationships in the saved evidence." in tex
+                assert "Reviews" in tex
+            else:
+                assert r"$\alpha=3$" in tex, "fallback must retain accepted math correction"
+                assert r"\\alpha" not in tex
             assert r"\begin{tikzpicture}" not in tex
             assert r"\usepackage{tikz}" not in tex
             successful_tex.append(tex)
@@ -2561,6 +2584,7 @@ def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_account
                 ),
                 patch.object(papers, "_provider", new=fake_provider),
                 patch.object(papers, "_provider_structured", new=fake_proofreader),
+                patch.object(papers, "_paper_render_revision", return_value=10 if mixed else 9),
                 patch.object(papers, "_tex", new=tex_with_mechanical_defect),
                 patch.object(papers, "_compile_pdf", new=fail_diagram_then_compile),
                 mock_pdf_inspection(),
@@ -2575,7 +2599,8 @@ def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_account
         assert r"$\\alpha=3$" in compile_tex[0]
         assert r"$\alpha=3$" in compile_tex[1]
         assert r"$\alpha=3$" in compile_tex[2]
-        assert r"$\alpha=3$" in successful_tex[0]
+        if not mixed:
+            assert r"$\alpha=3$" in successful_tex[0]
         assert r"\usepackage{tikz}" in compile_tex[0]
         assert r"\usepackage{tikz}" in compile_tex[1]
         assert r"\usepackage{tikz}" in compile_tex[2]
@@ -2588,7 +2613,11 @@ def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_account
         )
         assert saved["generation"]["proofreading"]["provider_calls_attempted"] == 2
         assert saved["generation"]["proofreading"]["correction_categories"] == ["math_notation"]
-        assert saved["draft"]["diagrams"] == []
+        if mixed:
+            assert saved["draft"]["diagrams"] == [text_figure.model_dump()]
+            assert saved["generation"]["publication_status"] == "needs_review"
+        else:
+            assert saved["draft"]["diagrams"] == []
         assert saved["draft"]["sections"][0]["tables"]
         assert saved["tex_source"] == successful_tex[0]
         assert saved["generation"]["proofreading"]["corrected_tex_sha256"] == (
@@ -2602,11 +2631,19 @@ def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_account
         visual = saved["generation"]["visual_selection"]
         assert visual["enabled"] is True
         assert visual["planner_candidates"] is None
-        assert visual["authored_candidates"] == {"maps": 0, "diagrams": 1, "tables": 1}
+        assert visual["authored_candidates"] == {
+            "maps": 0,
+            "diagrams": 2 if mixed else 1,
+            "tables": 1,
+        }
         assert visual["validation_net_removals"] == {"maps": 0, "diagrams": 0, "tables": 0}
         assert visual["compile_net_draft_removals"] == {"maps": 0, "diagrams": 1, "tables": 0}
         assert visual["compile_reason"] == "optional_visual_compile_fallback"
-        assert visual["final_draft"] == {"maps": 0, "diagrams": 0, "tables": 1}
+        assert visual["final_draft"] == {
+            "maps": 0,
+            "diagrams": int(mixed),
+            "tables": 1,
+        }
         assert visual["final_tex_map_signature_count"] == 0
         archived_pdf = read_project_artifact(
             str(path), f"artifacts/papers/{result['paper_id']}.pdf"

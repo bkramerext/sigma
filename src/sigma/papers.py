@@ -4855,7 +4855,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     }
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
-        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7, 8, 9}
+        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -7721,7 +7721,7 @@ def _paper_render_revision(work: dict[str, Any]) -> int:
         return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
-    return 9
+    return 10
 
 
 def _current_publication_boundary_projection(
@@ -9125,6 +9125,7 @@ def _tex(
     reader_citations: list[dict[str, Any]] | None = None,
     reader_bibliography: list[dict[str, Any]] | None = None,
     paper_render_revision: int = 5,
+    text_diagram_indices: list[int] | None = None,
 ) -> str:
     # Research detail controls the content of the article. The claim ledger
     # and validation notes are separate publication choices: requesting a
@@ -9416,6 +9417,181 @@ def _tex(
             parts.append(r"\end{landscape}")
         return parts
 
+    def render_compact_diagram(
+        diagram: PaperDiagram, selected_layout: str, caption: str, source_note: str
+    ) -> list[str]:
+        """Keep topology in the drawing and each complete label in one readable place."""
+        numbers = {node.id: index for index, node in enumerate(diagram.nodes, start=1)}
+        chain = _diagram_chain_order(diagram)
+        positions: dict[str, tuple[float, float]] = {}
+        # Direct labels are preferable when a small chain fits at normal size.
+        direct = (
+            chain is not None
+            and len(chain) <= 4
+            and not diagram.boundaries
+            and all(
+                len(node.label) <= 40 and max(map(len, node.label.split()), default=0) <= 18
+                for node in diagram.nodes
+            )
+        )
+        if direct and chain is not None:
+            positions = {node_id: (0.0, -1.8 * index) for index, node_id in enumerate(chain)}
+        elif chain is not None:
+            # A horizontal keyed chain fits even at the maximum supported length.
+            positions = {
+                node_id: (10.5 * index / (len(chain) - 1), 0.0)
+                for index, node_id in enumerate(chain)
+            }
+        elif selected_layout == "network":
+            # A directed cycle can be drawn without guessing a planar embedding.
+            outgoing = {node.id: [] for node in diagram.nodes}
+            for edge in diagram.edges:
+                outgoing[edge.source].append(edge.target)
+            if len(diagram.nodes) >= 3 and all(len(targets) == 1 for targets in outgoing.values()):
+                order = [diagram.nodes[0].id]
+                while outgoing[order[-1]][0] not in order:
+                    order.append(outgoing[order[-1]][0])
+                if len(order) == len(diagram.nodes) and outgoing[order[-1]][0] == order[0]:
+                    positions = {
+                        node_id: (
+                            4.5 * cos(pi / 2 - 2 * pi * index / len(order)),
+                            2.8 * sin(pi / 2 - 2 * pi * index / len(order)),
+                        )
+                        for index, node_id in enumerate(order)
+                    }
+        else:
+            layout = _diagram_layout(diagram)
+            if layout is not None:
+                raw, _ = layout
+                span_x = max(x for x, _ in raw.values()) - min(x for x, _ in raw.values())
+                span_y = max(y for _, y in raw.values()) - min(y for _, y in raw.values())
+                scale = min(1.0, 10.5 / max(span_x, 0.1), 6.0 / max(span_y, 0.1))
+                positions = {node_id: (x * scale, y * scale) for node_id, (x, y) in raw.items()}
+
+        node_key = [
+            r"\textbf{" + str(numbers[node.id]) + ".} " + prose_text(node.label)
+            for node in diagram.nodes
+        ]
+        relation_key = [
+            r"\textbf{R" + str(index) + ".} " + prose_text(edge.label)
+            for index, edge in enumerate(diagram.edges, start=1)
+            if edge.label.strip()
+        ]
+        boundary_key = [
+            prose_text(boundary.label)
+            + " ("
+            + ", ".join(str(numbers[node_id]) for node_id in boundary.node_ids)
+            + ")"
+            for boundary in diagram.boundaries
+        ]
+        # Distinct numeric node marks and relationship badges avoid ambiguity.
+        # Reject dense layouts conservatively rather than overlap or clip them.
+        centers = list(positions.values())
+        separated = all(
+            (x - other_x) ** 2 + (y - other_y) ** 2 >= 1.15**2
+            for index, (x, y) in enumerate(centers)
+            for other_x, other_y in centers[index + 1 :]
+        )
+        badges: list[tuple[float, float]] = []
+        if positions:
+            for edge in diagram.edges:
+                if not edge.label.strip():
+                    continue
+                x, y = positions[edge.source]
+                tx, ty = positions[edge.target]
+                badges.append(((x + tx) / 2, (y + ty) / 2))
+        badges_clear = all(
+            (x - nx) ** 2 + (y - ny) ** 2 >= 0.65**2 for x, y in badges for nx, ny in centers
+        ) and all(
+            (x - ox) ** 2 + (y - oy) ** 2 >= 0.65**2
+            for index, (x, y) in enumerate(badges)
+            for ox, oy in badges[index + 1 :]
+        )
+        # Estimate room for the complete, unscaled key and caption. Very long
+        # content stays in normal page flow rather than an oversized float.
+        labels = [
+            caption,
+            *(node.label for node in diagram.nodes),
+            *(edge.label for edge in diagram.edges),
+            *(boundary.label for boundary in diagram.boundaries),
+        ]
+        estimated_lines = sum(max(1, (len(label) + 59) // 60) for label in labels)
+        unique_links = len({frozenset((edge.source, edge.target)) for edge in diagram.edges})
+        if (
+            not positions
+            or not separated
+            or not badges_clear
+            or unique_links != len(diagram.edges)
+            or estimated_lines > 28
+        ):
+            warnings.append(
+                "A diagram's topology or complete annotations could not fit a compact drawing; "
+                "its directed relationships and boundaries are retained in a text key."
+            )
+            relations = []
+            for edge in diagram.edges:
+                line = str(numbers[edge.source]) + r" \(\to\) " + str(numbers[edge.target])
+                if edge.label.strip():
+                    line += ": " + prose_text(edge.label)
+                relations.append(line)
+            result = [
+                r"\begin{quote}",
+                r"\textbf{Diagram (readable relationship list).} " + prose_text(caption),
+                r"\par\smallskip\textbf{Nodes:} " + "; ".join(node_key),
+                r"\par\smallskip\textbf{Directed relationships:} " + "; ".join(relations),
+            ]
+            if boundary_key:
+                result.append(
+                    r"\par\smallskip\textbf{Boundaries (node numbers):} " + "; ".join(boundary_key)
+                )
+            result.extend([source_note, r"\end{quote}"])
+            return result
+
+        node_style = (
+            r"rounded corners,draw=blue!65,fill=blue!5,text width=7cm,"
+            r"align=center,inner sep=4pt,font=\small"
+            if direct
+            else r"circle,draw=blue!65,fill=blue!5,minimum size=6mm,inner sep=1pt,font=\small\bfseries"
+        )
+        result = [
+            r"\begin{figure}[!htbp]",
+            r"\centering",
+            r"\begin{tikzpicture}[x=1cm,y=1cm,>=stealth,"
+            r"compact node/.style={" + node_style + "},"
+            r"relation badge/.style={draw=blue!65,fill=white,"
+            r"rounded corners,inner sep=1pt,font=\scriptsize}]",
+        ]
+        for node in diagram.nodes:
+            x, y = positions[node.id]
+            label = prose_text(node.label) if direct else str(numbers[node.id])
+            result.append(
+                r"\node[compact node] (" + node.id + f") at ({x:.2f},{y:.2f})" + " {" + label + "};"
+            )
+        for index, edge in enumerate(diagram.edges, start=1):
+            badge = (
+                r" node[midway,relation badge] {R" + str(index) + "}" if edge.label.strip() else ""
+            )
+            result.append(
+                r"\draw[->,blue!65,thick] ("
+                + edge.source
+                + ") --"
+                + badge
+                + " ("
+                + edge.target
+                + ");"
+            )
+        result.extend([r"\end{tikzpicture}", r"\par\smallskip\raggedright\small"])
+        if not direct:
+            result.append(r"\textbf{Nodes:} " + "; ".join(node_key))
+        if relation_key:
+            result.append(r"\par\smallskip\textbf{Relationship labels:} " + "; ".join(relation_key))
+        if boundary_key:
+            result.append(
+                r"\par\smallskip\textbf{Boundaries (node numbers):} " + "; ".join(boundary_key)
+            )
+        result.extend([r"\caption{" + prose_text(caption) + "}", source_note, r"\end{figure}"])
+        return result
+
     def render_diagram(diagram: PaperDiagram) -> list[str]:
         _, caption = _visual_caption(diagram.caption, "Figure")
         layout = _diagram_layout(diagram)
@@ -9427,6 +9603,9 @@ def _tex(
             + esc(", ".join(diagram.claim_ids))
             + r"; evidence links appear in the claim notes.}"
         )
+
+        if paper_render_revision >= 10:
+            return render_compact_diagram(diagram, selected_layout, caption, source_note)
 
         if selected_layout in {"network", "timeline"}:
             # Numbered relationships keep complete edge labels out of crowded
@@ -9831,6 +10010,12 @@ def _tex(
             rendered = render_map_figure(figure, map_geometry[figure.region])
         else:
             rendered = render_diagram(figure)
+            if text_diagram_indices is not None and not any(
+                line.startswith(r"\begin{figure}") for line in rendered
+            ):
+                text_diagram_indices.extend(
+                    index for index, item in enumerate(draft.diagrams) if item is figure
+                )
         if note := visual_sources(figure):
             rendered.insert(-1, note)
         return rendered
@@ -9912,7 +10097,19 @@ def _tex(
         r"\usepackage{titlesec}",
         *(
             [r"\usepackage{tikz}", r"\usetikzlibrary{fit}"]
-            if draft.diagrams or map_geometry
+            if map_geometry
+            or (
+                draft.diagrams
+                and (
+                    paper_render_revision < 10
+                    or any(
+                        line.startswith(r"\begin{tikzpicture}")
+                        for blocks in figure_blocks.values()
+                        for block in blocks
+                        for line in block
+                    )
+                )
+            )
             else []
         ),
         r"\emergencystretch=2em",
@@ -15762,7 +15959,16 @@ async def _generate_impl(
                 "writing_sources": used_writing_sources,
                 "reference_comparison": reference_comparison,
             }
-            tex = _tex(draft, warnings, snapshot_hash, defer_geographic_maps=True, **tex_options)
+            text_diagram_indices: list[int] = []
+            tex = _tex(
+                draft,
+                warnings,
+                snapshot_hash,
+                defer_geographic_maps=True,
+                text_diagram_indices=text_diagram_indices,
+                **tex_options,
+            )
+            rendered_text_diagrams = [draft.diagrams[index] for index in text_diagram_indices]
             visual_selection["initial_tex_map_count"] = len(
                 geographic_figures.placeholder_identity(tex)
             )
@@ -16118,17 +16324,46 @@ async def _generate_impl(
                             visual_selection["compile_fallback"] = (
                                 "optional_visual_compile_fallback"
                             )
-                            removed_diagram_count = len(draft.diagrams)
-                            removed_map_count = len(draft.maps)
-                            tex = _remove_diagram_figures(
-                                tex, removed_diagram_count + removed_map_count
+                            retained_text_diagrams = [
+                                diagram
+                                for diagram in draft.diagrams
+                                if work["paper_render_revision"] >= 10
+                                and diagram in rendered_text_diagrams
+                            ]
+                            removed_diagram_count = len(draft.diagrams) - len(
+                                retained_text_diagrams
                             )
-                            if work["paper_render_revision"] >= 6:
-                                tex = paper_source_citations.prune_unused_reader_bibliography(
-                                    tex, {entry["key"] for entry in reader_bibliography}
+                            removed_map_count = len(draft.maps)
+                            if retained_text_diagrams:
+                                # The original render inventory, not arbitrary
+                                # TeX figure counts, identifies text-only diagrams.
+                                # Reproject references against the retained draft.
+                                draft = draft.model_copy(
+                                    update={"diagrams": retained_text_diagrams, "maps": []}
                                 )
-                            draft = draft.model_copy(update={"diagrams": [], "maps": []})
-                            if work["paper_render_revision"] >= 5:
+                                tex = _tex(draft, warnings, snapshot_hash, **tex_options)
+                                tex, restored = _restore_escaped_math_in_tex(tex)
+                                tex, _ = _visible_invalid_tex_controls(tex)
+                                work["static_math_restorations"] = (
+                                    int(work.get("static_math_restorations", 0)) + restored
+                                )
+                                record["generation"]["publication_status"] = "needs_review"
+                                record["generation"]["proofreading"]["verification_status"] = (
+                                    "incomplete"
+                                )
+                                record["generation"]["proofreading"]["review_reason"] = (
+                                    "The PDF used an unproofread text-only fallback rendering."
+                                )
+                            else:
+                                tex = _remove_diagram_figures(
+                                    tex, removed_diagram_count + removed_map_count
+                                )
+                                if work["paper_render_revision"] >= 6:
+                                    tex = paper_source_citations.prune_unused_reader_bibliography(
+                                        tex, {entry["key"] for entry in reader_bibliography}
+                                    )
+                                draft = draft.model_copy(update={"diagrams": [], "maps": []})
+                            if work["paper_render_revision"] >= 5 and not retained_text_diagrams:
                                 # Preserve the accepted corrected TeX. Its
                                 # original figure links no longer have targets.
                                 tex = tex.replace(
@@ -16143,6 +16378,11 @@ async def _generate_impl(
                             warnings.append(
                                 "Tectonic reported a TikZ/PGF error in an explanatory figure; the paper uses the text-only PDF fallback."
                             )
+                            if retained_text_diagrams:
+                                warnings.append(
+                                    "Text-only diagrams were retained and visual references "
+                                    "reprojected; the fallback requires typesetting review."
+                                )
                             diagram_fallback = {
                                 "applied": True,
                                 "removed_diagram_count": removed_diagram_count,

@@ -6104,7 +6104,7 @@ def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
         assert r"\begin{tabular}" not in saved["tex_source"]
         assert "no matching table is included in this paper" in saved["tex_source"]
         assert saved["generation"]["table_count"] == 0
-        assert saved["generation"]["paper_render_revision"] == 9
+        assert saved["generation"]["paper_render_revision"] == 10
         assert saved["generation"]["publication_status"] == "needs_review"
         if figure_mode == "survives":
             assert saved["generation"]["diagram_count"] == 1
@@ -7522,9 +7522,191 @@ def _check_longtable_annotation_pagination() -> None:
     print("PASS real longtable final row and complete evidence annotation remain on one page")
 
 
+def _check_compact_diagram_publication() -> None:
+    """Exercise actual complete labels, directed badges, and PDF page bounds."""
+    nodes = [
+        papers.DiagramNode(
+            id=f"n{index}",
+            label=f"Stage {index} collects complete observational evidence for comparison",
+        )
+        for index in range(1, 5)
+    ]
+    edges = [
+        papers.DiagramEdge(
+            source=f"n{index}",
+            target=f"n{index + 1}",
+            label=f"Transition {index} preserves the recorded uncertainty",
+        )
+        for index in range(1, 4)
+    ]
+    diagram = papers.PaperDiagram(
+        caption="A benign evidence processing sequence.",
+        nodes=nodes,
+        edges=list(reversed(edges)),
+        evidence_refs=["project:pid"],
+        claim_ids=["C1"],
+        layout="timeline",
+    )
+    branching = diagram.model_copy(
+        update={
+            "layout": "hierarchical",
+            "edges": [
+                edges[0],
+                edges[1].model_copy(update={"source": "n1"}),
+                edges[2].model_copy(update={"source": "n2"}),
+            ],
+        }
+    )
+    cycle = diagram.model_copy(
+        update={
+            "layout": "network",
+            "edges": [
+                *edges,
+                papers.DiagramEdge(source="n4", target="n1", label="Repeated review"),
+            ],
+        }
+    )
+    direct = diagram.model_copy(
+        update={
+            "nodes": [
+                node.model_copy(update={"label": f"Evidence stage {index}"})
+                for index, node in enumerate(nodes, start=1)
+            ]
+        }
+    )
+    unsupported = diagram.model_copy(
+        update={
+            "layout": "network",
+            "edges": [
+                *edges,
+                papers.DiagramEdge(source="n2", target="n1", label="Reciprocal review"),
+            ],
+        }
+    )
+    dense = diagram.model_copy(
+        update={
+            "layout": "network",
+            "edges": [
+                papers.DiagramEdge(
+                    source=source.id,
+                    target=target.id,
+                    label=f"Review {source.id} to {target.id} preserves the original record",
+                )
+                for source in nodes
+                for target in nodes
+                if source.id != target.id
+            ],
+        }
+    )
+    dense_tex = papers._tex(
+        draft("project:pid").model_copy(update={"diagrams": [dense]}),
+        [],
+        "f" * 64,
+        paper_render_revision=10,
+    )
+    assert "Diagram (readable relationship list)." in dense_tex
+    assert all(dense_tex.count(edge.label) == 1 for edge in dense.edges)
+    fallback = draft("project:pid").model_copy(update={"diagrams": [unsupported, dense]})
+    fallback_warnings: list[str] = []
+    fallback_tex = papers._tex(fallback, fallback_warnings, "f" * 64, paper_render_revision=10)
+    assert "Diagram (readable relationship list)." in fallback_tex
+    assert "Reciprocal review" in fallback_tex
+    assert any("compact drawing" in warning for warning in fallback_warnings)
+    if shutil.which("tectonic"):
+        diagnostics: list[str] = []
+        pdf = papers._compile_pdf(fallback_tex, timeout_seconds=120, diagnostics=diagnostics)
+        assert not papers._publication_layout_warnings(diagnostics), diagnostics
+        _, bounds = papers._pdf_text_bounds_diagnostics(pdf)
+        assert not bounds, bounds
+        document = pypdfium2.PdfDocument(pdf)
+        try:
+            text = " ".join(
+                document[index].get_textpage().get_text_range() for index in range(len(document))
+            )
+            normalized = " ".join(text.replace("\ufffe", "").split())
+            assert all(node.label in normalized for node in unsupported.nodes), normalized
+            assert all(edge.label in normalized for edge in unsupported.edges), normalized
+            assert all(edge.label in normalized for edge in dense.edges), normalized
+        finally:
+            document.close()
+    bounded = diagram.model_copy(
+        update={
+            "layout": "architecture",
+            "boundaries": [
+                papers.DiagramBoundary(label="Independent review group", node_ids=["n1", "n2"])
+            ],
+        }
+    )
+    longest = diagram.model_copy(
+        update={
+            "nodes": [
+                papers.DiagramNode(
+                    id=f"n{index}",
+                    label=(
+                        f"Stage {index} preserves complete original evidence for independent review"
+                        " and analysis"
+                    ),
+                )
+                for index in range(1, 9)
+            ],
+            "edges": [
+                papers.DiagramEdge(
+                    source=f"n{index}",
+                    target=f"n{index + 1}",
+                    label=f"Step {index} retains all original observations and uncertainties",
+                )
+                for index in range(1, 8)
+            ],
+        }
+    )
+    for item in (diagram, branching, cycle, direct, bounded, longest):
+        value = draft("project:pid").model_copy(update={"diagrams": [item]})
+        warnings: list[str] = []
+        tex = papers._tex(value, warnings, "f" * 64, paper_render_revision=10)
+        assert r"\node[compact node]" in tex
+        assert "Numbered relationships:" not in tex
+        assert all(tex.count(node.label) == 1 for node in item.nodes)
+        assert all(tex.count(edge.label) == 1 for edge in item.edges)
+        if item is direct:
+            assert r"\textbf{Nodes:}" not in tex
+        if item is bounded:
+            assert "Independent review group (1, 2)" in tex
+        for index, edge in enumerate(item.edges, start=1):
+            assert (
+                f"({edge.source}) -- node[midway,relation badge] {{R{index}}} ({edge.target})"
+                in tex
+            )
+            assert r"\textbf{R" + str(index) + ".} " + edge.label in tex
+        legacy = papers._tex(value, [], "f" * 64, paper_render_revision=9)
+        assert r"\node[compact node]" not in legacy
+        if shutil.which("tectonic"):
+            diagnostics: list[str] = []
+            pdf = papers._compile_pdf(tex, timeout_seconds=120, diagnostics=diagnostics)
+            assert not papers._publication_layout_warnings(diagnostics), diagnostics
+            _, bounds = papers._pdf_text_bounds_diagnostics(pdf)
+            assert not bounds, bounds
+            document = pypdfium2.PdfDocument(pdf)
+            try:
+                text = " ".join(
+                    document[index].get_textpage().get_text_range()
+                    for index in range(len(document))
+                )
+                normalized = " ".join(text.replace("\ufffe", "").split())
+                assert all(node.label in normalized for node in item.nodes), normalized
+                assert all(edge.label in normalized for edge in item.edges), normalized
+                if item is bounded:
+                    assert "Independent review group (1, 2)" in normalized
+                for index in range(len(document)):
+                    image = document[index].render(scale=1).to_pil()
+                    assert image.width > 500 and image.height > 500
+            finally:
+                document.close()
+
+
 def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     """Compile realistic fixture PDFs and gate on width/layout warnings."""
     _check_optional_geographic_figures()
+    _check_compact_diagram_publication()
     _check_longtable_annotation_pagination()
     identifier = "1234567890abcdef" * 4
     path = r"\path{" + identifier + "}"
@@ -8675,7 +8857,8 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 9
+    assert papers._paper_render_revision({}) == 10
+    assert papers._paper_render_revision({"paper_render_revision": 10}) == 10
     assert papers._paper_render_revision({"paper_render_revision": 9}) == 9
     assert papers._paper_render_revision({"paper_render_revision": 8}) == 8
     assert papers._paper_render_revision({"paper_render_revision": 7}) == 7
