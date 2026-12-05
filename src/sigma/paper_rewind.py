@@ -158,6 +158,7 @@ async def create(
             if source["generation"].get("editorial_stage_version") == 1:
                 work["editorial_stage_version"] = 1
                 work["editorial_revision"] = paper.get("editorial_revision")
+                work["editorial_disclosures"] = paper.get("editorial_disclosures")
                 if papers._editorial_accepted_draft(work) != source["draft"]:
                     raise ProjectError("Archived manuscript differs from editorial acceptance.")
         work["include_diagrams"] = bool(source["generation"].get("include_diagrams", True))
