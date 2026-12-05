@@ -590,7 +590,22 @@ def main():
                 expect(opted_out.get_by_role("button", name="No score", exact=True)).to_be_enabled()
                 paper_settings = page.get_by_role("button", name="Include in paper", exact=True)
                 paper_settings.click()
-                auto_score = page.get_by_role("checkbox", name="Automatically score paper")
+                settings = page.get_by_role("dialog", name="Paper settings")
+                expect(settings.get_by_role("heading")).to_have_text(["Include", "Options"])
+                include_group = settings.get_by_role("group", name="Include", exact=True)
+                expect(include_group.locator("label")).to_have_text(
+                    [
+                        "Figures and tables",
+                        "Claim details",
+                        "Research issues and limitations",
+                        "Research excerpts",
+                    ]
+                )
+                options_group = settings.get_by_role("group", name="Options", exact=True)
+                expect(options_group.get_by_role("checkbox")).to_have_count(1)
+                for heading in settings.locator(".paper-includes-dialog-heading").all():
+                    expect(heading).to_have_css("border-bottom-style", "solid")
+                auto_score = options_group.get_by_role("checkbox", name="Automatically score paper")
                 expect(auto_score).to_be_checked()
                 auto_score.uncheck()
                 expect(auto_score).not_to_be_checked()
