@@ -5367,6 +5367,7 @@ def _assert_automatic_score_handoff_for_suffix(
             ),
             mock_pdf_inspection(),
         ):
+
             async def run_generation(choice: bool | None):
                 if choice is None:
                     return await papers.generate(
@@ -5500,9 +5501,7 @@ def test_automatic_score_persists_once_and_handoff_reuses_saved_score() -> None:
         _assert_automatic_score_handoff_for_suffix(suffix, busy_metadata=True)
         _assert_automatic_score_handoff_for_suffix(suffix, auto_score=True)
         _assert_automatic_score_handoff_for_suffix(suffix, auto_score=False)
-    _assert_automatic_score_handoff_for_suffix(
-        ".sigma", auto_score=False, interrupt_finish=True
-    )
+    _assert_automatic_score_handoff_for_suffix(".sigma", auto_score=False, interrupt_finish=True)
 
 
 def test_score_interruption_resumes_published_pdf_without_reauthoring() -> None:
