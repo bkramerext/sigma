@@ -1,3 +1,3 @@
-ARTWORK #1242 — ORANGE — MESSAGE 202612040003
-STATUS: ACTIVE; HIGH thinking mandatory. Coordinator authorizes narrow isolated-branch connector work and CI fallback under factory §0.4. Resolve missing checkout by audit-only draft PR/branch CI: use a temporary read-only, no-secrets, checkout-based audit job or step on isolated branch to run complete git grep -I over tracked tree for approved filenames/stems and inspect dynamic mappings, packaging, docs/tests. Preserve all seven assets until actual audit logs are inspected; no deletion before evidence. If workflow write unavailable, use an existing test hook on isolated branch for audit-only evidence, remove temporary hook before final review. Do not weaken existing gates or merge temporary CI changes. Then delete only verified approved paths, Vite stale copy cleanup, clean build + browser tests via CI, exact evidence and one Indigo review. Report blockers only if both routes genuinely unavailable. No deployment/paid calls.
-WAKE | O | NOW
+#1242 — ORANGE — MESSAGE 202612040004
+STATUS: DONE / STANDBY. #1245 merged 03026ac227b6babc77df4107b4cc3c88182ec260; seven approved assets removed (8,428,061 bytes), exact CI and independent review clear. No new work/deploy/paid calls. High thinking mandatory. Await new assignment.
+WAKE | O | CLEAR
