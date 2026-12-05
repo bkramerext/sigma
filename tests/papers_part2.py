@@ -6984,10 +6984,12 @@ def _check_optional_geographic_figures() -> None:
         original_validate = papers._validate_long_plan_references
 
         def validate(candidate, refs):
-            if reject and candidate.validation_warnings != plan.validation_warnings:
-                if any("optional map" in warning for warning in candidate.validation_warnings):
-                    raise ProjectError("Fixture rejects the repaired candidate outline")
+            if reject and any(
+                "optional map" in warning for warning in candidate.validation_warnings
+            ):
+                raise ProjectError("Fixture rejects the repaired candidate outline")
             original_validate(candidate, refs)
+
         if recover:
             state["planning_fallback_pending"] = True
         dispatched: list[str] = []
@@ -7075,6 +7077,14 @@ def _check_optional_geographic_figures() -> None:
         dropped = papers._visual_selection_receipt(state, enabled, final_counts, removed)
         assert dropped["compile_net_draft_removals"]["maps"] == int(enabled)
         assert dropped["compile_reason"] is None
+        resumed_fallback = papers._visual_selection_receipt(
+            {"visual_selection": {"compile_fallback": "optional_visual_compile_fallback"}},
+            enabled,
+            final_counts,
+            removed,
+        )
+        assert resumed_fallback["compile_reason"] == "optional_visual_compile_fallback"
+        assert resumed_fallback["map_expansion_current_invocation"] is None
         return result
 
     generated = asyncio.run(generate(recover=True, enabled=True))

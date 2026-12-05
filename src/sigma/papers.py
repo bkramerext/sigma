@@ -3086,6 +3086,7 @@ def _normalize_visual_selection(raw: Any) -> dict[str, Any]:
         ),
         ("planner_disposition", {"accepted", "rejected"}),
         ("preflight_reason", {"invalid_diagram_or_unavailable_map"}),
+        ("compile_fallback", {"optional_visual_compile_fallback"}),
     ):
         value = raw.get(key)
         if isinstance(value, str) and value in choices:
@@ -3146,9 +3147,13 @@ def _visual_selection_receipt(
         "preflight_net_removals": observed.get("preflight_removals"),
         "preflight_reason": observed.get("preflight_reason"),
         "initial_tex_map_count": observed.get("initial_tex_map_count"),
-        "map_expansion": observed.get("map_expansion"),
+        "map_expansion_current_invocation": observed.get("map_expansion"),
         "compile_net_draft_removals": _visual_removals(before_render, final_counts),
-        "compile_reason": "optional_visual_compile_fallback" if compiler_fallback else None,
+        "compile_reason": (
+            "optional_visual_compile_fallback"
+            if compiler_fallback
+            else observed.get("compile_fallback")
+        ),
         "final_draft": final_counts,
         "final_tex_map_signature_count": (
             geographic_figures.map_signature_count(final_tex) if final_tex is not None else None
@@ -6980,6 +6985,7 @@ async def restart_unfinished_step(
                         "preflight_reason",
                         "initial_tex_map_count",
                         "map_expansion",
+                        "compile_fallback",
                     }
                 }
         if stage == "validation":
@@ -15887,6 +15893,8 @@ async def _generate_impl(
                 _save_work(path, work)
             # Only compact region placeholders enter the existing proofreader.
             # Compile and export the original pinned geometry, never model-edited coordinates.
+            # These counts describe this invocation, not an earlier expansion
+            # already incorporated into a resumed authored-TeX checkpoint.
             map_expansion: dict[str, int] = {}
             tex = geographic_figures.expand_placeholders(tex, diagnostics=map_expansion)
             visual_selection["map_expansion"] = map_expansion
@@ -15970,6 +15978,8 @@ async def _generate_impl(
                     pdf_check_passes = list(saved_pdf_pass["pdf_check_passes"])
                     diagram_fallback = saved_pdf_pass["diagram_fallback"]
                     next_pdf_pass = 4 if saved_pdf_pass["ready"] else saved_pdf_pass["next_pass"]
+            if next_pdf_pass == 1:
+                visual_selection.pop("compile_fallback", None)
             # Stop may arrive as proofreading completes. Yield at this checkpoint
             # boundary so cancellation wins before PDF compilation starts.
             await asyncio.sleep(0)
@@ -16078,6 +16088,9 @@ async def _generate_impl(
                                 _save_work(path, work)
                     if not recovered_authored_tex:
                         if diagnosed_diagram_error:
+                            visual_selection["compile_fallback"] = (
+                                "optional_visual_compile_fallback"
+                            )
                             removed_diagram_count = len(draft.diagrams)
                             removed_map_count = len(draft.maps)
                             tex = _remove_diagram_figures(
@@ -16126,6 +16139,9 @@ async def _generate_impl(
                                 ),
                             }
                         elif any(section.tables for section in draft.sections):
+                            visual_selection["compile_fallback"] = (
+                                "optional_visual_compile_fallback"
+                            )
                             # Optional tables can break TeX even when the prose and
                             # evidence are sound. Rerender without the tables; keep
                             # independent valid illustrations on the current renderer.
