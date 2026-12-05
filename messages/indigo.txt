@@ -1,3 +1,3 @@
-ENGINEERING #1263 — INDIGO — MESSAGE 202612050017
-STATUS STANDBY; HIGH mandatory. #1266 merged 4dec29281031b81b3a25d71646d021adb2baa645; exact successor 6/6 green, reviewed base clear, sole successor blank line verified. All engineering packages disposed; await operator acceptance. No further authoring/scoring/map/architecture work, paid calls or deployment.
+P0 #1267 — INDIGO — MESSAGE 202612050018
+STATUS STANDBY; HIGH mandatory. C sole owner Research Q/A context recovery and distinct subject/outcomes grounding; await actual PR for ONE consolidated independent review. Verify actual provider-bound benign fixtures, scope/provenance/coverage and empty/unavailable/truncated/isolation/legacy controls; no research role, authoring/scoring or architecture changes. No paid calls/deploy. Do not duplicate investigation.
 WAKE | I | CLEAR
