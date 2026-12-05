@@ -7,7 +7,7 @@ import json
 from typing import Any
 from unittest import TestCase, TextTestRunner, defaultTestLoader, main
 
-from sigma.score_packet_experiment import PROTOCOL, compare_packets
+from sigma.score_packet_experiment import PROTOCOL, compare_packets, extract_full_pages
 
 
 def fixture(texts: list[str]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -44,7 +44,93 @@ def fixture(texts: list[str]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     return packet, full
 
 
+def sample_pdf() -> bytes:
+    """Two real PDF pages: long benign prose and a textless vector rectangle."""
+    line = b"A proof explains the result and states its assumptions."
+    text = b"BT /F1 10 Tf 40 740 Td 11 TL " + (b"(" + line + b") Tj T* ") * 50
+    text += b"(Late caveat.) Tj ET"
+    graphics = b"0.2 0.4 0.6 rg 40 40 120 80 re f"
+
+    def stream(content: bytes) -> bytes:
+        return b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream"
+
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
+        (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>"
+        ),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        stream(text),
+        stream(graphics),
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for number, obj in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf.extend(b"%d 0 obj\n" % number + obj + b"\nendobj\n")
+    xref = len(pdf)
+    pdf.extend(b"xref\n0 %d\n0000000000 65535 f \n" % len(offsets))
+    for offset in offsets[1:]:
+        pdf.extend(b"%010d 00000 n \n" % offset)
+    pdf.extend(
+        b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(offsets), xref)
+    )
+    return bytes(pdf)
+
+
 class PacketExperimentTests(TestCase):
+    def test_real_pdfium_extraction_and_prefix_coverage(self) -> None:
+        import pypdfium2
+
+        pdf = sample_pdf()
+        full = extract_full_pages(pdf)
+        self.assertEqual(len(full), 2)
+        self.assertEqual(full[0]["text"].count("A proof explains"), 50)
+        self.assertGreater(len(full[0]["text"]), 2400)
+        self.assertTrue(full[0]["text"].endswith("Late caveat."))
+        self.assertEqual(full[1]["text"], "")
+        # Independently reproduce the v4 PDFium prefix and geometry contract.
+        document = pypdfium2.PdfDocument(pdf)
+        pages = []
+        try:
+            for index in range(len(document)):
+                page = document[index]
+                try:
+                    textpage = page.get_textpage()
+                    try:
+                        text = textpage.get_text_range()
+                    finally:
+                        textpage.close()
+                    pages.append(
+                        {
+                            "page": index + 1,
+                            "text": text[:2400],
+                            "truncated": len(text) > 2400,
+                            "width": round(page.get_width()),
+                            "height": round(page.get_height()),
+                        }
+                    )
+                finally:
+                    page.close()
+        finally:
+            document.close()
+        packet, _ = fixture(["", ""])
+        packet["pdf"]["pages"] = pages
+        result = compare_packets(packet, full)
+        self.assertEqual(result["legacy"]["truncated_pages"], 1)
+        self.assertEqual(result["candidate"]["omitted_chars"], 0)
+        self.assertEqual(result["candidate"]["textless_pages"], 1)
+        self.assertEqual(result["lost_legacy_pages"], [])
+        self.assertEqual(result["lost_legacy_chars"], 0)
+        self.assertEqual(result["visual_inspection"], "not_performed")
+        self.assertEqual(
+            result["candidate_packet"]["pdf"]["pages"],
+            [{**row, "truncated": False} for row in full],
+        )
+
     def test_small_and_medium_pages_are_complete_without_evidence_loss(self) -> None:
         for count in (9, 15, 24):
             with self.subTest(count=count):
@@ -65,7 +151,7 @@ class PacketExperimentTests(TestCase):
                 self.assertEqual(candidate, packet)
 
     def test_long_and_unicode_pages_respect_both_byte_budgets(self) -> None:
-        packet, full = fixture(["∀α∈ℝ: α²≥0. \"\\\n" * 350] * 31)
+        packet, full = fixture(['∀α∈ℝ: α²≥0. "\\\n' * 350] * 31)
         result = compare_packets(packet, full, page_bytes=40_000, packet_bytes=70_000)
         candidate = result["candidate_packet"]
         report = result["candidate"]
@@ -91,6 +177,8 @@ class PacketExperimentTests(TestCase):
         self.assertEqual(result["visual_inspection"], "not_performed")
         self.assertEqual(result["candidate"]["textless_pages"], 1)
         self.assertEqual(result["candidate"]["omitted_pages"], 1)
+        self.assertEqual(result["lost_legacy_pages"], [3])
+        self.assertEqual(result["lost_legacy_chars"], 2400)
         self.assertEqual(
             [row["page"] for row in result["candidate_packet"]["pdf"]["pages"]], [1, 2, 4]
         )

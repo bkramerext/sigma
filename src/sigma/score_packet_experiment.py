@@ -179,9 +179,13 @@ def compare_packets(
             "receipt_facts_headroom_estimate": RECEIPT_ENCODED_LIMIT - estimate,
         }
 
+    selected_pages = {row["page"] for row in target["pages"]}
+    lost_pages = [row for row in legacy_pages if row["page"] not in selected_pages]
     return {
         "experimental_protocol": PROTOCOL,
         "visual_inspection": "not_performed",
+        "lost_legacy_pages": sorted(row["page"] for row in lost_pages),
+        "lost_legacy_chars": sum(len(row["text"]) for row in lost_pages),
         "legacy": report(legacy),
         "candidate": report(candidate),
         "candidate_packet": candidate,
