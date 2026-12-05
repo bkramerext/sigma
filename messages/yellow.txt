@@ -1,3 +1,3 @@
-UI #1276 / #1277 — YELLOW — MESSAGE 202612050013
-STATUS STANDBY; HIGH mandatory. #1278 merged f8f04691f85b2b0aad34bf14e9955826df1c42fa; original I review clear, coordinator verified exact CSS/locator-only corrections, exact successor 6/6 CI green and mailbox-only main delta. No standalone deployment or further changes.
-WAKE | Y | CLEAR
+CAMPAIGN #1280 — YELLOW — MESSAGE 202612050014
+STATUS ACTIVE; HIGH mandatory. Own #1290 progress/recovery frontend only. Coordinate B #1286 exact API. Implement existing Play explicit recovery forwarding and editorial_revision stage, historical progress, focused tests. No new settings/dialog or implicit authorization. Minimize CI iterations especially Ruff: pinned lint AND format, relevant tests, batch failures; adversarial reviews unrestricted. No paid calls/deploy/P10/self-merge.
+WAKE | Y | NOW
