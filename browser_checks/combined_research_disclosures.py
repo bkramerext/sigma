@@ -184,16 +184,34 @@ def main():
                                             "reasoning_effort": "high",
                                             "call_limit": 1,
                                         },
-                                    }
+                                    },
+                                    {
+                                        "paper_id": "no-auto-score-fixture",
+                                        "paper_version": 2,
+                                        "title": "Opted-out paper fixture",
+                                        "download_basename": "opted-out-fixture",
+                                        "created_at": "2026-01-02T00:00:00Z",
+                                        "snapshot_sha256": "1" * 64,
+                                        "validation_warnings": [],
+                                        "pdf_available": False,
+                                        "generation": {
+                                            "mode": "chatgpt",
+                                            "model": "gpt-6",
+                                            "reasoning_effort": "high",
+                                            "call_limit": 1,
+                                            "automatically_score_paper": False,
+                                        },
+                                    },
                                 ],
-                                "next_paper_number": 2,
+                                "next_paper_number": 3,
                                 "runs": [],
                             }
                         )
                         return
-                    if request.method == "GET" and target.path == (
-                        "/api/projects/papers/collapse-fixture"
-                    ):
+                    if request.method == "GET" and target.path in {
+                        "/api/projects/papers/collapse-fixture",
+                        "/api/projects/papers/no-auto-score-fixture",
+                    }:
                         route.fulfill(status=404, json={"error": "Read-only disclosure fixture"})
                         return
                     if (
@@ -563,6 +581,31 @@ def main():
                 expect(paper).to_have_count(1)
                 paper.click()
                 expect(paper).to_have_attribute("aria-expanded", "true")
+                legacy_card = workspace.locator("[data-paper-id='collapse-fixture']")
+                expect(legacy_card.locator('[data-paper-step="Score"]')).to_be_visible()
+                opted_out = workspace.locator("[data-paper-id='no-auto-score-fixture']")
+                opted_out.locator(".saved-paper-expand").click()
+                expect(opted_out.locator('[data-paper-step="Score"]')).to_have_count(0)
+                expect(opted_out.locator('[data-paper-step="Finish"]')).to_contain_text("Finished")
+                expect(opted_out.get_by_role("button", name="No score", exact=True)).to_be_enabled()
+                paper_settings = page.get_by_role("button", name="Include in paper", exact=True)
+                paper_settings.click()
+                auto_score = page.get_by_role("checkbox", name="Automatically score paper")
+                expect(auto_score).to_be_checked()
+                auto_score.uncheck()
+                expect(auto_score).not_to_be_checked()
+                assert page.evaluate(
+                    """() => Object.keys(localStorage).some(
+                        key => key.startsWith('sigma.paper.autoScore:') &&
+                            localStorage.getItem(key) === 'false')"""
+                )
+                page.get_by_role("button", name="Close paper inclusion options").click()
+                paper_settings.click()
+                expect(auto_score).not_to_be_checked()
+                auto_score.check()
+                page.get_by_role("button", name="Close paper inclusion options").click()
+                # Settings changes cannot alter either saved run's timeline.
+                expect(opted_out.locator('[data-paper-step="Score"]')).to_have_count(0)
                 title.click()
                 expect(headings[3]).to_have_attribute("aria-expanded", "false")
                 headings[3].click()
