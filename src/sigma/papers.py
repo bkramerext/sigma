@@ -1211,9 +1211,9 @@ the reasoning uses. Explain the logical bridge for each important step: why the 
 has the stated structure, why the bound applies, why equality can be attained (if claimed), and how
 the recurrence or sum yields the conclusion. Explain constructions concretely and verify their
 key property; include base cases, edge cases, or induction steps when they matter. Do not compress
-these steps into “it follows” or a formula-only summary. Use precise, economical prose and
-separate sections to make the proof readable. Each paragraph should develop one idea,
-normally in two to five sentences. Never restate an already established
+these steps into “it follows” or a formula-only summary. Use precise, connected prose and
+separate sections when they help the reader follow the proof. Let each paragraph develop
+a distinct idea at the length needed to explain it. Never restate an already established
 definition, calculation, or caveat merely to increase length. Only include steps supported by the
 saved evidence; if a needed step is absent, identify the gap once in its appropriate place.
 

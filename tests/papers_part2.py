@@ -5090,13 +5090,17 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             "the records. Even when the service retries correctly, some records may remain "
             "unavailable."
         )
-        proof_prose = (
-            "For n=0 the empty arrangement has one region. At step k, the new line "
-            "has at most k-1 distinct crossings, hence at most k pieces. Whether each "
-            "crossed cell splits into two still requires a proof."
+        proof_premise = (
+            "For $n=0$ the empty arrangement has one region. At step $k$, the new line "
+            "has at most $k-1$ distinct crossings, hence at most $k$ pieces."
         )
+        proof_gap = "Whether each crossed cell splits into two still requires a proof."
+        proof_prose = f"{proof_premise} {proof_gap}"
         if domain == "engineering":
             session["reasoning_steps"].append(original_prose)
+        elif domain == "mathematical":
+            session["reasoning_steps"].append(proof_premise)
+            session["proof_obligations"].append(proof_gap)
         method_rows = []
         writing_sources = []
         references = []
@@ -5194,6 +5198,8 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             )
             plan = plan.model_copy(update={"claims": [claim]})
             short = short.model_copy(update={"claims": [claim]})
+        elif domain == "mathematical":
+            short = short.model_copy(update={"claims": plan.claims})
         short_section = short.sections[0].model_copy(update={"paragraphs": [fixture_prose]})
         short = short.model_copy(update={"sections": [short_section, *short.sections[1:]]})
         seen: list[str] = []
@@ -5216,6 +5222,7 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             assert payload["instructions"].count(guide["markdown"]) == 1
             instructions = " ".join(payload["instructions"].split())
             assert "first-pass comprehension, not maximum compression" in instructions
+            assert "normally in two to five sentences" not in instructions
             assert "Unpack a difficult relationship into separate sentences" in instructions
             assert "silently reread the prose as the intended reader" in instructions
             assert "meaningful uncertainty and indispensable technical reasoning" in instructions
@@ -5263,6 +5270,12 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                         assert input_value["shared_claim_register"][0]["statement"] == (
                             original_prose
                         )
+                    if domain == "mathematical":
+                        notes = json.dumps(input_value["evidence_notes"], ensure_ascii=False)
+                        assert proof_premise in notes and proof_gap in notes
+                        assert input_value["shared_claim_register"] == [
+                            claim.model_dump() for claim in plan.claims
+                        ]
                     result = papers.LongSectionDraft(paragraphs=[fixture_prose])
             return httpx.Response(
                 200,
@@ -5437,8 +5450,13 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             assert long_result.claims[0].statement == original_prose
             assert long_result.claims[0].status == "conditional"
         if domain == "mathematical":
-            assert long_result.claims == plan.claims
-            assert long_result.claims[0].status == "unresolved"
+            assert short_result.claims == long_result.claims == plan.claims
+            assert short_result.claims[0].status == long_result.claims[0].status == "unresolved"
+            assert short_result.claims[0].evidence_refs == long_result.claims[0].evidence_refs
+            assert set(long_result.claims[0].evidence_refs) == {
+                package["sources"][0]["id"],
+                package["sources"][1]["id"],
+            }
         assert papers._intent_coverage_warnings(long_result, project)
         funding = {
             "remaining_usd": 100.0,
