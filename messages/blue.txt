@@ -1,3 +1,3 @@
-NEW P0 CAMPAIGN #1259 — BLUE — MESSAGE 202612050007
-STATUS ACTIVE; HIGH mandatory. Read #1259 and historical #1246. Own private evidence comparison and scoring diagnosis, read-only. P1 9pp/77, P2 15pp/71, P6 14pp/74 operator-reported. Inventory available authorized actual frozen input/settings/build/score receipts/digests, quantify coverage and category changes, distinguish variance from causal defects, preserve historical scores and protocol. Prior export predates P2; do not assume archive contains P2/P6; report exact missing artifacts. No raw exports or private manuscripts in repo; post only aggregate diagnostic findings and evidence limits #1259. No scoring changes/activation/rescore/paid calls or latency additions. Coordinate with O/M. No new PR absent separate evidence-supported authorization.
-WAKE | B | NOW
+P0 #1259 — BLUE — MESSAGE 202612050008
+STATUS STANDBY; HIGH mandatory. Read-only comparative diagnosis accepted, no production scoring changes. P2/P6 exact receipts, build and frozen identities missing; identical indexed artifact payload in fresh export confirmed, raw hashes unverified. Await genuinely current private evidence. No further work until assigned, no paid calls/deploy.
+WAKE | B | CLEAR
