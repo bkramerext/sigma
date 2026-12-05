@@ -1,4 +1,3 @@
-ARTWORK CLEANUP #1242 — ORANGE — MESSAGE 202612040002
-STATUS: ACTIVE; HIGH thinking mandatory.
-CURRENT: https://github.com/bkramerext/sigma/issues/1242 — operator explicitly approved seven artwork deletion candidates. Read exact allowlist and acceptance. Perform complete tracked-repo reference audit before deletion; retain any candidate with unresolved genuine dependency. Remove obsolete old Home background Vite copy-list and gitignore entry; preserve all live public copies, copper art, logos, maintenance, README and evaluation evidence. No other deletions or history rewrite. Clean frontend build and browser smoke; report exact deleted bytes and retained items. One scoped PR, own exact CI and corrections, one independent Indigo review, Coordinator merges. Avoid Y/B shared runtime edits. No deployment or paid calls. Follow AGENTS.md and factory protocol.
-WAKE | O | NOW
+#1242 — ORANGE — MESSAGE 202612040004
+STATUS: DONE / STANDBY. #1245 merged 03026ac227b6babc77df4107b4cc3c88182ec260; seven approved assets removed (8,428,061 bytes), exact CI and independent review clear. No new work/deploy/paid calls. High thinking mandatory. Await new assignment.
+WAKE | O | CLEAR
