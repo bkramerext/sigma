@@ -464,6 +464,11 @@ def _frozen_auto_score(path: str, requested: bool) -> bool:
     prior = _read_progress_status(path)
     if prior is not None and prior["status"] != "complete":
         return prior.get("automatically_score_paper", True)
+    # Recover a checkpoint whose sidecar predates this setting or was lost.
+    if prior is None:
+        work = _load_work(path)
+        if work is not None:
+            return work.get("automatically_score_paper", True)
     return requested
 
 
@@ -5533,7 +5538,11 @@ def _save_work(path: str, state: dict[str, Any]) -> None:
                     ),
                     "model": state.get("model"),
                     "reasoning_effort": state.get("reasoning_effort"),
-                    "automatically_score_paper": state.get("automatically_score_paper", True),
+                    **(
+                        {"automatically_score_paper": state["automatically_score_paper"]}
+                        if "automatically_score_paper" in state
+                        else {}
+                    ),
                     # The checkpoint is already durable; the small receipt is
                     # advisory and must not turn a committed write into failure.
                     "resume_stage": _unfinished_resume_stage(state),
@@ -6092,8 +6101,13 @@ def run_progress_list(path: str) -> list[dict[str, Any]]:
                     "status": "complete",
                     "stage": "complete",
                     "paper_id": published_id,
-                    "automatically_score_paper": (saved_progress or {}).get(
-                        "automatically_score_paper", True
+                    **(
+                        {"automatically_score_paper": saved_progress["automatically_score_paper"]}
+                        if saved_progress is not None
+                        and "automatically_score_paper" in saved_progress
+                        and saved_progress.get("paper_id") == published_id
+                        and saved_progress.get("run_id") == row["run_id"]
+                        else {}
                     ),
                     **(
                         {"elapsed_seconds": saved_progress["elapsed_seconds"]}
@@ -6336,7 +6350,11 @@ def progress_status(path: str) -> dict[str, Any] | None:
                     "total": None,
                     "started_at": receipt["started_at"],
                     "elapsed_seconds": elapsed,
-                    "automatically_score_paper": receipt.get("automatically_score_paper", True),
+                    **(
+                        {"automatically_score_paper": receipt["automatically_score_paper"]}
+                        if "automatically_score_paper" in receipt
+                        else {}
+                    ),
                     **(
                         {"failure_reason": receipt["detail"]}
                         if receipt["status"] == "failed" and receipt.get("detail")
@@ -6349,6 +6367,8 @@ def progress_status(path: str) -> dict[str, Any] | None:
         if state is None:
             work = _load_work(path)
             state = work.get("progress") if work is not None else None
+            if state is not None and work is not None and "automatically_score_paper" in work:
+                state = {**state, "automatically_score_paper": work["automatically_score_paper"]}
             if state is not None and _paper_run_id.get() is None:
                 # Legacy checkpoints may migrate their sidecar. A collaborator
                 # viewing another creator's run must never mutate that run.
@@ -6383,7 +6403,11 @@ def progress_status(path: str) -> dict[str, Any] | None:
     return {
         "status": status,
         "stage": state["stage"],
-        "automatically_score_paper": state.get("automatically_score_paper", True),
+        **(
+            {"automatically_score_paper": state["automatically_score_paper"]}
+            if "automatically_score_paper" in state
+            else {}
+        ),
         **({"paper_id": state["paper_id"]} if isinstance(state.get("paper_id"), str) else {}),
         **({"resume_stage": resume_stage} if resume_stage is not None else {}),
         "current": state["current"],
