@@ -1326,7 +1326,8 @@ def meaningful_request(method: str, path: str) -> bool:
     return (
         method in {"POST", "PUT", "PATCH", "DELETE"}
         and bool(_ACTIVITY_PATH.fullmatch(path))
-        and path not in {
+        and path
+        not in {
             "/api/projects/papers/unfinished-checkpoints",
             "/api/projects/evidence/link/alternatives",
         }

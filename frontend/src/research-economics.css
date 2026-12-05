@@ -1,4 +1,4 @@
-.research-economics { min-width: 0; max-width: 100%; display: grid; gap: 1rem; overflow-wrap: anywhere; }
+.research-economics { min-width: 0; max-width: 100%; display: grid; gap: 12px; overflow-wrap: anywhere; }
 .research-economics section { min-width: 0; }
 .research-economics h5, .research-economics h6 { margin: .65rem 0 .35rem; font-size: inherit; }
 .research-economics h5 { font-weight: 650; }
@@ -16,3 +16,8 @@
 .economics-chart svg { display: block; width: 100%; height: auto; max-width: 100%; }
 .economics-chart small { display: block; }
 .economics-slot { border-top: 1px solid #8885; padding-top: .55rem; margin-top: .65rem; min-width: 0; }
+
+/* Equal spacing for every top-level Metrics card, independent of content. */
+.workspace-page .research-economics > .outcome-subsection { margin: 0; }
+.economics-breakdown > .economics-usage-row { margin-block: .65rem; }
+.economics-breakdown > .economics-usage-row + .economics-usage-row { border-top: 1px solid #8885; padding-top: .35rem; }

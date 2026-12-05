@@ -3037,7 +3037,9 @@ class CloudAuthTests(CloudAuthFixture):
                     ),
                     patch.object(research_sessions, "_pause_for_stop_advisory", return_value=False),
                     patch.object(
-                        research_sessions, "_await_session_execution_slot", AsyncMock(return_value=True)
+                        research_sessions,
+                        "_await_session_execution_slot",
+                        AsyncMock(return_value=True),
                     ),
                     patch.object(
                         research_sessions,
@@ -3048,6 +3050,7 @@ class CloudAuthTests(CloudAuthFixture):
                         research_sessions.cloud_research, "billing_enabled", return_value=False
                     ),
                 ):
+
                     async def portfolio(*_):
                         await run_worker()
 

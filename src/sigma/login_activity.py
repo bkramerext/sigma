@@ -79,4 +79,3 @@ async def running(path: str | None = None):
         yield
     finally:
         await activity.finish()
-

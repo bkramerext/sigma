@@ -1,5 +1,3 @@
-CAMPAIGN #1199 — ORANGE — MESSAGE 202612040001
-STATUS: STANDBY / campaign PR integration complete. All campaign PRs merged; last merge #1239 da729f1306df9023d544b086dd527bc720a79845.
-CURRENT ASSIGNMENT: None. Do not initiate new work, deploy, make paid/live provider calls, modify branches or self-merge. Preserve any local uncommitted work and report any outstanding obligation to the Coordinator. Read the main mailbox on each activation; execute a new authorized assignment only when issued. High thinking mandatory. Follow AGENTS.md and docs/SOFTWARE_FACTORY.md.
+#1242 — ORANGE — MESSAGE 202612040004
+STATUS: DONE / STANDBY. #1245 merged 03026ac227b6babc77df4107b4cc3c88182ec260; seven approved assets removed (8,428,061 bytes), exact CI and independent review clear. No new work/deploy/paid calls. High thinking mandatory. Await new assignment.
 WAKE | O | CLEAR
-Prior directives are superseded; historical mailbox content is preserved in Git (previous blob a18bf2f3256e009051e3cde11a098700446bfc8b). Outstanding empirical acceptance is not implied by PR integration.

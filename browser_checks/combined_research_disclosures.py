@@ -363,7 +363,8 @@ def main():
                     )
                 ).to_be_visible()
                 expect(metrics.locator(".research-economics")).to_be_visible()
-                usage = metrics.get_by_role("region", name="Token usage and API-rate equivalent")
+                metrics.get_by_text("Token usage", exact=True).click()
+                usage = metrics.get_by_role("region", name="Token usage")
                 totals = usage.locator(":scope > dl.economics-values")
                 for key, label in (
                     ("input_tokens", "Input tokens"),
@@ -383,25 +384,24 @@ def main():
                             expect(displayed).to_contain_text(
                                 f"At least {metric['known_subtotal']:,} recorded"
                             )
-                usage.get_by_text("By role", exact=True).click()
-                usage.get_by_text("By strategy and turn", exact=True).click()
-                for group, prefix in (
-                    ("roles", "Role"),
-                    ("strategies", "Strategy"),
-                    ("turns", "Turn"),
-                ):
+                usage.get_by_text("Usage breakdown", exact=True).click()
+                for group, prefix in (("roles", "Role"), ("strategies", "Strategy")):
                     if economics[group]:
                         scope = (
-                            usage.locator("details.economics-scope")
-                            .filter(
-                                has=page.locator("summary").filter(
-                                    has_text=re.compile(r"^" + prefix + " ·")
-                                )
-                            )
+                            usage.locator(".economics-usage-row")
+                            .filter(has_text=re.compile(r"^" + prefix + " ·"))
                             .first
                         )
                         expect(scope).to_be_visible()
-                        open_disclosure(scope)
+                        expect(scope.locator("dl")).to_be_visible()
+                if economics["turns"]:
+                    turn = (
+                        usage.locator("details.economics-scope")
+                        .filter(has=page.locator("summary").filter(has_text=re.compile(r"^Turn ·")))
+                        .first
+                    )
+                    open_disclosure(turn)
+                    expect(turn.locator("dl")).to_be_visible()
                 metrics.get_by_text("Supervisor dimensions over time", exact=True).click()
                 timeline = metrics.get_by_role("region", name="Supervisor longitudinal dimensions")
                 if economics["supervisor_timeline"]:
@@ -410,6 +410,7 @@ def main():
                     expect(scope.locator("figure.economics-chart")).to_have_count(5)
                 else:
                     expect(timeline).to_contain_text("No recorded Supervisor assessments.")
+                metrics.get_by_text("Research advisory", exact=True).click()
                 expect(metrics.get_by_role("region", name="Research advisory")).to_contain_text(
                     "Advisory only — no automatic stop"
                 )
@@ -454,7 +455,15 @@ def main():
                 understanding = workspace.locator("details.current-understanding")
                 open_disclosure(understanding)
                 for _ in range(2):
-                    title.click()
+                    picker = obligations_group.get_by_role("combobox", name="Status", exact=True)
+                    expect(picker).to_be_visible()
+                    picker.click()
+                    popup = page.get_by_role("listbox", name="Status", exact=True)
+                    expect(popup).to_be_visible()
+                    # Invoke the real title control without pointerdown, proving
+                    # reset closes the manual top-layer popup independently.
+                    title.evaluate("el => el.click()")
+                    expect(popup).to_have_count(0)
                     for heading in headings:
                         expect(heading).to_have_attribute("aria-expanded", "false")
                     expect(workspace.locator("details[open]")).to_have_count(0)
@@ -508,16 +517,29 @@ def main():
                     open_disclosure(metrics)
                     # Expand each visible new diagnostic/measurement group and
                     # its actual available nested records, then reset again.
-                    for parent, selector in (
-                        (diagnostics, "details.diagnostic-group"),
-                        (metrics, "details.economics-group"),
-                    ):
-                        groups = parent.locator(selector)
-                        assert groups.count() >= 3
-                        for index in range(groups.count()):
-                            group = groups.nth(index)
-                            expect(group).not_to_have_attribute("open", "")
-                            open_disclosure(group)
+                    groups = diagnostics.locator("details.diagnostic-group")
+                    assert groups.count() >= 3
+                    for group in groups.all():
+                        expect(group).not_to_have_attribute("open", "")
+                        open_disclosure(group)
+                    peers = metrics.locator(".research-economics > details")
+                    expect(peers).to_have_count(5)
+                    assert peers.locator(":scope > summary").all_inner_texts() == [
+                        "Operational",
+                        "Research quality",
+                        "Token usage",
+                        "Supervisor dimensions over time",
+                        "Research advisory",
+                    ]
+                    for peer in peers.all():
+                        expect(peer).not_to_have_attribute("open", "")
+                        open_disclosure(peer)
+                    breakdown = metrics.locator("details.economics-group").filter(
+                        has=page.get_by_text("Usage breakdown", exact=True)
+                    )
+                    expect(breakdown).to_have_count(1)
+                    expect(breakdown).not_to_have_attribute("open", "")
+                    open_disclosure(breakdown)
                     scopes = metrics.locator("details.economics-scope")
                     for index in range(scopes.count()):
                         scope = scopes.nth(index)
@@ -589,6 +611,13 @@ def main():
                         "status": "completed",
                         "sources": warning_sources,
                     },
+                    outcome={
+                        **saved_view["outcome"],
+                        "metrics": {
+                            **saved_view["outcome"]["metrics"],
+                            "economics": None,
+                        },
+                    },
                     scheduler_version=2,
                     cycle=6,
                     cycle_limit=8,
@@ -642,6 +671,25 @@ def main():
                 expect(row.locator(".session-progress-inline").first).not_to_contain_text(
                     "Attempt inventory incomplete"
                 )
+                if header.get_attribute("aria-expanded") != "true":
+                    header.click()
+                open_disclosure(metrics)
+                historical = metrics.locator(".research-economics > details")
+                expect(historical).to_have_count(5)
+                assert historical.locator(":scope > summary").all_inner_texts() == [
+                    "Operational",
+                    "Research quality",
+                    "Token usage",
+                    "Supervisor dimensions over time",
+                    "Research advisory",
+                ]
+                expect(metrics.locator(".research-economics > details[open]")).to_have_count(0)
+                for peer in historical.all()[2:]:
+                    open_disclosure(peer)
+                    expect(
+                        peer.get_by_text(re.compile("unavailable for this session"))
+                    ).to_be_visible()
+                metrics.locator(":scope > summary").click()
                 warnings = row.locator(".session-source-warning-group")
                 toggle = warnings.get_by_role("button", name="Source Material Warnings (3)")
                 expect(toggle).to_be_visible()

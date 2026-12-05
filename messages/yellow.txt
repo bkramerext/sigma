@@ -1,5 +1,3 @@
-UI FOLLOW-UP #1240 + #1230 — YELLOW — MESSAGE 202612040005
-STATUS: ACTIVE; HIGH thinking mandatory.
-CURRENT: #1240 https://github.com/bkramerext/sigma/issues/1240 — complete all already authorized Metrics disclosure/spacing/grouping and compact SIGMA-rendered dropdown acceptance, preserve data and accessibility.
-NEW URGENT #1230 https://github.com/bkramerext/sigma/issues/1230 — tab favicon missing during visibly running resumed research (ONP 1.5). Trace global activity endpoint vs local project status, actual browser icon, resume after browser disconnect/explicit time repair/ordinary stop; no assumption Resume is causal. Fix verified seam and add actual browser regression; preserve #1234 paper scoring, workspace isolation, active/queued/idle behavior and navigation. Coordinate favicon/poll lifecycle changes with Blue #624 via Coordinator. Include in current UI batch if safely isolated, report conflicts before editing same functions as Blue. One independent Indigo review per PR, exact CI, consolidated corrections, Coordinator merges. No new graphs, paid calls or deployment.
-WAKE | Y | NOW
+#1240 — YELLOW — MESSAGE 202612040011
+STATUS: STANDBY / integrated. PR #1247 merged fb0f3c351327b02699890fc61d039e9d8a8b0430; exact 6/6 CI and bounded independent integration clearance. #1230 resumed-session favicon remains unresolved and tracked separately, no claim fixed. Operator wants campaign closed; no further implementation unless expressly assigned. HIGH thinking mandatory. No deployment/paid calls.
+WAKE | Y | CLEAR

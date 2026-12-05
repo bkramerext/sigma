@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import './persistent-research-knowledge.css';
+import SigmaSelect from './SigmaSelect';
 import { useProjectDisclosureReset, useProjectDisclosureResetGeneration } from './project-disclosure-reset';
 import { knowledgeTip, getKnowledgeHoverText, type KnowledgeHoverTextId } from './knowledgeHoverText';
 
@@ -133,7 +134,7 @@ export default function PersistentResearchKnowledge({ path, projectId, visible, 
           {ledger.alias_history_complete === false && <p><Term id="mergeTime">Historical alias timing is incomplete.</Term></p>}
           {!!ledger.unavailable_session_count && <p><Term id="unavailableHistory">{ledger.unavailable_session_count} unavailable or invalid saved history entries.</Term></p>}
           {ledger.omitted_row_count ? <p><Term id="bounded">{ledger.omitted_row_count} additional obligations omitted from this bounded view.</Term></p> : null}
-          {ledger.rows.length > 0 && <label className="knowledge-filter"><Term id="filter">Status</Term> <select value={filter} onChange={event => setFilter(event.target.value)}><option value="all">All</option>{statuses.map(status => <option key={status} value={status}>{label(status)}</option>)}</select></label>}
+          {ledger.rows.length > 0 && <div className="knowledge-filter"><Term id="filter">Status</Term> <SigmaSelect className="sigma-select-compact" ariaLabel="Status" value={filter} onChange={setFilter} options={[{ value: 'all', label: 'All' }, ...statuses.map(status => ({ value: status, label: label(status) }))]}/></div>}
           {!ledger.rows.length && ledger.coverage_status === 'complete' && <p>No saved obligations.</p>}
           {ledger.rows.length > 0 && !displayed.length && <p>No obligations match this filter.</p>}
           <ul className="knowledge-rows">{displayed.map(row => <li key={row.obligation_id}>

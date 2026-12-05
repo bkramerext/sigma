@@ -27,6 +27,7 @@ import { activatePaperScoreStep, preferredPaperScore } from './paper-score-actio
 import { activeScoringPaperIds, automaticScorePhase, completedScoringPaperIds, savedPaperScoreDisplay } from './paper-score-handoff';
 import { PaperElapsedProjection, scoringActivityLabel } from './paper-elapsed';
 import { paperGenerationFailureNotice } from './paper-generation-error';
+import { createPollTask, finishRead } from './poll-task';
 import { createRoot } from 'react-dom/client';
 import { AlpogePublicationPage, PublicNotFoundPage } from './PublicationPage';
 import './style.css';
@@ -1475,8 +1476,10 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
         <details className="outcome-subsection">
           <DiagnosticSummary id="metrics">Metrics</DiagnosticSummary>
           <div className="outcome-subsection-content">
-            {session.outcome.metrics ? <div className="outcome-metrics-groups">{renderMetricGroup('Operational', session.outcome.metrics.operational)}{renderMetricGroup('Research quality', session.outcome.metrics.research_quality)}</div> : <p className="outcome-unavailable">Metrics are not available for this historical session.</p>}
-            <ResearchEconomics value={session.outcome.metrics?.economics}/>
+            <ResearchEconomics value={session.outcome.metrics?.economics}>
+              {renderMetricGroup('Operational', session.outcome.metrics?.operational)}
+              {renderMetricGroup('Research quality', session.outcome.metrics?.research_quality)}
+            </ResearchEconomics>
           </div>
         </details>
           <details className="outcome-subsection">
@@ -1976,67 +1979,93 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     return () => window.removeEventListener('sigma-reveal-running-session', revealRunningSession);
   }, [sessions, path, onSectionOpened]);
 
+  const researchFullRead = useRef<AbortController | null>(null);
+  const researchFullReadVersion = useRef(0);
+  useEffect(() => () => researchFullRead.current?.abort(), [path, projectId]);
   const load = useCallback(async (preferredId?: string, signal?: AbortSignal) => {
-    const query = new URLSearchParams({ path });
-    const response = await fetch(`/api/projects/research-sessions?${query}`, { signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error ?? 'Could not read research sessions');
-    if (!Array.isArray(data.sessions)) throw new Error('Research sessions response is missing its sessions array');
-    const rawSessions = data.sessions as unknown[];
-    const nextSessions: ResearchSession[] = rawSessions
-      .map(value => {
-        try { return sessionForDisplay(value); }
-        catch (cause) {
-          console.warn('Saved research session could not be normalized for display', {
-            id: value && typeof value === 'object' && 'id' in value ? value.id : undefined,
-            error: errorMessage(cause),
-          });
-          return null;
+    if (signal?.aborted) return null;
+    researchFullRead.current?.abort();
+    const controller = new AbortController();
+    researchFullRead.current = controller;
+    researchFullReadVersion.current++;
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    let timedOut = false;
+    const deadline = window.setTimeout(() => { timedOut = true; abort(); }, 60_000);
+    try {
+      const query = new URLSearchParams({ path });
+      const response = await fetch(`/api/projects/research-sessions?${query}`, { signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
+      const data = await response.json();
+      if (controller.signal.aborted) throw controller.signal.reason;
+      if (!response.ok) throw new Error(data.error ?? 'Could not read research sessions');
+      if (!Array.isArray(data.sessions)) throw new Error('Research sessions response is missing its sessions array');
+      const rawSessions = data.sessions as unknown[];
+      const nextSessions: ResearchSession[] = rawSessions
+        .map(value => {
+          try { return sessionForDisplay(value); }
+          catch (cause) {
+            console.warn('Saved research session could not be normalized for display', {
+              id: value && typeof value === 'object' && 'id' in value ? value.id : undefined,
+              error: errorMessage(cause),
+            });
+            return null;
+          }
+        })
+        .filter((item: ResearchSession | null): item is ResearchSession => item !== null)
+        .map(reconcileSettingsRead);
+      setInvalidSessionCount(rawSessions.length - nextSessions.length);
+      setSessions(nextSessions.filter(item =>
+        !deletingSessionIds.current.has(item.id) && !deletedSessionIds.current.has(item.id)));
+      // Keep UI admission in sync with the limits snapshot used by the server.
+      setMaxConcurrentSessions(Number(data.max_concurrent_sessions) || 1);
+      setCurrentUnderstanding(data.current_understanding?.project_id === projectId ? data.current_understanding as CurrentUnderstanding : null);
+      readErrorReported.current = false;
+      setReadError('');
+      const requestedId = preferredId ?? selectedSessionId.current;
+      const firstLoad = !sessionsLoaded.current;
+      const chosen = (requestedId ? nextSessions.find(item => item.id === requestedId) : null)
+        ?? (!sessionsLoaded.current && !selectedSessionId.current
+          ? nextSessions.find(item => item.status === 'queued' || item.status === 'running' || item.status === 'paused') ?? nextSessions[0] ?? null
+          : null);
+      if (firstLoad) {
+        const active = nextSessions.find(item => item.status === 'running')
+          ?? nextSessions.find(item => item.status === 'queued');
+        onInitialActivity(active?.status === 'running' || active?.status === 'queued' ? active.status : null);
+        const requestedReveal = new URLSearchParams(window.location.search).get('reveal_session');
+        initialRevealSessionId.current = !titleResetOccurred.current && requestedReveal && nextSessions.some(item => item.id === requestedReveal)
+          ? requestedReveal : null;
+        if (!titleResetOccurred.current && requestedReveal && nextSessions.some(item => item.id === requestedReveal)) {
+          setExpanded(true); window.localStorage.setItem(`sigma.sessionsPane:${path}`, 'true');
+          setExpandedSessionIds(new Set([requestedReveal]));
         }
-      })
-      .filter((item: ResearchSession | null): item is ResearchSession => item !== null)
-      .map(reconcileSettingsRead);
-    setInvalidSessionCount(rawSessions.length - nextSessions.length);
-    setSessions(nextSessions.filter(item =>
-      !deletingSessionIds.current.has(item.id) && !deletedSessionIds.current.has(item.id)));
-    // Keep UI admission in sync with the limits snapshot used by the server.
-    setMaxConcurrentSessions(Number(data.max_concurrent_sessions) || 1);
-    setCurrentUnderstanding(data.current_understanding?.project_id === projectId ? data.current_understanding as CurrentUnderstanding : null);
-    readErrorReported.current = false;
-    setReadError('');
-    const requestedId = preferredId ?? selectedSessionId.current;
-    const firstLoad = !sessionsLoaded.current;
-    const chosen = (requestedId ? nextSessions.find(item => item.id === requestedId) : null)
-      ?? (!sessionsLoaded.current && !selectedSessionId.current
-        ? nextSessions.find(item => item.status === 'queued' || item.status === 'running' || item.status === 'paused') ?? nextSessions[0] ?? null
-        : null);
-    if (firstLoad) {
-      const active = nextSessions.find(item => item.status === 'running')
-        ?? nextSessions.find(item => item.status === 'queued');
-      onInitialActivity(active?.status === 'running' || active?.status === 'queued' ? active.status : null);
-      const requestedReveal = new URLSearchParams(window.location.search).get('reveal_session');
-      initialRevealSessionId.current = !titleResetOccurred.current && requestedReveal && nextSessions.some(item => item.id === requestedReveal)
-        ? requestedReveal : null;
-      if (!titleResetOccurred.current && requestedReveal && nextSessions.some(item => item.id === requestedReveal)) {
-        setExpanded(true); window.localStorage.setItem(`sigma.sessionsPane:${path}`, 'true');
-        setExpandedSessionIds(new Set([requestedReveal]));
       }
+      sessionsLoaded.current = true;
+      selectedSessionId.current = chosen?.id ?? '';
+      if (firstLoad && chosen && !titleResetOccurred.current) setExpandedSessionIds(current => current.size ? current : new Set([chosen.id]));
+      if (chosen) {
+        const transition = `${chosen.id}:${chosen.status}:${chosen.current_action}`;
+        if (chosen.status === 'failed' && lastAnnouncement.current.startsWith(`${chosen.id}:`) && /:(queued|running):/.test(lastAnnouncement.current)) {
+          // The failed session's in-flow card is the sole visible notice.
+          void recordClientError(chosen.message, 'session_failure', chosen.id);
+        }
+        if (lastAnnouncement.current && transition !== lastAnnouncement.current) {
+          setAnnouncement(`Research session ${chosen.session_number}: ${chosen.status}. ${chosen.current_action}.`);
+        }
+        lastAnnouncement.current = transition;
+      }
+      return chosen;
+    } catch (cause) {
+      if (controller.signal.aborted) {
+        if (timedOut && researchFullRead.current === controller && !signal?.aborted)
+          throw new Error('Research session read timed out.');
+        return null;
+      }
+      throw cause;
+    } finally {
+      window.clearTimeout(deadline);
+      signal?.removeEventListener('abort', abort);
+      if (researchFullRead.current === controller) researchFullRead.current = null;
     }
-    sessionsLoaded.current = true;
-    selectedSessionId.current = chosen?.id ?? '';
-    if (firstLoad && chosen && !titleResetOccurred.current) setExpandedSessionIds(current => current.size ? current : new Set([chosen.id]));
-    if (chosen) {
-      const transition = `${chosen.id}:${chosen.status}:${chosen.current_action}`;
-      if (chosen.status === 'failed' && lastAnnouncement.current.startsWith(`${chosen.id}:`) && /:(queued|running):/.test(lastAnnouncement.current)) {
-        // The failed session's in-flow card is the sole visible notice.
-        void recordClientError(chosen.message, 'session_failure', chosen.id);
-      }
-      if (lastAnnouncement.current && transition !== lastAnnouncement.current) {
-        setAnnouncement(`Research session ${chosen.session_number}: ${chosen.status}. ${chosen.current_action}.`);
-      }
-      lastAnnouncement.current = transition;
-    }
-    return chosen;
   }, [path, projectId, onInitialActivity, reconcileSettingsRead]);
 
   const reportReadFailure = useCallback((cause: unknown) => {
@@ -2066,25 +2095,23 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     return () => controller.abort();
   }, [load, reportReadFailure]);
 
-  const sessionPollPending = useRef(false);
   useEffect(() => {
     if (!activeSession) return;
     const stopWatching = watchResearchProviderActivity(path, projectId);
-    let alive = true;
-    const poll = async () => {
-      if (!alive || document.visibilityState !== 'visible' || sessionPollPending.current) return;
-      sessionPollPending.current = true;
+    const poll = createPollTask(async signal => {
+      if (document.visibilityState !== 'visible' || researchFullRead.current) return;
+      const readVersion = researchFullReadVersion.current;
       try {
         // Read only the active session during frequent progress polling. The
         // full history and Current Understanding are rebuilt on meaningful
         // milestones, not every two seconds in every collaborator's browser.
         const response = await fetch(
           `/api/projects/research-sessions/${encodeURIComponent(activeSession.id)}?${new URLSearchParams({ path })}`,
-          { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } },
+          { cache: 'no-store', signal, headers: { 'X-Sigma-Error-Handled': 'true' } },
         );
         const data = await response.json();
+        if (signal.aborted || readVersion !== researchFullReadVersion.current) return;
         if (!response.ok) throw new Error(data.error ?? 'Could not read research progress');
-        if (!alive) return;
         const current = sessionForDisplay(data);
         if (!current) throw new Error('Research progress response was invalid');
         const reconciled = reconcileSettingsRead(current);
@@ -2095,15 +2122,13 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
           void load(current.id).catch(reportReadFailure);
         }
       } catch (cause) {
-        if (alive) reportReadFailure(cause);
-      } finally {
-        sessionPollPending.current = false;
+        if (!signal.aborted && readVersion === researchFullReadVersion.current) reportReadFailure(cause);
       }
-    };
-    const tick = () => { void poll(); };
+    });
+    const tick = () => { void poll.tick(); };
     const timer = window.setInterval(tick, 2000);
     document.addEventListener('visibilitychange', tick);
-    return () => { alive = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', tick); stopWatching(); };
+    return () => { poll.dispose(); window.clearInterval(timer); document.removeEventListener('visibilitychange', tick); stopWatching(); };
   }, [activeSession?.id, activeSession?.status, activeSession?.steps.length, activeSession?.artifacts.length, load, path, projectId, reportReadFailure, reconcileSettingsRead]);
 
   const sponsoredSession = cloud?.target === 'hosted'
@@ -3173,9 +3198,8 @@ function ProjectEmailDialog({ path, projectId, title, onCancel, onSent }: {
         </fieldset>
         {paperLoad === 'error' ? <p className="settings-hint" role="status">Paper list unavailable. Your attachment choice is unchanged. <button type="button" className="text-view-link" disabled={busy} onClick={() => setPaperRetry(value => value + 1)}>Retry</button></p> : loaded && !papersByDate.length ? <p className="email-no-papers">No papers generated.</p> : loaded && papersByDate.length > 0 ? <>
           <label htmlFor="email-project-paper">Generated paper</label>
-          <select id="email-project-paper" value={selectedPaperId} disabled={busy || effectiveMode === 'project'} onChange={event => { payloadChanged(); setPaperId(event.target.value); }}>
-            {papersByDate.map(paper => <option key={paper.paper_id} value={paper.paper_id}>{paper.title} (v{paper.paper_version}){preferredPaperScore(paper.score, 50) ? ' ★' : ''}</option>)}
-          </select>
+          <SigmaSelect id="email-project-paper" ariaLabel="Generated paper" className="sigma-select-compact" value={selectedPaperId} disabled={busy || effectiveMode === 'project'} onChange={value => { payloadChanged(); setPaperId(value); }}
+            options={papersByDate.map(paper => ({ value: paper.paper_id, label: `${paper.title} (v${paper.paper_version})${preferredPaperScore(paper.score, 50) ? ' ★' : ''}` }))}/>
         </> : <p className="settings-hint" role="status">Loading generated papers…</p>}
         {error && <p className="error" role="alert">{error}</p>}
       </div>
@@ -4048,10 +4072,19 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     const timer = window.setTimeout(() => { setScoreError(''); setEli5Error(''); setCopyError(''); setSuccess(''); }, 8000);
     return () => window.clearTimeout(timer);
   }, [scoreError, eli5Error, copyError, success]);
+  const paperRefreshRead = useRef<AbortController | null>(null);
+  useEffect(() => () => paperRefreshRead.current?.abort(), [path, guest]);
   async function refresh(keepId?: string, silent = false) {
+    paperRefreshRead.current?.abort();
+    const controller = new AbortController();
+    paperRefreshRead.current = controller;
+    let timedOut = false;
+    const deadline = window.setTimeout(() => { timedOut = true; controller.abort(); }, 60_000);
     const actionEpoch = paperActionEpoch.current;
     const refreshSerial = ++paperRefreshSerial.current;
-    const obsolete = () => actionEpoch !== paperActionEpoch.current || refreshSerial !== paperRefreshSerial.current;
+    const currentRead = () => paperRefreshRead.current === controller &&
+      actionEpoch === paperActionEpoch.current && refreshSerial === paperRefreshSerial.current;
+    const obsolete = () => controller.signal.aborted || !currentRead();
     // Only an empty initial library needs a visible loading message. A
     // publication refresh is an in-place paper handoff, not a new page load.
     if (!silent && papers.length === 0 && paperRuns.length === 0 && !newPaperRequested) setLoading(true);
@@ -4060,7 +4093,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       // The library is independent of provider configuration, progress and
       // recovery. Show paper metadata immediately when its own request finishes.
       const listing = fetch(`/api/projects/papers?${new URLSearchParams({ path, include_runs: 'false' })}`, {
-        cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' },
+        cache: 'no-store', signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' },
       }).then(async listResponse => {
         const list = await listResponse.json();
         if (!listResponse.ok) throw new Error(list.error ?? 'Could not load papers.');
@@ -4084,8 +4117,8 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       });
       const [list, configResponse, progressResponse] = await Promise.all([
         listing,
-        fetch(`/api/projects/proposals/config?${query}`, { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } }),
-        fetch(`/api/projects/papers/progress?${query}`, { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } }),
+        fetch(`/api/projects/proposals/config?${query}`, { cache: 'no-store', signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' } }),
+        fetch(`/api/projects/papers/progress?${query}`, { cache: 'no-store', signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' } }),
       ]);
       const config = await configResponse.json();
       const savedProgress = progressResponse.ok ? await progressResponse.json() : null;
@@ -4151,7 +4184,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           mode: config.mode, model: config.model, reasoning_effort: config.reasoning_effort,
           ...(currentId ? { run_id: currentId } : {}),
         });
-        const preflightResponse = await fetch(`/api/projects/papers/preflight?${params}`, { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } });
+        const preflightResponse = await fetch(`/api/projects/papers/preflight?${params}`, { cache: 'no-store', signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
         const preflight = await preflightResponse.json();
         if (obsolete()) return;
         const resumable = Boolean(preflightResponse.ok && preflight.checkpoint_exists && preflight.resume_available);
@@ -4177,7 +4210,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         ? (expandedPaperIdRef.current || undefined)
         : keepId ?? (expandedPaperIdRef.current || undefined);
       if (nextId) {
-        const response = await fetch(`/api/projects/papers/${encodeURIComponent(nextId)}?${query}`, { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } });
+        const response = await fetch(`/api/projects/papers/${encodeURIComponent(nextId)}?${query}`, { cache: 'no-store', signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
         const record = await response.json();
         if (obsolete()) return;
         if (!response.ok) throw new Error(record.error ?? 'Could not open this paper version.');
@@ -4192,25 +4225,35 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         setSelected(null);
       }
       if (!obsolete()) setError(!configResponse.ok || !config.available ? (config.message ?? 'Connect an eligible AI provider to author a paper.') : '');
-    } catch (cause) { if (!obsolete()) setError(errorMessage(cause)); }
-    finally {
-      if (!initialPaperActivityReported.current) { initialPaperActivityReported.current = true; onInitialActivity(null); }
-      if (!obsolete()) setLoading(false);
+    } catch (cause) {
+      if (!obsolete()) setError(errorMessage(cause));
+    } finally {
+      window.clearTimeout(deadline);
+      // Promise.all can reject before its other fetches settle. Release the
+      // whole read scope after reporting the original failure, not just its timer.
+      finishRead(controller, () => {
+        if (currentRead() && (!controller.signal.aborted || timedOut)) {
+          if (timedOut) setError('Paper library read timed out.');
+          if (!initialPaperActivityReported.current) { initialPaperActivityReported.current = true; onInitialActivity(null); }
+          setLoading(false);
+        }
+        if (paperRefreshRead.current === controller) paperRefreshRead.current = null;
+      });
     }
   }
   useEffect(() => {
     // An immediate Stop can precede the first progress frame. Continue
     // polling its own durable run until cancellation is actually saved.
     if (!paperStopReconciliation && !['active', 'queued'].includes(paperProgress?.status ?? '')) return;
-    let stopped = false;
-    const poll = async () => {
+    const poll = createPollTask(async signal => {
       const actionEpoch = paperActionEpoch.current;
       try {
         const pending = paperStopAwaitingCheckpoint.current;
         const runId = pending ? pending.runId : selectedRunIdRef.current;
-        const response = await fetch(`/api/projects/papers/progress?${new URLSearchParams({ path, ...(runId ? { run_id: runId } : {}) })}`, { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } });
+        const response = await fetch(`/api/projects/papers/progress?${new URLSearchParams({ path, ...(runId ? { run_id: runId } : {}) })}`, { cache: 'no-store', signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
         const body = await response.json();
-        if (!stopped && response.ok && actionEpoch === paperActionEpoch.current) {
+        if (!signal.aborted && response.ok && actionEpoch === paperActionEpoch.current &&
+            (pending ? paperStopAwaitingCheckpoint.current?.runId === runId : selectedRunIdRef.current === runId)) {
           const runs = (body.runs ?? []) as PaperRun[];
           setPaperRuns(runs);
           const selected = runId ? runs.find(run => run.run_id === runId) : null;
@@ -4235,26 +4278,25 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           }
         }
       } catch { /* Preserve persisted state until connectivity returns. */ }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 1000);
-    return () => { stopped = true; window.clearInterval(timer); };
+    });
+    void poll.tick();
+    const timer = window.setInterval(() => void poll.tick(), 1000);
+    return () => { poll.dispose(); window.clearInterval(timer); };
   }, [path, paperProgress?.status, selectedRunId, paperStopReconciliation]);
   // Poll even when this collaborator is idle; another creator's Paper may
   // become active without changing the project's content revision.
   useEffect(() => {
-    if (guest || collaborationRevision === undefined ||
+    if (guest || collaborationRevision === undefined || paperStopReconciliation ||
         paperProgress?.status === 'active' || paperProgress?.status === 'queued') return;
-    let stopped = false;
-    const poll = async () => {
+    const poll = createPollTask(async signal => {
       const actionEpoch = paperActionEpoch.current;
       try {
         const runId = selectedRunIdRef.current;
         const response = await fetch(`/api/projects/papers/progress?${new URLSearchParams({ path, ...(runId ? { run_id: runId } : {}) })}`,
-          { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } });
-        if (!response.ok || stopped) return;
+          { cache: 'no-store', signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
+        if (!response.ok || signal.aborted) return;
         const body = await response.json();
-        if (stopped || actionEpoch !== paperActionEpoch.current) return;
+        if (signal.aborted || actionEpoch !== paperActionEpoch.current || selectedRunIdRef.current !== runId) return;
         const runs = (body.runs ?? []) as PaperRun[];
         setPaperRuns(runs);
         const chosen = runId ? runs.find(run => run.run_id === runId) : null;
@@ -4268,11 +4310,11 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           if (own.length) { selectPaperRun(own[own.length - 1].run_id); void refresh(undefined, true); }
         }
       } catch { /* Preserve the last known state during transient connectivity loss. */ }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 2000);
-    return () => { stopped = true; window.clearInterval(timer); };
-  }, [guest, collaborationRevision, path, paperProgress?.status, selectedRunId, newPaperRequested]);
+    });
+    void poll.tick();
+    const timer = window.setInterval(() => void poll.tick(), 2000);
+    return () => { poll.dispose(); window.clearInterval(timer); };
+  }, [guest, collaborationRevision, path, paperProgress?.status, selectedRunId, newPaperRequested, paperStopReconciliation]);
   // Notification links and Home star jumps select the exact saved paper
   // after listing hydration. Star jumps additionally isolate that paper and
   // defer scrolling until its full expanded contents have rendered.
@@ -5612,6 +5654,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     const pollRuns = async () => {
       if (pending || controller.signal.aborted) return;
       pending = true;
+      const actionEpoch = paperActionEpoch.current;
       try {
         const response = await fetch(`/api/projects/papers/progress?${new URLSearchParams({ path })}`, {
           signal: controller.signal, cache: 'no-store',
@@ -5619,7 +5662,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         });
         if (!response.ok) return;
         const data = await response.json() as { runs?: PaperRun[] };
-        if (!controller.signal.aborted && Array.isArray(data.runs)) {
+        if (!controller.signal.aborted && actionEpoch === paperActionEpoch.current && Array.isArray(data.runs)) {
           const finishedIds = completedScoringPaperIds(previouslyScoring, data.runs);
           previouslyScoring = activeScoringPaperIds(data.runs);
           // A collaborator may first observe a run already in Finishing,
@@ -7326,15 +7369,16 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
     void refresh();
     return () => { request.current?.abort(); formattingRequest.current?.abort(); };
   }, [guest, requestKey]);
-  async function refresh(silent = false): Promise<{ answers: ResearchQARecord[]; archiveAvailable: boolean } | null> {
+  async function refresh(silent = false, signal?: AbortSignal): Promise<{ answers: ResearchQARecord[]; archiveAvailable: boolean } | null> {
     if (!silent) setLoading(true);
     try {
       const q = new URLSearchParams({ path });
       const response = await fetch(`/api/projects/research-qa?${q}`, {
-        cache: 'no-store',
+        cache: 'no-store', signal,
         ...(silent ? { headers: { 'X-Sigma-Error-Handled': 'true' } } : {}),
       });
       const list = await response.json();
+      if (signal?.aborted) return null;
       if (!response.ok) throw new Error(list.error ?? 'Could not load Q/A answers.');
       const saved = (list.answers ?? []) as ResearchQARecord[];
       if (typeof list.archive_available !== 'boolean') throw new Error('Could not verify the Q/A archive.');
@@ -7395,21 +7439,20 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
 
   useEffect(() => {
     if (guest) return;
-    let closed = false;
-    const poll = async () => {
+    const poll = createPollTask(async signal => {
       try {
         const response = await fetch(`/api/projects/research-qa/activity?${new URLSearchParams({ path })}`,
-          { cache: 'no-store', headers: { 'X-Sigma-Error-Handled': 'true' } });
-        if (!closed && response.ok) {
+          { cache: 'no-store', signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
+        if (!signal.aborted && response.ok) {
           const data = await response.json();
-          if (!closed) setPendingAnswers(Array.isArray(data.active) ? data.active : []);
+          if (!signal.aborted) setPendingAnswers(Array.isArray(data.active) ? data.active : []);
         }
-        if (!closed) await refresh(true);
+        if (!signal.aborted) await refresh(true, signal);
       } catch { /* Keep saved and pending answers visible through transient disconnects. */ }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 2000);
-    return () => { closed = true; window.clearInterval(timer); };
+    });
+    void poll.tick();
+    const timer = window.setInterval(() => void poll.tick(), 2000);
+    return () => { poll.dispose(); window.clearInterval(timer); };
   }, [guest, path]);
   async function ask(event: React.FormEvent) {
     event.preventDefault();
@@ -8391,7 +8434,7 @@ function ProjectSettingsDialog({ initial, onSaved, onCancel }: { initial?: Proje
           <p>Total across enabled strategies: {callsPerStrategy} × {enabledStrategyCount} enabled {enabledStrategyCount === 1 ? 'strategy' : 'strategies'} = {callsPerStrategy * enabledStrategyCount} agent calls</p>
           <p className="settings-hint">Maximum possible calls; strategies may stop early.</p>
         </div>
-        <label htmlFor="research-duration-value">Maximum session duration</label><div className="research-duration-controls"><input id="research-duration-value" type="number" min={1} max={limitDraft.session_duration_unit === 'unlimited' ? undefined : Math.floor(MAX_SESSION_DURATION_MINUTES / durationUnitMinutes[limitDraft.session_duration_unit])} step={1} readOnly={limitDraft.session_duration_unit === 'unlimited'} placeholder={limitDraft.session_duration_unit === 'unlimited' ? '' : undefined} value={limitDraft.session_duration_value} aria-invalid={!!limitValidation.errors.session_duration_value} aria-describedby="research-duration-help research-duration-error" onChange={event => setLimitDraft(value => ({ ...value, session_duration_value: event.target.value }))}/><select id="research-duration-unit" aria-label="Maximum session duration unit" value={limitDraft.session_duration_unit} onChange={event => { const unit = event.target.value as DurationUnit; setLimitDraft(value => ({ ...value, session_duration_unit: unit, session_duration_value: unit === 'unlimited' ? '' : (value.session_duration_unit === 'unlimited' ? '1' : value.session_duration_value) })); }}><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days">Days</option><option value="unlimited">Unlimited</option></select></div><p id="research-duration-help" className="settings-hint">1 minute to 7 days, or Unlimited. Unlimited removes the session wall-clock deadline; call, round, spend and per-call timeouts still apply.</p>{limitValidation.errors.session_duration_value && <p id="research-duration-error" className="limit-error" role="alert">{limitValidation.errors.session_duration_value}</p>}
+        <label htmlFor="research-duration-value">Maximum session duration</label><div className="research-duration-controls"><input id="research-duration-value" type="number" min={1} max={limitDraft.session_duration_unit === 'unlimited' ? undefined : Math.floor(MAX_SESSION_DURATION_MINUTES / durationUnitMinutes[limitDraft.session_duration_unit])} step={1} readOnly={limitDraft.session_duration_unit === 'unlimited'} placeholder={limitDraft.session_duration_unit === 'unlimited' ? '' : undefined} value={limitDraft.session_duration_value} aria-invalid={!!limitValidation.errors.session_duration_value} aria-describedby="research-duration-help research-duration-error" onChange={event => setLimitDraft(value => ({ ...value, session_duration_value: event.target.value }))}/><SigmaSelect id="research-duration-unit" ariaLabel="Maximum session duration unit" className="sigma-select-compact" value={limitDraft.session_duration_unit} onChange={next => { const unit = next as DurationUnit; setLimitDraft(value => ({ ...value, session_duration_unit: unit, session_duration_value: unit === 'unlimited' ? '' : (value.session_duration_unit === 'unlimited' ? '1' : value.session_duration_value) })); }} options={[{value: 'minutes', label: 'Minutes'}, {value: 'hours', label: 'Hours'}, {value: 'days', label: 'Days'}, {value: 'unlimited', label: 'Unlimited'}]}/></div><p id="research-duration-help" className="settings-hint">1 minute to 7 days, or Unlimited. Unlimited removes the session wall-clock deadline; call, round, spend and per-call timeouts still apply.</p>{limitValidation.errors.session_duration_value && <p id="research-duration-error" className="limit-error" role="alert">{limitValidation.errors.session_duration_value}</p>}
         {/* Per-call output budget is an internal safeguard, not a user-facing research setting. */}
         <label htmlFor="research-input-tokens">Maximum input tokens per session</label><input id="research-input-tokens" type="number" min={4096} max={1000000} step={1} placeholder="Unlimited" value={limitDraft.maximum_input_tokens_per_session} aria-invalid={!!limitValidation.errors.maximum_input_tokens_per_session} aria-describedby="research-input-help research-input-error" onChange={event => setLimitDraft(value => ({ ...value, maximum_input_tokens_per_session: event.target.value }))}/><p id="research-input-help" className="settings-hint">Optional cumulative cap. Before dispatch, SIGMA reserves the exact serialized request byte count plus an 8,192-token structural allowance as an upper bound; afterward, reported input usage must fit within that reservation. Unknown or in-flight calls retain their full reservation.</p>{limitValidation.errors.maximum_input_tokens_per_session && <p id="research-input-error" className="limit-error" role="alert">{limitValidation.errors.maximum_input_tokens_per_session}</p>}
         <>
@@ -11390,7 +11433,7 @@ function AccessManagementDialog({ bootstrapAdmin, grants, sessions, invitationRe
             && !hasDrafts && (account.spending?.reload_eligible ?? (account.spending?.reserved_and_estimated_usd ?? 0) > 0);
           return <tr key={key} className={grant.active ? '' : 'is-revoked'}>
             <th scope="row"><span className="admin-entry-value">{grant.value}</span><small>{grant.kind === 'email' ? 'Email' : 'Domain'}</small></th>
-            <td>{grant.kind === 'domain' ? <span>Member</span> : <select aria-label={`Role for ${grant.value}`} value={draft.role} disabled={!grant.active || isBootstrap || busy} onChange={event => setDrafts(value => ({ ...value, [key]: { ...draft, role: event.target.value } }))}><option value="member">Member</option><option value="admin">Admin</option></select>}</td>
+            <td>{grant.kind === 'domain' ? <span>Member</span> : <SigmaSelect ariaLabel={`Role for ${grant.value}`} className="sigma-select-compact" value={draft.role} disabled={!grant.active || isBootstrap || busy} onChange={role => setDrafts(value => ({ ...value, [key]: { ...draft, role } }))} options={[{value: 'member', label: 'Member'}, {value: 'admin', label: 'Admin'}]}/>}</td>
             <td className="admin-allowance-cell">{draft.role === 'admin' ? <span>Unlimited</span> : <><label className="admin-allowance-input"><span className="sr-only">Sponsorship allowance for {grant.value}</span><span aria-hidden="true">$</span><input type="text" inputMode="decimal" value={draft.allowance} disabled={!grant.active || busy} aria-invalid={!validation(draft.allowance)} aria-describedby={`allowance-${grant.kind}-${grant.value}`} onChange={event => setDrafts(value => ({ ...value, [key]: { ...draft, allowance: event.target.value } }))}/></label><small id={`allowance-${grant.kind}-${grant.value}`}>{validation(draft.allowance) ? `Effective ${currency(grant.effective_allowance_usd)}` : 'Enter $0.01 to $15.00'}</small></>}</td>
             <td><div className="admin-authorized-actions">{reloadable && <button type="button" className="admin-text-action admin-icon-action" aria-label={`Reload allowance for ${grant.value}`} data-tooltip="Reload allowance" disabled={busy} onClick={() => void reload(grant)}><AdminActionIcon kind="reload"/></button>}{grant.active === 1 && !isBootstrap && <button ref={element => { if (element) removeButtons.current.set(key, element); else removeButtons.current.delete(key); }} type="button" className="admin-text-action admin-remove admin-icon-action" aria-label={`Remove access for ${grant.value}`} data-tooltip="Remove access rule" aria-expanded={confirmRemoveKey === key} disabled={busy} onClick={() => setConfirmRemoveKey(current => current === key ? '' : key)}><AdminActionIcon kind="remove"/></button>}{isBootstrap && <span className="admin-protected-entry">Protected</span>}</div></td>
           </tr>;
@@ -11405,7 +11448,7 @@ function AccessManagementDialog({ bootstrapAdmin, grants, sessions, invitationRe
     </section>
     {addOpen && createPortal(<div ref={newEntryPanel} className="admin-new-entry-panel" role="group" aria-label="Add authorized user" style={newEntryPosition ? { left: newEntryPosition.left, top: newEntryPosition.top, maxHeight: newEntryPosition.maxHeight } : { left: -10000, top: -10000 }}>
       <div className="admin-new-entry-heading"><h3>New Email or Domain</h3><div className="admin-new-entry-actions"><button type="button" className="admin-text-action" disabled={busy || !newValue.trim() || (newRole !== 'admin' && !validation(newAllowance)) || newValue.includes('@') !== (newKind === 'email')} onClick={() => void addEntry()}>Add</button><DialogDismissButton label="Cancel adding access rule" disabled={busy} onClick={cancelAdd}/></div></div>
-      <div className="admin-new-entry-classification"><label>Entry type<select value={newKind} onChange={event => setNewKind(event.target.value as 'email' | 'domain')}><option value="email">Email</option><option value="domain">Domain</option></select></label>{newKind === 'email' && <label>Role<select aria-label="New authorization role" value={newRole} onChange={event => setNewRole(event.target.value as 'member' | 'admin')}><option value="member">Member</option><option value="admin">Admin</option></select></label>}</div>
+      <div className="admin-new-entry-classification"><div><label htmlFor="admin-entry-type">Entry type</label><SigmaSelect id="admin-entry-type" ariaLabel="Entry type" className="sigma-select-compact" value={newKind} onChange={value => setNewKind(value as 'email' | 'domain')} options={[{value: 'email', label: 'Email'}, {value: 'domain', label: 'Domain'}]}/></div>{newKind === 'email' && <div><label htmlFor="admin-new-role">Role</label><SigmaSelect id="admin-new-role" ariaLabel="New authorization role" className="sigma-select-compact" value={newRole} onChange={value => setNewRole(value as 'member' | 'admin')} options={[{value: 'member', label: 'Member'}, {value: 'admin', label: 'Admin'}]}/></div>}</div>
       <label>{newKind === 'email' ? 'Email address' : 'Domain'}<input aria-label={newKind === 'email' ? 'New email address' : 'New domain'} value={newValue} placeholder={newKind === 'email' ? 'person@example.org' : 'example.org'} onChange={event => setNewValue(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void addEntry(); } }}/></label>
       {newKind === 'email' && newRole === 'admin' ? <p>Administrator sponsorship: Unlimited</p> : <label>ChatGPT allowance<span className="admin-allowance-input"><span aria-hidden="true">$</span><input aria-label="New ChatGPT allowance" type="text" inputMode="decimal" value={newAllowance} placeholder="Default" aria-invalid={!validation(newAllowance)} onChange={event => setNewAllowance(event.target.value)}/></span><small>Blank uses the configured default</small></label>}
     </div>, dialog.current ?? document.body)}

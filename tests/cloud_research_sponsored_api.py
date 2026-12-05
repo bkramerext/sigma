@@ -74,6 +74,17 @@ def main(mode: str = "api_key") -> None:
 
                 asyncio.run(provision_fixture())
 
+            # The test app supplies a verified identity, not an authorization grant.
+            # Seed real member grants for production transport revalidation.
+            with cloud_auth._db(cloud_auth.config()) as db:
+                db.executemany(
+                    "INSERT INTO grants(kind,value,role,active,updated_at) VALUES('email',?,?,1,?)",
+                    [
+                        (email, "member", cloud_auth._now())
+                        for email in ("a@example.test", "b@example.test")
+                    ],
+                )
+
             # Exercise the real server credential lookup, model discovery,
             # Responses request construction, usage parsing, and cloud ledger.
             # The fixture is deterministic and never makes an external request.
