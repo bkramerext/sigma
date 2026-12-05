@@ -6104,7 +6104,7 @@ def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
         assert r"\begin{tabular}" not in saved["tex_source"]
         assert "no matching table is included in this paper" in saved["tex_source"]
         assert saved["generation"]["table_count"] == 0
-        assert saved["generation"]["paper_render_revision"] == 10
+        assert saved["generation"]["paper_render_revision"] == 11
         assert saved["generation"]["publication_status"] == "needs_review"
         if figure_mode == "survives":
             assert saved["generation"]["diagram_count"] == 1
@@ -8857,8 +8857,10 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 10
+    assert papers._paper_render_revision({}) == 11
+    assert papers._paper_render_revision({"paper_render_revision": 11}) == 11
     assert papers._paper_render_revision({"paper_render_revision": 10}) == 10
+    assert papers._paper_render_revision({"paper_render_revision": 10, "proofread_ready": {}}) == 10
     assert papers._paper_render_revision({"paper_render_revision": 9}) == 9
     assert papers._paper_render_revision({"paper_render_revision": 8}) == 8
     assert papers._paper_render_revision({"paper_render_revision": 7}) == 7
@@ -9083,7 +9085,139 @@ def test_reader_materiality_production_shape() -> None:
         assert len(articles[7]) < len(articles[rev])
     assert papers._json(package) == original
     assert papers._frozen_boundary_ledger(package) == ledger
+
+    # Revision 11 preserves distinct conditions and adverse findings, while
+    # moving the accounting and identity bookkeeping into the optional audit.
+    reader = papers._publication_boundaries_for_render(
+        paper, package, candidates, 11, math_style=False
+    )
+    prose = "\n".join(reader)
+    assert "presentation themes" not in prose and "ledger entries" not in prose
+    assert "trace in frozen record" not in prose
+    assert "Some were recorded as blocking the research objective." in prose
+    assert "omission does not establish resolution" in prose
+    question = next(item for item in reader if themes[0] in item)
+    assert "blocked, objective-blocking" in question
+    assert "unresolved, objective-blocking" in question
+    assert "Consent is present." in question and "Consent is absent." in question
+    assert adverse in prose and contrary in prose
+    assert "applicability to this analysis not established" in prose
+    assert historical not in prose
+    assert (
+        papers._publication_boundaries_for_render(paper, package, candidates, 10, math_style=False)
+        == projections[7]
+    )
+    assert (
+        papers._publication_boundaries_for_render(paper, package, candidates, 11, math_style=True)
+        == projections[3]
+    )
+    reader_audit = papers._publication_boundary_audit_for_render(
+        paper,
+        package,
+        candidates,
+        11,
+        math_style=False,
+        include_validation_notes=True,
+        guide_version="1.2",
+    )
+    assert reader_audit == audit + projections[7]
+    assert (
+        papers._publication_boundary_audit_for_render(
+            paper,
+            package,
+            candidates,
+            11,
+            math_style=False,
+            include_validation_notes=False,
+            guide_version="1.2",
+        )
+        == audit
+    )
+
+    # The reported 63 / 0 / 14 shape is reproduced with neutral comparison
+    # dependencies, not the historical project or its content.
+    neutral_sources = copy.deepcopy(sources[:1])
+    neutral = neutral_sources[0]["data"]
+    neutral["open_obligations"] = [
+        f"Determine whether independent measurement {index} supports the comparison."
+        for index in range(63)
+    ]
+    neutral["objective_review"]["obligation_impacts"] = [
+        {
+            "text": item,
+            "impact": "objective_blocking",
+            "rationale": "The measurement remains unverified.",
+        }
+        for item in neutral["open_obligations"][:14]
+    ]
+    neutral.pop("negative_findings", None)
+    zero_package = {**package, "sources": neutral_sources}
+    zero_paper = draft(neutral_sources[0]["id"])
+    zero_bytes = papers._json(zero_package)
+    zero_ledger = papers._frozen_boundary_ledger(zero_package)
+    assert len(zero_ledger["obligations"]) == 63
+    zero_candidates = papers._research_boundary_candidates(
+        zero_paper, zero_package, preserve_scope=True
+    )
+    zero_old = papers._publication_boundaries_for_render(
+        zero_paper, zero_package, zero_candidates, 10, math_style=False
+    )
+    zero_new = papers._publication_boundaries_for_render(
+        zero_paper, zero_package, zero_candidates, 11, math_style=False
+    )
+    assert "0 such scoped identities form 0 presentation themes" in "\n".join(zero_old)
+    assert "14 marked objective-blocking" in "\n".join(zero_old)
+    assert len(zero_new) == 1
+    assert "blocking the research objective" in zero_new[0]
+    assert "may affect the conclusions" in zero_new[0]
+    assert "omission does not establish resolution" in zero_new[0]
+    assert papers._json(zero_package) == zero_bytes
+    assert papers._frozen_boundary_ledger(zero_package) == zero_ledger
+    zero_audit = papers._publication_boundary_audit_for_render(
+        zero_paper,
+        zero_package,
+        zero_candidates,
+        11,
+        math_style=False,
+        include_validation_notes=True,
+        guide_version="1.2",
+    )
+    zero_article = papers._tex(
+        zero_paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=zero_new,
+        reader_research_boundaries=zero_audit,
+        paper_render_revision=11,
+    )
+    zero_diagnostic = papers._tex(
+        zero_paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=zero_new,
+        reader_research_boundaries=zero_audit,
+        paper_render_revision=11,
+        include_validation_notes=True,
+    )
+    assert "presentation themes" not in zero_article
+    assert "blocking the research objective" in zero_article
+    assert "Research boundary audit" not in zero_article
+    assert "Research boundary audit" in zero_diagnostic
+    assert "0 such scoped identities form 0 presentation themes" in zero_diagnostic
+    assert papers._json(package) == original
+    assert papers._frozen_boundary_ledger(package) == ledger
     if shutil.which("tectonic"):
+        document = pypdfium2.PdfDocument(papers._compile_pdf(zero_article, timeout_seconds=90))
+        try:
+            extracted = " ".join(
+                " ".join(page.get_textpage().get_text_range().split()) for page in document
+            )
+            assert "blocking the research objective" in extracted
+            assert "presentation themes" not in extracted
+        finally:
+            document.close()
         pages = {}
         for rev in revisions:
             document = pypdfium2.PdfDocument(papers._compile_pdf(articles[rev], timeout_seconds=90))
