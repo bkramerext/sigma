@@ -4895,6 +4895,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "one_shot_draft",
         "editorial_stage_version",
         "editorial_revision",
+        "editorial_disclosures",
         "editorial_provider_calls",
         "validated_draft",
         "validated_warnings",
@@ -7124,7 +7125,12 @@ async def restart_unfinished_step(
         if ordinal < _PAPER_RESTART_ORDER.index("validation"):
             next_work["editorial_stage_version"] = 1
         if ordinal >= _PAPER_RESTART_ORDER.index("validation"):
-            for field in ("editorial_stage_version", "editorial_revision", "paper_render_revision"):
+            for field in (
+                "editorial_stage_version",
+                "editorial_revision",
+                "editorial_disclosures",
+                "paper_render_revision",
+            ):
                 if field in work:
                     next_work[field] = work[field]
             next_work["validated_draft"] = work["validated_draft"]
@@ -14134,7 +14140,9 @@ def _remove_diagram_figures(tex: str, expected_count: int) -> str:
     return result
 
 
-def _proofreading_matches_render(checkpoint: dict[str, Any], rendered: str) -> bool:
+def _proofreading_matches_render(
+    checkpoint: dict[str, Any], rendered: str, *, strict_grouping: bool = False
+) -> bool:
     """Match the original proofreader input, not the current revised pass."""
     original, _ = _restore_escaped_math_in_tex(rendered)
     pass_number = checkpoint.get("pass_number", 1)
@@ -14158,7 +14166,8 @@ def _proofreading_matches_render(checkpoint: dict[str, Any], rendered: str) -> b
         return False
     revised = checkpoint.get("initial_tex")
     if not isinstance(revised, str) or (
-        _tex_semantic_signature(revised) != _tex_semantic_signature(original)
+        _tex_semantic_signature(revised, strict_grouping=strict_grouping)
+        != _tex_semantic_signature(original, strict_grouping=strict_grouping)
         or geographic_figures.placeholder_identity(revised)
         != geographic_figures.placeholder_identity(original)
     ):
@@ -14592,8 +14601,9 @@ async def _proofread_tex_single_pass(
                 raise ProjectError("The proofreader returned no structured response.")
             proposals = TeXProofreadResult.model_validate(response).corrections
             candidate = chunk
-            original_signature = _tex_semantic_signature(chunk)
-            paper_signature = _tex_semantic_signature(initial)
+            strict_grouping = state.get("paper_render_revision", 1) >= 14
+            original_signature = _tex_semantic_signature(chunk, strict_grouping=strict_grouping)
+            paper_signature = _tex_semantic_signature(initial, strict_grouping=strict_grouping)
             map_identity = geographic_figures.placeholder_identity(initial)
             rejected_patches: list[str] = []
             accepted_categories: list[str] = []
@@ -14617,8 +14627,10 @@ async def _proofread_tex_single_pass(
                 current_chunks[index] = trial
                 combined = "".join(current_chunks)
                 if (
-                    _tex_semantic_signature(trial) != original_signature
-                    or _tex_semantic_signature(combined) != paper_signature
+                    _tex_semantic_signature(trial, strict_grouping=strict_grouping)
+                    != original_signature
+                    or _tex_semantic_signature(combined, strict_grouping=strict_grouping)
+                    != paper_signature
                     or geographic_figures.placeholder_identity(combined) != map_identity
                 ):
                     rejected_patches.append(
@@ -14840,6 +14852,13 @@ def _editorial_accepted_draft(work: Mapping[str, Any]) -> PaperDraft:
     ):
         raise ProjectError("Paper editorial acceptance is missing or belongs to other evidence.")
     try:
+        disclosures = work["editorial_disclosures"]
+        if (
+            not isinstance(disclosures, list)
+            or paper_editorial_revision.digest(disclosures)
+            != checkpoint.get("required_disclosures_sha256")
+        ):
+            raise ValueError("Editorial disclosure identity changed.")
         return PaperDraft.model_validate(paper_editorial_revision.accepted_candidate(checkpoint))
     except (ValueError, KeyError, TypeError) as exc:
         raise ProjectError("Paper editorial acceptance is invalid.") from exc
@@ -14876,6 +14895,10 @@ async def _revise_paper_manuscript(
     )
     policy = editorial_guide.instructions(package)
     checkpoint = work.get("editorial_revision")
+    if checkpoint is None:
+        work["editorial_disclosures"] = disclosures
+    elif work.get("editorial_disclosures") != disclosures:
+        raise ProjectError("Editorial disclosure facts changed since admission.")
 
     def validate(candidate: dict[str, Any]) -> dict[str, Any]:
         return PaperDraft.model_validate(candidate).model_dump(mode="json")
@@ -16433,6 +16456,15 @@ async def _generate_impl(
                 "writing_sources": used_writing_sources,
                 "reference_comparison": reference_comparison,
             }
+            if work.get("editorial_stage_version") == 1:
+                accepted = _editorial_accepted_draft(work)
+                if draft != accepted:
+                    raise ProjectError("Renderer input differs from editorial acceptance.")
+                receipt = work["editorial_revision"]["acceptance"]
+                tex_options["editorial_disclosures"] = work["editorial_disclosures"]
+                tex_options["editorial_covered_ids"] = {
+                    row["id"] for row in receipt["disclosure_coverage"]
+                }
             text_diagram_indices: list[int] = []
             tex = _tex(
                 draft,
@@ -16468,7 +16500,11 @@ async def _generate_impl(
             else:
                 saved_proofreading = work.get("proofreading")
                 if isinstance(saved_proofreading, dict):
-                    if _proofreading_matches_render(saved_proofreading, tex):
+                    if _proofreading_matches_render(
+                        saved_proofreading,
+                        tex,
+                        strict_grouping=work["paper_render_revision"] >= 14,
+                    ):
                         # Resume the active revised pass of this exact original rendering.
                         tex = saved_proofreading["initial_tex"]
                     else:
@@ -17224,6 +17260,7 @@ async def _generate_impl(
             if draft != _editorial_accepted_draft(work):
                 raise ProjectError("Final manuscript differs from editorial acceptance.")
             record["editorial_revision"] = work["editorial_revision"]
+            record["editorial_disclosures"] = work["editorial_disclosures"]
             record["generation"]["editorial_stage_version"] = 1
             record["generation"]["editorial_provider_calls"] = int(
                 work.get("editorial_provider_calls", 0)
