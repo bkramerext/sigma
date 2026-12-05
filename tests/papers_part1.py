@@ -5021,7 +5021,7 @@ def test_literature_paper_prompts_are_literary_and_preserve_citations() -> None:
 
 
 def _run_publication_checkpoint_recovery_scenario(
-    interrupt_at: str, legacy_revision: int = 1
+    interrupt_at: str, legacy_revision: int = 1, *, auto_score: bool = True
 ) -> None:
     """Stop/Play must never repeat paid authoring or completed PDF work."""
     with TemporaryDirectory() as temporary:
@@ -5120,7 +5120,12 @@ def _run_publication_checkpoint_recovery_scenario(
                         papers, "_paper_render_revision", return_value=legacy_revision
                     ):
                         asyncio.run(
-                            papers.generate(str(path), credential["identity"], view.project.id)
+                            papers.generate(
+                                str(path),
+                                credential["identity"],
+                                view.project.id,
+                                automatically_score_paper=auto_score,
+                            )
                         )
                 else:
                     asyncio.run(papers.generate(str(path), credential["identity"], view.project.id))
@@ -5134,6 +5139,7 @@ def _run_publication_checkpoint_recovery_scenario(
             assert checkpoint is not None
             assert checkpoint.get("validated_draft") is not None
             assert checkpoint.get("proofread_ready") is not None
+            assert checkpoint["automatically_score_paper"] is auto_score
             if score_case:
                 assert checkpoint.get("published_paper_id")
                 assert len(papers.list_papers(str(path))) == 1
@@ -5184,8 +5190,13 @@ def _run_publication_checkpoint_recovery_scenario(
                     credential["identity"],
                     view.project.id,
                     progress=collect,
+                    automatically_score_paper=not auto_score,
                 )
             )
+            assert result["generation"]["automatically_score_paper"] is auto_score
+            if not auto_score:
+                assert result["score"] is None
+                assert "scoring" not in [event["stage"] for event in resumed_events]
             if score_case:
                 from sigma import paper_scores
 
@@ -5201,7 +5212,7 @@ def _run_publication_checkpoint_recovery_scenario(
         assert author_calls == 1, "Resume replayed a paid author request"
         assert proofreading_calls == proofread_before_resume, "Resume replayed paid proofreading"
         assert compile_calls - compiled_before_resume == (0 if score_case else 1)
-        assert score_calls == (2 if score_case else 1)
+        assert score_calls == (2 if score_case else int(auto_score))
         assert len(papers.list_papers(str(path))) == 1, "Resume duplicated the paper version"
         assert papers._load_work(str(path)) is None
         assert papers.get_paper(str(path), result["paper_id"])["pdf_available"]
@@ -5215,7 +5226,9 @@ def _run_publication_checkpoint_recovery_scenario(
             )
 
 
-def _assert_automatic_score_handoff_for_suffix(suffix: str, *, busy_metadata: bool = False) -> None:
+def _assert_automatic_score_handoff_for_suffix(
+    suffix: str, *, busy_metadata: bool = False, auto_score: bool | None = None
+) -> None:
     """The Score step and saved-paper metadata share one durable evaluation."""
     from sigma import paper_scores
 
@@ -5304,9 +5317,34 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str, *, busy_metadata: bo
         ):
             finished = asyncio.run(
                 papers.generate(
-                    str(path), credential["identity"], view.project.id, progress=collect
+                    str(path),
+                    credential["identity"],
+                    view.project.id,
+                    progress=collect,
+                    **({"automatically_score_paper": auto_score} if auto_score is not None else {}),
                 )
             )
+            if auto_score is False:
+                assert finished["score"] is None
+                assert score_calls == 0 and author_calls == 1
+                assert "scoring" not in stages
+                assert stages[-2:] == ["finishing", "complete"]
+                paper_id = finished["paper_id"]
+                saved = papers.get_paper(str(path), paper_id, include_tex=False)
+                assert saved["generation"]["automatically_score_paper"] is False
+                assert papers.list_papers(str(path))[0]["score_status"] == "never_scored"
+                receipt = papers._read_progress_status(str(path))
+                assert receipt is not None and receipt["automatically_score_paper"] is False
+                assert receipt["status"] == "complete"
+                assert papers._load_work(str(path)) is None
+                manual = asyncio.run(
+                    paper_scores.score_paper(
+                        str(path), paper_id, credential["identity"], view.project.id
+                    )
+                )
+                assert manual is not None and score_calls == 1
+                assert papers.get_paper(str(path), paper_id)["score"] == manual
+                return
 
         paper_id = finished["paper_id"]
         raw = papers._read_one(str(path), paper_id)
@@ -5354,6 +5392,8 @@ def test_automatic_score_persists_once_and_handoff_reuses_saved_score() -> None:
     for suffix in (".sigma", ".json"):
         _assert_automatic_score_handoff_for_suffix(suffix)
         _assert_automatic_score_handoff_for_suffix(suffix, busy_metadata=True)
+        _assert_automatic_score_handoff_for_suffix(suffix, auto_score=True)
+        _assert_automatic_score_handoff_for_suffix(suffix, auto_score=False)
 
 
 def test_score_interruption_resumes_published_pdf_without_reauthoring() -> None:
@@ -5363,6 +5403,7 @@ def test_score_interruption_resumes_published_pdf_without_reauthoring() -> None:
 def test_pdf_pass_interruption_resumes_next_pass_without_reauthoring() -> None:
     for legacy_revision in (1, 2, 3, 4):
         _run_publication_checkpoint_recovery_scenario("pdf", legacy_revision)
+    _run_publication_checkpoint_recovery_scenario("pdf", 4, auto_score=False)
 
 
 def test_legacy_score_receipt_resumes_without_generation_checkpoint() -> None:
