@@ -468,7 +468,7 @@ def reader_reference_labels(package: Mapping[str, Any]) -> dict[str, str]:
     for ref, document in documents.items():
         label = document["label"]
         if not label.startswith("Unidentified "):
-            labels[ref] = label
+            labels[ref] = label + (" (partial extract)" if document["incomplete_extract"] else "")
     return labels
 
 

@@ -4940,10 +4940,10 @@ def test_reader_exact_document_attribution_and_mechanical_guard() -> None:
     original = papers._json(package)
     labels = citations.reader_reference_labels(package)
     assert labels == {
-        ref: "Comparison report.pdf",
-        other: "Previous report.pdf (historical version)",
+        ref: "Comparison report.pdf (partial extract)",
+        other: "Previous report.pdf (historical version) (partial extract)",
     }
-    assert citations.project_exact_refs(f"[{ref}]", labels) == "[Comparison report.pdf]"
+    assert citations.project_exact_refs(f"[{ref}]", labels) == "[" + labels[ref] + "]"
     assert citations.project_exact_refs(ref + ":wrong", labels) == ref + ":wrong"
     assert citations.project_exact_refs(logical, labels) == logical
     assert citations.project_exact_refs("prefix-" + ref, labels) == "prefix-" + ref
@@ -4984,32 +4984,42 @@ def test_reader_exact_document_attribution_and_mechanical_guard() -> None:
     )
     assert "prior read matching selection" in old
     assert "prior read matching selection" not in current
-    assert "[Comparison report.pdf]" in current
-    assert "[[Comparison report.pdf]]" not in current
+    assert "[Comparison report.pdf (partial extract)]" in current
+    assert "[[Comparison report.pdf (partial extract)]]" not in current
     assert "Document version" not in current
-    assert "Partial extract; full document not inspected." in current
+    assert "Cited extract is partial." in current
     assert papers._json(package) == original
+    if shutil.which("tectonic"):
+        pdf = pypdfium2.PdfDocument(papers._compile_pdf(current, timeout_seconds=90))
+        try:
+            extracted = " ".join(
+                " ".join(page.get_textpage().get_text_range().split()) for page in pdf
+            )
+            assert "Comparison report.pdf" in extracted
+            assert "prior read matching selection" not in extracted
+        finally:
+            pdf.close()
 
     grouped = r"$x^{a+b}$"
     changed = r"$x^a+b$"
     assert papers._tex_semantic_signature(grouped) == papers._tex_semantic_signature(changed)
-    assert papers._tex_semantic_signature(
-        grouped, strict_grouping=True
-    ) != papers._tex_semantic_signature(changed, strict_grouping=True)
-    assert papers._tex_semantic_signature(
-        r"\cite[p. 7]{report}", strict_grouping=True
-    ) != papers._tex_semantic_signature(r"\cite[p. 8]{report}", strict_grouping=True)
-    assert papers._tex_semantic_signature(
-        r"$x^{a+b}$", strict_grouping=True
-    ) == papers._tex_semantic_signature(r"\[x^{a+b}\]", strict_grouping=True)
+    strict = papers._tex_semantic_signature(grouped, strict_grouping=True)
+    assert strict != papers._tex_semantic_signature(changed, strict_grouping=True)
+    assert strict == papers._tex_semantic_signature(r"\[x^{a+b}\]", strict_grouping=True)
+    cite = papers._tex_semantic_signature(r"\cite[p. 7]{report}", strict_grouping=True)
+    assert cite != papers._tex_semantic_signature(r"\cite[p. 8]{report}", strict_grouping=True)
+    layout = papers._tex_semantic_signature(
+        r"\emergencystretch=2em " + grouped, strict_grouping=True
+    )
+    assert layout == papers._tex_semantic_signature(
+        r"\emergencystretch=3em " + grouped, strict_grouping=True
+    )
 
 
 def test_reader_disclosure_projection_requires_assessed_exact_fact() -> None:
     output = draft()
     fact = papers._MATERIAL_OMISSION_DISCLOSURE
-    disclosures = [
-        {"id": papers._editorial_disclosure_id(fact), "fact": fact, "source_refs": []}
-    ]
+    disclosures = [{"id": papers._editorial_disclosure_id(fact), "fact": fact, "source_refs": []}]
     boundary = "The comparison remains conditional on independent measurements."
     boundary_id = papers._editorial_disclosure_id(boundary)
     disclosures.append({"id": boundary_id, "fact": boundary, "source_refs": []})
@@ -5037,6 +5047,17 @@ def test_reader_disclosure_projection_requires_assessed_exact_fact() -> None:
     assert output.limitations[0] in assessed
     assert boundary in render(14, {disclosures[0]["id"]})
     assert fact in render(14, {boundary_id})
+
+    omissions = [{"source_ref": "fixture", "reason": "bounded selection"}]
+    with (
+        patch.object(papers, "_research_boundary_candidates", return_value=([], [], 0)),
+        patch.object(papers, "_publication_boundaries_for_render", return_value=[boundary]),
+    ):
+        derived = papers._editorial_disclosure_facts(output, {}, omissions, math_style=False)
+    assert derived == [
+        disclosures[1],
+        {**disclosures[0], "source_refs": ["fixture"]},
+    ]
 
 
 def test_research_type_specific_tex_sections_and_authoring_guidance() -> None:

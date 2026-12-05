@@ -8511,9 +8511,7 @@ def _editorial_disclosure_facts(
     The complete ledger and omission inventory remain separately auditable.
     """
     candidates = _research_boundary_candidates(draft, package, preserve_scope=True)
-    facts = _publication_boundaries_for_render(
-        draft, package, candidates, 14, math_style=math_style
-    )
+    facts = _publication_boundaries_for_render(draft, package, candidates, 14, math_style=math_style)
     result = [
         {"id": _editorial_disclosure_id(fact), "fact": fact, "source_refs": []}
         for fact in dict.fromkeys(facts)
@@ -9540,18 +9538,26 @@ def _tex(
     def reader_text(text: str) -> str:
         return prose_text(visual_catalog.project(text) if visual_catalog is not None else text)
 
-    def visual_evidence_note(
-        visual: PaperTable | PaperDiagram | PaperMap, size: str
-    ) -> str:
+    def visual_evidence_note(visual: PaperTable | PaperDiagram | PaperMap, size: str) -> str:
         if paper_render_revision >= 14:
+            located = {
+                row["source_ref"]
+                for row in reader_citations or []
+                if row["claim_id"] in visual.claim_ids
+                and row.get("passage_status") in {"exact_text", "related_text"}
+            }
             labels = [
                 (reader_reference_map or {})[ref]
                 for ref in visual.evidence_refs
-                if ref in (reader_reference_map or {})
+                if ref in (reader_reference_map or {}) and ref not in located
             ]
             if not labels:
                 return ""
-            return r"\par\smallskip{" + size + " Sources: " + esc("; ".join(labels)) + "}"
+            return (
+                r"\par\smallskip{" + size + " Other linked documents (support not verified): "
+                + esc("; ".join(labels))
+                + "}"
+            )
         return (
             r"\par\smallskip{" + size + " Evidence: "
             + esc(readable_refs(visual.evidence_refs))
@@ -10693,12 +10699,12 @@ def _tex(
     if conclusions:
         parts.append(article_sources(draft.conclusion_claim_ids, "\n".join(conclusions)))
     if reader_research_boundaries and publication_boundaries is None:
-        parts.append(r"\section{Additional evidence boundaries}")
-        parts += [
-            article_paragraph(item) + "\n"
-            for item in reader_research_boundaries
-            if item not in covered_disclosures
+        remaining_boundaries = [
+            item for item in reader_research_boundaries if item not in covered_disclosures
         ]
+        if remaining_boundaries:
+            parts.append(r"\section{Additional evidence boundaries}")
+            parts += [article_paragraph(item) + "\n" for item in remaining_boundaries]
     # Dependencies without a literal name match in a linked paragraph remain
     # visible; never silently drop a valid citation or an unresolved authority.
     outstanding_dependencies = [
@@ -10755,7 +10761,7 @@ def _tex(
             details = entry["label"] + ". "
             if paper_render_revision >= 14:
                 if entry["incomplete_extract"]:
-                    details += "Partial extract; full document not inspected."
+                    details += "Cited extract is partial."
             else:
                 details += (
                     "Saved extract (partial). " if entry["incomplete_extract"] else "Saved extract. "
@@ -13601,7 +13607,11 @@ def _tex_chunks(tex: str) -> list[tuple[int, int]]:
 def _tex_semantic_signature(
     tex: str, *, strict_grouping: bool = False
 ) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
-    """Conservatively fingerprint authored words, math tokens, values, and references."""
+    """Fingerprint authored content; strict mode also protects grouping.
+
+    The strict mode may decline an ambiguous brace-changing mechanical repair.
+    Known normalized geometry and delimiter repairs remain eligible.
+    """
     source = re.sub(r"(?<!\\)%[^\n]*", "", tex)
     refs = tuple(
         (match.group(1), match.group(2).strip())
