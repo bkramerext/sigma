@@ -6104,7 +6104,7 @@ def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
         assert r"\begin{tabular}" not in saved["tex_source"]
         assert "no matching table is included in this paper" in saved["tex_source"]
         assert saved["generation"]["table_count"] == 0
-        assert saved["generation"]["paper_render_revision"] == 11
+        assert saved["generation"]["paper_render_revision"] == 12
         assert saved["generation"]["publication_status"] == "needs_review"
         if figure_mode == "survives":
             assert saved["generation"]["diagram_count"] == 1
@@ -7703,10 +7703,81 @@ def _check_compact_diagram_publication() -> None:
                 document.close()
 
 
+def _check_heading_punctuation_and_complete_visual_labels() -> None:
+    """Protect heading glyphs and labels beyond the original wire limits."""
+    heading = "What the evidence does—and does not—show"
+    label = (
+        "The independent review preserves the original observation, its uncertainty, "
+        "and the qualification required before a conclusion follows."
+    )
+    diagram = papers.PaperDiagram(
+        caption="A source-grounded review of an illustrative observation.",
+        nodes=[
+            papers.DiagramNode(id="source", label=label),
+            papers.DiagramNode(id="review", label="Independent review"),
+        ],
+        edges=[
+            papers.DiagramEdge(
+                source="source",
+                target="review",
+                label="Retains the complete observation and its stated qualifications for review",
+            )
+        ],
+        boundaries=[
+            papers.DiagramBoundary(
+                label="The original evidence and its qualifications remain within the review scope",
+                node_ids=["source", "review"],
+            )
+        ],
+        claim_ids=["C1"],
+        evidence_refs=["project:pid"],
+    )
+    for model in (papers.PaperDraft, papers.LongPaperPlan):
+        wire = papers._paper_response_schema(model, include_diagrams=True)
+        for name in ("DiagramNode", "DiagramEdge", "DiagramBoundary"):
+            assert "maxLength" not in wire["$defs"][name]["properties"]["label"]
+    value = draft("project:pid")
+    value = value.model_copy(
+        update={
+            "sections": [
+                value.sections[0].model_copy(update={"heading": heading}),
+                *value.sections[1:],
+            ],
+            "diagrams": [diagram],
+        }
+    )
+    current = papers._tex(value, [], "f" * 64, paper_render_revision=12)
+    legacy = papers._tex(value, [], "f" * 64, paper_render_revision=11)
+    assert r"\section{What the evidence does\textemdash{}and does not\textemdash{}show}" in current
+    assert r"\section{" + heading + "}" in legacy
+    assert label in current
+    assert diagram.edges[0].label in current
+    assert diagram.boundaries[0].label in current
+    if shutil.which("tectonic"):
+        diagnostics: list[str] = []
+        pdf = papers._compile_pdf(current, timeout_seconds=120, diagnostics=diagnostics)
+        assert not papers._publication_layout_warnings(diagnostics), diagnostics
+        _, bounds = papers._pdf_text_bounds_diagnostics(pdf)
+        assert not bounds, bounds
+        document = pypdfium2.PdfDocument(pdf)
+        try:
+            extracted = " ".join(
+                document[index].get_textpage().get_text_range() for index in range(len(document))
+            )
+            normalized = " ".join(extracted.replace("\ufffe", "").split())
+            assert heading in normalized, normalized
+            assert label in normalized, normalized
+            assert diagram.edges[0].label in normalized, normalized
+            assert diagram.boundaries[0].label in normalized, normalized
+        finally:
+            document.close()
+
+
 def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     """Compile realistic fixture PDFs and gate on width/layout warnings."""
     _check_optional_geographic_figures()
     _check_compact_diagram_publication()
+    _check_heading_punctuation_and_complete_visual_labels()
     _check_longtable_annotation_pagination()
     identifier = "1234567890abcdef" * 4
     path = r"\path{" + identifier + "}"
@@ -8857,7 +8928,8 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 11
+    assert papers._paper_render_revision({}) == 12
+    assert papers._paper_render_revision({"paper_render_revision": 12}) == 12
     assert papers._paper_render_revision({"paper_render_revision": 11}) == 11
     assert papers._paper_render_revision({"paper_render_revision": 10}) == 10
     assert papers._paper_render_revision({"paper_render_revision": 10, "proofread_ready": {}}) == 10
