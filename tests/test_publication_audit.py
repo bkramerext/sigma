@@ -105,8 +105,10 @@ class PublicationAuditTests(TestCase):
             ("If useful:\n- Include a table.", ["needs_review", "needs_review"]),
             ("If useful,\ninclude a table.", ["needs_review", "needs_review"]),
             (
-                "## Optional visuals\n\n- Include a table.\n- Provide a diagram.\n"
-                "## Required content\n- Include a worked example.",
+                (
+                    "## Optional visuals\n\n- Include a table.\n- Provide a diagram.\n"
+                    "## Required content\n- Include a worked example."
+                ),
                 ["needs_review"] * 4 + ["missing"],
             ),
             (

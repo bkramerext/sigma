@@ -13,7 +13,6 @@ from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
-
 # This is a deliberately narrow recognizer, not a natural-language evaluator.
 # Uncertain applicability and alternatives remain visible for independent review.
 _ARTIFACT = (
