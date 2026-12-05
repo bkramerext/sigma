@@ -6108,7 +6108,7 @@ def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
         assert r"\begin{tabular}" not in saved["tex_source"]
         assert "no matching table is included in this paper" in saved["tex_source"]
         assert saved["generation"]["table_count"] == 0
-        assert saved["generation"]["paper_render_revision"] == 12
+        assert saved["generation"]["paper_render_revision"] == 13
         assert saved["generation"]["publication_status"] == "needs_review"
         if figure_mode == "survives":
             assert saved["generation"]["diagram_count"] == 1
@@ -7777,12 +7777,119 @@ def _check_heading_punctuation_and_complete_visual_labels() -> None:
             document.close()
 
 
+def _check_longtable_caption_width() -> None:
+    """Use the table's local width without changing rows or pagination policy."""
+    caption = (
+        "A comparison of four measurement methods with their distinct assumptions and "
+        "limitations. Each row reports an independently documented measurement and "
+        "the conditions under which the observation may be interpreted."
+    )
+    table = papers.PaperTable(
+        caption=caption,
+        headers=["Method", "Assumptions", "Observations", "Limitations"],
+        rows=[
+            [
+                f"Method {index}: calibrated measurement in a chamber",
+                "Measurements obtained using a calibrated instrument in the laboratory",
+                "Repeated observation under controlled conditions with consistent reference measurements",
+                "Only applies to the tested samples and does not generalize beyond the stated conditions",
+            ]
+            for index in range(1, 7)
+        ],
+        evidence_refs=["project:pid"],
+        claim_ids=["C1"],
+    )
+
+    def render(candidate: papers.PaperTable, revision: int) -> str:
+        paper = draft("project:pid")
+        paper = paper.model_copy(
+            update={
+                "sections": [paper.sections[0].model_copy(update={"tables": [candidate]})],
+            }
+        )
+        return papers._tex(paper, [], "f" * 64, paper_render_revision=revision)
+
+    setting = r"\begingroup" + "\n" + r"\setlength{\LTcapwidth}{\linewidth}" + "\n"
+    end = r"\end{longtable}" + "\n" + r"\endgroup"
+    legacy = render(table, 12)
+    current = render(table, 13)
+    assert current.replace(setting, "").replace(end, r"\end{longtable}") == legacy
+    landscape = table.model_copy(
+        update={
+            "headers": [*table.headers, "Record"],
+            "rows": [[*row, "Saved reference"] for row in table.rows],
+        }
+    )
+    wide = render(landscape, 13)
+    assert wide.index(r"\begin{landscape}") < wide.index(setting)
+    assert wide.index(end) < wide.index(r"\end{landscape}")
+    compact = table.model_copy(
+        update={"headers": table.headers[:3], "rows": [row[:3] for row in table.rows[:2]]}
+    )
+    assert render(compact, 13) == render(compact, 12)
+    if not shutil.which("tectonic"):
+        return
+
+    def compile_table(source: str, *, full_width: bool, tall: bool = False) -> list[str]:
+        fragment = (
+            r"\begin{longtable}"
+            + source.split(r"\begin{longtable}", 1)[1].split(r"\end{longtable}", 1)[0]
+            + r"\end{longtable}"
+        )
+        if full_width:
+            fragment = setting + fragment + "\n" + r"\endgroup"
+        if tall:
+            # A genuine multipage case, without changing table row content or font.
+            fragment = r"\vspace*{180pt}" + "\n" + fragment
+        tex = (
+            source.split(r"\begin{document}", 1)[0]
+            + r"\begin{document}"
+            + "\n"
+            + fragment
+            + "\n"
+            + r"\end{document}"
+        )
+        diagnostics: list[str] = []
+        pdf = papers._compile_pdf(tex, timeout_seconds=90, diagnostics=diagnostics)
+        assert not papers._publication_layout_warnings(diagnostics), diagnostics
+        assert not papers._pdf_text_bounds_diagnostics(pdf)[1]
+        pages = []
+        with pypdfium2.PdfDocument(pdf) as document:
+            for page in document:
+                textpage = page.get_textpage()
+                try:
+                    pages.append(textpage.get_text_range())
+                finally:
+                    textpage.close()
+                    page.close()
+        return pages
+
+    old_pages = compile_table(legacy, full_width=False)
+    new_pages = compile_table(current, full_width=True)
+
+    # Caption line count is independent of the exact page-break boundary.
+    def caption_lines(pages: list[str]) -> int:
+        return len(pages[0].split("Table 1:", 1)[1].split("Method", 1)[0].splitlines())
+
+    assert caption_lines(new_pages) < caption_lines(old_pages)
+    assert len(new_pages) <= len(old_pages)
+    multipage = compile_table(current, full_width=True, tall=True)
+    assert len(multipage) >= 2
+    assert all("Assumptions" in page for page in multipage)
+    for pages in (old_pages, new_pages, multipage):
+        for index in range(1, 7):
+            assert sum(f"Method {index}:" in page for page in pages) == 1
+        assert sum("Evidence:" in page for page in pages) == 1
+        assert "Method 6:" in next(page for page in pages if "Evidence:" in page)
+
+
 def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     """Compile realistic fixture PDFs and gate on width/layout warnings."""
     _check_optional_geographic_figures()
     _check_compact_diagram_publication()
     _check_heading_punctuation_and_complete_visual_labels()
     _check_longtable_annotation_pagination()
+    _check_longtable_caption_width()
     identifier = "1234567890abcdef" * 4
     path = r"\path{" + identifier + "}"
     assert papers._latex_prose("Request: " + identifier + ".") == "Request: " + path + "."
@@ -8932,7 +9039,8 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 12
+    assert papers._paper_render_revision({}) == 13
+    assert papers._paper_render_revision({"paper_render_revision": 13}) == 13
     assert papers._paper_render_revision({"paper_render_revision": 12}) == 12
     assert papers._paper_render_revision({"paper_render_revision": 11}) == 11
     assert papers._paper_render_revision({"paper_render_revision": 10}) == 10
