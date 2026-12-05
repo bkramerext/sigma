@@ -21,7 +21,7 @@
 .project-settings-dialog .research-limits-panel .research-duration-controls input { flex: 0 0 12ch; width: 12ch; max-width: 100%; }
 .project-settings-dialog .research-duration-controls { display: flex; align-items: stretch; gap: 10px; max-width: 360px; }
 .project-settings-dialog .research-duration-controls input { flex: 1 1 auto; min-width: 0; max-width: none; }
-.project-settings-dialog .research-duration-controls select { flex: 0 0 100px; width: auto; padding-right: 28px; }
+.project-settings-dialog .research-duration-controls .sigma-select-compact { flex: 0 1 auto; min-width: 0; }
 .project-settings-dialog #project-settings-help { font-size: 13px; line-height: 1.6; color: #afbecd; margin: 0 0 12px; }
 .project-settings-dialog fieldset { margin: 0; }
 .project-settings-dialog label { display: block; color: var(--sigma-copper-foreground); font-size: 12px; margin: 16px 0 8px; }
