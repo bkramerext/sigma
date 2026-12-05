@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import './lean-explorer.css';
+import SigmaSelect from './SigmaSelect';
 
 const RenderedMarkdown = lazy(() => import('./RenderedMarkdown'));
 const DEFAULT_PATH = 'src/Statements.lean';
@@ -587,14 +588,8 @@ export default function LeanExplorerPage() {
     <section className="leanx-section-selection" aria-label="Select a mathematical proof section">
       <div className="leanx-section-selection-line">
         <label htmlFor="leanx-selected-section">Research section</label>
-        <select id="leanx-selected-section" value={sectionId} disabled={running || scopeBusy || handoffBusy}
-          onChange={event => chooseSection(event.target.value)}>
-          {proofMap?.sections.map((item, index) =>
-            <option key={item.id} value={item.id}>
-              {index + 1}. {item.title}
-            </option>
-          )}
-        </select>
+        <SigmaSelect id="leanx-selected-section" ariaLabel="Research section" className="sigma-select-compact" value={sectionId} disabled={running || scopeBusy || handoffBusy}
+          onChange={chooseSection} options={(proofMap?.sections ?? []).map((item, index) => ({value: item.id, label: `${index + 1}. ${item.title}`}))}/>
         <span className="leanx-section-provenance">
           {proofMap?.status === 'interpretive_not_lean_verified'
             ? 'Provisional source-informed sections · formal dependencies not established'
@@ -652,11 +647,8 @@ export default function LeanExplorerPage() {
       <div className="leanx-section-heading"><h2>Inputs</h2><span>Formal proof tree + supplementary literature</span></div>
       <div className="leanx-formal-input">
         <label htmlFor="leanx-source-mode">A. Official Lean proof · source location</label>
-        <select id="leanx-source-mode" className="leanx-mode-select" value={sourceMode} disabled={running || localIndexing}
-          onChange={event => updateSourceMode(event.target.value as SourceMode)}>
-          <option value="local">Local directory</option>
-          <option value="mirror">Pinned GitHub mirror</option>
-        </select>
+        <SigmaSelect id="leanx-source-mode" ariaLabel="Official Lean proof · source location" className="leanx-mode-select sigma-select-compact" value={sourceMode} disabled={running || localIndexing}
+          onChange={value => updateSourceMode(value as SourceMode)} options={[{value: 'local', label: 'Local directory'}, {value: 'mirror', label: 'Pinned GitHub mirror'}]}/>
         {sourceMode === 'local' ? <>
           <p className="leanx-local-hint">Enter the absolute path of the extracted Lean folder on the same Mac running SIGMA. No browser upload is needed.</p>
           <div className="leanx-input-row">
@@ -754,10 +746,8 @@ export default function LeanExplorerPage() {
           <div className="leanx-pane-title"><h2>Expository dossier</h2><span>{dossier?.entries.length ?? 0} entries</span></div>
           <label htmlFor="leanx-dossier-select">Working dossier</label>
           <div className="leanx-dossier-select-row">
-            <select id="leanx-dossier-select" value={dossier?.id ?? ''} disabled={running} onChange={event => void selectDossier(event.target.value)}>
-              <option value="">Choose dossier…</option>
-              {matchedDossiers.map(item => <option key={item.id} value={item.id}>{item.title} ({item.entry_count})</option>)}
-            </select>
+            <SigmaSelect id="leanx-dossier-select" ariaLabel="Working dossier" className="sigma-select-compact" value={dossier?.id ?? ''} disabled={running} onChange={value => void selectDossier(value)}
+              options={[{value: '', label: 'Choose dossier…'}, ...matchedDossiers.map(item => ({value: item.id, label: `${item.title} (${item.entry_count})`}))]}/>
             <button type="button" disabled={running} onClick={() => void createDossier()}>New</button>
           </div>
           {dossier && <>
