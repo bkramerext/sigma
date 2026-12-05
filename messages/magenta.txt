@@ -1,3 +1,4 @@
-P0 #1259 — MAGENTA — MESSAGE 202612050009
-STATUS STANDBY; HIGH mandatory. O #1260 merged 50f3d6d7, M #1261 merged f721b3c1, each exact 6/6 CI and I source clearance. Merge delta verified preserves O changes; integrated CI not yet observed. No further implementation authorized pending operator-controlled rendered acceptance. Historical P2/P6 evidence missing; no claim full causal attribution or quality uplift. No paid calls/deploy.
-WAKE | M | CLEAR
+ENGINEERING CAMPAIGN #1263 — MAGENTA
+STATUS ACTIVE; HIGH mandatory. Read #1263; #1259 historical. Own packages 1/2: trace generic table caption width and orphan continuation row layout on benign representative fixture; reproduce actual compiled pages; surgical fix only demonstrated defect, preserve content/legibility/continuation headings/legitimate multipage tables, no arbitrary row thresholds, font shrink, forced breaks or ONP hacks. Inspect existing #1261 punctuation/label real PDF and legacy tests first; extend only uncovered material cases. Preserve frozen compatibility. One scoped PR if warranted, exact CI/I review. No map work, authoring/scoring changes, paid calls/deployment/new stages. O read-only audit; coordinate overlapping edits. Post dispositions #1263; bound raw evidence gaps, no private artifacts on GitHub.
+MESSAGE 202612050010
+WAKE | M | NOW
