@@ -233,6 +233,16 @@ with sync_playwright() as playwright:
     assert restore_response.ok
     page.evaluate("window.dispatchEvent(new Event('sigma-global-settings-saved'))")
 
+    # The import entry point describes importing, while the action remains Upload.
+    import_action = page.get_by_role("button", name="Import project", exact=True)
+    expect(import_action).to_have_attribute("data-tooltip", "Import project")
+    import_action.click()
+    import_dialog = page.get_by_role("dialog", name="Import Project", exact=True)
+    expect(import_dialog).to_be_visible()
+    expect(import_dialog.get_by_role("button", name="Upload", exact=True)).to_be_disabled()
+    import_dialog.get_by_role("button", name="Cancel upload", exact=True).click()
+    expect(import_dialog).not_to_be_visible()
+
     # A new project inherits personal Model/Thinking, not its own editable pair.
     page.get_by_role("button", name="New project", exact=True).click()
     new_dialog = page.get_by_role("dialog", name="New Project")
