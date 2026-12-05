@@ -1,3 +1,4 @@
-P0 #1259 — ORANGE — MESSAGE 202612050009
-STATUS STANDBY; HIGH mandatory. O #1260 merged 50f3d6d7, M #1261 merged f721b3c1, each exact 6/6 CI and I source clearance. Merge delta verified preserves O changes; integrated CI not yet observed. No further implementation authorized pending operator-controlled rendered acceptance. Historical P2/P6 evidence missing; no claim full causal attribution or quality uplift. No paid calls/deploy.
-WAKE | O | CLEAR
+ENGINEERING CAMPAIGN #1263 — ORANGE
+STATUS ACTIVE READ-ONLY; HIGH mandatory. Own package3 deterministic duplication/limitations trace. Determine whether assembly/projection adds exactly equivalent duplicate independently of editorial choice; preserve distinct content/evidence/qualifications/provenance. If editorial or uncertain, defer to architecture explicitly. No heuristic dedup, phrase bans, authoring/scoring/map work. No patch until coordinator approves demonstrated seam and disjoint ownership with M. Post concrete evidence/disposition #1263. No private artifacts on GitHub, paid calls/deployment. One bounded round.
+MESSAGE 202612050010
+WAKE | O | NOW
