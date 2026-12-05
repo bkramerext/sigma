@@ -43,6 +43,7 @@ from sigma import (
     editorial_guide,
     geographic_figures,
     login_activity,
+    paper_editorial_revision,
     paper_passages,
     paper_source_citations,
     paper_writing_sources,
@@ -4894,6 +4895,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "one_shot_draft",
         "editorial_stage_version",
         "editorial_revision",
+        "editorial_provider_calls",
         "validated_draft",
         "validated_warnings",
         "proofread_ready",
@@ -5004,6 +5006,13 @@ def _load_work(path: str) -> dict[str, Any] | None:
         or not isinstance(value["editorial_revision"], dict)
     ):
         raise ProjectError("Paper editorial checkpoint is invalid")
+    editorial_calls = value.get("editorial_provider_calls", 0)
+    if (
+        type(editorial_calls) is not int
+        or not 0 <= editorial_calls <= paper_editorial_revision.MAX_ATTEMPTS
+        or (editorial_calls and value.get("editorial_stage_version") != 1)
+    ):
+        raise ProjectError("Paper editorial attempt accounting is invalid")
     if "rewind_validation_done" in value and (
         type(value["rewind_validation_done"]) is not bool
         or not isinstance(rewind_origin, dict)
@@ -5241,7 +5250,9 @@ def _load_work(path: str) -> dict[str, Any] | None:
     if any(
         not isinstance(run, dict)
         or type(run.get("provider_calls_attempted")) is not int
-        or not 0 <= run["provider_calls_attempted"] <= MAX_LONG_PAPER_CALLS + MAX_PROOFREAD_CALLS
+        or not 0 <= run["provider_calls_attempted"] <= (
+            MAX_LONG_PAPER_CALLS + MAX_PROOFREAD_CALLS + paper_editorial_revision.MAX_ATTEMPTS + 1
+        )
         or not isinstance(run.get("reset_at"), str)
         for run in prior_runs
     ):
@@ -6763,6 +6774,8 @@ async def _restart_work_locked(
         history.append(
             {
                 "provider_calls_attempted": state.get("provider_calls", 0)
+                + state.get("editorial_provider_calls", 0)
+                + state.get("publication_compiler_calls", 0)
                 + (state.get("proofreading") or {}).get("provider_calls_attempted", 0),
                 "snapshot_sha256": state["snapshot_sha256"],
                 "model": state["model"],
@@ -7025,6 +7038,7 @@ async def restart_unfinished_step(
             raise ProjectError("Paper generation is still releasing resources.")
         previous_calls = int(work.get("provider_calls", 0))
         previous_calls += int(work.get("publication_compiler_calls", 0))
+        previous_calls += int(work.get("editorial_provider_calls", 0))
         previous_calls += int((work.get("proofreading") or {}).get("provider_calls_attempted", 0))
         # Keep the schema-bounded recent history while preserving the separate
         # lifetime provider-call aggregate across arbitrarily many restarts.
@@ -14796,6 +14810,119 @@ def _preflight_paper_visuals(draft: PaperDraft, work: dict[str, Any]) -> PaperDr
     return draft
 
 
+def _editorial_attempt_count(checkpoint: Mapping[str, Any] | None) -> int:
+    if checkpoint is None:
+        return 0
+    return sum(len(unit["attempts"]) for unit in checkpoint["units"].values())
+
+
+def _editorial_accepted_draft(work: Mapping[str, Any]) -> PaperDraft:
+    checkpoint = work.get("editorial_revision")
+    if (
+        not isinstance(checkpoint, dict)
+        or checkpoint.get("snapshot_sha256") != work.get("snapshot_sha256")
+    ):
+        raise ProjectError("Paper editorial acceptance is missing or belongs to other evidence.")
+    try:
+        return PaperDraft.model_validate(paper_editorial_revision.accepted_candidate(checkpoint))
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ProjectError("Paper editorial acceptance is invalid.") from exc
+
+
+async def _revise_paper_manuscript(
+    draft: PaperDraft,
+    package: dict[str, Any],
+    work: dict[str, Any],
+    binding: Mapping[str, Any],
+    config: dict[str, Any],
+    path: str,
+    project_id: str,
+    material_omissions: list[dict[str, Any]],
+    report: PaperStageCallback,
+    *,
+    browser_presence_required: bool,
+    recovery_unit: str | None,
+) -> PaperDraft:
+    """Connect bounded editorial units to actual provider dispatch and durable work."""
+    project_data = next(
+        (source.get("data", {}) for source in package["sources"] if source["kind"] == "project"),
+        {},
+    )
+    commission = {
+        key: project_data.get(key)
+        for key in ("title", "problem", "investigation_type", "paper_requirements")
+    }
+    disclosures = _editorial_disclosure_facts(
+        draft,
+        package,
+        material_omissions,
+        math_style=project_data.get("investigation_type") == "mathematical",
+    )
+    policy = editorial_guide.instructions(package)
+    checkpoint = work.get("editorial_revision")
+
+    def validate(candidate: dict[str, Any]) -> dict[str, Any]:
+        return PaperDraft.model_validate(candidate).model_dump(mode="json")
+
+    def save(state: dict[str, Any]) -> None:
+        attempted = _editorial_attempt_count(state)
+        delta = attempted - _editorial_attempt_count(work.get("editorial_revision"))
+        if delta not in (0, 1):
+            raise ProjectError("Editorial attempt history changed unexpectedly.")
+        work["editorial_revision"] = state
+        work["editorial_provider_calls"] = int(work.get("editorial_provider_calls", 0)) + delta
+        work["provider_calls_total"] = int(work.get("provider_calls_total", 0)) + delta
+        _save_work(path, work)
+
+    async def call(
+        schema_name: str,
+        payload: dict[str, Any],
+        instructions: str,
+        response_model: type[BaseModel],
+        usage: dict[str, Any],
+    ) -> BaseModel:
+        _abort_stopping_generation(path)
+        _require_browser_presence(path, browser_presence_required)
+        response, _ = await _provider_structured(
+            payload,
+            binding,
+            config,
+            instructions=instructions,
+            schema_name=schema_name,
+            response_model=response_model,
+            project_id=project_id,
+            project_path_value=path,
+            usage_sink=usage,
+        )
+        return response
+
+    async def progress(current: int, total: int | None, detail: str) -> None:
+        await report("editorial_revision", current if total is not None else None, total, detail=detail)
+
+    await report("editorial_revision", None, None)
+    try:
+        candidate = await paper_editorial_revision.revise(
+            draft.model_dump(mode="json"),
+            checkpoint=checkpoint,
+            snapshot_sha256=work["snapshot_sha256"],
+            policy=policy,
+            commission=commission,
+            disclosures=disclosures,
+            validate=validate,
+            call=call,
+            save=save,
+            progress=progress,
+            recovery_unit=recovery_unit,
+        )
+    except paper_editorial_revision.EditorialError as exc:
+        raise ProjectError(f"Editorial Revision did not complete: {exc}") from exc
+    accepted = _editorial_accepted_draft(work)
+    if accepted.model_dump(mode="json") != candidate:
+        raise ProjectError("Editorial candidate differs from its accepted checkpoint.")
+    await report("editorial_revision", None, None, "milestone")
+    return accepted
+
+
 async def _generate_impl(
     path: str,
     expected_binding: str | None = None,
@@ -14815,6 +14942,7 @@ async def _generate_impl(
     authorized_provider_change: bool = False,
     authorized_recovery_sections: list[int] | None = None,
     automatically_score_paper: bool = True,
+    authorized_editorial_recovery_unit: str | None = None,
 ) -> dict[str, Any]:
     automatically_score_paper = _frozen_auto_score(path, automatically_score_paper)
     async with (
@@ -15759,6 +15887,11 @@ async def _generate_impl(
             provider_calls = int(work.get("provider_calls", 0))
             evidence_batch_count = int(work.get("next_batch", 0))
             one_shot_validation_started = True
+        elif work.get("editorial_revision") is not None:
+            # Never reassemble or regenerate paid authorship after editorial admission.
+            draft = PaperDraft.model_validate(work["editorial_revision"]["original"])
+            provider_calls = int(work.get("provider_calls", 0))
+            evidence_batch_count = int(work.get("next_batch", 0))
         elif not long_form:
             # A one-shot request can consume allowance even when its response
             # is malformed, timed out or interrupted. Do not silently replay
@@ -15959,22 +16092,38 @@ async def _generate_impl(
             material_omissions = (
                 _material_evidence_omissions(work.get("omitted_evidence", [])) if long_form else []
             )
-            if material_omissions:
-                draft = _apply_omission_limits(draft, material_omissions)
             visual_selection = work.setdefault("visual_selection", {})
-            if long_form:
-                visual_selection["authored_candidates"] = _visual_counts(draft)
-            if not include_diagrams:
-                draft = _without_optional_visuals(draft)
-            draft = PaperDraft.model_validate(
-                _repair_paper_references(draft, {item["id"] for item in package["sources"]})
-            )
-            draft = _annotate_research_completion(draft, package)
+            if work.get("editorial_revision") is None:
+                if material_omissions:
+                    draft = _apply_omission_limits(draft, material_omissions)
+                if long_form:
+                    visual_selection["authored_candidates"] = _visual_counts(draft)
+                if not include_diagrams:
+                    draft = _without_optional_visuals(draft)
+                draft = PaperDraft.model_validate(
+                    _repair_paper_references(draft, {item["id"] for item in package["sources"]})
+                )
+                draft = _annotate_research_completion(draft, package)
+                if work.get("editorial_stage_version") == 1:
+                    draft = _preflight_paper_visuals(draft, work)
             if work.get("editorial_stage_version") == 1:
-                draft = _preflight_paper_visuals(draft, work)
-                # The mandatory editorial adapter will replace this closed gate.
-                raise ProjectError("The editorial revision stage is not integrated yet.")
-            draft, validation_warnings = _validate_with_local_recovery(draft, package, work)
+                draft = await _revise_paper_manuscript(
+                    draft,
+                    package,
+                    work,
+                    initial_auth,
+                    config,
+                    path,
+                    view.project.id,
+                    material_omissions,
+                    report,
+                    browser_presence_required=browser_presence_required,
+                    recovery_unit=authorized_editorial_recovery_unit,
+                )
+                await report("validation", None, None)
+                validation_warnings = _validate(draft, package)
+            else:
+                draft, validation_warnings = _validate_with_local_recovery(draft, package, work)
             obligation_reconciliation = _reconcile_obligations(draft, package)
             await report("validation", None, None, "milestone")
             work["validated_draft"] = draft.model_dump()
@@ -15988,7 +16137,10 @@ async def _generate_impl(
         timestamp = _now()
         from sigma import publication_audit
 
-        if work.get("editorial_stage_version") != 1:
+        if work.get("editorial_stage_version") == 1:
+            if draft != _editorial_accepted_draft(work):
+                raise ProjectError("Validated manuscript differs from editorial acceptance.")
+        else:
             draft = _preflight_paper_visuals(draft, work)
         paper_project_source = next(
             (
@@ -16093,7 +16245,9 @@ async def _generate_impl(
                     + int(work.get("publication_compiler_calls", 0))
                 ),
                 "provider_calls_attempted": (
-                    provider_calls + int(work.get("publication_compiler_calls", 0))
+                    provider_calls
+                    + int(work.get("editorial_provider_calls", 0))
+                    + int(work.get("publication_compiler_calls", 0))
                 ),
                 "provider_calls_prior_runs": (
                     sum(item["provider_calls_attempted"] for item in work.get("prior_runs", []))
@@ -16458,6 +16612,7 @@ async def _generate_impl(
             )
             record["generation"]["provider_calls_attempted"] = (
                 int(work.get("provider_calls", provider_calls))
+                + int(work.get("editorial_provider_calls", 0))
                 + int(work.get("publication_compiler_calls", 0))
                 + int(work.get("proofreading_calls_prior", 0))
                 + int(proofreading.get("provider_calls_attempted", 0))
@@ -17025,6 +17180,14 @@ async def _generate_impl(
                 )
         # Keep the exact source that produced this version's PDF alongside the
         # frozen evidence and draft. A PDF alone is not a reproducible artifact.
+        if work.get("editorial_stage_version") == 1:
+            if draft != _editorial_accepted_draft(work):
+                raise ProjectError("Final manuscript differs from editorial acceptance.")
+            record["editorial_revision"] = work["editorial_revision"]
+            record["generation"]["editorial_stage_version"] = 1
+            record["generation"]["editorial_provider_calls"] = int(
+                work.get("editorial_provider_calls", 0)
+            )
         record["draft"] = draft.model_dump()
         record["validation_warnings"] = warnings
         record["generation"]["diagram_count"] = len(draft.diagrams)
@@ -17131,6 +17294,7 @@ async def generate(
     authorized_provider_change: bool = False,
     authorized_recovery_sections: list[int] | None = None,
     automatically_score_paper: bool = True,
+    authorized_editorial_recovery_unit: str | None = None,
 ) -> dict[str, Any]:
     """Run independently of a browser stream, with explicit cancellation only."""
     from sigma.memory_guard import require_capacity
@@ -17160,6 +17324,7 @@ async def generate(
             authorized_provider_change,
             authorized_recovery_sections,
             automatically_score_paper,
+            authorized_editorial_recovery_unit,
         )
     )
     _generation_tasks[key] = task
