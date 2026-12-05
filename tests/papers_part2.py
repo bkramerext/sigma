@@ -6976,8 +6976,18 @@ def _check_optional_geographic_figures() -> None:
         }
     )
 
-    async def generate(*, recover: bool, enabled: bool) -> papers.PaperDraft:
+    async def generate(*, recover: bool, enabled: bool, reject: bool = False) -> papers.PaperDraft:
         state = papers._new_work("a" * 64, "fast-fixture", "b" * 64, "fixture-model", "high")
+        rejected_plan = plan.model_copy(
+            update={"maps": [selected.maps[0].model_copy(update={"evidence_refs": ["missing"]})]}
+        )
+        original_validate = papers._validate_long_plan_references
+
+        def validate(candidate, refs):
+            if reject and candidate.validation_warnings != plan.validation_warnings:
+                if any("optional map" in warning for warning in candidate.validation_warnings):
+                    raise ProjectError("Fixture rejects the repaired candidate outline")
+            original_validate(candidate, refs)
         if recover:
             state["planning_fallback_pending"] = True
         dispatched: list[str] = []
@@ -6986,11 +6996,14 @@ def _check_optional_geographic_figures() -> None:
             dispatched.append(schema_name)
             if schema_name == "sigma_long_paper_plan":
                 assert not recover
-                return plan, "fixture-model"
+                return (rejected_plan if reject else plan), "fixture-model"
             assert schema_name == "sigma_long_paper_section"
             return papers.LongSectionDraft(paragraphs=[claim.statement]), "fixture-model"
 
-        with patch.object(papers, "_provider_structured", new=provider):
+        with (
+            patch.object(papers, "_provider_structured", new=provider),
+            patch.object(papers, "_validate_long_plan_references", new=validate),
+        ):
             result, _, _ = await papers._generate_long_draft(
                 package,
                 {"identity": "fixture", "mode": "api_key", "token": "fixture"},
@@ -7002,7 +7015,7 @@ def _check_optional_geographic_figures() -> None:
             )
         assert dispatched.count("sigma_long_paper_plan") == (0 if recover else 1)
         assert len(result.maps) == int(enabled)
-        assert state["planning_origin"] == ("fallback" if recover else "ai")
+        assert state["planning_origin"] == ("fallback" if recover or reject else "ai")
         receipt = state["visual_selection"]
         assert receipt["contextual_fallback"] == ("selected" if enabled else "disabled")
         assert receipt["retained_plan"]["maps"] == int(enabled)
@@ -7010,36 +7023,63 @@ def _check_optional_geographic_figures() -> None:
         if recover:
             assert "planner_candidates" not in receipt
         else:
-            assert receipt["planner_candidates"]["maps"] == 0
+            assert receipt["planner_candidates"]["maps"] == int(reject)
+            assert receipt["planner_disposition"] == ("rejected" if reject else "accepted")
+            assert receipt["plan_reference_removals"]["maps"] == int(reject)
         before = len(dispatched)
-        with patch.object(papers, "_provider_structured", new=provider):
-            resumed, _, _ = await papers._generate_long_draft(
-                package,
-                {"identity": "fixture", "mode": "api_key", "token": "fixture"},
-                {"model": "fixture-model", "reasoning_effort": "high"},
-                state,
-                lambda _state: None,
-                structured_fast_path=True,
-                include_diagrams=enabled,
-            )
-        assert resumed.maps == result.maps
-        assert len(dispatched) == before
-        assert state["visual_selection"] == receipt
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "visual-receipt.sigma"
+            initialize_project(path, "Visual receipt", "Assess rainfall.")
+            state["visual_selection"] = {
+                **receipt,
+                "section_tables": ["untrusted payload"],
+                "preflight_reason": "untrusted payload",
+                "unknown_key": "untrusted payload",
+            }
+            papers._save_work(str(path), state)
+            loaded = papers._load_work(str(path))
+            assert loaded is not None
+            assert loaded["provider_calls"] == state["provider_calls"]
+            assert loaded["section_drafts"] == state["section_drafts"]
+            assert "section_tables" not in loaded["visual_selection"]
+            assert "unknown_key" not in loaded["visual_selection"]
+            assert "preflight_reason" not in loaded["visual_selection"]
+            with patch.object(papers, "_provider_structured", new=provider):
+                resumed, _, _ = await papers._generate_long_draft(
+                    package,
+                    {"identity": "fixture", "mode": "api_key", "token": "fixture"},
+                    {"model": "fixture-model", "reasoning_effort": "high"},
+                    loaded,
+                    lambda value: papers._save_work(str(path), value),
+                    structured_fast_path=True,
+                    include_diagrams=enabled,
+                )
+            assert resumed.maps == result.maps
+            assert len(dispatched) == before
+            assert loaded["visual_selection"]["section_table_reference_removals"] is None
+            assert loaded["visual_selection"]["retained_plan"] == receipt["retained_plan"]
+        state["visual_selection"] = receipt
         final_counts = papers._visual_counts(result)
         final_receipt = papers._visual_selection_receipt(state, enabled, final_counts, result)
         assert final_receipt["final_draft"] == final_counts
-        assert final_receipt["compile_removals"] == {"maps": 0, "diagrams": 0, "tables": 0}
+        assert final_receipt["compile_net_draft_removals"] == {
+            "maps": 0,
+            "diagrams": 0,
+            "tables": 0,
+        }
         legacy = papers._visual_selection_receipt({}, enabled, final_counts, result)
         assert legacy["planner_candidates"] is None
         assert legacy["contextual_fallback"] is None
-        assert legacy["validation_removals"]["maps"] is None
+        assert legacy["validation_net_removals"]["maps"] is None
         removed = result.model_copy(update={"maps": []})
         dropped = papers._visual_selection_receipt(state, enabled, final_counts, removed)
-        assert dropped["compile_removals"]["maps"] == int(enabled)
+        assert dropped["compile_net_draft_removals"]["maps"] == int(enabled)
+        assert dropped["compile_reason"] is None
         return result
 
     generated = asyncio.run(generate(recover=True, enabled=True))
     assert asyncio.run(generate(recover=False, enabled=True)).maps
+    assert asyncio.run(generate(recover=False, enabled=True, reject=True)).maps
     assert not asyncio.run(generate(recover=True, enabled=False)).maps
     repaired_generated = papers._repair_paper_references(
         generated, {source["id"] for source in package["sources"]}
@@ -7048,7 +7088,18 @@ def _check_optional_geographic_figures() -> None:
     assert repaired_generated.maps == generated.maps
     generated_tex = papers._tex(repaired_generated, [], "fixture", defer_geographic_maps=True)
     assert r"\SigmaGeographicMap{Amazon basin}" in generated_tex
-    expanded = geographic_figures.expand_placeholders(generated_tex)
+    expansion: dict[str, int] = {}
+    expanded = geographic_figures.expand_placeholders(generated_tex, diagnostics=expansion)
+    assert expansion == {"expanded": 1, "unavailable": 0, "unmatched": 0}
+    assert geographic_figures.map_signature_count(expanded) == 1
+    with patch.object(geographic_figures, "render_map", return_value=None):
+        unavailable = geographic_figures.expand_placeholders(generated_tex, diagnostics=expansion)
+    assert expansion == {"expanded": 0, "unavailable": 1, "unmatched": 0}
+    assert geographic_figures.map_signature_count(unavailable) == 0
+    geographic_figures.expand_placeholders(
+        r"\SigmaGeographicMap{Amazon basin}", diagnostics=expansion
+    )
+    assert expansion == {"expanded": 0, "unavailable": 0, "unmatched": 1}
     assert r"\SigmaGeographicMap" not in expanded
     assert "Made with Natural Earth" in expanded
     if shutil.which("tectonic"):

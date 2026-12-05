@@ -182,8 +182,19 @@ def placeholder_identity(tex: str) -> tuple[tuple[str, int], ...]:
     )
 
 
-def expand_placeholders(tex: str) -> str:
+def map_signature_count(tex: str) -> int:
+    """Count native map signatures in TeX, not inspected or rendered PDF maps."""
+    return sum(
+        r"\begin{tikzpicture}[x=1cm,y=1cm,font=\scriptsize]" in figure
+        and "Made with Natural Earth" in figure
+        for figure in re.findall(r"\\begin\{figure\}.*?\\end\{figure\}", tex, re.DOTALL)
+    )
+
+
+def expand_placeholders(tex: str, *, diagnostics: dict[str, int] | None = None) -> str:
     """Expand only trusted region names after proofreading, before compilation."""
+    if diagnostics is not None:
+        diagnostics.update(expanded=0, unavailable=0, unmatched=0)
     pattern = re.compile(
         r"\\begin\{figure\}(?:(?!\\begin\{figure\}).)*?"
         r"(\\SigmaGeographicMap\s*\{\s*([A-Za-z ]+?)\s*\}).*?\\end\{figure\}",
@@ -194,9 +205,16 @@ def expand_placeholders(tex: str) -> str:
         region = match.group(2)
         geometry = render_map(region)
         if geometry is None:
+            if diagnostics is not None:
+                diagnostics["unavailable"] += 1
             return ""
+        if diagnostics is not None:
+            diagnostics["expanded"] += 1
         return match.group(0).replace(match.group(1), "\n".join(geometry), 1)
 
     if r"\SigmaGeographicMap" not in tex:
         return tex
-    return pattern.sub(expand, tex)
+    result = pattern.sub(expand, tex)
+    if diagnostics is not None:
+        diagnostics["unmatched"] = len(placeholder_identity(result))
+    return result
