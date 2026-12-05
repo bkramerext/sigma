@@ -6349,7 +6349,13 @@ async def test_resume_saved_pending_pair_after_import(path: Path) -> None:
     assert final["source_session_id"] == before["source_session_id"]
     assert supervised_before_commit == [(3, True)]
     preserved_rejection = next(step for step in final["steps"] if step["id"] == rejection["id"])
-    assert preserved_rejection["provider_input_audit"] == rejection["provider_input_audit"]
+    # Import can rebind audit metadata; Resume must preserve the imported
+    # checkpoint exactly, including the origin request digest and attempt.
+    imported_rejection = next(step for step in before["steps"] if step["id"] == rejection["id"])
+    audit = preserved_rejection["provider_input_audit"]
+    assert audit == imported_rejection["provider_input_audit"]
+    assert audit["status"] == "provider_response_rejected"
+    assert audit["request_body_sha256"] == rejection["provider_input_audit"]["request_body_sha256"]
     assert preserved_rejection["attempt_id"] == rejection["attempt_id"]
     replacement = next(
         step
