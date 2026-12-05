@@ -1564,7 +1564,9 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
                 include_research_excerpts=body.include_research_excerpts,
                 include_sigma_issues=body.include_sigma_issues,
                 include_diagrams=body.include_diagrams,
-                **({"automatically_score_paper": False} if not body.automatically_score_paper else {}),
+                **(
+                    {"automatically_score_paper": False} if not body.automatically_score_paper else {}
+                ),
                 authorized_recovery_section=body.authorized_recovery_section,
                 **(
                     {"authorized_recovery_sections": body.authorized_recovery_sections}
