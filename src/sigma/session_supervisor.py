@@ -271,6 +271,36 @@ def historical_context(
     )
 
 
+OBJECTIVE_CHARS = 6000
+
+
+def research_objective(record: dict[str, Any]) -> str:
+    """Project the two frozen human fields into the existing objective envelope."""
+    subject = record.get("problem")
+    outcomes = record.get("desired_outcomes")
+    if (
+        not isinstance(subject, str)
+        or not subject.strip()
+        or not isinstance(outcomes, str)
+        or not outcomes.strip()
+    ):
+        # Preserve the single-field wire for historical sessions.
+        return str(subject or outcomes or "")[:OBJECTIVE_CHARS]
+    prefix = "Frozen Research Subject:\n"
+    separator = "\n\nFrozen Desired Outcomes:\n"
+    available = OBJECTIVE_CHARS - len(prefix) - len(separator)
+    # Protect each field from displacement by the other. A short field yields
+    # its unused space to the longer field; any clipping is explicit.
+    subject_limit = min(len(subject), max(available // 2, available - len(outcomes)))
+    outcomes_limit = available - subject_limit
+    marker = "\n[Truncated to fit the Supervisor objective budget.]"
+
+    def bounded(value: str, limit: int) -> str:
+        return value if len(value) <= limit else value[: limit - len(marker)] + marker
+
+    return prefix + bounded(subject, subject_limit) + separator + bounded(outcomes, outcomes_limit)
+
+
 def context_message(
     record: dict[str, Any],
     strategy_id: str,

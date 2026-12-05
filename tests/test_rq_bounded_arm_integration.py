@@ -169,6 +169,14 @@ class BoundedWireFixture:
         observation, payload = self._observe(request)
         purpose = observation.purpose
         if purpose == "supervisor":
+            record = self.read()
+            if record.get("problem") and record.get("desired_outcomes"):
+                content = payload["input"][0]["content"]
+                self._require(
+                    f"Frozen Research Subject:\n{record['problem']}" in content
+                    and f"Frozen Desired Outcomes:\n{record['desired_outcomes']}" in content,
+                    "Frozen Supervisor subject or outcomes absent from exact wire",
+                )
             raw = {
                 "status": "completed",
                 "model": payload["model"],
@@ -443,7 +451,9 @@ class BoundedProductionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         },
                     },
                 )
-                view, strategy, _, config = await setup(path)
+                view, strategy, _, config = await setup(
+                    path, desired_outcomes="Separate verified results from open questions."
+                )
                 if curation:
                     config = {
                         "available": True,
