@@ -612,6 +612,9 @@ def main(part: int = 1):
         asyncio.run(
             test_ended_priority_is_persisted_before_resume(root / "human-intervention-ended.sigma")
         )
+        asyncio.run(
+            test_resume_saved_pending_pair_after_import(root / "pending-pair-recovery.sigma")
+        )
     print("Persistent research session scenarios passed.")  # CI retrigger
 
 

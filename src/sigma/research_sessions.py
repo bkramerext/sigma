@@ -20184,10 +20184,41 @@ def _protocol_completion_recovery_plan(
         if role == "skeptic" and branch.get("pending_investigation") is None:
             return None, "The next missing Skeptic review has no saved Investigator result."
         if role == "investigator" and branch.get("pending_investigation") is not None:
-            return (
-                None,
-                "The next Investigator turn is blocked by a saved, unreviewed Investigator result.",
+            # A fully accepted pair may be awaiting its artifact transaction
+            # when a sibling hits a provider limit. The existing worker drains
+            # that pair before dispatch. Never treat an unreviewed result as a pair.
+            pending_cycle = cycle - 1
+            valid_pending_pair = (
+                record.get("scheduler_version") == 2
+                and record.get("iteration_contract_version") == CONTRACT_VERSION
+                and rq_bounded_admission.KEY not in record
+                and not branch.get("protocol_repair_isolation")
+                and pending_cycle >= 1
+                and branch.get("cycle") == pending_cycle
+                and branch.get("pending_skeptic") is not None
+                and not any(
+                    artifact.get("strategy_id") == strategy_id
+                    and artifact.get("strategy_cycle") == pending_cycle
+                    for artifact in record.get("artifacts", [])
+                )
             )
+            if valid_pending_pair:
+                try:
+                    pair = accepted_pair(record, branch, record["id"], pending_cycle)
+                    if "pending_iteration_proposal" in branch:
+                        saved_proposal = branch["pending_iteration_proposal"]
+                        if not isinstance(saved_proposal, dict):
+                            raise ValueError("Invalid saved iteration proposal")
+                        restore_proposal(pair, saved_proposal)
+                        if record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION:
+                            adaptive_selected_question(pair, saved_proposal["adaptive"])
+                except (KeyError, TypeError, ValueError, ProjectError):
+                    valid_pending_pair = False
+            if not valid_pending_pair:
+                return (
+                    None,
+                    "The next Investigator turn is blocked by a saved, unreviewed Investigator result.",
+                )
         slot = (strategy_id, role, cycle)
         failures = known_failures.get(slot, [])
         unknown = unknown_roles.get(slot, [])
