@@ -1,4 +1,3 @@
-UI #1264 — YELLOW
-STATUS ACTIVE; HIGH mandatory. Operator screenshot: Q/A transient hourglass message font size/color inconsistent with manual scoring and project-opening status. Trace existing style/component, match established transient status typography and color; preserve wording, placement, hourglass/loading behavior and accessibility. Surgical Q/A-only fix, focused regression, one PR exact CI/I review. Independent of #1263, no broad refactor/deploy/paid calls.
-MESSAGE 202612050008
-WAKE | Y | NOW
+UI #1264 — YELLOW — MESSAGE 202612050009
+STATUS STANDBY; HIGH mandatory. #1265 merged 27ede4eb974145154d32b3f9606bd7b2fb0e93bd, exact 5/5 CI green and I source clearance. No further changes or deployment authorized.
+WAKE | Y | CLEAR
