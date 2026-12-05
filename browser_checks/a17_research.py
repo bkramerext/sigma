@@ -926,6 +926,7 @@ with sync_playwright() as playwright:
         """async ({path, id}) => await (await fetch('/api/projects/research-sessions/' + id + '?' + new URLSearchParams({path}))).json()""",
         {"path": path, "id": pause_row.get_attribute("data-session-id")},
     )
+
     def expect_workspace_activity(active):
         # Use the real activity endpoint, not a mocked global projection.
         page.wait_for_function(
