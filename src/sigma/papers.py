@@ -3040,17 +3040,14 @@ def _visual_counts(paper: PaperDraft | LongPaperPlan) -> dict[str, int | None]:
 def _visual_removals(
     before: dict[str, int | None] | None, after: dict[str, int | None] | None
 ) -> dict[str, int | None]:
-    return {
-        kind: (
-            max(0, before[kind] - after[kind])
-            if before is not None
-            and after is not None
-            and isinstance(before.get(kind), int)
-            and isinstance(after.get(kind), int)
-            else None
+    result: dict[str, int | None] = {}
+    for kind in ("maps", "diagrams", "tables"):
+        left = before.get(kind) if isinstance(before, dict) else None
+        right = after.get(kind) if isinstance(after, dict) else None
+        result[kind] = (
+            max(0, left - right) if isinstance(left, int) and isinstance(right, int) else None
         )
-        for kind in ("maps", "diagrams", "tables")
-    }
+    return result
 
 
 def _visual_selection_receipt(
@@ -3068,6 +3065,9 @@ def _visual_selection_receipt(
     if not isinstance(observed, dict):
         observed = {}
     final_counts = _visual_counts(final)
+    validation_removals = _visual_removals(
+        observed.get("authored_candidates"), observed.get("validated")
+    )
     return {
         "enabled": enabled,
         "planner_candidates": observed.get("planner_candidates"),
@@ -3076,21 +3076,19 @@ def _visual_selection_receipt(
         "retained_plan": observed.get("retained_plan"),
         "section_table_reference_removals": observed.get("section_table_reference_removals"),
         "authored_candidates": observed.get("authored_candidates"),
-        "validation_removals": _visual_removals(
-            observed.get("authored_candidates"), observed.get("validated")
-        ),
+        "validation_removals": validation_removals,
         "validation_reason": (
             "disabled_or_local_validation" if not enabled else "local_reference_or_validation"
-        ) if observed.get("validated") is not None else None,
+        )
+        if any(count for count in validation_removals.values())
+        else None,
         "preflight_removals": observed.get("preflight_removals"),
         "preflight_reason": observed.get("preflight_reason"),
         "initial_tex_map_count": observed.get("initial_tex_map_count"),
         "expanded_tex_map_count": observed.get("expanded_tex_map_count"),
         "compile_removals": _visual_removals(before_render, final_counts),
         "compile_reason": (
-            "optional_visual_compile_fallback"
-            if before_render != final_counts
-            else None
+            "optional_visual_compile_fallback" if before_render != final_counts else None
         ),
         "final_draft": final_counts,
     }
@@ -6912,7 +6910,8 @@ async def restart_unfinished_step(
                 next_work["visual_selection"] = {
                     key: value
                     for key, value in work["visual_selection"].items()
-                    if key not in {
+                    if key
+                    not in {
                         "preflight_removals",
                         "preflight_reason",
                         "initial_tex_map_count",
@@ -15269,7 +15268,9 @@ async def _generate_impl(
                 # TeX compilation so a recoverable defect cannot trigger
                 # another inference request.
                 work["one_shot_draft"] = draft.model_dump()
-                work.setdefault("visual_selection", {})["authored_candidates"] = _visual_counts(draft)
+                work.setdefault("visual_selection", {})["authored_candidates"] = _visual_counts(
+                    draft
+                )
                 _save_work(path, work)
                 draft = PaperDraft.model_validate(
                     _repair_paper_references(draft, {item["id"] for item in package["sources"]})
@@ -15407,7 +15408,9 @@ async def _generate_impl(
         visual_selection = work.setdefault("visual_selection", {})
         visual_selection["preflight_removals"] = _visual_removals(before_preflight, before_render)
         visual_selection["preflight_reason"] = (
-            "invalid_diagram_or_unavailable_map" if invalid_diagram_count or invalid_map_count else None
+            "invalid_diagram_or_unavailable_map"
+            if invalid_diagram_count or invalid_map_count
+            else None
         )
         paper_project_source = next(
             (
@@ -15813,10 +15816,12 @@ async def _generate_impl(
             # Only compact region placeholders enter the existing proofreader.
             # Compile and export the original pinned geometry, never model-edited coordinates.
             figure_count_before_expansion = tex.count(r"\begin{figure}")
+            map_count_before_expansion = len(geographic_figures.placeholder_identity(tex))
             tex = geographic_figures.expand_placeholders(tex)
-            visual_selection["expanded_tex_map_count"] = (
-                visual_selection["initial_tex_map_count"]
-                - (figure_count_before_expansion - tex.count(r"\begin{figure}"))
+            visual_selection["expanded_tex_map_count"] = max(
+                0,
+                map_count_before_expansion
+                - (figure_count_before_expansion - tex.count(r"\begin{figure}")),
             )
             record["generation"]["proofreading"] = {
                 "attempted": True,
