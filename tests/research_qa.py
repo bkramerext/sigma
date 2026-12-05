@@ -572,6 +572,11 @@ def check_real_saved_research_provider_wire() -> None:
         assert payload["text"]["format"]["name"] == "sigma_research_qa"
         assert len(payload["input"].encode("utf-8")) <= 45_000
         packet = json.loads(payload["input"])
+        assert all(len(research_qa._json(row)) <= 6000 for row in packet["sources"])
+        assert packet["coverage"]["selected_substantive_research_sources"] == sum(
+            row.get("evidence_role") == "substantive" for row in packet["sources"]
+        )
+        assert "current_unread" in payload["instructions"]
         packets.append(packet)
         artifact_ids = [
             row["id"]
@@ -596,9 +601,7 @@ def check_real_saved_research_provider_wire() -> None:
     def ask(path: Path, prompt: str = question):
         view = inspect_project(path)
         with (
-            patch.object(
-                research_qa, "auth_context", new=lambda: asyncio.sleep(0, result=binding)
-            ),
+            patch.object(research_qa, "auth_context", new=lambda: asyncio.sleep(0, result=binding)),
             patch.object(
                 research_qa,
                 "configuration",
@@ -639,6 +642,29 @@ def check_real_saved_research_provider_wire() -> None:
         assert packet["coverage"]["research_state"] == "available"
         assert packet["coverage"]["compacted_research_sources"] > 0
         assert packet["coverage"]["omitted_substantive_research_sources"] > 0
+        retracted = next(
+            row
+            for row in packet["sources"]
+            if row.get("scope_disposition", {}).get("retraction_recorded")
+        )
+        assert retracted["scope_disposition"]["saved_skeptic_stop_reason"] == "claim_retracted"
+        assert retracted["scope_disposition"]["saved_verification_status"] == "incomplete"
+        assert retracted["scope_disposition"]["scope_or_disposition_incomplete"]
+        assert retracted["fields_partial"]
+        assert retracted["omitted_note_fragments"] > 0
+        assert "assumptions" in retracted["truncated_or_omitted_fields"]
+        assert "strategy_title" in retracted["truncated_or_omitted_fields"]
+        assert "skeptic_response" in retracted["truncated_or_omitted_fields"]
+        assert "claim_or_question" in retracted["truncated_or_omitted_fields"]
+        assert "RETRACTED_SCOPE_MARKER" in json.dumps(retracted)
+        assert "NEGATIVE_MARKER" in json.dumps(retracted)
+        assert "CONFLICT_MARKER" in json.dumps(retracted)
+        assert any(
+            row["kind"] == "artifact"
+            and not row["scope_disposition"]["retraction_recorded"]
+            and "ACTIVE_CONTRAST_MARKER" in json.dumps(row)
+            for row in packet["sources"]
+        )
         assert record["sources"] and record["sources"][0]["kind"] == "artifact"
         saved, unavailable = research_sessions.read_session_snapshot(str(path))
         assert unavailable == 0
@@ -696,6 +722,22 @@ def check_real_saved_research_provider_wire() -> None:
                     "provider_input_audit": {"request_body": "PRIVATE_AUDIT_MARKER"},
                 }
             )
+        escaped = '"\\\n😀' * 2000
+        artifacts[0].update(
+            {
+                "strategy_title": escaped,
+                "assumptions": ["RETRACTED_SCOPE_MARKER: only the first case.", escaped],
+                "negative_findings": ["NEGATIVE_MARKER: the second case fails."],
+                "contradictory_findings": ["CONFLICT_MARKER: the wider claim is not established."],
+                "caveats": ["A narrower premise is required."],
+                "retracted_by_artifact_ids": [artifacts[1]["id"]],
+                "coordinator_decision": "stop_retracted_claim",
+                "claim_or_question": finding + escaped,
+                "skeptic_response": objection + escaped,
+            }
+        )
+        artifacts[0]["skeptic_output"]["stop_reason"] = "claim_retracted"
+        artifacts[1]["negative_findings"] = ["ACTIVE_CONTRAST_MARKER: a different scope fails."]
         saved_record = {
             "id": sid,
             "project_id": view.project.id,
@@ -742,6 +784,60 @@ def check_real_saved_research_provider_wire() -> None:
         assert packet["coverage"]["unavailable_records"] == 0
         directory = empty / "research-sessions"
         directory.mkdir(exist_ok=True)
+        empty_sid = str(uuid4())
+        empty_session = {
+            **saved_record,
+            "id": empty_sid,
+            "project_id": empty_view.project.id,
+            "project_path": empty_view.path,
+            "artifacts": [],
+            "outcome": {
+                "label": "Mixed · no saved result",
+                "summary": "The session ended before a complete research cycle was saved.",
+                "caveats": ["No complete research artifact is available."],
+                "solution_review": {
+                    "status": "not_achieved",
+                    "claim": "No objective result was established in this session.",
+                    "argument_summary": "No complete research artifact was saved.",
+                    "verification_status": "incomplete",
+                },
+            },
+        }
+        research_sessions._save(empty_view.path, empty_session)
+        _, packet = ask(empty)
+        assert packet["coverage"]["research_state"] == "no_substantive_saved_fields"
+        assert packet["coverage"]["substantive_research_sources"] == 0
+        assert packet["coverage"]["context_only_research_sources"] == 1
+        assert packet["coverage"]["unavailable_records"] == 0
+        metadata_sid = str(uuid4())
+        research_sessions._save(
+            empty_view.path,
+            {
+                **empty_session,
+                "id": metadata_sid,
+                "session_number": 2,
+                "artifacts": [
+                    {
+                        "id": str(uuid4()),
+                        "claim_or_question": "Can this be established?",
+                        "objective_review": {
+                            "status": "partial",
+                            "verification_status": "incomplete",
+                        },
+                        "investigator_output": {"unknown_metadata": escaped},
+                        "strategy_title": escaped,
+                    }
+                ],
+            },
+        )
+        _, packet = ask(empty)
+        assert packet["coverage"]["research_state"] == "no_substantive_saved_fields"
+        assert packet["coverage"]["substantive_research_sources"] == 0
+        assert packet["coverage"]["context_only_research_sources"] == 3
+        contextual = next(row for row in packet["sources"] if row["kind"] == "artifact")
+        assert contextual["evidence_role"] == "context_only"
+        assert contextual["fields_partial"]
+        assert "investigator_output" in contextual["truncated_or_omitted_fields"]
         (directory / f"{uuid4()}.json").write_text("{corrupt")
         foreign_id = str(uuid4())
         (directory / f"{foreign_id}.json").write_text(
@@ -782,6 +878,25 @@ def check_real_saved_research_provider_wire() -> None:
         assert packet["coverage"]["unavailable_records"] == 3
         assert packet["coverage"]["research_state"] == "unavailable"
         assert "FOREIGN_ARTIFACT_MARKER" not in json.dumps(packet)
+
+        extreme = root / "extreme.sigma"
+        initialize_project(
+            extreme,
+            "Escaped intent fixture",
+            subject + escaped,
+            desired_outcomes=outcomes + escaped,
+            paper_requirements=requirements + escaped,
+        )
+        _, packet = ask(extreme, "Does the paper meet requirements?")
+        project = next(row for row in packet["sources"] if row["kind"] == "project")
+        assert project["data"]["research_subject"].startswith(subject)
+        assert project["data"]["desired_outcomes"].startswith(outcomes)
+        assert project["data"]["paper_requirements"].startswith(requirements)
+        assert set(packet["coverage"]["truncated_intent_fields"]) == {
+            "research_subject",
+            "desired_outcomes",
+            "paper_requirements",
+        }
 
 
 def main() -> None:
