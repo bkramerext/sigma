@@ -53,6 +53,8 @@ class Summary(Strict):
     outline: str = Field(min_length=1, max_length=2400)
     patterns: list[Finding] = Field(max_length=24)
     qualifications: list[Finding] = Field(max_length=24)
+    dependencies: list[Finding] = Field(max_length=24)
+    editable_ids: list[str] = Field(max_length=1536)
 
 
 class Issue(Strict):
@@ -123,7 +125,9 @@ def _require(condition: bool, message: str) -> None:
 
 
 def _mutable(path: list[Any]) -> bool:
-    if path[0] in {"title", "abstract", "problem_framing", "methods", "conclusions", "reader_guide"}:
+    if path[0] in {
+        "title", "abstract", "problem_framing", "methods", "conclusions", "reader_guide"
+    }:
         return True
     if path[0] == "publication_layout":
         return isinstance(path[-1], str) and path[-1].endswith("_heading")
@@ -364,6 +368,8 @@ def accepted_candidate(checkpoint: dict) -> dict:
         isinstance(candidate, dict)
         and digest(candidate) == checkpoint.get("candidate_sha256")
         and acceptance.get("candidate_sha256") == checkpoint.get("candidate_sha256")
+        and acceptance.get("required_disclosures_sha256")
+        == checkpoint.get("required_disclosures_sha256")
         and acceptance.get("fidelity") is True
         and acceptance.get("outcome") in {"improved", "justified_no_edit"}
         and digest(checkpoint.get("original")) == checkpoint.get("original_sha256")
@@ -400,6 +406,7 @@ async def revise(
     disclosure_ids = [item["id"] for item in disclosures]
     _exact(disclosure_ids, list(set(disclosure_ids)), "required disclosure identity")
     _require(len(disclosure_ids) <= 32, "Editorial disclosure budget exceeded.")
+    _require(bool(rows), "Empty editorial manuscript.")
     _require(validate(deepcopy(original)) == original, "Original manuscript is not canonical.")
     identity = digest(
         {
@@ -465,8 +472,11 @@ async def revise(
     _, unchanged_pairs = apply_edits(original, rows, [])
     initial_assessment_groups = _groups(unchanged_pairs, base, assess_prompt, Assessment)
     _require(
-        len(diagnosis_groups) + 2 * len(initial_assessment_groups) + 2 * MAX_PATCH_GROUPS
-        + 3 * (MAX_REDUCTIONS + 1) <= MAX_ATTEMPTS,
+        len(diagnosis_groups)
+        + 2 * len(initial_assessment_groups)
+        + 2 * MAX_PATCH_GROUPS
+        + 4 * (MAX_REDUCTIONS + 1)
+        <= MAX_ATTEMPTS,
         "Complete editorial work exceeds the bounded attempt budget.",
     )
     save(deepcopy(state))
@@ -506,21 +516,34 @@ async def revise(
         await progress(attempted + 1, None, key)
         return result
 
-    async def reduce_nodes(nodes: list[dict], prefix: str, prompt: str, root_model: Any) -> list[dict]:
+    async def reduce_nodes(
+        nodes: list[dict], prefix: str, prompt: str, root_model: Any, extra: dict
+    ) -> list[dict]:
         """Reduce all children in bounded, contiguous groups; retain ancestry in receipts."""
         reductions = 0
-        while not _fits({**base, "children": nodes}, prompt, root_model):
-            chunks = _groups(nodes, base, prompt, Summary)
+        while not _fits({**base, **extra, "children": nodes}, prompt, root_model):
+            reduction_prompt = common + (
+                "\nSynthesize all child evidence without losing argument dependencies, "
+                "material qualifications, cross-group editorial findings or editable IDs. "
+                "Retain exact child IDs. Do not invent passage IDs."
+            )
+            chunks = _groups(nodes, base, reduction_prompt, Summary)
             _require(len(chunks) < len(nodes), "Editorial synthesis cannot fit complete ancestry.")
             reduced = []
             for chunk in chunks:
                 reductions += 1
                 _require(reductions <= MAX_REDUCTIONS, "Editorial synthesis budget exhausted.")
                 key = f"{prefix}-reduce-{reductions}"
-                result = await run(key, {**base, "children": chunk}, prompt, Summary)
+                result = await run(
+                    key, {**base, "children": chunk}, reduction_prompt, Summary
+                )
                 _exact(result.children, [node["id"] for node in chunk], "synthesis children")
-                _located(result.patterns + result.qualifications, ids)
-                reduced.append({"id": key, "result": result.model_dump()})
+                _located(result.patterns + result.qualifications + result.dependencies, ids)
+                editable = [item for node in chunk for item in node.get("editable_ids", [])]
+                _exact(result.editable_ids, editable, "synthesis editable IDs")
+                reduced.append(
+                    {"id": key, "result": result.model_dump(), "editable_ids": editable}
+                )
             nodes = reduced
         return nodes
 
@@ -533,7 +556,13 @@ async def revise(
             for judgment in result.passages:
                 _require(set(judgment.dependencies) <= ids, "Unknown argument dependency.")
             _located(result.patterns, {row["id"] for row in group})
-            nodes.append({"id": key, "result": result.model_dump()})
+            nodes.append(
+                {
+                    "id": key,
+                    "result": result.model_dump(),
+                    "editable_ids": [row["id"] for row in group if row["editable"]],
+                }
+            )
         plan_prompt = common + (
             "\nSynthesize the whole argument from all child maps; locate paraphrased repetition, "
             "cumulative rhetorical burden and material qualifications across groups. "
@@ -541,15 +570,19 @@ async def revise(
             "or section reorder. No-edit requires substantive justification. If a necessary "
             "edit cannot be represented, identify it as a material problem for assessment."
         )
-        nodes = await reduce_nodes(nodes, "diagnosis", plan_prompt, Plan)
         rejected = []
         for cycle in (1, 2):
             state["phase"] = "planning"
-            plan = await run(
-                f"plan-{cycle}", {**base, "children": nodes, "prior_rejection": rejected},
-                plan_prompt, Plan
+            plan_nodes = await reduce_nodes(
+                nodes, f"diagnosis-{cycle}", plan_prompt, Plan, {"prior_rejection": rejected}
             )
-            _exact(plan.children, [node["id"] for node in nodes], "plan children")
+            plan = await run(
+                f"plan-{cycle}",
+                {**base, "children": plan_nodes, "prior_rejection": rejected},
+                plan_prompt,
+                Plan,
+            )
+            _exact(plan.children, [node["id"] for node in plan_nodes], "plan children")
             _located(plan.patterns + plan.qualifications + plan.blocking_problems, ids)
             _require(not plan.blocking_problems, "Editorial plan requires unsupported material edits.")
             state["plan"] = plan.model_dump()
@@ -619,14 +652,19 @@ async def revise(
                 "and qualifications. Adjudicate all numbered planned issues. No-edit only "
                 "if the whole work genuinely warrants no changes. Reject material regressions."
             )
-            review_nodes = await reduce_nodes(review_nodes, f"assessment-{cycle}", verdict_prompt, Verdict)
+            verdict_extra = {
+                "planned_issues": [issue.model_dump() for issue in plan.issues],
+                "changed": candidate != original,
+            }
+            review_nodes = await reduce_nodes(
+                review_nodes, f"assessment-{cycle}", verdict_prompt, Verdict, verdict_extra
+            )
             verdict = await run(
                 f"verdict-{cycle}",
                 {
                     **base,
                     "children": review_nodes,
-                    "planned_issues": [issue.model_dump() for issue in plan.issues],
-                    "changed": candidate != original,
+                    **verdict_extra,
                 },
                 verdict_prompt,
                 Verdict,
