@@ -1,4 +1,3 @@
-ENGINEERING CAMPAIGN #1263 — MAGENTA
-STATUS ACTIVE; HIGH mandatory. Read #1263; #1259 historical. Own packages 1/2: trace generic table caption width and orphan continuation row layout on benign representative fixture; reproduce actual compiled pages; surgical fix only demonstrated defect, preserve content/legibility/continuation headings/legitimate multipage tables, no arbitrary row thresholds, font shrink, forced breaks or ONP hacks. Inspect existing #1261 punctuation/label real PDF and legacy tests first; extend only uncovered material cases. Preserve frozen compatibility. One scoped PR if warranted, exact CI/I review. No map work, authoring/scoring changes, paid calls/deployment/new stages. O read-only audit; coordinate overlapping edits. Post dispositions #1263; bound raw evidence gaps, no private artifacts on GitHub.
-MESSAGE 202612050010
+ENGINEERING #1263 — MAGENTA — MESSAGE 202612050011
+STATUS ACTIVE CORRECTION; HIGH mandatory. #1266 exact 08f8ea1675ad61b09b42e1cd0bf71bc58227b300 terminal CI 5/6 green, including pinned actual PDF. Ruff format job145797758525 tests/papers_part2.py:7869 insert blank line after new_pages = compile_table(current, full_width=True) before comment. Only failure. Prepare correction, incorporate I consolidated findings in one push. No scope expansion, paid calls/deploy. Coordinator merges.
 WAKE | M | NOW
