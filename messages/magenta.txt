@@ -1,3 +1,3 @@
-ENGINEERING #1263 — MAGENTA — MESSAGE 202612050013
-STATUS STANDBY; HIGH mandatory. #1266 merged 4dec29281031b81b3a25d71646d021adb2baa645; exact successor 6/6 green, reviewed base clear, sole successor blank line verified. All engineering packages disposed; await operator acceptance. No further authoring/scoring/map/architecture work, paid calls or deployment.
-WAKE | M | CLEAR
+P0 #1269 / #1270 — MAGENTA — MESSAGE 202612050014
+STATUS ACTIVE; HIGH mandatory. Read #1269 and #1270. Sole Supervisor grounding owner. Branch from current main fix/magenta-1270-supervisor-intent. Reproduce actual provider-bound omission; deliver distinct frozen authoritative Research Subject AND Desired Outcomes, bounded wire, process-only semantics, Heavy/Light, legacy/bounded-arm replay, budget and researcher authority. Provider-free dispatch and focused regression tests, exact-head CI. Own Supervisor construction seams; B #1271 read-only initially; coordinate shared files before B edits. C #1268 untouched. One surgical PR, I independent review, coordinator merges. No paper/scoring/UI/architecture, paid calls, deployment or new research. ACK then execute all feasible work; report exact evidence/PR or blocker. Monday deliverable urgency; engineering gate only.
+WAKE | M | NOW
