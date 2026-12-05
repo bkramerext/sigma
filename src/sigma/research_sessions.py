@@ -6425,6 +6425,19 @@ def read_session_snapshot(path: str) -> tuple[list[dict[str, Any]], int]:
     return records, unavailable
 
 
+def _pre_resume_priority_available(record: dict[str, Any]) -> bool:
+    """An ended finite paired Session may queue guidance, not execution."""
+    return (
+        record.get("status") == "ended"
+        and rq_bounded_admission.KEY not in record
+        and research_slot_progress.project(record) is not None
+        and any(
+            not branch.get("protocol_repair_isolation")
+            for branch in record.get("strategy_runs", [])
+        )
+    )
+
+
 def _public(record: dict[str, Any]) -> dict[str, Any]:
     result = {
         k: v
@@ -6470,6 +6483,7 @@ def _public(record: dict[str, Any]) -> dict[str, Any]:
             }
             for branch in record.get("strategy_runs", [])
         ]
+    result["pre_resume_priority_available"] = _pre_resume_priority_available(record)
     # Recovery is a property of saved accepted role slots, not the number of
     # attempted provider calls. This preview never changes the ledger or sends
     # a provider request.
@@ -7792,7 +7806,9 @@ async def submit_intervention(
         selected_ids = list(
             dict.fromkeys(record.get("strategy_ids", []) if strategy_ids is None else strategy_ids)
         )
-        if record.get("status") not in {"queued", "running", "paused", "stopped"}:
+        if record.get("status") not in {"queued", "running", "paused", "stopped"} and not (
+            kind == "priority" and _pre_resume_priority_available(record)
+        ):
             _reject_intervention(
                 record,
                 intervention_id=intervention_id,

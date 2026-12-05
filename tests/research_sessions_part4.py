@@ -2002,6 +2002,123 @@ async def test_intervention_delivery_pause_resume_keeps_attempt_provenance(path:
     assert finished["artifacts"][0]["investigator_output"]["claim"] == investigation(1)["claim"]
 
 
+async def test_ended_priority_is_persisted_before_resume(path: Path) -> None:
+    view, first, credential, config = await setup(path)
+    second = create_strategy(
+        path, "Independent approach", "Test another boundary case."
+    ).project.strategies[-1]
+    strategy_ids = [first.id, second.id]
+    contexts = []
+
+    async def handler(request):
+        payload = json.loads(request.content)
+        context = json.loads(payload["input"])
+        role = payload["text"]["format"]["name"].removeprefix("research_")
+        contexts.append((role, context))
+        output = (
+            investigation(context["cycle"])
+            if role == "investigator"
+            else skeptic(context["cycle"])
+        )
+        output["human_guidance_reviews"] = [
+            {
+                "intervention_id": item["intervention_id"],
+                "uptake": "considered",
+                "rationale": "The instruction informs the boundary check.",
+            }
+            for item in context.get("human_guidance", [])
+        ]
+        return httpx.Response(200, json=provider_response(output))
+
+    with (
+        patch.object(research_sessions, "auth_context", new=AsyncMock(return_value=credential)),
+        patch.object(research_sessions, "configuration", new=AsyncMock(return_value=config)),
+        patch.object(research_sessions, "_supervise_completed_pairs", new=AsyncMock()),
+        patch(
+            "sigma.research_sessions.httpx.AsyncClient",
+            side_effect=lambda **kwargs: REAL_CLIENT(
+                transport=httpx.MockTransport(handler), **kwargs
+            ),
+        ),
+    ):
+        started = await research_sessions.start_session(
+            str(path),
+            first.id,
+            str(uuid4()),
+            view.project.id,
+            credential["identity"],
+            strategy_ids=strategy_ids,
+            session_settings={"turn_limit": 1, "supervisor_mode": "none"},
+        )
+        session_id = started["id"]
+        finished = await wait_for(path, session_id)
+        assert finished["status"] in {"completed", "ended"}
+        assert len(finished["artifacts"]) == 2
+        # The real saved pair history represents a finite ended-session fixture.
+        record = research_sessions._read(str(path), session_id)
+        record["status"] = "ended"
+        record["termination_reason_code"] = "turn_limit_reached"
+        for branch in record["strategy_runs"]:
+            branch["status"] = "ended"
+        research_sessions._save(str(path), record)
+        assert research_sessions._pre_resume_priority_available(record)
+        assert not research_sessions._pre_resume_priority_available(
+            {**record, "scheduler_version": 1}
+        )
+        assert not research_sessions._pre_resume_priority_available(
+            {**record, research_sessions.rq_bounded_admission.KEY: {}}
+        )
+        assert not research_sessions._pre_resume_priority_available(
+            {**record, "strategy_runs": []}
+        )
+        await research_sessions.update_session_configuration(
+            str(path), session_id, {**finished["session_settings"], "turn_limit": 2}
+        )
+        before = research_sessions.get_session(str(path), session_id)
+        assert before["status"] == "ended" and before["pre_resume_priority_available"]
+        for kind, targets in (("objection", strategy_ids), ("priority", [str(uuid4())])):
+            try:
+                await research_sessions.submit_intervention(
+                    str(path), session_id, kind, "Invalid terminal feedback.", targets
+                )
+            except ProjectError:
+                pass
+            else:
+                raise AssertionError("Invalid terminal feedback was accepted")
+        prior_context_count = len(contexts)
+        brief = "Prioritize the independent boundary check."
+        queued = await research_sessions.submit_intervention(
+            str(path), session_id, "priority", brief, strategy_ids, ["investigator"]
+        )
+        item = queued["interventions"][-1]
+        assert item["status"] == "queued"
+        assert len(item["deliveries"]) == 2
+        assert all(
+            row["status"] == "queued" and not row["attempts"] for row in item["deliveries"]
+        )
+        for field in ("status", "calls_used", "call_limit", "steps", "artifacts", "session_settings"):
+            assert queued[field] == before[field], field
+        assert len(contexts) == prior_context_count
+        worker = research_sessions._tasks.get(session_id)
+        assert worker is None or worker.done()
+        await research_sessions.control_session(str(path), session_id, "resume")
+        resumed = await wait_for(path, session_id)
+
+    next_contexts = contexts[prior_context_count:]
+    for strategy_id in strategy_ids:
+        role, context = next(
+            (role, context)
+            for role, context in next_contexts
+            if context["strategy"]["id"] == strategy_id
+        )
+        assert role == "investigator" and context["cycle"] == 2
+        assert context["human_guidance"][0]["text"] == brief
+        assert context["human_guidance"][0]["intervention_id"] == item["id"]
+    saved = next(entry for entry in resumed["interventions"] if entry["id"] == item["id"])
+    assert saved["status"] == "acknowledged"
+    assert resumed["artifacts"][:2] == finished["artifacts"]
+
+
 def test_intervention_recovery_supersession_and_rejection(path: Path):
     view, strategy, _, _ = asyncio.run(setup(path))
     session_id = str(uuid4())
