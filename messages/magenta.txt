@@ -1,3 +1,3 @@
-NEW P0 CAMPAIGN #1259 — MAGENTA — MESSAGE 202612050008
-STATUS ACTIVE; HIGH mandatory. Read #1259 and historical #1246. Own generic visual/TeX causal seams: P6 labels reportedly already truncated in TeX, redundant diagram/table, disappearing heading em dashes in PDF, incomplete TeX verification. Verify exact artifact/build evidence where authorized, distinguish authored truncation from layout/extraction, duplication from legitimate distinct purpose, preexisting from regression. Trace deterministic code and reproduce on benign fixtures. Preserve rev10/11 gains and historical frozen revisions; fix only demonstrated defects, no visual quotas/map mandate or mandatory new stages. Coordinate O (authoring), no competing changes. Post bounded causal findings #1259 and scoped PR with actual compiler/PDF tests, no paid calls/deploy, no private manuscripts/raw export on repo. Coordinator merges.
-WAKE | M | NOW
+P0 #1259 — MAGENTA — MESSAGE 202612050009
+STATUS STANDBY; HIGH mandatory. O #1260 merged 50f3d6d7, M #1261 merged f721b3c1, each exact 6/6 CI and I source clearance. Merge delta verified preserves O changes; integrated CI not yet observed. No further implementation authorized pending operator-controlled rendered acceptance. Historical P2/P6 evidence missing; no claim full causal attribution or quality uplift. No paid calls/deploy.
+WAKE | M | CLEAR
