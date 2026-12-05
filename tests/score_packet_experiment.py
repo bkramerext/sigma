@@ -95,6 +95,17 @@ class PacketExperimentTests(TestCase):
             [row["page"] for row in result["candidate_packet"]["pdf"]["pages"]], [1, 2, 4]
         )
 
+    def test_pdf_omission_metadata_is_recomputed_without_changing_source_omissions(self) -> None:
+        packet, full = fixture(["Proof", "Conclusion"])
+        packet["pdf"]["pages"].pop()
+        packet["pdf"]["additional_pages_omitted"] = 1
+        packet["evaluation_budget_omissions"]["pdf.pages"] = 1
+        result = compare_packets(packet, full)
+        candidate = result["candidate_packet"]
+        self.assertEqual(candidate["pdf"]["additional_pages_omitted"], 0)
+        self.assertEqual(candidate["evaluation_budget_omissions"], {"saved_research_excerpts": 2})
+        self.assertEqual(packet["evaluation_budget_omissions"]["pdf.pages"], 1)
+
     def test_mismatched_extraction_and_impossible_reserve_fail_closed(self) -> None:
         packet, full = fixture(["Proof", "Conclusion"])
         with self.assertRaisesRegex(ValueError, "Reserved"):

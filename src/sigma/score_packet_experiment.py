@@ -47,9 +47,7 @@ def extract_full_pages(pdf: bytes) -> list[dict[str, Any]]:
     return rows
 
 
-def _coverage(
-    full: list[dict[str, Any]], selected: list[dict[str, Any]]
-) -> dict[str, Any]:
+def _coverage(full: list[dict[str, Any]], selected: list[dict[str, Any]]) -> dict[str, Any]:
     retained = {row["page"]: row["text"] for row in selected}
     pages = [
         {
@@ -135,10 +133,6 @@ def compare_packets(
     candidate = deepcopy(legacy)
     candidate["experimental_protocol"] = PROTOCOL
     target = candidate["pdf"]
-    target["pages"] = []
-    target["additional_pages_omitted"] = count
-    if len(_encoded(candidate)) > packet_bytes:
-        raise ValueError("Reserved non-page context exceeds experimental packet budget")
     if count <= 24:
         indices = set(range(count))
     else:
@@ -147,6 +141,19 @@ def compare_packets(
             | set(range(max(8, count // 2 - 4), min(count, count // 2 + 4)))
             | set(range(count - 8, count))
         )
+    omissions = candidate.setdefault("evaluation_budget_omissions", {})
+
+    def select(rows: list[dict[str, Any]]) -> None:
+        target["pages"] = rows
+        target["additional_pages_omitted"] = count - len(rows)
+        if len(rows) < len(indices):
+            omissions["pdf.pages"] = len(indices) - len(rows)
+        else:
+            omissions.pop("pdf.pages", None)
+
+    select([])
+    if len(_encoded(candidate)) > packet_bytes:
+        raise ValueError("Reserved non-page context exceeds experimental packet budget")
     # When not all candidate pages fit, preserve beginning, middle and end.
     priority = sorted(indices, key=lambda i: (min(i, count - 1 - i, abs(i - count // 2)), i))
     for index in priority:
@@ -155,11 +162,9 @@ def compare_packets(
         if len(_encoded(trial)) > page_bytes:
             continue
         old = target["pages"]
-        target["pages"] = trial
-        target["additional_pages_omitted"] = count - len(trial)
+        select(trial)
         if len(_encoded(candidate)) > packet_bytes:
-            target["pages"] = old
-            target["additional_pages_omitted"] = count - len(old)
+            select(old)
 
     def report(packet: dict[str, Any]) -> dict[str, Any]:
         data = _encoded(packet)
