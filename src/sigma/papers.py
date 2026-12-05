@@ -143,6 +143,7 @@ class PaperProgressEvent(TypedDict):
     output_delta_count: NotRequired[int]
     substep_started_at: NotRequired[str | None]
     run_id: NotRequired[str]
+    automatically_score_paper: NotRequired[bool]
 
 
 PaperProgressCallback = Callable[[PaperProgressEvent], Awaitable[None]]
@@ -300,7 +301,9 @@ def _paper_gate() -> asyncio.Condition:
 
 
 @asynccontextmanager
-async def _paper_operation(path: str, *, generating: bool):
+async def _paper_operation(
+    path: str, *, generating: bool, automatically_score_paper: bool | None = None
+):
     key = _paper_state_key(path)
     gate = _paper_gate()
     admitted = False
@@ -313,7 +316,9 @@ async def _paper_operation(path: str, *, generating: bool):
         if generating:
             # Commit a tiny, private queue receipt before acknowledging the
             # request. A backend crash must not silently erase a waiting job.
-            _write_queue_status(path, "queued", now)
+            _write_queue_status(
+                path, "queued", now, automatically_score_paper=automatically_score_paper
+            )
         _busy_paper_projects.add(key)
         if generating:
             _paper_waiters.append(key)
@@ -325,6 +330,11 @@ async def _paper_operation(path: str, *, generating: bool):
                 "started_at": now,
                 "updated_at": now,
                 "elapsed_seconds": 0,
+                **(
+                    {"automatically_score_paper": automatically_score_paper}
+                    if automatically_score_paper is not None
+                    else {}
+                ),
             }
             if (
                 len(_generating_paper_projects) >= MAX_CONCURRENT_PAPER_GENERATIONS
@@ -347,6 +357,19 @@ async def _paper_operation(path: str, *, generating: bool):
                 from sigma.memory_guard import require_capacity
 
                 require_capacity()
+                # Transfer the frozen option before clearing the queue receipt.
+                # A crash before the first full checkpoint must retain it.
+                if automatically_score_paper is not None:
+                    prior = _read_progress_status(path)
+                    if prior is None or prior["status"] == "complete":
+                        prior = {
+                            **_queued_progress[key],
+                            "run_id": _paper_run_id.get() or uuid4().hex,
+                            "status": "running",
+                        }
+                    _write_progress_status(
+                        path, {**prior, "automatically_score_paper": automatically_score_paper}
+                    )
                 # Never start provider work with a stale queued receipt.
                 _clear_queue_status(path)
                 _paper_waiters.popleft()
@@ -382,6 +405,7 @@ async def _paper_operation(path: str, *, generating: bool):
                             MESSAGE
                             if critical
                             else "Cancelled before paper generation began; no provider calls were made.",
+                            automatically_score_paper=automatically_score_paper,
                         )
                     except (OSError, ProjectError):
                         logging.getLogger("sigma.lifecycle").error(
@@ -432,7 +456,20 @@ _submission_tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
 _stop_requested_keys: set[str] = set()
 
 
-def register_submission(path: str, task: asyncio.Task[dict[str, Any]]) -> None:
+def _frozen_auto_score(path: str, requested: bool) -> bool:
+    """Preserve an accepted run's choice, including before authoring starts."""
+    receipt = _read_queue_status(path)
+    if receipt is not None:
+        return receipt.get("automatically_score_paper", True)
+    prior = _read_progress_status(path)
+    if prior is not None and prior["status"] != "complete":
+        return prior.get("automatically_score_paper", True)
+    return requested
+
+
+def register_submission(
+    path: str, task: asyncio.Task[dict[str, Any]], *, automatically_score_paper: bool = True
+) -> None:
     """Reserve the job and fsync its receipt before the HTTP response begins."""
     key = _paper_state_key(path)
     existing = _submission_tasks.get(key)
@@ -442,7 +479,12 @@ def register_submission(path: str, task: asyncio.Task[dict[str, Any]]) -> None:
     started_at = _now()
     # API task scheduling is deferred until the request yields; committing
     # here guarantees an accepted submission survives a crash before it runs.
-    _write_queue_status(path, "queued", started_at)
+    _write_queue_status(
+        path,
+        "queued",
+        started_at,
+        automatically_score_paper=_frozen_auto_score(path, automatically_score_paper),
+    )
     receipt = _read_reset_ledger(path)
     if receipt is not None and not receipt["attempt_started"]:
         _write_reset_ledger(path, {**receipt, "attempt_started": True})
@@ -478,6 +520,7 @@ def register_submission(path: str, task: asyncio.Task[dict[str, Any]]) -> None:
                 "failed" if critical or not completed.cancelled() else "cancelled",
                 receipt["started_at"],
                 reason,
+                automatically_score_paper=receipt.get("automatically_score_paper", True),
             )
         except (OSError, ProjectError):
             logging.getLogger("sigma.lifecycle").error("paper.submission_receipt_recovery_failed")
@@ -4836,6 +4879,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "section_dispatches",
         "legacy_ambiguous_sections",
         "include_diagrams",
+        "automatically_score_paper",
         "proofreading",
         "proofreading_calls_prior",
         "writing_sources",
@@ -5095,6 +5139,8 @@ def _load_work(path: str) -> dict[str, Any] | None:
     value.setdefault("one_shot_draft", None)
     if "include_diagrams" in value and type(value["include_diagrams"]) is not bool:
         raise ProjectError("Long-paper diagram selection is invalid")
+    if type(value.get("automatically_score_paper", True)) is not bool:
+        raise ProjectError("Paper automatic scoring selection is invalid")
     # Optional diagnostic metadata must never block recovery of paid work.
     if "visual_selection" in value:
         value["visual_selection"] = _normalize_visual_selection(value["visual_selection"])
@@ -5360,9 +5406,11 @@ def _load_work(path: str) -> dict[str, Any] | None:
                         "last_progress_at",
                         "output_delta_count",
                         "substep_started_at",
+                        "automatically_score_paper",
                     }
                 )
             )
+            or type(progress_state.get("automatically_score_paper", True)) is not bool
             or (
                 "sections_total" in progress_state
                 and (
@@ -5485,6 +5533,7 @@ def _save_work(path: str, state: dict[str, Any]) -> None:
                     ),
                     "model": state.get("model"),
                     "reasoning_effort": state.get("reasoning_effort"),
+                    "automatically_score_paper": state.get("automatically_score_paper", True),
                     # The checkpoint is already durable; the small receipt is
                     # advisory and must not turn a committed write into failure.
                     "resume_stage": _unfinished_resume_stage(state),
@@ -5600,6 +5649,7 @@ def _write_progress_status(path: str, state: dict[str, Any]) -> None:
         "model",
         "reasoning_effort",
         "resume_stage",
+        "automatically_score_paper",
     )
     # Progress frames can arrive after the last durable checkpoint. Keep the
     # last committed resume plan unless this write provides a newer one.
@@ -5649,6 +5699,7 @@ def _read_progress_status(path: str) -> dict[str, Any] | None:
             or not isinstance(state.get("started_at"), str)
             or not isinstance(state.get("updated_at"), str)
             or type(state.get("elapsed_seconds")) is not int
+            or type(state.get("automatically_score_paper", True)) is not bool
             or (
                 "resume_stage" in state
                 and state["resume_stage"] is not None
@@ -5663,6 +5714,7 @@ def _read_progress_status(path: str) -> dict[str, Any] | None:
                     "proofreading",
                     "compile",
                     "scoring",
+                    "finishing",
                 }
             )
             or (
@@ -5847,6 +5899,8 @@ def _write_queue_status(
     status: Literal["queued", "cancelled", "failed"],
     started_at: str,
     reason: str | None = None,
+    *,
+    automatically_score_paper: bool | None = None,
 ) -> None:
     file = _queue_status_file(path, create=True)
     record: dict[str, Any] = {
@@ -5857,6 +5911,8 @@ def _write_queue_status(
     }
     if reason:
         record["detail"] = reason[:500]
+    if automatically_score_paper is not None:
+        record["automatically_score_paper"] = automatically_score_paper
     staged = _stage(file.parent, _json(record))
     try:
         os.replace(staged, file)
@@ -5899,6 +5955,7 @@ def _read_queue_status(path: str) -> dict[str, Any] | None:
             or not isinstance(value.get("started_at"), str)
             or not isinstance(value.get("updated_at"), str)
             or (value.get("detail") is not None and not isinstance(value["detail"], str))
+            or type(value.get("automatically_score_paper", True)) is not bool
         ):
             raise ValueError("invalid queue status")
         if (
@@ -6035,6 +6092,9 @@ def run_progress_list(path: str) -> list[dict[str, Any]]:
                     "status": "complete",
                     "stage": "complete",
                     "paper_id": published_id,
+                    "automatically_score_paper": (saved_progress or {}).get(
+                        "automatically_score_paper", True
+                    ),
                     **(
                         {"elapsed_seconds": saved_progress["elapsed_seconds"]}
                         if saved_progress is not None
@@ -6276,6 +6336,7 @@ def progress_status(path: str) -> dict[str, Any] | None:
                     "total": None,
                     "started_at": receipt["started_at"],
                     "elapsed_seconds": elapsed,
+                    "automatically_score_paper": receipt.get("automatically_score_paper", True),
                     **(
                         {"failure_reason": receipt["detail"]}
                         if receipt["status"] == "failed" and receipt.get("detail")
@@ -6322,6 +6383,7 @@ def progress_status(path: str) -> dict[str, Any] | None:
     return {
         "status": status,
         "stage": state["stage"],
+        "automatically_score_paper": state.get("automatically_score_paper", True),
         **({"paper_id": state["paper_id"]} if isinstance(state.get("paper_id"), str) else {}),
         **({"resume_stage": resume_stage} if resume_stage is not None else {}),
         "current": state["current"],
@@ -6426,6 +6488,8 @@ def finish_progress(
             frozen["paper_id"] = published_id
             frozen["detail"] = (
                 "PDF generated; scoring did not finish. Check the saved score or use Score paper to retry."
+                if state.get("automatically_score_paper", True)
+                else "PDF saved; generation stopped."
             )
             if not critical:
                 try:
@@ -6577,7 +6641,7 @@ def _rebase_explicit_restart(
         provider_calls_total=int(checkpoint.get("provider_calls_total", 0)),
         prior_runs=list(checkpoint.get("prior_runs", [])),
         kind=kind,
-    )
+    ) | {"automatically_score_paper": checkpoint.get("automatically_score_paper", True)}
 
 
 async def _restart_work_locked(
@@ -6775,7 +6839,7 @@ def _unfinished_resume_stage(work: Mapping[str, Any] | None) -> str | None:
     if not work:
         return None
     if work.get("published_paper_id"):
-        return "scoring"
+        return "scoring" if work.get("automatically_score_paper", True) else "finishing"
     if not isinstance(work.get("frozen_package"), dict):
         return None
     progress = work.get("progress") or {}
@@ -6819,7 +6883,7 @@ def unfinished_restart_options(path: str, *, allow_active: bool = False) -> dict
             return {
                 "snapshot_sha256": work["snapshot_sha256"],
                 "stages": [],
-                "resume_stage": "scoring",
+                "resume_stage": _unfinished_resume_stage(work),
                 "published_paper_id": published_id,
             }
         # A marker written just before PDF persistence is not publication.
@@ -6923,6 +6987,7 @@ async def restart_unfinished_step(
         next_work["unfinished_restart_request_id"] = request_id
         next_work["unfinished_restart_stage"] = stage
         next_work["include_diagrams"] = bool(work.get("include_diagrams", True))
+        next_work["automatically_score_paper"] = work.get("automatically_score_paper", True)
 
         # Restore only earlier completed stages, never a later result or
         # an ambiguous dispatch marker from the previous authoring attempt.
@@ -14310,8 +14375,13 @@ async def _generate_impl(
     authorized_recovery_section: int | None = None,
     authorized_provider_change: bool = False,
     authorized_recovery_sections: list[int] | None = None,
+    automatically_score_paper: bool = True,
 ) -> dict[str, Any]:
-    async with _paper_operation(path, generating=True), _paper_model_selection_scope():
+    automatically_score_paper = _frozen_auto_score(path, automatically_score_paper)
+    async with (
+        _paper_operation(path, generating=True, automatically_score_paper=automatically_score_paper),
+        _paper_model_selection_scope(),
+    ):
         project_key = _paper_state_key(path)
         _started_paper_attempts.add(project_key)
         logging.getLogger("sigma.lifecycle").info(
@@ -14329,6 +14399,8 @@ async def _generate_impl(
         last_output_write = 0.0
         output_delta_count = 0
         incoming_checkpoint = _load_work(path)
+        if incoming_checkpoint is not None:
+            automatically_score_paper = incoming_checkpoint.get("automatically_score_paper", True)
         # Pre-fix versions deleted their authoring checkpoint before scoring,
         # but left a progress sidecar containing the published paper ID.
         legacy_scoring_id: str | None = None
@@ -14378,7 +14450,7 @@ async def _generate_impl(
             "explicit_restart_pending"
         ):
             if incoming_checkpoint.get("published_paper_id"):
-                resume_floor = "scoring"
+                resume_floor = "scoring" if automatically_score_paper else "finishing"
             elif incoming_checkpoint.get("pdf_checkpoint") or incoming_checkpoint.get(
                 "proofread_ready"
             ):
@@ -14542,6 +14614,7 @@ async def _generate_impl(
                 "updated_at": now,
                 "elapsed_seconds": elapsed,
                 "output_delta_count": output_delta_count,
+                "automatically_score_paper": automatically_score_paper,
                 "substep_started_at": (
                     previous_active["substep_started_at"]
                     if previous_active
@@ -14618,6 +14691,7 @@ async def _generate_impl(
                         "started_at": started_at,
                         "run_id": run_id,
                         "elapsed_seconds": elapsed,
+                        "automatically_score_paper": automatically_score_paper,
                         "detail": detail,
                         "sections_total": saved_progress.get("sections_total"),
                         "last_progress_at": saved_progress.get("last_progress_at"),
@@ -14721,6 +14795,7 @@ async def _generate_impl(
         ).hexdigest()
         if checkpoint is not None:
             work = checkpoint
+            work["automatically_score_paper"] = automatically_score_paper
         long_form = _paper_long_form(package, force_long_form=force_long_form, existing=checkpoint)
         expected_kind = "long_form" if long_form else "one_shot"
 
@@ -14852,6 +14927,7 @@ async def _generate_impl(
             )
             work["frozen_package"] = package
             work["include_diagrams"] = include_diagrams
+            work["automatically_score_paper"] = automatically_score_paper
             _save_work(path, work)
             # New work is durable before consuming reset accounting; a crash
             # here can be retried without losing prior attempted-call totals.
@@ -14907,7 +14983,7 @@ async def _generate_impl(
             # the in-memory snapshot used to publish its PDF. Always consult
             # the durable record when crossing the Score -> Finish boundary.
             durable_score = get_paper(path, paper_id, include_tex=False).get("score")
-            if durable_score is None:
+            if automatically_score_paper and durable_score is None:
                 score_phase = "Waiting for scoring lock"
                 await report("scoring", None, None, detail=score_phase)
 
@@ -15617,6 +15693,7 @@ async def _generate_impl(
                 "include_sigma_issues": include_sigma_issues,
                 "include_diagrams": include_diagrams,
                 "include_diagrams_and_tables": include_diagrams,
+                "automatically_score_paper": automatically_score_paper,
                 "diagram_count": len(draft.diagrams),
                 "map_count": len(draft.maps),
                 "evidence_batch_limit": MAX_EVIDENCE_BATCHES if long_form else 0,
@@ -16572,6 +16649,7 @@ async def generate(
     authorized_recovery_section: int | None = None,
     authorized_provider_change: bool = False,
     authorized_recovery_sections: list[int] | None = None,
+    automatically_score_paper: bool = True,
 ) -> dict[str, Any]:
     """Run independently of a browser stream, with explicit cancellation only."""
     from sigma.memory_guard import require_capacity
@@ -16600,6 +16678,7 @@ async def generate(
             authorized_recovery_section,
             authorized_provider_change,
             authorized_recovery_sections,
+            automatically_score_paper,
         )
     )
     _generation_tasks[key] = task
