@@ -4886,8 +4886,20 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
             section_numbers=[2],
         ),
     ]
-    plan = plan.model_copy(update={"publication_layout": layout, "intent_coverage": coverage})
+    # Both sections use C1, but have different explanatory responsibilities.
+    sections = [
+        plan.sections[0].model_copy(
+            update={"purpose": "Explain the candidate and its detailed construction."}
+        ),
+        plan.sections[1].model_copy(
+            update={"purpose": "Assess the distinct unresolved verification obligation."}
+        ),
+    ]
+    plan = plan.model_copy(
+        update={"publication_layout": layout, "intent_coverage": coverage, "sections": sections}
+    )
     section_input = {
+        "section_number": 1,
         "evidence_notes": ["Distinct proof or decision evidence."],
         "original_research_excerpts": ["The original supporting passage must survive."],
     }
@@ -4896,6 +4908,10 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
     assert full_context["conclusions"] == plan.conclusions
     assert full_context["limitations"] == plan.limitations
     assert full_context["publication_layout"] == layout.model_dump()
+    shared_rows = [{"claim_id": "C1", "section_numbers": [1, 2]}]
+    assert full_context["shared_claim_sections"] == shared_rows
+    # Without space for the complete mapping, it can be omitted but never
+    # truncated into a misleading claim assignment or displace evidence.
     no_room = len(papers._json(section_input))
     assert papers._section_editorial_context(plan, section_input, no_room) == {}
     for budget in (no_room + 100, no_room + 500):
@@ -4907,7 +4923,24 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
             )
         for field in ("conclusions", "limitations", "open_obligations"):
             assert all(item in getattr(plan, field) for item in selected.get(field, []))
+        assert selected.get("shared_claim_sections", []) in ([], shared_rows)
     assert section_input == original_input
+    exclusive_plan = plan.model_copy(
+        update={"sections": [sections[0], sections[1].model_copy(update={"claim_ids": []})]}
+    )
+    assert "shared_claim_sections" not in papers._section_editorial_context(
+        exclusive_plan, section_input, 218_000
+    )
+    near_limit = {**section_input, "padding": "é" * 108_000}
+    near_limit_original = copy.deepcopy(near_limit)
+    for budget in (len(papers._json(near_limit)) + 100, 218_000):
+        selected = papers._section_editorial_context(plan, near_limit, budget)
+        if selected:
+            assert (
+                len(papers._json({**near_limit, "planned_editorial_context": selected})) <= budget
+            )
+        assert selected.get("shared_claim_sections", []) in ([], shared_rows)
+    assert near_limit == near_limit_original
     state = papers._new_work(digest, "fast-fixture", "b" * 64, "fixture-model", "high")
 
     dispatched: list[str] = []
@@ -4921,10 +4954,17 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
         assert input_value["project_question"] == question
         assert input_value["desired_outcomes"] == project["desired_outcomes"]
         assert input_value["paper_requirements"] == project["paper_requirements"]
+        instructions = " ".join(payload["instructions"].split())
         if schema_name == "sigma_long_paper_plan":
+            assert "When sections share a claim, use their purposes" in instructions
             result: papers.LongPaperPlan | papers.LongSectionDraft = plan
         else:
             assert schema_name == "sigma_long_paper_section"
+            assert "refer briefly to explanations assigned elsewhere" in instructions
+            assert input_value["paper_section_roles"] == [
+                {"number": index, "heading": item.heading, "purpose": item.purpose}
+                for index, item in enumerate(sections, 1)
+            ]
             assert input_value["commissioned_items"] == [
                 item.model_dump()
                 for item in coverage
@@ -4935,10 +4975,20 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
             assert context["conclusions"] == plan.conclusions
             assert context["limitations"] == plan.limitations
             assert context["problem_framing"] == plan.problem_framing
+            assert context["shared_claim_sections"] == shared_rows
+            assert input_value["shared_claim_register"] == [
+                claim.model_dump() for claim in plan.claims
+            ]
             assert "never force agreement" in payload["instructions"]
             assert len(payload["input"].encode()) <= 220_000
+            # Synthetic outputs exercise distinct responsibilities without
+            # pretending that the provider-free test measures prose quality.
             result = papers.LongSectionDraft(
-                paragraphs=["The candidate leaves a material proof obligation."]
+                paragraphs=[
+                    "The candidate leaves a material proof obligation."
+                    if input_value["section_number"] == 1
+                    else "Whether every crossed cell splits into two still requires a proof."
+                ]
             )
         return httpx.Response(
             200,
@@ -4976,6 +5026,12 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
     assert calls == 1 + len(plan.sections) and batches == 0
     assert generated.publication_layout == layout
     assert generated.intent_coverage == coverage
+    assert generated.claims == plan.claims
+    assert [section.claim_ids for section in generated.sections] == [["C1"], ["C1"]]
+    assert generated.sections[0].paragraphs == ["The candidate leaves a material proof obligation."]
+    assert generated.sections[1].paragraphs == [
+        "Whether every crossed cell splits into two still requires a proof."
+    ]
     # The final question is mapped, but the long preceding text is not
     # silently certified just because one valid excerpt was found.
     assert any("problem" in item for item in papers._intent_coverage_warnings(generated, project))
@@ -5024,7 +5080,8 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
     assert r"\section{Open obligations}" not in tex
     assert r"\section{Remaining questions}" in tex
     assert "The independent construction check remains unresolved." in tex
-    assert tex.count("The candidate leaves a material proof obligation.") == len(plan.sections)
+    assert tex.count("The candidate leaves a material proof obligation.") == 1
+    assert "Whether every crossed cell splits into two still requires a proof." in tex
     legacy = papers._tex(draft(), [], digest, include_research_details=False)
     assert r"\begin{abstract}" in legacy
     assert r"\section{Open obligations}" in legacy
@@ -5222,6 +5279,11 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             assert payload["instructions"].count(guide["markdown"]) == 1
             instructions = " ".join(payload["instructions"].split())
             assert "first-pass comprehension, not maximum compression" in instructions
+            if stage != "sigma_long_paper_section":
+                assert (
+                    "Give each detailed explanation and decisive qualification one natural home"
+                    in (instructions)
+                )
             assert "normally in two to five sentences" not in instructions
             assert "Unpack a difficult relationship into separate sentences" in instructions
             assert "silently reread the prose as the intended reader" in instructions

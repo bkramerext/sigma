@@ -1268,8 +1268,9 @@ follow; additional words are justified when they clarify a necessary step. Let e
 develop a distinct idea, with natural transitions that carry the argument forward rather than
 a prescribed sentence count or repeated pattern. Use precise technical terms and definitions
 where needed. Explain the purpose and consequence of equations or figures; protect mathematical
-notation with $...$ delimiters. Keep the decisive qualification with the finding it limits,
-without repeatedly disclaiming the entire paper or re-explaining the same result.
+notation with $...$ delimiters. Give each detailed explanation and decisive qualification one
+natural home with the finding it limits. Restate it concisely when needed for a summary or a
+different inference; do not repeat the full explanation or suppress a material distinction.
 Before returning the structured draft, silently reread the prose as the intended reader.
 Revise unclear referents, compressed relationships, abrupt transitions and needless repetition
 in this same response. Preserve the exact claim scope, evidence links, citations, numbers,
@@ -11402,6 +11403,30 @@ def _section_editorial_context(
         context["reader_guide"] = plan.reader_guide.model_dump()
         if len(_json({**section_input, "planned_editorial_context": context})) > max_input_bytes:
             context.pop("reader_guide")
+    # Link this section's shared claims to the other planned purposes, not
+    # to their evidence or to an inferred primary owner. The planner chooses
+    # the explanatory home in the existing purpose field. Each row contains
+    # all assigned sections or is omitted; an absent row is not exclusivity.
+    number = section_input.get("section_number")
+    if type(number) is int and 1 <= number <= len(plan.sections):
+        rows = []
+        for claim_id in dict.fromkeys(plan.sections[number - 1].claim_ids):
+            section_numbers = [
+                index
+                for index, section in enumerate(plan.sections, 1)
+                if claim_id in section.claim_ids
+            ]
+            if len(section_numbers) < 2:
+                continue
+            rows.append({"claim_id": claim_id, "section_numbers": section_numbers})
+            context["shared_claim_sections"] = rows
+            if (
+                len(_json({**section_input, "planned_editorial_context": context}))
+                > max_input_bytes
+            ):
+                rows.pop()
+                if not rows:
+                    context.pop("shared_claim_sections")
     return context
 
 
@@ -12063,12 +12088,14 @@ Use a separate reader_guide only when it helps without repeating the opening. As
 exact evidence_refs from the index and claim_ids
 from your claim register. Do not treat the index as proof of exhaustive semantic review; preserve
 its contradictions and limitations. Use enough sections to cover the study and its evidence
-without repetition. Plan the leanest coherent article: each section must make a distinct
-contribution, not merely reintroduce the previous section's definitions or summarize it again.
+without repetition. Plan the leanest coherent article. When sections share a claim, use their
+purposes to identify where its detailed explanation belongs and what distinct inference or
+necessary setup the other sections contribute. Give each material qualification a natural home
+without withholding a condition essential to another section's reasoning.
 Prefer informative, concise headings with no numeric prefixes; TeX adds section numbers.
 Plan the argument as an answer to the project's commissioned questions and deliverables.
-Make the important findings readily identifiable with their boundaries; allocate space by importance
-to the reader, and assign each section a distinct contribution.
+Make the important findings readily identifiable with their boundaries; allocate space by
+importance to the reader.
 Reserve a worked example or explanatory figure for a step whose reasoning would
 otherwise be hard to follow. A figure must explain a supported relation, not
 decorate the paper. The conclusion must answer the opening question at the
@@ -12344,11 +12371,11 @@ when a referent would otherwise be unclear; use ordinary verbs to explain the re
 Unpack a difficult relationship into separate sentences when that helps the reader understand
 it. Develop a distinct idea in each paragraph; vary paragraph and sentence length naturally.
 Do not pad or repeat a result to meet a length target, or cut an indispensable step for brevity.
-Use the supplied paper-wide thesis and section-role map as editorial constraints.
-Advance this section's specific claim or analysis without restating the introduction or
-background, methods, objections or caveats assigned to other sections, unless a detail is
-needed here to understand the inference. Begin with the subject matter and let each step
-lead naturally to the next. Connect the claim to specific evidence and explain why it
+Use the paper-wide thesis and section-role map to locate each detailed explanation and
+qualification in its natural home. Advance this section's distinct inference; refer briefly
+to explanations assigned elsewhere rather than reproduce them. Retain any condition,
+contrary evidence, definition or proof step needed to understand this inference. Begin
+with the subject matter and let each step lead naturally to the next. Connect the claim to specific evidence and explain why it
 supports the inference. Define terms and symbols before using them; introduce each
 equation's purpose and interpret its consequence in prose. Use a concrete,
 source-supported example when an abstraction would otherwise hide the method.
@@ -12383,13 +12410,13 @@ or document markup."""
     section_instructions += editorial_guide.instructions(package)
     if package.get("editorial_guide", {}).get("version") == "1.2":
         section_instructions += (
-            "\n\nThe optional planned_editorial_context shows prose already assigned to "
-            "the opening, limitations and closing judgment. It is not research evidence or "
-            "an authoritative conclusion. Develop the assigned section's reasoning rather "
-            "than repeating those passages. If a material qualification is needed to "
-            "understand this section's argument, include it here. If the evidence conflicts "
-            "with the planned thesis or conclusion, explain the conflict; never force agreement. "
-            "A proof must retain all indispensable logical steps and assumptions."
+            "\n\nThe optional planned_editorial_context shows planned surrounding prose and "
+            "shared_claim_sections links claim IDs to the corresponding paper_section_roles. "
+            "Use those purposes to locate detailed explanations; absent links do not imply "
+            "exclusive assignment. This context is not evidence or an authoritative conclusion. "
+            "If the evidence conflicts with the planned thesis or conclusion, explain the "
+            "conflict; never force agreement. A proof must retain all indispensable logical "
+            "steps and assumptions."
         )
     section_instructions += (
         "\nThe author intent coverage entries are planned obligations, not evidence. "
