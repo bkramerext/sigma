@@ -1260,27 +1260,27 @@ performed on saved evidence, not imperatives addressed to the writer (such as "U
 "Evaluate", or "Test") or unperformed experiments presented as completed work.
 Supply a reader_guide only if a separate navigation aid materially helps the intended reader;
 otherwise return null. Do not repeat the opening or introduce new findings there.
-Be an exacting editor. Write one substantive idea per paragraph, typically two to five
-sentences. Prefer short, active sentences and precise definitions; avoid inflated language,
-throat-clearing, repetition, and re-explaining results introduced earlier. Do not duplicate
-framing or methods content in each findings section. Separate important equations from prose
-with $...$ math delimiters; protect inline mathematical notation with $...$. State
-limitations once, in the relevant argument or limitations section, without repeatedly disclaiming
-the entire paper. Maintain full evidentiary fidelity without adding length for its own sake.
-Make the reasoning easy to follow on a first read: each section should state its specific
-question or test near the start, then move through the relevant premise, evidence or derivation,
-inference, and boundary in that order. Use a short transition when the next step depends on the
-previous one. Explain an equation or figure in plain language immediately after it appears.
-Keep necessary definitions and proof steps, but cut a sentence if it only restates a result,
-limitation, or plan already given. Match length to the distinct argument: a self-contained proof
-may need only a few paragraphs, while an evidence-rich study may need more. Never pad a
-section to meet a generic word target. Preserve every indispensable derivation and caveat.
+Write for first-pass comprehension, not maximum compression. Name the actual people, objects,
+conditions or quantities involved when a referent would otherwise be unclear. Use ordinary
+verbs to explain what happens, what the evidence establishes and what remains uncertain.
+Unpack a difficult relationship into separate sentences when that makes the meaning easier to
+follow; additional words are justified when they clarify a necessary step. Let each paragraph
+develop a distinct idea, with natural transitions that carry the argument forward rather than
+a prescribed sentence count or repeated pattern. Use precise technical terms and definitions
+where needed. Explain the purpose and consequence of equations or figures; protect mathematical
+notation with $...$ delimiters. Keep the decisive qualification with the finding it limits,
+without repeatedly disclaiming the entire paper or re-explaining the same result.
+Before returning the structured draft, silently reread the prose as the intended reader.
+Revise unclear referents, compressed relationships, abrupt transitions and needless repetition
+in this same response. Preserve the exact claim scope, evidence links, citations, numbers,
+assumptions, meaningful uncertainty and indispensable technical reasoning. Return only the
+requested JSON; no separate editorial commentary, extra content or length target.
 
 SUBSTANTIVE REASONING: Organize the work around the commissioned questions and supported
 findings, including an explicit gap when a material deliverable cannot be fulfilled. State the estimand, theorem, mechanism, decision criterion, or
-hypothesis before interpreting its significance. For each major result, expose
-its assumptions, source-specific warrant, important competing explanation or
-counterexample, and what observation or proof would change the conclusion.
+hypothesis before interpreting its significance. Explain the
+source-specific warrant and material assumptions, competing explanations, counterexamples
+and conditions that could change the conclusion where they matter to the argument.
 Distinguish defined quantities, exact conditional deductions, retrospective
 research arguments, performed empirical observations and proposed tests.
 Write an evidence-backed discussion that compares interpretations rather than
@@ -12134,22 +12134,18 @@ supplied notes and the section's fixed claim IDs. Preserve uncertainty, contradi
 results, and study limitations. Do not invent data, analyses, experiments, citations, or claims.
 Explain substantive reasoning and methods rather than narrating internal AI agents, turn counts,
 source IDs, verification workflow or checkpoint mechanics. Avoid repeating generic process caveats;
-state consequential evidence limitations once where they matter. Develop the section's distinct
-argument without restating the introduction, other sections, or the same result. Write
-short, purposeful paragraphs, typically two to five sentences with one idea each; do not place
-a whole section into one paragraph. Favor economy and precision over rhetorical padding.
-There is no minimum section length. Write only as much as this section's distinct
-proof, reasoning, evidence, or counterexamples genuinely require. A simple result may need
-just a few rigorous paragraphs; a difficult argument may need substantially more.
-Do not pad, split, or repeat a result to achieve a length target.
+state consequential evidence limitations where they matter. Write for first-pass comprehension,
+not maximum compression. Name the actual people, objects, conditions or quantities involved
+when a referent would otherwise be unclear; use ordinary verbs to explain the relationships.
+Unpack a difficult relationship into separate sentences when that helps the reader understand
+it. Develop a distinct idea in each paragraph; vary paragraph and sentence length naturally.
+Do not pad or repeat a result to meet a length target, or cut an indispensable step for brevity.
 Use the supplied paper-wide thesis and section-role map as editorial constraints.
-Advance this section's specific claim or analysis; do not re-explain background,
-methods, objections, or caveats assigned to other sections. Open with a substantive
-topic sentence explaining what this section contributes to the central argument.
-Use short transitions that name the logical relation between steps: consequence,
-qualification, contrast, or the next unresolved question. For each major result,
-connect the claim to specific evidence and explain why that evidence supports
-the inference. Define terms and symbols before using them; introduce each
+Advance this section's specific claim or analysis without restating the introduction or
+background, methods, objections or caveats assigned to other sections, unless a detail is
+needed here to understand the inference. Begin with the subject matter and let each step
+lead naturally to the next. Connect the claim to specific evidence and explain why it
+supports the inference. Define terms and symbols before using them; introduce each
 equation's purpose and interpret its consequence in prose. Use a concrete,
 source-supported example when an abstraction would otherwise hide the method.
 Put a compact worked illustration in the examples field when it makes a
@@ -12157,10 +12153,13 @@ specific inference or counterexample easier to inspect. Mark hypothetical
 values as hypothetical, use only this section's supported claims, and do not
 repeat the same example at length in the main prose.
 Avoid formulaic signposts, such as repeatedly announcing 'in this section'.
-Close by stating what the evidence changes about that argument, without a generic
-summary or repeated provisional-status disclaimer. The paper-wide abstract and
-other section purposes provide structure, NOT additional factual evidence; support
-all claims only with this section's supplied research notes and original excerpts.
+Conclude the section's reasoning without an obligatory recap or repeated provisional-status
+disclaimer. Before returning the structured section, silently reread the prose as the intended
+reader. Revise unclear referents, compressed relationships, abrupt transitions and needless
+repetition in this same response; preserve fixed claim IDs, evidence, citations, numbers,
+assumptions, meaningful uncertainty and indispensable technical reasoning. The paper-wide
+abstract and other section purposes provide structure, NOT additional factual evidence;
+support all claims only with this section's supplied research notes and original excerpts.
 Use explicit $...$ inline math and $...$ standalone math for EVERY mathematical expression;
 write $a_{n+3}$ rather than a_(n+3). Do not emit TeX commands outside math delimiters
 or document markup."""

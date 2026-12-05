@@ -5079,6 +5079,24 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
         session["investigation_type"] = domain
         evidence_sentinel = "Measured sample: independently recorded 17 observations."
         session["reasoning_steps"].append(evidence_sentinel + " " + "é" * 5_000)
+        # Benign semantic fixture: the clearer wording preserves both modal claims.
+        # These are supplied mock responses, not measured model improvements.
+        original_prose = (
+            "Data availability is not proof of recovery, and a valid retry "
+            "may still leave records unavailable."
+        )
+        revised_prose = (
+            "Having the input data available does not guarantee that the service recovers "
+            "the records. Even when the service retries correctly, some records may remain "
+            "unavailable."
+        )
+        proof_prose = (
+            "For n=0 the empty arrangement has one region. At step k, the new line "
+            "has at most k-1 distinct crossings, hence at most k pieces. Whether each "
+            "crossed cell splits into two still requires a proof."
+        )
+        if domain == "engineering":
+            session["reasoning_steps"].append(original_prose)
         method_rows = []
         writing_sources = []
         references = []
@@ -5162,6 +5180,22 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
         plan = plan.model_copy(update={"intent_coverage": [coverage]})
         short = draft(package["sources"][0]["id"])
         short = short.model_copy(update={"intent_coverage": [coverage]})
+        fixture_prose = {
+            "engineering": revised_prose,
+            "mathematical": proof_prose,
+        }.get(domain, "The saved evidence leaves the final question unanswered.")
+        if domain == "engineering":
+            claim = plan.claims[0].model_copy(
+                update={
+                    "statement": original_prose,
+                    "status": "conditional",
+                    "reasoning": "The saved record preserves both limits on recovery.",
+                }
+            )
+            plan = plan.model_copy(update={"claims": [claim]})
+            short = short.model_copy(update={"claims": [claim]})
+        short_section = short.sections[0].model_copy(update={"paragraphs": [fixture_prose]})
+        short = short.model_copy(update={"sections": [short_section, *short.sections[1:]]})
         seen: list[str] = []
         billable: dict[str, int] = {}
         stage_sizes: dict[str, int] = {}
@@ -5180,6 +5214,14 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             input_value = json.loads(payload["input"])
             seen.append(stage)
             assert payload["instructions"].count(guide["markdown"]) == 1
+            instructions = " ".join(payload["instructions"].split())
+            assert "first-pass comprehension, not maximum compression" in instructions
+            assert "Unpack a difficult relationship into separate sentences" in instructions
+            assert "silently reread the prose as the intended reader" in instructions
+            assert "meaningful uncertainty and indispensable technical reasoning" in instructions
+            assert "no separate editorial commentary" in instructions or (
+                stage == "sigma_long_paper_section"
+            )
             assert paper_writing_sources.DOMAIN_GUIDANCE_INSTRUCTIONS in payload["instructions"]
             assert "editorial_guide" not in input_value
             assert input_value["domain_guidance_delivery"] == domain_delivery
@@ -5214,9 +5256,14 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
                     assert evidence_sentinel in json.dumps(
                         input_value["evidence_notes"], ensure_ascii=False
                     )
-                    result = papers.LongSectionDraft(
-                        paragraphs=["The saved evidence leaves the final question unanswered."]
-                    )
+                    if domain == "engineering":
+                        assert original_prose in json.dumps(
+                            input_value["evidence_notes"], ensure_ascii=False
+                        )
+                        assert input_value["shared_claim_register"][0]["statement"] == (
+                            original_prose
+                        )
+                    result = papers.LongSectionDraft(paragraphs=[fixture_prose])
             return httpx.Response(
                 200,
                 json={
@@ -5383,6 +5430,15 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
         assert seen == expected
         assert calls == 2 and batches == 0
         assert short_result.intent_coverage == long_result.intent_coverage == [coverage]
+        assert short_result.sections[0].paragraphs == [fixture_prose]
+        assert long_result.sections[0].paragraphs == [fixture_prose]
+        if domain == "engineering":
+            assert short_result.claims == long_result.claims == plan.claims
+            assert long_result.claims[0].statement == original_prose
+            assert long_result.claims[0].status == "conditional"
+        if domain == "mathematical":
+            assert long_result.claims == plan.claims
+            assert long_result.claims[0].status == "unresolved"
         assert papers._intent_coverage_warnings(long_result, project)
         funding = {
             "remaining_usd": 100.0,
