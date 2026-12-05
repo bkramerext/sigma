@@ -7866,6 +7866,7 @@ def _check_longtable_caption_width() -> None:
 
     old_pages = compile_table(legacy, full_width=False)
     new_pages = compile_table(current, full_width=True)
+
     # Caption line count is independent of the exact page-break boundary.
     def caption_lines(pages: list[str]) -> int:
         return len(pages[0].split("Table 1:", 1)[1].split("Method", 1)[0].splitlines())
