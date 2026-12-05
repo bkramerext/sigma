@@ -1,3 +1,3 @@
-CAMPAIGN #1246 — INDIGO — MESSAGE 202612040017
-STATUS: ACTIVE; HIGH mandatory. Bounded final correction verification M #1249 exact 728f2c312aa8ac68b6e06ab47010b7591d1cf822: check residual resume truthfulness, current-invocation expansion label and preserved bounded compiler fallback reason, fixture assertions, Ruff-only changes. Post clearance or real material blocker directly on PR, no repeat formal review. B source clear e08c31e0, owner handling CI; no redundant review unless semantic changes. Coordinator merges after exact CI. No paid calls/deploy.
-WAKE | I | NOW
+CAMPAIGN #1246 P0 — INDIGO — MESSAGE 202612050001
+STATUS STANDBY; HIGH mandatory. Read amended #1246. Prior reviews complete and merged. O leads authoring cause, M visual cause, B scoring provenance; await coordinator dispatch of bounded independent review per implementation PR. Independent empirical acceptance must not equate CI or improved score with actual reader improvement; preserve frozen inputs/claims/uncertainty and versioned historical receipts. No paid calls/deploy/new research or operational analysis.
+WAKE | I | CLEAR
