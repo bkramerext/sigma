@@ -2599,6 +2599,15 @@ def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_account
         )
         assert saved["generation"]["diagram_fallback"]["applied"] is True
         assert saved["generation"]["diagram_fallback"]["removed_diagram_count"] == 1
+        visual = saved["generation"]["visual_selection"]
+        assert visual["enabled"] is True
+        assert visual["planner_candidates"] is None
+        assert visual["authored_candidates"] == {"maps": 0, "diagrams": 1, "tables": 1}
+        assert visual["validation_net_removals"] == {"maps": 0, "diagrams": 0, "tables": 0}
+        assert visual["compile_net_draft_removals"] == {"maps": 0, "diagrams": 1, "tables": 0}
+        assert visual["compile_reason"] == "optional_visual_compile_fallback"
+        assert visual["final_draft"] == {"maps": 0, "diagrams": 0, "tables": 1}
+        assert visual["final_tex_map_signature_count"] == 0
         archived_pdf = read_project_artifact(
             str(path), f"artifacts/papers/{result['paper_id']}.pdf"
         )
