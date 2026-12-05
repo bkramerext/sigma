@@ -4940,11 +4940,16 @@ def test_writing_source_selection_reuses_complete_prior_set_and_skips_failures()
         common = project_types.common_references()["publication_standards_references"]
         resolved = project_types.get_type("mathematical")
     assert resolved is not None
-    official = list(resolved.publication_standards_references)
-    assert len(common) == 2
+    expanded = list(resolved.publication_standards_references)
+    assert len(common) == 10
+    assert len(expanded) == len(common) + 1
+    math_only = {item["url"] for item in expanded} - {item["url"] for item in common}
+    assert len(math_only) == 1
+    # Retain the historical complete-set and partial-failure fixture separately
+    # from the expanded catalog, which deliberately exceeds MAX_SELECTED.
+    small_urls = math_only | {item["url"] for item in common[:2]}
+    official = [item for item in expanded if item["url"] in small_urls]
     assert len(official) == 3
-    math_only = {item["url"] for item in official} - {item["url"] for item in common}
-    assert math_only
     project = {
         "investigation_type": "mathematical",
         "title": "Nonconsecutive Subset Sums Modulo 3",
@@ -4966,6 +4971,28 @@ def test_writing_source_selection_reuses_complete_prior_set_and_skips_failures()
         raise RuntimeError("unavailable writing source")
 
     async def check() -> None:
+        audit = {}
+        larger = {**project, "publication_references": expanded}
+        bounded, mode = await paper_writing_sources.select(
+            larger, fetch=fetch, diagnostics=audit
+        )
+        assert mode == "selected" and len(bounded) == paper_writing_sources.MAX_SELECTED == 3
+        assert bounded[0]["url"] in math_only
+        assert {item["url"] for item in bounded} <= {item["url"] for item in expanded}
+        assert audit["configured_count"] == len(expanded)
+        assert audit["snapshot_omitted_count"] == audit["filtered_or_capped_count"] == 0
+        assert paper_writing_sources.valid_selection_diagnostics(audit)
+        assert {
+            row["url"]
+            for row in audit["references"]
+            if row["status"] == "omitted_selection_limit"
+        } == {item["url"] for item in expanded} - {item["url"] for item in bounded}
+        assert calls == [item["url"] for item in bounded]
+        count = len(calls)
+        reused, mode = await paper_writing_sources.select(
+            larger, bounded, fetch=fetch, previous_diagnostics=audit
+        )
+        assert mode == "reused" and reused == bounded and len(calls) == count
         chosen, status = await paper_writing_sources.select(project, fetch=fetch)
         assert status == "selected" and len(chosen) == 3
         assert {item["url"] for item in chosen} == {item["url"] for item in official}

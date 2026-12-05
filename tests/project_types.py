@@ -103,8 +103,79 @@ def check_common_catalog_upgrade() -> None:
             assert project_types.reference_preferences() == preferences
 
 
+def check_common_catalog_capacity_upgrade() -> None:
+    """Reject overflowing explicit synchronization without dropping a saved selection."""
+    catalog = json.loads(project_types._BUILTIN_FILE.read_text(encoding="utf-8"))
+    field = "publication_standards_references"
+    all_common = catalog["common_references"][field]
+    previous = [
+        ref
+        for ref in all_common
+        if ref["name"].startswith(("UW–Madison", "Brandeis University"))
+    ]
+    new_urls = sorted({ref["url"] for ref in all_common} - {ref["url"] for ref in previous})
+    catalog["common_references"][field] = previous
+    custom = [
+        {"name": f"Private guide {index}", "url": f"https://example.org/guide/{index}"}
+        for index in range(project_types.MAX_REFERENCES - len(previous) - 1)
+    ]
+    with TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        old_file = root / "previous-catalog.json"
+        old_file.write_text(json.dumps(catalog), encoding="utf-8")
+        with patch.dict(os.environ, {"SIGMA_PROJECTS_ROOT": str(root)}), TestClient(app) as client:
+            with patch.object(project_types, "_BUILTIN_FILE", old_file):
+                result = client.put(
+                    "/api/project-types",
+                    json={
+                        "project_types": [],
+                        "expected_revision": project_types.catalog_revision(),
+                        "common_custom_references": {field: custom},
+                    },
+                )
+                assert result.status_code == 200, result.text
+                project = create_project("Near limit", "Preserve existing work", "mathematical")
+                snapshot = project.project.project_type_snapshot
+                assert snapshot is not None
+                assert len(snapshot[field]) == project_types.MAX_REFERENCES
+                project_file = Path(project.path) / "project.json"
+                project_bytes = project_file.read_bytes()
+                catalog_file = project_types._store_path()
+                catalog_bytes = catalog_file.read_bytes()
+
+            loaded = client.get("/api/project-types").json()
+            assert loaded["common_custom_references"][field] == sorted(
+                custom, key=lambda ref: ref["url"].casefold()
+            )
+            assert project_file.read_bytes() == project_bytes
+            rejected = client.put(
+                "/api/project-types",
+                json={"project_types": [], "expected_revision": loaded["revision"]},
+            )
+            assert rejected.status_code == 400, rejected.text
+            assert "Disable unneeded references" in rejected.text
+            assert catalog_file.read_bytes() == catalog_bytes
+            assert project_file.read_bytes() == project_bytes
+            assert inspect_project(project.path).project.project_type_snapshot == snapshot
+
+            # A deliberate user selection can restore capacity. Nothing is
+            # silently truncated, including existing private references.
+            saved = client.put(
+                "/api/project-types",
+                json={
+                    "project_types": [],
+                    "expected_revision": loaded["revision"],
+                    "reference_preferences": {"common": {field: new_urls}},
+                },
+            )
+            assert saved.status_code == 200, saved.text
+            assert inspect_project(project.path).project.project_type_snapshot == snapshot
+            assert project_types.reference_preferences() == {"common": {field: new_urls}}
+
+
 def main() -> None:
     check_common_catalog_upgrade()
+    check_common_catalog_capacity_upgrade()
     builtins = project_types.builtin_types()
     ids = {item.id for item in builtins}
     assert len(ids) == 13 and "other" not in ids and {"literature", "medical"} <= ids

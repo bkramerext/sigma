@@ -1701,7 +1701,7 @@ class CloudAuthTests(CloudAuthFixture):
                 expected_publication = {
                     ref["url"] for ref in common["publication_standards_references"]
                 } | {literature.publication_standards_references[0]["url"]}
-                self.assertEqual((len(expected_research), len(expected_publication)), (3, 3))
+                self.assertEqual((len(expected_research), len(expected_publication)), (3, 11))
                 a_snapshot = a_created.json()["project"]["project_type_snapshot"]
                 for field, expected in (
                     ("research_standards_references", expected_research),

@@ -321,8 +321,8 @@ def exercise(root: Path) -> tuple[str, str, str, str, str, str, str]:
             b_project = b_created.json()
             a_path, b_path = a_project["path"], b_project["path"]
             a_id, b_id = a_project["project"]["id"], b_project["project"]["id"]
-            # The derived Literature project type freezes 2 Common + 1
-            # discipline source for research and publication under A.
+            # The derived Literature project type freezes the complete Common
+            # catalog plus its discipline source under A.
             for field in ("research_standards_references", "publication_standards_references"):
                 actual = a_project["project"]["project_type_snapshot"][field]
                 curated = {row["url"] for row in common[field]} | {
@@ -330,7 +330,7 @@ def exercise(root: Path) -> tuple[str, str, str, str, str, str, str]:
                         field
                     ][0]["url"]
                 }
-                assert len(actual) == len(curated) == 3
+                assert len(actual) == len(curated) == len(common[field]) + 1
                 assert {row["url"] for row in actual} == curated
             assert a_id != b_id and Path(a_path).parent != Path(b_path).parent
             from sigma import papers
