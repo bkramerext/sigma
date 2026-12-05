@@ -24,6 +24,77 @@ def _lines(markdown: str) -> list[str]:
     return result or ([markdown.strip()] if markdown.strip() else [])
 
 
+# This is a deliberately narrow recognizer, not a natural-language evaluator.
+# Uncertain applicability and alternatives remain visible for independent review.
+_ARTIFACT = (
+    r"(?:tables?|tabulations?|diagrams?|figures?|charts?|plots?|"
+    r"worked examples?|illustrations?)"
+)
+_ARTIFACT_PHRASE = (
+    r"(?:(?:a|an|the|one|at least one|at least two|two|each|all)\s+)?"
+    r"(?:(?:counterexample|summary|comparative|comparison|data|results?|schematic|"
+    r"annotated|labeled|labelled|illustrative|concrete|numerical|representative)\s+)*"
+    rf"(?P<artifact>{_ARTIFACT})\b"
+)
+_DIRECTIVE = re.compile(
+    r"^(?:(?:the (?:paper|manuscript|report|author)\s+)?(?:must|shall)\s+)?"
+    r"(?:include|provide|present|add|supply|show|use|contain|require)\s+|^required:\s*"
+)
+_OBJECT = re.compile(_ARTIFACT_PHRASE)
+_REQUIRED_SUBJECT = re.compile(
+    rf"^{_ARTIFACT_PHRASE}(?:\s+of\s+[^;,.]+?)?\s+"
+    r"(?:(?:is|are)\s+(?:required|mandatory)|(?:must|shall)\s+be\s+"
+    r"(?:included|provided|presented|added|supplied|shown|used))\b"
+)
+_NONMANDATORY = re.compile(
+    r"\b(?:if|unless|when|whenever|where|wherever|optional(?:ly)?|may|might|could|"
+    r"conditional(?:ly)?|as (?:needed|appropriate|applicable|useful|warranted|long as)|"
+    r"at (?:the author's|your) discretion|not (?:required|necessary|mandatory)|"
+    r"only (?:in|for|with|to)|provided that|depending on)\b"
+)
+_CLAUSE_BOUNDARY = re.compile(
+    r";\s*|(?<=[.!?])\s+|\s+and\s+(?=optionally\b)|"
+    r",\s+but\s+(?=(?:include|provide|present|add|supply|show|use|do not)\b|"
+    rf"{_ARTIFACT}\s+(?:is|are)\s+optional\b)"
+)
+_NEXT_OBJECT = re.compile(r"\s*(?:,\s*(?:and\s+)?|\s+and\s+)")
+_ALTERNATIVE = re.compile(r"\s+(?:or|and/or)\s+")
+
+
+def _required_artifacts(requirement: str) -> list[str]:
+    """Recognize only explicit, unconditional artifact requests within a clause."""
+    artifacts: list[str] = []
+    for clause in _CLAUSE_BOUNDARY.split(requirement.casefold()):
+        clause = clause.strip()
+        if _NONMANDATORY.search(clause):
+            continue
+        subject = _REQUIRED_SUBJECT.match(clause)
+        if subject:
+            artifacts.append(subject["artifact"])
+            continue
+        directive = _DIRECTIVE.match(clause)
+        if not directive:
+            continue
+        found: list[str] = []
+        obj = _OBJECT.match(clause, directive.end())
+        while obj:
+            found.append(obj["artifact"])
+            alternative = _ALTERNATIVE.match(clause, obj.end())
+            if alternative:
+                # An either/or requirement cannot be tested as two obligations.
+                found = []
+                break
+            separator = _NEXT_OBJECT.match(clause, obj.end())
+            if separator:
+                next_directive = _DIRECTIVE.match(clause[separator.end() :])
+                offset = separator.end() + (next_directive.end() if next_directive else 0)
+                obj = _OBJECT.match(clause, offset)
+            else:
+                obj = None
+        artifacts.extend(found)
+    return artifacts
+
+
 def reconcile(requirements: str, paper: Mapping[str, Any]) -> list[dict[str, str]]:
     """Do not infer fulfillment from prose similarity or author assertions."""
     sections = paper.get("sections", [])
@@ -46,37 +117,43 @@ def reconcile(requirements: str, paper: Mapping[str, Any]) -> list[dict[str, str
     ]
     result: list[dict[str, str]] = []
     for requirement in _lines(requirements):
-        lowered = requirement.casefold()
+        artifacts = _required_artifacts(requirement)
         status = "needs_review"
-        note = "Scientific and editorial fulfillment requires independent review."
-        if re.search(r"\b(tables?|tabulations?)\b", lowered):
+        notes: list[str] = []
+        if any(re.fullmatch(r"tables?|tabulations?", artifact) for artifact in artifacts):
             if not tables:
-                status, note = "missing", "A table was requested, but the paper has no table."
-            elif re.search(r"\bcounterexamples?\b", lowered):
+                status = "missing"
+                notes.append("A table was requested, but the paper has no table.")
+            elif re.search(r"\bcounterexamples?\b", requirement.casefold()):
                 has_counterexample_table = any(
                     re.search(r"\bcounterexamples?\b", str(table).casefold()) for table in tables
                 )
                 if not has_counterexample_table:
-                    note = "Tables exist, but no counterexample table was identified; inspect their contents."
+                    notes.append(
+                        "Tables exist, but no counterexample table was identified; "
+                        "inspect their contents."
+                    )
                 else:
-                    note = (
+                    notes.append(
                         "A candidate counterexample table exists; verify it meets the requirement."
                     )
             else:
-                note = "A table exists; verify its content meets the requirement."
-        elif re.search(r"\b(diagrams?|figures?|charts?|plots?)\b", lowered):
+                notes.append("A table exists; verify its content meets the requirement.")
+        if any(re.fullmatch(r"diagrams?|figures?|charts?|plots?", item) for item in artifacts):
             if not diagrams:
-                status, note = (
-                    "missing",
-                    "A diagram or figure was requested, but none was included.",
-                )
+                status = "missing"
+                notes.append("A diagram or figure was requested, but none was included.")
             else:
-                note = "A diagram exists; verify its content meets the requirement."
-        elif re.search(r"\b(worked examples?|illustrations?)\b", lowered):
+                notes.append("A diagram exists; verify its content meets the requirement.")
+        if any(re.fullmatch(r"worked examples?|illustrations?", item) for item in artifacts):
             if not examples:
-                status, note = "missing", "A worked example was requested, but none was included."
+                status = "missing"
+                notes.append("A worked example was requested, but none was included.")
             else:
-                note = "An example exists; verify that it meets the requirement."
+                notes.append("An example exists; verify that it meets the requirement.")
+        note = (
+            " ".join(notes) or "Scientific and editorial fulfillment requires independent review."
+        )
         result.append({"text": requirement, "status": status, "note": note})
     return result
 

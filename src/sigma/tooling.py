@@ -179,6 +179,7 @@ def run_tooling(command: str) -> int:
             [*python, "python", "tests/paper_rewind.py"],
             [*python, "python", "tests/test_paper_math_typesetting.py"],
             [*python, "python", "tests/test_paper_preview_markdown.py"],
+            [*python, "python", "tests/test_publication_audit.py"],
             [*python, "python", "tests/test_paper_listing_metadata_cache.py"],
             [*python, "python", "tests/publication_reference_compiler.py"],
             [*python, "python", "tests/paper_scores.py"],
@@ -310,6 +311,7 @@ def run_tooling(command: str) -> int:
                     "tests/model_connection.py",
                     "tests/research_batch.py",
                     "tests/test_paper_preview_markdown.py",
+                    "tests/test_publication_audit.py",
                     "tests/test_provider_schema_contract.py",
                 )
             ):
