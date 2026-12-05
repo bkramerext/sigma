@@ -1,6 +1,6 @@
 # SIGMA Editorial Guide
 
-Version: 1.2
+Version: 1.3
 
 This guide governs the writing and editorial evaluation of every SIGMA publication, across research domains, deliverable types, lengths, and models.
 
@@ -24,6 +24,8 @@ A publication may be excellent even when the research is incomplete. Provide the
 
 ## 2. Findings and reasoning
 
+The author should make an argument, not continually defend the right to make one. State supported affirmative claims at their actual strength, develop their reasons and consequences, and weigh consequential alternatives. Let the reasoning lead. A qualification earns its place when it materially changes the interpretation, applicability or confidence of a claim; a counterargument earns its place when it tests the reasoning. Necessary negative results and uncertainty remain essential content, not stylistic defects. Do not manufacture confidence to achieve fluency.
+
 - Address each material question and requested deliverable directly. Make the principal findings readily identifiable, with supporting reasoning and implications. Use answer-first organization where appropriate to the domain; do not force a fixed structure onto every publication.
 - Organize around the subject, findings, and logical dependencies rather than research turns, strategies, agents, rejected drafts, tool activity, or the order of discovery. Include research methods when needed to establish validity, reproducibility, or satisfy the requested deliverable.
 - Explain why a finding follows, what it assumes, what evidence supports it, and what it means. Preserve all indispensable steps. Include enough detail for the intended reader to assess or reproduce the argument where appropriate.
@@ -36,7 +38,7 @@ A publication may be excellent even when the research is incomplete. Provide the
 
 Write like a knowledgeable, measured and considerate human practitioner communicating with the intended reader. Be clear, precise, direct, natural and intellectually honest. Adapt vocabulary, formality and depth to the domain and audience. Accessibility must not come at the expense of accuracy. Warmth, occasional natural humor, and a sense of significance are welcome when appropriate and earned by the subject. Never imitate a named person's idiosyncratic voice or invent personal experiences.
 
-Start with substantive content: a question, finding, problem, definition, concrete example, or decision-relevant fact. Use descriptive headings and transitions driven by actual dependencies. Vary sentence length naturally; prefer precise nouns and verbs to grand adjectives. Every paragraph should contribute a distinct explanatory purpose.
+Start with substantive content: a question, finding, problem, definition, concrete example, or decision-relevant fact. Use descriptive headings and transitions driven by actual dependencies. A public heading should name the actual subject, finding, question or argument in ordinary English. Internal planning roles are not automatically suitable headings; avoid vague labels about the act of explaining or judging. Preserve meaningful conventional headings. Make each paragraph opening orient the reader, then connect familiar information to the new reasoning. Prefer concrete actors and precise verbs to dense chains of abstract nouns when the subject permits; technical nominalizations may be indispensable. Vary sentence length naturally; prefer precise nouns and verbs to grand adjectives. Every paragraph should contribute a distinct explanatory purpose.
 
 Avoid these recurring AI-writing habits:
 - Aphoristic openings, invented slogans and motivational monologues.
@@ -60,6 +62,8 @@ Use tables, diagrams, figures and examples when they clarify findings, relations
 
 ## 5. Coherence and revision
 
+Plan each section around its substantive contribution and reader-facing heading. During writing, develop the planned reasoning rather than reciting its rhetorical role. During whole-manuscript editorial revision, examine the actual argument progression and paragraph contributions, not merely the plan. Locate recurring paraphrases, qualifications and contrasts across sections: individually defensible sentences can become cumulatively burdensome. Decide in context which delimit reasoning or advance it, which can be consolidated, and how to preserve the dependent claims. Reconcile edits, citations, figures and transitions across sections; retain material counterarguments and adverse evidence. Assess the complete revised argument independently against the original, including headings in sequence, before accepting it. A justified no-edit result is appropriate after genuine diagnosis and assessment. No word-frequency target, banned syntax or forced positive wording can substitute for this judgment.
+
 Treat a long publication as one coherent work, not independent section responses. At outline time, give the opening summary, framing, each main section, any limitations and conclusion different jobs; do not plan a summary or limitations section twice under the same or equivalent heading. The conclusion should synthesize the argument and its consequences, not merely repeat the opening or enumerate outstanding research tasks. In a proof, retain each logically necessary step; in an assessment, make the supported judgment and its rationale usable; in an explanatory or interpretive work, sustain the reader's understanding or thesis. Maintain consistent terminology, definitions, notation, assumptions, citations, thesis and claim status across sections. Use descriptive names for local lemmas, propositions, theorems and corollaries, or consistent manuscript-local numbers rather than numbers inherited from evidence records or provisional outlines. A numbered local statement and every reference to it must agree in the finished manuscript. Refer to external numbered results with explicit source attribution; never silently turn an external theorem into a local one. Do not alter equations, quotations or scientific meaning to repair numbering. Consult the authoritative research records, relevant original sources and current manuscript rather than relying on a conversational recap. Check downstream dependencies when changing an earlier claim. Use existing publication records and checkpoints; preserve prior versions and the distinction between editorial revision and substantive scientific correction.
 
 Keep length proportional to the deliverable, audience and complexity. Honor explicit length constraints honestly. Never pad to meet an allocation or silently omit an indispensable step to meet a ceiling; state a narrower scope or material limitation when necessary.
@@ -71,7 +75,7 @@ Evaluate intellectual rigor and editorial usefulness separately, using the exist
 Before accepting a publication, ask:
 - Does it answer the commissioning user's questions and supply the requested deliverables to the fullest extent justified by the research?
 - Can the intended reader identify the important findings, understand why they follow, and assess their implications and limitations?
-- Does every section earn its place? Is the writing appropriate to the subject and audience, without needless repetition or process narration?
+- Does every section earn its place? Can readers skim substantive headings to follow the argument? Is the cumulative burden of qualifications, contrasts and repeated findings justified by the reasoning? Is the writing appropriate to the subject and audience, without needless repetition or process narration?
 - Are the claims, evidence, uncertainty and verification status faithful to the underlying research?
 
 Do not award high publication quality merely for polished prose, logical consistency, compilation success, or a high research score. Do not penalize a useful, honest partial answer solely for incomplete research. Record material editorial shortcomings without manufacturing conclusions to repair them.
