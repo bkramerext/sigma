@@ -270,7 +270,7 @@ def check_two_creators_answer_same_project_concurrently() -> None:
                 patch.object(
                     research_qa.papers,
                     "_snapshot",
-                    side_effect=lambda _path: (copy.deepcopy(package), "a" * 64),
+                    side_effect=lambda _path, **_kwargs: (copy.deepcopy(package), "a" * 64),
                 ),
                 patch.object(research_qa.papers, "_provider_structured", new=provider),
                 patch(
@@ -547,7 +547,245 @@ def check_ask_activity_worker_liveness() -> None:
             assert research_qa.list_pending_answers(str(project)) == []
 
 
+def check_real_saved_research_provider_wire() -> None:
+    """Use real stored records, PDF evidence, and the structured HTTP transport."""
+    from uuid import uuid4
+
+    import httpx
+
+    from sigma import project_evidence, research_sessions
+
+    subject = "Assess a benign recurrence under the stated assumptions."
+    outcomes = "Distinguish a partial derivation from proof of the boundary case."
+    requirements = "PUBLICATION_ONLY_MARKER: use a narrow table."
+    finding = "BENIGN_FINDING_42: the local recurrence step holds."
+    objection = "BENIGN_LIMITATION_17: the boundary case is unresolved."
+    question = "Do you think the research answers the question?"
+    binding = {"identity": "fixture", "mode": "api_key", "token": "not-a-real-key"}
+    config = {"available": True, "model": "fixture-model", "reasoning_effort": "high"}
+    packets: list[dict[str, Any]] = []
+    actual_client = httpx.AsyncClient
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert request.url.path == "/v1/responses"
+        assert payload["text"]["format"]["name"] == "sigma_research_qa"
+        assert len(payload["input"].encode("utf-8")) <= 45_000
+        packet = json.loads(payload["input"])
+        packets.append(packet)
+        artifact_ids = [
+            row["id"]
+            for row in packet["sources"]
+            if row["kind"] == "artifact" and finding in json.dumps(row["data"])
+        ]
+        answer = {"answer": "The stored fixture is partial.", "source_refs": artifact_ids[:1]}
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "model": config["model"],
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": json.dumps(answer)}],
+                    }
+                ],
+            },
+        )
+
+    def ask(path: Path, prompt: str = question):
+        view = inspect_project(path)
+        with (
+            patch.object(
+                research_qa, "auth_context", new=lambda: asyncio.sleep(0, result=binding)
+            ),
+            patch.object(
+                research_qa,
+                "configuration",
+                new=lambda **_kwargs: asyncio.sleep(0, result=config),
+            ),
+            patch(
+                "sigma.papers.httpx.AsyncClient",
+                side_effect=lambda **kw: actual_client(
+                    transport=httpx.MockTransport(handler), **kw
+                ),
+            ),
+            patch.object(
+                research_sessions,
+                "_recover",
+                side_effect=AssertionError("Q/A must not recover a research worker"),
+            ),
+        ):
+            record = asyncio.run(
+                research_qa.answer(
+                    str(path), prompt, view.project.id, binding["identity"], uuid4().hex
+                )
+            )
+        assert record["context_coverage"] == packets[-1]["coverage"]
+        assert record["evidence_snapshot"] == packets[-1]["sources"]
+        return record, packets[-1]
+
+    def assert_grounded(path: Path, record, packet):
+        project = next(row for row in packet["sources"] if row["kind"] == "project")
+        assert project["data"]["research_subject"] == subject
+        assert project["data"]["desired_outcomes"] == outcomes
+        assert "paper_requirements" not in project["data"]
+        wire = json.dumps(packet, ensure_ascii=False)
+        assert finding in wire and objection in wire
+        assert "PUBLICATION_ONLY_MARKER" not in wire
+        assert "FOREIGN_ARTIFACT_MARKER" not in wire
+        assert "PRIVATE_AUDIT_MARKER" not in wire
+        assert any(row["kind"] == "uploaded_pdf" for row in packet["sources"])
+        assert packet["coverage"]["research_state"] == "available"
+        assert packet["coverage"]["compacted_research_sources"] > 0
+        assert packet["coverage"]["omitted_substantive_research_sources"] > 0
+        assert record["sources"] and record["sources"][0]["kind"] == "artifact"
+        saved, unavailable = research_sessions.read_session_snapshot(str(path))
+        assert unavailable == 0
+        saved_refs = {
+            f"artifact:{session['id']}:{artifact['id']}"
+            for session in saved
+            for artifact in session["artifacts"]
+        }
+        assert record["sources"][0]["source_id"] in saved_refs
+        navigation = research_qa._with_navigation(
+            record,
+            {
+                "path": str(path),
+                "project": {"id": inspect_project(path).project.id},
+                "sessions": {session["id"]: session for session in saved},
+            },
+        )
+        assert navigation["sources"][0]["navigation_available"]
+        assert "reveal_artifact=" in navigation["sources"][0]["navigation_url"]
+
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        path = root / "populated.sigma"
+        view = initialize_project(
+            path,
+            "Benign Q/A wire fixture",
+            subject,
+            desired_outcomes=outcomes,
+            paper_requirements=requirements,
+        )
+        sid = str(uuid4())
+        artifacts = []
+        for index in range(9):
+            artifacts.append(
+                {
+                    "id": str(uuid4()),
+                    "project_id": view.project.id,
+                    "session_id": sid,
+                    "strategy_id": "fixture-strategy",
+                    "sequence": index + 1,
+                    "claim_or_question": finding,
+                    "skeptic_response": objection,
+                    "investigator_output": {
+                        "claim": finding,
+                        "reasoning_steps": [
+                            {"argument": "A local derivation under a fixed premise. " * 1500}
+                        ],
+                    },
+                    "skeptic_output": {"response": objection, "objections": [objection]},
+                    "objective_review": {
+                        "claim": finding,
+                        "status": "partial",
+                        "verification_status": "incomplete",
+                    },
+                    "provider_input_audit": {"request_body": "PRIVATE_AUDIT_MARKER"},
+                }
+            )
+        saved_record = {
+            "id": sid,
+            "project_id": view.project.id,
+            "project_path": view.path,
+            "session_number": 1,
+            "status": "ended",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "problem": "Earlier frozen subject",
+            "desired_outcomes": "Earlier frozen outcome",
+            "strategy_id": "fixture-strategy",
+            "artifacts": artifacts,
+            "steps": [],
+        }
+        research_sessions._save(view.path, saved_record)
+        for index in range(2):
+            text = ("research answers question " * 800)[:17500]
+            with patch.object(project_evidence, "_extract", return_value=(1, text, False)):
+                project_evidence.add_evidence(
+                    view.path, f"source-{index}.pdf", f"%PDF-1.7 fixture {index}".encode()
+                )
+        session_file = path / "research-sessions" / f"{sid}.json"
+        original = session_file.read_bytes()
+        record, packet = ask(path)
+        assert_grounded(path, record, packet)
+        assert session_file.read_bytes() == original
+        # The same content survives legacy JSON import and rebased session IDs.
+        portable = root / "portable.json"
+        import_bundle(json.loads(export_complete_project(path)), portable)
+        record, packet = ask(portable)
+        assert_grounded(portable, record, packet)
+        assert record["sources"][0]["source_id"].split(":")[1] != sid
+
+        _, publication = ask(path, "Does the paper meet the publication requirements?")
+        project = next(row for row in publication["sources"] if row["kind"] == "project")
+        assert project["data"]["paper_requirements"] == requirements
+        assert project["data"]["research_subject"] == subject
+        assert project["data"]["desired_outcomes"] == outcomes
+
+        # Foreign session identity and corrupt record are not empty research.
+        empty = root / "empty.sigma"
+        empty_view = initialize_project(empty, "Empty Q/A", subject, desired_outcomes=outcomes)
+        _, packet = ask(empty)
+        assert packet["coverage"]["research_state"] == "no_substantive_saved_fields"
+        assert packet["coverage"]["unavailable_records"] == 0
+        directory = empty / "research-sessions"
+        directory.mkdir(exist_ok=True)
+        (directory / f"{uuid4()}.json").write_text("{corrupt")
+        foreign_id = str(uuid4())
+        (directory / f"{foreign_id}.json").write_text(
+            json.dumps(
+                {
+                    **saved_record,
+                    "id": foreign_id,
+                    "project_path": empty_view.path,
+                    "project_id": "foreign-project",
+                    "artifacts": [{"id": str(uuid4()), "text": "FOREIGN_ARTIFACT_MARKER"}],
+                }
+            )
+        )
+        _, packet = ask(empty)
+        assert packet["coverage"]["research_state"] == "unavailable"
+        assert packet["coverage"]["unavailable_records"] == 2
+        assert "FOREIGN_ARTIFACT_MARKER" not in json.dumps(packet)
+        # A mismatched nested artifact in an otherwise local session is excluded.
+        local_id = str(uuid4())
+        (directory / f"{local_id}.json").write_text(
+            json.dumps(
+                {
+                    **saved_record,
+                    "id": local_id,
+                    "project_id": empty_view.project.id,
+                    "project_path": empty_view.path,
+                    "artifacts": [
+                        {
+                            "id": str(uuid4()),
+                            "project_id": "foreign-project",
+                            "text": "FOREIGN_ARTIFACT_MARKER",
+                        }
+                    ],
+                }
+            )
+        )
+        _, packet = ask(empty)
+        assert packet["coverage"]["unavailable_records"] == 3
+        assert packet["coverage"]["research_state"] == "unavailable"
+        assert "FOREIGN_ARTIFACT_MARKER" not in json.dumps(packet)
+
+
 def main() -> None:
+    check_real_saved_research_provider_wire()
     check_ask_activity_worker_liveness()
     check_creator_scoped_request_replay()
     check_two_creators_answer_same_project_concurrently()
@@ -777,7 +1015,7 @@ from sigma import papers, research_qa
 project_path, project_id = sys.argv[1:3]
 source_id = "session:11111111-1111-4111-8111-111111111111"
 package = {"project_id": project_id, "sources": [{"id": source_id, "kind": "session", "data": {"session_number": 1, "status": "completed", "outcome": {"label": "supported", "summary": "The saved result supports this limited claim."}}}]}
-papers._snapshot = lambda _path: (package, "e" * 64)
+papers._snapshot = lambda _path, **_kwargs: (package, "e" * 64)
 
 async def auth_context():
     return {"identity": "portable-test", "mode": "chatgpt"}

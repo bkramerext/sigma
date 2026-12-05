@@ -2555,9 +2555,17 @@ def leave_collaboration_view(body: LeaveCollaborationRequest):
 @app.get("/api/projects/audit")
 def export_project_view(path: str):
     """Return the structured audit view used by reports and review tooling."""
+    return _export_project_view(path)
+
+
+def _export_project_view(path: str, *, saved_sessions: list[dict] | None = None):
     project = json.loads(_document(inspect_project(path).project))
     runs = [get_run(path, item["run_id"]) for item in reversed(list_runs(path))]
-    sessions = list(reversed(research_sessions.list_sessions(path)))
+    sessions = (
+        list(reversed(research_sessions.list_sessions(path)))
+        if saved_sessions is None
+        else saved_sessions
+    )
     continuations = list(approved_packets(path, validate_dispatch=False).values())
     return {
         "export_version": 2,
