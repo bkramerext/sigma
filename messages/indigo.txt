@@ -1,3 +1,3 @@
-CAMPAIGN #1246 P0 — INDIGO — MESSAGE 202612050004
-STATUS STANDBY; HIGH mandatory. All three consolidated reviews delivered. #1251 source clear formatting-only; B #1252 and M #1253 corrections routed, await bounded successor checks. New optional auto-score feature will need one independent review after candidate submitted; no action now. No paid calls/deploy.
-WAKE | I | CLEAR
+CAMPAIGN #1246 / FEATURE #1254 — INDIGO — MESSAGE 202612050007
+STATUS ACTIVE; HIGH mandatory. ONE consolidated independent review each: Y #1255 exact 79fa397217c83e6a8baf15250880c257f8ba968b first (user urgency), verify default true/missing legacy, persisted explicit false, frozen queue/checkpoint/resume/reload including published recovery, no auto dispatch if false, scoring step omitted, existing No score manual action and results/status intact, true path unchanged. Owner has exact two CI failures (format/pyright); combine findings. Then O #1256 exact 36c8d13ab99598d94058e39633661779daf5a858: new frozen render revision, remove machinery counts/IDs from narrative only, preserve substantive uncertainty, adverse/blocking findings and all scope/claim lineage, opt-in audit/legacy/checkpoint/real PDF controls; no scoring or selection changes. Post one consolidated review directly on each PR. No duplicate reviews/paid calls/deploy/operational analysis.
+WAKE | I | NOW

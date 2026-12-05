@@ -1462,6 +1462,9 @@ def test_score_transport_phases_across_paper_versions() -> None:
 
 
 def main() -> None:
+    from score_packet_experiment import run as run_packet_experiment
+
+    run_packet_experiment()
     test_score_transport_phases_across_paper_versions()
     test_scoring_cancel_retry_and_bounded_waits()
     test_combined_writer_archive_and_reader_score()

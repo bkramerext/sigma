@@ -2450,6 +2450,11 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
 
 def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_accounting() -> None:
     """TikZ fallback preserves accepted proofreading patches and exact PDF source."""
+    _exercise_diagram_compile_fallback(mixed=False)
+    _exercise_diagram_compile_fallback(mixed=True)
+
+
+def _exercise_diagram_compile_fallback(*, mixed: bool) -> None:
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "diagram-compile-fallback.json"
         view = initialize_project(
@@ -2493,6 +2498,18 @@ def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_account
                 ],
             }
         )
+        text_figure = figure
+        if mixed:
+            text_figure = figure.model_copy(
+                update={
+                    "caption": "Reciprocal review relationships in the saved evidence.",
+                    "edges": [
+                        *figure.edges,
+                        papers.DiagramEdge(source="claim", target="source", label="Reviews"),
+                    ],
+                }
+            )
+            authored = authored.model_copy(update={"diagrams": [figure, text_figure]})
         provider_calls = 0
         compile_tex: list[str] = []
         successful_tex: list[str] = []
@@ -2525,6 +2542,8 @@ def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_account
 
         def tex_with_mechanical_defect(*args, **kwargs):
             source = real_tex(*args, **kwargs)
+            if mixed and r"\begin{tikzpicture}" not in source:
+                return source
             return source.replace(r"\end{document}", r"$\\alpha=3$" + "\n" + r"\end{document}")
 
         def fail_diagram_then_compile(tex: str, **kwargs):
@@ -2541,8 +2560,12 @@ def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_account
                         "error: report.tex: Package pgfkeys Error: TikZ node geometry failed."
                     )
                 raise RuntimeError("Package pgfkeys Error: TikZ node geometry failed.")
-            assert r"$\alpha=3$" in tex, "fallback must retain accepted math correction"
-            assert r"\\alpha" not in tex
+            if mixed:
+                assert "Reciprocal review relationships in the saved evidence." in tex
+                assert "Reviews" in tex
+            else:
+                assert r"$\alpha=3$" in tex, "fallback must retain accepted math correction"
+                assert r"\\alpha" not in tex
             assert r"\begin{tikzpicture}" not in tex
             assert r"\usepackage{tikz}" not in tex
             successful_tex.append(tex)
@@ -2561,6 +2584,7 @@ def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_account
                 ),
                 patch.object(papers, "_provider", new=fake_provider),
                 patch.object(papers, "_provider_structured", new=fake_proofreader),
+                patch.object(papers, "_paper_render_revision", return_value=10 if mixed else 9),
                 patch.object(papers, "_tex", new=tex_with_mechanical_defect),
                 patch.object(papers, "_compile_pdf", new=fail_diagram_then_compile),
                 mock_pdf_inspection(),
@@ -2575,7 +2599,8 @@ def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_account
         assert r"$\\alpha=3$" in compile_tex[0]
         assert r"$\alpha=3$" in compile_tex[1]
         assert r"$\alpha=3$" in compile_tex[2]
-        assert r"$\alpha=3$" in successful_tex[0]
+        if not mixed:
+            assert r"$\alpha=3$" in successful_tex[0]
         assert r"\usepackage{tikz}" in compile_tex[0]
         assert r"\usepackage{tikz}" in compile_tex[1]
         assert r"\usepackage{tikz}" in compile_tex[2]
@@ -2588,7 +2613,11 @@ def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_account
         )
         assert saved["generation"]["proofreading"]["provider_calls_attempted"] == 2
         assert saved["generation"]["proofreading"]["correction_categories"] == ["math_notation"]
-        assert saved["draft"]["diagrams"] == []
+        if mixed:
+            assert saved["draft"]["diagrams"] == [text_figure.model_dump()]
+            assert saved["generation"]["publication_status"] == "needs_review"
+        else:
+            assert saved["draft"]["diagrams"] == []
         assert saved["draft"]["sections"][0]["tables"]
         assert saved["tex_source"] == successful_tex[0]
         assert saved["generation"]["proofreading"]["corrected_tex_sha256"] == (
@@ -2602,11 +2631,19 @@ def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_account
         visual = saved["generation"]["visual_selection"]
         assert visual["enabled"] is True
         assert visual["planner_candidates"] is None
-        assert visual["authored_candidates"] == {"maps": 0, "diagrams": 1, "tables": 1}
+        assert visual["authored_candidates"] == {
+            "maps": 0,
+            "diagrams": 2 if mixed else 1,
+            "tables": 1,
+        }
         assert visual["validation_net_removals"] == {"maps": 0, "diagrams": 0, "tables": 0}
         assert visual["compile_net_draft_removals"] == {"maps": 0, "diagrams": 1, "tables": 0}
         assert visual["compile_reason"] == "optional_visual_compile_fallback"
-        assert visual["final_draft"] == {"maps": 0, "diagrams": 0, "tables": 1}
+        assert visual["final_draft"] == {
+            "maps": 0,
+            "diagrams": int(mixed),
+            "tables": 1,
+        }
         assert visual["final_tex_map_signature_count"] == 0
         archived_pdf = read_project_artifact(
             str(path), f"artifacts/papers/{result['paper_id']}.pdf"
@@ -5182,6 +5219,12 @@ def _run_publication_checkpoint_recovery_scenario(
                     legacy_revision >= 3
                 )
                 papers._save_work(str(path), checkpoint)
+            if not auto_score:
+                status = papers._read_progress_status(str(path))
+                assert status is not None
+                status.pop("automatically_score_paper", None)
+                papers._write_progress_status(str(path), status)
+                assert papers._frozen_auto_score(str(path), True) is False
             proofread_before_resume = proofreading_calls
             compiled_before_resume = compile_calls
             result = asyncio.run(
@@ -5227,7 +5270,11 @@ def _run_publication_checkpoint_recovery_scenario(
 
 
 def _assert_automatic_score_handoff_for_suffix(
-    suffix: str, *, busy_metadata: bool = False, auto_score: bool | None = None
+    suffix: str,
+    *,
+    busy_metadata: bool = False,
+    auto_score: bool | None = None,
+    interrupt_finish: bool = False,
 ) -> None:
     """The Score step and saved-paper metadata share one durable evaluation."""
     from sigma import paper_scores
@@ -5253,6 +5300,7 @@ def _assert_automatic_score_handoff_for_suffix(
         elapsed: list[int] = []
         time_offset = 0
         original_monotonic = papers.monotonic
+        interrupted_finish = False
 
         async def author(package, *_args):
             nonlocal author_calls
@@ -5271,8 +5319,12 @@ def _assert_automatic_score_handoff_for_suffix(
             }
 
         async def collect(event: papers.PaperProgressEvent) -> None:
+            nonlocal interrupted_finish
             stages.append(event["stage"])
             elapsed.append(event["elapsed_seconds"])
+            if interrupt_finish and not interrupted_finish and event["stage"] == "finishing":
+                interrupted_finish = True
+                raise asyncio.CancelledError()
 
         async def persist_score(path_value, paper_id, *_args, **_kwargs):
             nonlocal score_calls, time_offset
@@ -5315,15 +5367,69 @@ def _assert_automatic_score_handoff_for_suffix(
             ),
             mock_pdf_inspection(),
         ):
-            finished = asyncio.run(
-                papers.generate(
+            async def run_generation(choice: bool | None):
+                if choice is None:
+                    return await papers.generate(
+                        str(path), credential["identity"], view.project.id, progress=collect
+                    )
+                return await papers.generate(
                     str(path),
                     credential["identity"],
                     view.project.id,
                     progress=collect,
-                    **({"automatically_score_paper": auto_score} if auto_score is not None else {}),
+                    automatically_score_paper=choice,
                 )
-            )
+
+            async def cancel_before_admission() -> None:
+                with patch.object(papers, "MAX_CONCURRENT_PAPER_GENERATIONS", 0):
+                    task = asyncio.create_task(run_generation(False))
+                    papers.register_submission(str(path), task, automatically_score_paper=False)
+                    assert papers._frozen_auto_score(str(path), True) is False
+                    for _ in range(100):
+                        if papers._paper_state_key(str(path)) in papers._queued_progress:
+                            break
+                        await asyncio.sleep(0)
+                    queued = papers.progress_status(str(path))
+                    assert queued is not None and queued["status"] == "queued"
+                    assert queued["automatically_score_paper"] is False
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                receipt = papers._read_queue_status(str(path))
+                assert receipt is not None and receipt["status"] == "cancelled"
+                assert receipt["automatically_score_paper"] is False
+                assert papers._load_work(str(path)) is None
+                reloaded = papers.progress_status(str(path))
+                assert reloaded is not None and reloaded["automatically_score_paper"] is False
+                assert author_calls == score_calls == 0
+
+            if auto_score is False:
+                asyncio.run(cancel_before_admission())
+            # A cancelled queue receipt owns the choice, even if the next
+            # request carries the opposite preference.
+            choice = True if auto_score is False else auto_score
+            try:
+                finished = asyncio.run(run_generation(choice))
+            except asyncio.CancelledError:
+                assert interrupt_finish and interrupted_finish and auto_score is False
+                checkpoint = papers._load_work(str(path))
+                receipt = papers._read_progress_status(str(path))
+                assert checkpoint is not None and checkpoint["automatically_score_paper"] is False
+                assert receipt is not None and receipt["stage"] == "finishing"
+                paper_id = checkpoint["published_paper_id"]
+                assert len(papers.list_papers(str(path))) == 1
+                assert score_calls == 0
+                # Simulate the legacy publication recovery seam: only the
+                # immutable paper and a sidecar without the new flag survive.
+                receipt.pop("automatically_score_paper")
+                papers._write_progress_status(str(path), receipt)
+                assert papers._frozen_auto_score(str(path), True) is False
+                papers._work_file(str(path), create=False).unlink()
+                assert papers._frozen_auto_score(str(path), True) is False
+                finished = asyncio.run(run_generation(True))
+                assert finished["paper_id"] == paper_id
+                assert len(papers.list_papers(str(path))) == 1
+            else:
+                assert not interrupt_finish
             if auto_score is False:
                 assert finished["score"] is None
                 assert score_calls == 0 and author_calls == 1
@@ -5394,6 +5500,9 @@ def test_automatic_score_persists_once_and_handoff_reuses_saved_score() -> None:
         _assert_automatic_score_handoff_for_suffix(suffix, busy_metadata=True)
         _assert_automatic_score_handoff_for_suffix(suffix, auto_score=True)
         _assert_automatic_score_handoff_for_suffix(suffix, auto_score=False)
+    _assert_automatic_score_handoff_for_suffix(
+        ".sigma", auto_score=False, interrupt_finish=True
+    )
 
 
 def test_score_interruption_resumes_published_pdf_without_reauthoring() -> None:

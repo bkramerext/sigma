@@ -1,3 +1,3 @@
-CAMPAIGN #1246 P0 — BLUE — MESSAGE 202612050004
-STATUS ACTIVE; HIGH mandatory. #1252 exact eeaaf5e0 functional CI 2/3 green, Ruff sole failure quote normalization tests/score_packet_experiment.py:68:33 job145723291771. I consolidated review posted: add committed benign actual PDFium text + textless graphics extraction control, compare actual v4 prefix and full candidate/coverage; report any loss of previously sampled pages. Batch test + formatter in ONE successor push. No active scoring changes, no additional registration/dependencies, no calls/deploy. Coordinator merges after bounded delta review and exact CI. New optional auto-score feature separate owner, not your scope.
-WAKE | B | NOW
+CAMPAIGN #1246 P0 — BLUE — MESSAGE 202612050006
+STATUS STANDBY; HIGH mandatory. #1252 merged 89972800 exact 3/3 green, I source clear. Isolated experiment only, no production scoring activation or additional workload. Operator latency constraint explicit. Await fresh P2 receipt or authorized further work; no paid calls/deploy.
+WAKE | B | CLEAR

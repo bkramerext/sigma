@@ -4886,8 +4886,20 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
             section_numbers=[2],
         ),
     ]
-    plan = plan.model_copy(update={"publication_layout": layout, "intent_coverage": coverage})
+    # Both sections use C1, but have different explanatory responsibilities.
+    sections = [
+        plan.sections[0].model_copy(
+            update={"purpose": "Explain the candidate and its detailed construction."}
+        ),
+        plan.sections[1].model_copy(
+            update={"purpose": "Assess the distinct unresolved verification obligation."}
+        ),
+    ]
+    plan = plan.model_copy(
+        update={"publication_layout": layout, "intent_coverage": coverage, "sections": sections}
+    )
     section_input = {
+        "section_number": 1,
         "evidence_notes": ["Distinct proof or decision evidence."],
         "original_research_excerpts": ["The original supporting passage must survive."],
     }
@@ -4896,6 +4908,10 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
     assert full_context["conclusions"] == plan.conclusions
     assert full_context["limitations"] == plan.limitations
     assert full_context["publication_layout"] == layout.model_dump()
+    shared_rows = [{"claim_id": "C1", "section_numbers": [1, 2]}]
+    assert full_context["shared_claim_sections"] == shared_rows
+    # Without space for the complete mapping, it can be omitted but never
+    # truncated into a misleading claim assignment or displace evidence.
     no_room = len(papers._json(section_input))
     assert papers._section_editorial_context(plan, section_input, no_room) == {}
     for budget in (no_room + 100, no_room + 500):
@@ -4907,7 +4923,24 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
             )
         for field in ("conclusions", "limitations", "open_obligations"):
             assert all(item in getattr(plan, field) for item in selected.get(field, []))
+        assert selected.get("shared_claim_sections", []) in ([], shared_rows)
     assert section_input == original_input
+    exclusive_plan = plan.model_copy(
+        update={"sections": [sections[0], sections[1].model_copy(update={"claim_ids": []})]}
+    )
+    assert "shared_claim_sections" not in papers._section_editorial_context(
+        exclusive_plan, section_input, 218_000
+    )
+    near_limit = {**section_input, "padding": "é" * 108_000}
+    near_limit_original = copy.deepcopy(near_limit)
+    for budget in (len(papers._json(near_limit)) + 100, 218_000):
+        selected = papers._section_editorial_context(plan, near_limit, budget)
+        if selected:
+            assert (
+                len(papers._json({**near_limit, "planned_editorial_context": selected})) <= budget
+            )
+        assert selected.get("shared_claim_sections", []) in ([], shared_rows)
+    assert near_limit == near_limit_original
     state = papers._new_work(digest, "fast-fixture", "b" * 64, "fixture-model", "high")
 
     dispatched: list[str] = []
@@ -4921,10 +4954,17 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
         assert input_value["project_question"] == question
         assert input_value["desired_outcomes"] == project["desired_outcomes"]
         assert input_value["paper_requirements"] == project["paper_requirements"]
+        instructions = " ".join(payload["instructions"].split())
         if schema_name == "sigma_long_paper_plan":
+            assert "When sections share a claim, use their purposes" in instructions
             result: papers.LongPaperPlan | papers.LongSectionDraft = plan
         else:
             assert schema_name == "sigma_long_paper_section"
+            assert "refer briefly to explanations assigned elsewhere" in instructions
+            assert input_value["paper_section_roles"] == [
+                {"number": index, "heading": item.heading, "purpose": item.purpose}
+                for index, item in enumerate(sections, 1)
+            ]
             assert input_value["commissioned_items"] == [
                 item.model_dump()
                 for item in coverage
@@ -4935,10 +4975,20 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
             assert context["conclusions"] == plan.conclusions
             assert context["limitations"] == plan.limitations
             assert context["problem_framing"] == plan.problem_framing
+            assert context["shared_claim_sections"] == shared_rows
+            assert input_value["shared_claim_register"] == [
+                claim.model_dump() for claim in plan.claims
+            ]
             assert "never force agreement" in payload["instructions"]
             assert len(payload["input"].encode()) <= 220_000
+            # Synthetic outputs exercise distinct responsibilities without
+            # pretending that the provider-free test measures prose quality.
             result = papers.LongSectionDraft(
-                paragraphs=["The candidate leaves a material proof obligation."]
+                paragraphs=[
+                    "The candidate leaves a material proof obligation."
+                    if input_value["section_number"] == 1
+                    else "Whether every crossed cell splits into two still requires a proof."
+                ]
             )
         return httpx.Response(
             200,
@@ -4976,6 +5026,12 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
     assert calls == 1 + len(plan.sections) and batches == 0
     assert generated.publication_layout == layout
     assert generated.intent_coverage == coverage
+    assert generated.claims == plan.claims
+    assert [section.claim_ids for section in generated.sections] == [["C1"], ["C1"]]
+    assert generated.sections[0].paragraphs == ["The candidate leaves a material proof obligation."]
+    assert generated.sections[1].paragraphs == [
+        "Whether every crossed cell splits into two still requires a proof."
+    ]
     # The final question is mapped, but the long preceding text is not
     # silently certified just because one valid excerpt was found.
     assert any("problem" in item for item in papers._intent_coverage_warnings(generated, project))
@@ -5024,7 +5080,8 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
     assert r"\section{Open obligations}" not in tex
     assert r"\section{Remaining questions}" in tex
     assert "The independent construction check remains unresolved." in tex
-    assert tex.count("The candidate leaves a material proof obligation.") == len(plan.sections)
+    assert tex.count("The candidate leaves a material proof obligation.") == 1
+    assert "Whether every crossed cell splits into two still requires a proof." in tex
     legacy = papers._tex(draft(), [], digest, include_research_details=False)
     assert r"\begin{abstract}" in legacy
     assert r"\section{Open obligations}" in legacy
@@ -5222,6 +5279,11 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             assert payload["instructions"].count(guide["markdown"]) == 1
             instructions = " ".join(payload["instructions"].split())
             assert "first-pass comprehension, not maximum compression" in instructions
+            if stage != "sigma_long_paper_section":
+                assert (
+                    "Give each detailed explanation and decisive qualification one natural home"
+                    in (instructions)
+                )
             assert "normally in two to five sentences" not in instructions
             assert "Unpack a difficult relationship into separate sentences" in instructions
             assert "silently reread the prose as the intended reader" in instructions
@@ -6042,7 +6104,7 @@ def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
         assert r"\begin{tabular}" not in saved["tex_source"]
         assert "no matching table is included in this paper" in saved["tex_source"]
         assert saved["generation"]["table_count"] == 0
-        assert saved["generation"]["paper_render_revision"] == 9
+        assert saved["generation"]["paper_render_revision"] == 11
         assert saved["generation"]["publication_status"] == "needs_review"
         if figure_mode == "survives":
             assert saved["generation"]["diagram_count"] == 1
@@ -7460,9 +7522,191 @@ def _check_longtable_annotation_pagination() -> None:
     print("PASS real longtable final row and complete evidence annotation remain on one page")
 
 
+def _check_compact_diagram_publication() -> None:
+    """Exercise actual complete labels, directed badges, and PDF page bounds."""
+    nodes = [
+        papers.DiagramNode(
+            id=f"n{index}",
+            label=f"Stage {index} collects complete observational evidence for comparison",
+        )
+        for index in range(1, 5)
+    ]
+    edges = [
+        papers.DiagramEdge(
+            source=f"n{index}",
+            target=f"n{index + 1}",
+            label=f"Transition {index} preserves the recorded uncertainty",
+        )
+        for index in range(1, 4)
+    ]
+    diagram = papers.PaperDiagram(
+        caption="A benign evidence processing sequence.",
+        nodes=nodes,
+        edges=list(reversed(edges)),
+        evidence_refs=["project:pid"],
+        claim_ids=["C1"],
+        layout="timeline",
+    )
+    branching = diagram.model_copy(
+        update={
+            "layout": "hierarchical",
+            "edges": [
+                edges[0],
+                edges[1].model_copy(update={"source": "n1"}),
+                edges[2].model_copy(update={"source": "n2"}),
+            ],
+        }
+    )
+    cycle = diagram.model_copy(
+        update={
+            "layout": "network",
+            "edges": [
+                *edges,
+                papers.DiagramEdge(source="n4", target="n1", label="Repeated review"),
+            ],
+        }
+    )
+    direct = diagram.model_copy(
+        update={
+            "nodes": [
+                node.model_copy(update={"label": f"Evidence stage {index}"})
+                for index, node in enumerate(nodes, start=1)
+            ]
+        }
+    )
+    unsupported = diagram.model_copy(
+        update={
+            "layout": "network",
+            "edges": [
+                *edges,
+                papers.DiagramEdge(source="n2", target="n1", label="Reciprocal review"),
+            ],
+        }
+    )
+    dense = diagram.model_copy(
+        update={
+            "layout": "network",
+            "edges": [
+                papers.DiagramEdge(
+                    source=source.id,
+                    target=target.id,
+                    label=f"Review {source.id} to {target.id} preserves the original record",
+                )
+                for source in nodes
+                for target in nodes
+                if source.id != target.id
+            ],
+        }
+    )
+    dense_tex = papers._tex(
+        draft("project:pid").model_copy(update={"diagrams": [dense]}),
+        [],
+        "f" * 64,
+        paper_render_revision=10,
+    )
+    assert "Diagram (readable relationship list)." in dense_tex
+    assert all(dense_tex.count(edge.label) == 1 for edge in dense.edges)
+    fallback = draft("project:pid").model_copy(update={"diagrams": [unsupported, dense]})
+    fallback_warnings: list[str] = []
+    fallback_tex = papers._tex(fallback, fallback_warnings, "f" * 64, paper_render_revision=10)
+    assert "Diagram (readable relationship list)." in fallback_tex
+    assert "Reciprocal review" in fallback_tex
+    assert any("compact drawing" in warning for warning in fallback_warnings)
+    if shutil.which("tectonic"):
+        diagnostics: list[str] = []
+        pdf = papers._compile_pdf(fallback_tex, timeout_seconds=120, diagnostics=diagnostics)
+        assert not papers._publication_layout_warnings(diagnostics), diagnostics
+        _, bounds = papers._pdf_text_bounds_diagnostics(pdf)
+        assert not bounds, bounds
+        document = pypdfium2.PdfDocument(pdf)
+        try:
+            text = " ".join(
+                document[index].get_textpage().get_text_range() for index in range(len(document))
+            )
+            normalized = " ".join(text.replace("\ufffe", "").split())
+            assert all(node.label in normalized for node in unsupported.nodes), normalized
+            assert all(edge.label in normalized for edge in unsupported.edges), normalized
+            assert all(edge.label in normalized for edge in dense.edges), normalized
+        finally:
+            document.close()
+    bounded = diagram.model_copy(
+        update={
+            "layout": "architecture",
+            "boundaries": [
+                papers.DiagramBoundary(label="Independent review group", node_ids=["n1", "n2"])
+            ],
+        }
+    )
+    longest = diagram.model_copy(
+        update={
+            "nodes": [
+                papers.DiagramNode(
+                    id=f"n{index}",
+                    label=(
+                        f"Stage {index} preserves complete original evidence for independent review"
+                        " and analysis"
+                    ),
+                )
+                for index in range(1, 9)
+            ],
+            "edges": [
+                papers.DiagramEdge(
+                    source=f"n{index}",
+                    target=f"n{index + 1}",
+                    label=f"Step {index} retains all original observations and uncertainties",
+                )
+                for index in range(1, 8)
+            ],
+        }
+    )
+    for item in (diagram, branching, cycle, direct, bounded, longest):
+        value = draft("project:pid").model_copy(update={"diagrams": [item]})
+        warnings: list[str] = []
+        tex = papers._tex(value, warnings, "f" * 64, paper_render_revision=10)
+        assert r"\node[compact node]" in tex
+        assert "Numbered relationships:" not in tex
+        assert all(tex.count(node.label) == 1 for node in item.nodes)
+        assert all(tex.count(edge.label) == 1 for edge in item.edges)
+        if item is direct:
+            assert r"\textbf{Nodes:}" not in tex
+        if item is bounded:
+            assert "Independent review group (1, 2)" in tex
+        for index, edge in enumerate(item.edges, start=1):
+            assert (
+                f"({edge.source}) -- node[midway,relation badge] {{R{index}}} ({edge.target})"
+                in tex
+            )
+            assert r"\textbf{R" + str(index) + ".} " + edge.label in tex
+        legacy = papers._tex(value, [], "f" * 64, paper_render_revision=9)
+        assert r"\node[compact node]" not in legacy
+        if shutil.which("tectonic"):
+            diagnostics: list[str] = []
+            pdf = papers._compile_pdf(tex, timeout_seconds=120, diagnostics=diagnostics)
+            assert not papers._publication_layout_warnings(diagnostics), diagnostics
+            _, bounds = papers._pdf_text_bounds_diagnostics(pdf)
+            assert not bounds, bounds
+            document = pypdfium2.PdfDocument(pdf)
+            try:
+                text = " ".join(
+                    document[index].get_textpage().get_text_range()
+                    for index in range(len(document))
+                )
+                normalized = " ".join(text.replace("\ufffe", "").split())
+                assert all(node.label in normalized for node in item.nodes), normalized
+                assert all(edge.label in normalized for edge in item.edges), normalized
+                if item is bounded:
+                    assert "Independent review group (1, 2)" in normalized
+                for index in range(len(document)):
+                    image = document[index].render(scale=1).to_pil()
+                    assert image.width > 500 and image.height > 500
+            finally:
+                document.close()
+
+
 def test_real_tadpole_onp_and_math_table_pdfs() -> None:
     """Compile realistic fixture PDFs and gate on width/layout warnings."""
     _check_optional_geographic_figures()
+    _check_compact_diagram_publication()
     _check_longtable_annotation_pagination()
     identifier = "1234567890abcdef" * 4
     path = r"\path{" + identifier + "}"
@@ -8613,7 +8857,10 @@ def test_current_publication_boundary_projection_preserves_scoped_history() -> N
     assert len(repeated) == 2
     assert all(len(row["original_observations"]) == 8 for row in repeated)
     assert len({row["obligation_id"] for row in repeated}) == 2
-    assert papers._paper_render_revision({}) == 9
+    assert papers._paper_render_revision({}) == 11
+    assert papers._paper_render_revision({"paper_render_revision": 11}) == 11
+    assert papers._paper_render_revision({"paper_render_revision": 10}) == 10
+    assert papers._paper_render_revision({"paper_render_revision": 10, "proofread_ready": {}}) == 10
     assert papers._paper_render_revision({"paper_render_revision": 9}) == 9
     assert papers._paper_render_revision({"paper_render_revision": 8}) == 8
     assert papers._paper_render_revision({"paper_render_revision": 7}) == 7
@@ -8838,7 +9085,139 @@ def test_reader_materiality_production_shape() -> None:
         assert len(articles[7]) < len(articles[rev])
     assert papers._json(package) == original
     assert papers._frozen_boundary_ledger(package) == ledger
+
+    # Revision 11 preserves distinct conditions and adverse findings, while
+    # moving the accounting and identity bookkeeping into the optional audit.
+    reader = papers._publication_boundaries_for_render(
+        paper, package, candidates, 11, math_style=False
+    )
+    prose = "\n".join(reader)
+    assert "presentation themes" not in prose and "ledger entries" not in prose
+    assert "trace in frozen record" not in prose
+    assert "Some were recorded as blocking the research objective." in prose
+    assert "omission does not establish resolution" in prose
+    question = next(item for item in reader if themes[0] in item)
+    assert "blocked, objective-blocking" in question
+    assert "unresolved, objective-blocking" in question
+    assert "Consent is present." in question and "Consent is absent." in question
+    assert adverse in prose and contrary in prose
+    assert "applicability to this analysis not established" in prose
+    assert historical not in prose
+    assert (
+        papers._publication_boundaries_for_render(paper, package, candidates, 10, math_style=False)
+        == projections[7]
+    )
+    assert (
+        papers._publication_boundaries_for_render(paper, package, candidates, 11, math_style=True)
+        == projections[3]
+    )
+    reader_audit = papers._publication_boundary_audit_for_render(
+        paper,
+        package,
+        candidates,
+        11,
+        math_style=False,
+        include_validation_notes=True,
+        guide_version="1.2",
+    )
+    assert reader_audit == audit + projections[7]
+    assert (
+        papers._publication_boundary_audit_for_render(
+            paper,
+            package,
+            candidates,
+            11,
+            math_style=False,
+            include_validation_notes=False,
+            guide_version="1.2",
+        )
+        == audit
+    )
+
+    # The reported 63 / 0 / 14 shape is reproduced with neutral comparison
+    # dependencies, not the historical project or its content.
+    neutral_sources = copy.deepcopy(sources[:1])
+    neutral = neutral_sources[0]["data"]
+    neutral["open_obligations"] = [
+        f"Determine whether independent measurement {index} supports the comparison."
+        for index in range(63)
+    ]
+    neutral["objective_review"]["obligation_impacts"] = [
+        {
+            "text": item,
+            "impact": "objective_blocking",
+            "rationale": "The measurement remains unverified.",
+        }
+        for item in neutral["open_obligations"][:14]
+    ]
+    neutral.pop("negative_findings", None)
+    zero_package = {**package, "sources": neutral_sources}
+    zero_paper = draft(neutral_sources[0]["id"])
+    zero_bytes = papers._json(zero_package)
+    zero_ledger = papers._frozen_boundary_ledger(zero_package)
+    assert len(zero_ledger["obligations"]) == 63
+    zero_candidates = papers._research_boundary_candidates(
+        zero_paper, zero_package, preserve_scope=True
+    )
+    zero_old = papers._publication_boundaries_for_render(
+        zero_paper, zero_package, zero_candidates, 10, math_style=False
+    )
+    zero_new = papers._publication_boundaries_for_render(
+        zero_paper, zero_package, zero_candidates, 11, math_style=False
+    )
+    assert "0 such scoped identities form 0 presentation themes" in "\n".join(zero_old)
+    assert "14 marked objective-blocking" in "\n".join(zero_old)
+    assert len(zero_new) == 1
+    assert "blocking the research objective" in zero_new[0]
+    assert "may affect the conclusions" in zero_new[0]
+    assert "omission does not establish resolution" in zero_new[0]
+    assert papers._json(zero_package) == zero_bytes
+    assert papers._frozen_boundary_ledger(zero_package) == zero_ledger
+    zero_audit = papers._publication_boundary_audit_for_render(
+        zero_paper,
+        zero_package,
+        zero_candidates,
+        11,
+        math_style=False,
+        include_validation_notes=True,
+        guide_version="1.2",
+    )
+    zero_article = papers._tex(
+        zero_paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=zero_new,
+        reader_research_boundaries=zero_audit,
+        paper_render_revision=11,
+    )
+    zero_diagnostic = papers._tex(
+        zero_paper,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        publication_boundaries=zero_new,
+        reader_research_boundaries=zero_audit,
+        paper_render_revision=11,
+        include_validation_notes=True,
+    )
+    assert "presentation themes" not in zero_article
+    assert "blocking the research objective" in zero_article
+    assert "Research boundary audit" not in zero_article
+    assert "Research boundary audit" in zero_diagnostic
+    assert "0 such scoped identities form 0 presentation themes" in zero_diagnostic
+    assert papers._json(package) == original
+    assert papers._frozen_boundary_ledger(package) == ledger
     if shutil.which("tectonic"):
+        document = pypdfium2.PdfDocument(papers._compile_pdf(zero_article, timeout_seconds=90))
+        try:
+            extracted = " ".join(
+                " ".join(page.get_textpage().get_text_range().split()) for page in document
+            )
+            assert "blocking the research objective" in extracted
+            assert "presentation themes" not in extracted
+        finally:
+            document.close()
         pages = {}
         for rev in revisions:
             document = pypdfium2.PdfDocument(papers._compile_pdf(articles[rev], timeout_seconds=90))

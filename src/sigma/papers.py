@@ -458,17 +458,25 @@ _stop_requested_keys: set[str] = set()
 
 def _frozen_auto_score(path: str, requested: bool) -> bool:
     """Preserve an accepted run's choice, including before authoring starts."""
+    # The full checkpoint, not a lightweight status receipt, owns the choice.
+    work = _load_work(path)
+    if work is not None:
+        return work.get("automatically_score_paper", True)
+    prior = _read_progress_status(path)
+    if prior is not None and prior["status"] != "complete":
+        paper_id = prior.get("paper_id")
+        if isinstance(paper_id, str) and prior.get("stage") in {
+            "scoring",
+            "score_failed",
+            "finishing",
+        }:
+            published = get_paper(path, paper_id, include_tex=False)
+            return published["generation"].get("automatically_score_paper", True)
     receipt = _read_queue_status(path)
     if receipt is not None:
         return receipt.get("automatically_score_paper", True)
-    prior = _read_progress_status(path)
     if prior is not None and prior["status"] != "complete":
         return prior.get("automatically_score_paper", True)
-    # Recover a checkpoint whose sidecar predates this setting or was lost.
-    if prior is None:
-        work = _load_work(path)
-        if work is not None:
-            return work.get("automatically_score_paper", True)
     return requested
 
 
@@ -1316,8 +1324,9 @@ follow; additional words are justified when they clarify a necessary step. Let e
 develop a distinct idea, with natural transitions that carry the argument forward rather than
 a prescribed sentence count or repeated pattern. Use precise technical terms and definitions
 where needed. Explain the purpose and consequence of equations or figures; protect mathematical
-notation with $...$ delimiters. Keep the decisive qualification with the finding it limits,
-without repeatedly disclaiming the entire paper or re-explaining the same result.
+notation with $...$ delimiters. Give each detailed explanation and decisive qualification one
+natural home with the finding it limits. Restate it concisely when needed for a summary or a
+different inference; do not repeat the full explanation or suppress a material distinction.
 Before returning the structured draft, silently reread the prose as the intended reader.
 Revise unclear referents, compressed relationships, abrupt transitions and needless repetition
 in this same response. Preserve the exact claim scope, evidence links, citations, numbers,
@@ -4903,7 +4912,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     }
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
-        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7, 8, 9}
+        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -7809,7 +7818,7 @@ def _paper_render_revision(work: dict[str, Any]) -> int:
         return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
-    return 9
+    return 11
 
 
 def _current_publication_boundary_projection(
@@ -8035,8 +8044,13 @@ def _reader_synthesis_boundary_projection(
     candidates: tuple[list[str], list[dict[str, Any]], int],
     *,
     reader_materiality: bool = False,
+    reader_prose: bool = False,
 ) -> list[str]:
     """Distinguish an analytical article from its complete obligation archive.
+
+    Revision 11 separates diagnostic accounting from the reader's uncertainty.
+    Distinct recorded conditions, dispositions and adverse findings remain visible;
+    exact scope identities and provenance remain available in the diagnostic audit.
 
     Revision 7 selects author-stated limitations/questions, not all
     investigator-blocking notes. Earlier render revisions retain their policy.
@@ -8112,6 +8126,16 @@ def _reader_synthesis_boundary_projection(
         return f"scope {number}"
 
     def scope_summary(records: dict[tuple[str, tuple[str, ...]], dict[str, Any]]) -> str:
+        if reader_prose:
+            # Preserve the connection between each disposition and its exact
+            # scope; overlapping conditions are not interchangeable.
+            details = []
+            for disposition, scope in sorted(records):
+                condition = "; ".join(scope) if scope else "no additional recorded assumptions"
+                details.append(
+                    f"{disposition.replace('_', ' ')} under recorded conditions: {condition}"
+                )
+            return "; ".join(details)
         scopes = {scope for _, scope in records}
         if reader_materiality:
             details = []
@@ -8231,7 +8255,19 @@ def _reader_synthesis_boundary_projection(
             number if reader_materiality else None,
         )
 
-    if current_counts or accepted_closed:
+    if reader_prose and archived_counts:
+        result.append(
+            "The research contains further unresolved or unassessed questions whose "
+            "importance to this analysis has not been independently determined."
+            + (
+                " Some were recorded as blocking the research objective."
+                if archived_blocking
+                else ""
+            )
+            + " They may affect the conclusions; omission does not establish resolution. "
+            "The original questions, conditions and evidence remain available in the research record."
+        )
+    elif not reader_prose and (current_counts or accepted_closed):
         result.append(
             "Evidence boundaries: the frozen ledger records "
             + str(sum(current_counts.values()))
@@ -8258,7 +8294,17 @@ def _reader_synthesis_boundary_projection(
             "The complete original wording, distinct identities, scope assumptions, sources "
             "and disposition histories remain in the frozen research record."
         )
-    if access_counts:
+    if reader_prose and access_counts:
+        result.append(
+            "Some required source material has not been established as inspected."
+            + (
+                " Some of these gaps were recorded as blocking the research objective."
+                if any("objective-blocking" in key for key in access_counts)
+                else ""
+            )
+            + " Retrieving a source would not by itself establish the conclusion."
+        )
+    elif access_counts:
         result.append(
             "Source-inspection gaps: "
             + count_text(access_counts)
@@ -8266,13 +8312,24 @@ def _reader_synthesis_boundary_projection(
             "conditions and history remain in the frozen ledger; retrieval is not substantive verification."
         )
     author_access = sum(_publication_access_only(text) for text in draft.open_obligations)
-    if author_access:
+    if reader_prose and author_access and not access_counts:
+        result.append(
+            "The author identified outstanding source-inspection requests; their exact "
+            "wording remains in the archived draft."
+        )
+    elif author_access and not reader_prose:
         result.append(
             f"The author also listed {author_access} mechanical source-inspection requests; "
             "their exact wording remains in the archived draft."
         )
     for group in groups.values():
         statement = group["text"]
+        if reader_prose:
+            result.append(
+                f"The research records this question or limitation: {statement} "
+                f"({scope_summary(group['scope_records'])})."
+            )
+            continue
         qualifier = count_text(group["counts"])
         if group["blocking"]:
             qualifier += f"; {group['blocking']} recorded objective-blocking"
@@ -8328,6 +8385,13 @@ def _reader_synthesis_boundary_projection(
             increment(group["counts"], finding_type)
             record_scope(group, scope_key(scope), finding_type, {ref})
     for (statement, applicability), group in findings.items():
+        if reader_prose:
+            result.append(
+                f"Reported adverse finding: {statement} ({applicability}; "
+                + scope_summary(group["scope_records"])
+                + ")."
+            )
+            continue
         result.append(
             f"Reported adverse finding: {statement} ({applicability}; "
             + count_text(group["counts"])
@@ -8344,7 +8408,18 @@ def _reader_synthesis_boundary_projection(
             and item["text"] not in narrative
         ):
             caveats.setdefault(item["text"], set()).add(item["source_ref"])
-    if reader_materiality:
+    if reader_prose:
+        if caveats:
+            result.append(
+                "Additional caveats from cited sources remain in the research record. "
+                "Their relevance to the conclusions has not been independently established."
+            )
+        if historical_findings:
+            result.append(
+                "Retracted adverse observations remain archived; they are not relied upon "
+                "as current findings."
+            )
+    elif reader_materiality:
         if caveats or historical_findings:
             result.append(
                 f"The archive also retains {len(caveats)} distinct cited-source caveats "
@@ -8387,11 +8462,35 @@ def _publication_boundaries_for_render(
 ) -> list[str]:
     if revision >= 4 and not math_style:
         return _reader_synthesis_boundary_projection(
-            draft, package, candidates, reader_materiality=revision >= 7
+            draft,
+            package,
+            candidates,
+            reader_materiality=revision >= 7,
+            reader_prose=revision >= 11,
         )
     if revision >= 2:
         return _current_publication_boundary_projection(draft, package, candidates)
     return _publication_boundary_projection(candidates)
+
+
+def _publication_boundary_audit_for_render(
+    draft: PaperDraft,
+    package: dict[str, Any],
+    candidates: tuple[list[str], list[dict[str, Any]], int],
+    revision: int,
+    *,
+    math_style: bool,
+    include_validation_notes: bool,
+    guide_version: str | None,
+) -> list[str]:
+    audit = _format_boundary_audit(candidates)
+    if revision >= 11 and not math_style and guide_version == "1.2" and include_validation_notes:
+        # The old exact accounting projection, with scope mappings and
+        # provenance, belongs in the opt-in diagnostic appendix.
+        audit.extend(
+            _publication_boundaries_for_render(draft, package, candidates, 10, math_style=False)
+        )
+    return audit
 
 
 def _reconcile_obligations(draft: PaperDraft, package: dict[str, Any]) -> list[dict[str, Any]]:
@@ -9213,6 +9312,7 @@ def _tex(
     reader_citations: list[dict[str, Any]] | None = None,
     reader_bibliography: list[dict[str, Any]] | None = None,
     paper_render_revision: int = 5,
+    text_diagram_indices: list[int] | None = None,
 ) -> str:
     # Research detail controls the content of the article. The claim ledger
     # and validation notes are separate publication choices: requesting a
@@ -9504,6 +9604,181 @@ def _tex(
             parts.append(r"\end{landscape}")
         return parts
 
+    def render_compact_diagram(
+        diagram: PaperDiagram, selected_layout: str, caption: str, source_note: str
+    ) -> list[str]:
+        """Keep topology in the drawing and each complete label in one readable place."""
+        numbers = {node.id: index for index, node in enumerate(diagram.nodes, start=1)}
+        chain = _diagram_chain_order(diagram)
+        positions: dict[str, tuple[float, float]] = {}
+        # Direct labels are preferable when a small chain fits at normal size.
+        direct = (
+            chain is not None
+            and len(chain) <= 4
+            and not diagram.boundaries
+            and all(
+                len(node.label) <= 40 and max(map(len, node.label.split()), default=0) <= 18
+                for node in diagram.nodes
+            )
+        )
+        if direct and chain is not None:
+            positions = {node_id: (0.0, -1.8 * index) for index, node_id in enumerate(chain)}
+        elif chain is not None:
+            # A horizontal keyed chain fits even at the maximum supported length.
+            positions = {
+                node_id: (10.5 * index / (len(chain) - 1), 0.0)
+                for index, node_id in enumerate(chain)
+            }
+        elif selected_layout == "network":
+            # A directed cycle can be drawn without guessing a planar embedding.
+            outgoing = {node.id: [] for node in diagram.nodes}
+            for edge in diagram.edges:
+                outgoing[edge.source].append(edge.target)
+            if len(diagram.nodes) >= 3 and all(len(targets) == 1 for targets in outgoing.values()):
+                order = [diagram.nodes[0].id]
+                while outgoing[order[-1]][0] not in order:
+                    order.append(outgoing[order[-1]][0])
+                if len(order) == len(diagram.nodes) and outgoing[order[-1]][0] == order[0]:
+                    positions = {
+                        node_id: (
+                            4.5 * cos(pi / 2 - 2 * pi * index / len(order)),
+                            2.8 * sin(pi / 2 - 2 * pi * index / len(order)),
+                        )
+                        for index, node_id in enumerate(order)
+                    }
+        else:
+            layout = _diagram_layout(diagram)
+            if layout is not None:
+                raw, _ = layout
+                span_x = max(x for x, _ in raw.values()) - min(x for x, _ in raw.values())
+                span_y = max(y for _, y in raw.values()) - min(y for _, y in raw.values())
+                scale = min(1.0, 10.5 / max(span_x, 0.1), 6.0 / max(span_y, 0.1))
+                positions = {node_id: (x * scale, y * scale) for node_id, (x, y) in raw.items()}
+
+        node_key = [
+            r"\textbf{" + str(numbers[node.id]) + ".} " + prose_text(node.label)
+            for node in diagram.nodes
+        ]
+        relation_key = [
+            r"\textbf{R" + str(index) + ".} " + prose_text(edge.label)
+            for index, edge in enumerate(diagram.edges, start=1)
+            if edge.label.strip()
+        ]
+        boundary_key = [
+            prose_text(boundary.label)
+            + " ("
+            + ", ".join(str(numbers[node_id]) for node_id in boundary.node_ids)
+            + ")"
+            for boundary in diagram.boundaries
+        ]
+        # Distinct numeric node marks and relationship badges avoid ambiguity.
+        # Reject dense layouts conservatively rather than overlap or clip them.
+        centers = list(positions.values())
+        separated = all(
+            (x - other_x) ** 2 + (y - other_y) ** 2 >= 1.15**2
+            for index, (x, y) in enumerate(centers)
+            for other_x, other_y in centers[index + 1 :]
+        )
+        badges: list[tuple[float, float]] = []
+        if positions:
+            for edge in diagram.edges:
+                if not edge.label.strip():
+                    continue
+                x, y = positions[edge.source]
+                tx, ty = positions[edge.target]
+                badges.append(((x + tx) / 2, (y + ty) / 2))
+        badges_clear = all(
+            (x - nx) ** 2 + (y - ny) ** 2 >= 0.65**2 for x, y in badges for nx, ny in centers
+        ) and all(
+            (x - ox) ** 2 + (y - oy) ** 2 >= 0.65**2
+            for index, (x, y) in enumerate(badges)
+            for ox, oy in badges[index + 1 :]
+        )
+        # Estimate room for the complete, unscaled key and caption. Very long
+        # content stays in normal page flow rather than an oversized float.
+        labels = [
+            caption,
+            *(node.label for node in diagram.nodes),
+            *(edge.label for edge in diagram.edges),
+            *(boundary.label for boundary in diagram.boundaries),
+        ]
+        estimated_lines = sum(max(1, (len(label) + 59) // 60) for label in labels)
+        unique_links = len({frozenset((edge.source, edge.target)) for edge in diagram.edges})
+        if (
+            not positions
+            or not separated
+            or not badges_clear
+            or unique_links != len(diagram.edges)
+            or estimated_lines > 28
+        ):
+            warnings.append(
+                "A diagram's topology or complete annotations could not fit a compact drawing; "
+                "its directed relationships and boundaries are retained in a text key."
+            )
+            relations = []
+            for edge in diagram.edges:
+                line = str(numbers[edge.source]) + r" \(\to\) " + str(numbers[edge.target])
+                if edge.label.strip():
+                    line += ": " + prose_text(edge.label)
+                relations.append(line)
+            result = [
+                r"\begin{quote}",
+                r"\textbf{Diagram (readable relationship list).} " + prose_text(caption),
+                r"\par\smallskip\textbf{Nodes:} " + "; ".join(node_key),
+                r"\par\smallskip\textbf{Directed relationships:} " + "; ".join(relations),
+            ]
+            if boundary_key:
+                result.append(
+                    r"\par\smallskip\textbf{Boundaries (node numbers):} " + "; ".join(boundary_key)
+                )
+            result.extend([source_note, r"\end{quote}"])
+            return result
+
+        node_style = (
+            r"rounded corners,draw=blue!65,fill=blue!5,text width=7cm,"
+            r"align=center,inner sep=4pt,font=\small"
+            if direct
+            else r"circle,draw=blue!65,fill=blue!5,minimum size=6mm,inner sep=1pt,font=\small\bfseries"
+        )
+        result = [
+            r"\begin{figure}[!htbp]",
+            r"\centering",
+            r"\begin{tikzpicture}[x=1cm,y=1cm,>=stealth,"
+            r"compact node/.style={" + node_style + "},"
+            r"relation badge/.style={draw=blue!65,fill=white,"
+            r"rounded corners,inner sep=1pt,font=\scriptsize}]",
+        ]
+        for node in diagram.nodes:
+            x, y = positions[node.id]
+            label = prose_text(node.label) if direct else str(numbers[node.id])
+            result.append(
+                r"\node[compact node] (" + node.id + f") at ({x:.2f},{y:.2f})" + " {" + label + "};"
+            )
+        for index, edge in enumerate(diagram.edges, start=1):
+            badge = (
+                r" node[midway,relation badge] {R" + str(index) + "}" if edge.label.strip() else ""
+            )
+            result.append(
+                r"\draw[->,blue!65,thick] ("
+                + edge.source
+                + ") --"
+                + badge
+                + " ("
+                + edge.target
+                + ");"
+            )
+        result.extend([r"\end{tikzpicture}", r"\par\smallskip\raggedright\small"])
+        if not direct:
+            result.append(r"\textbf{Nodes:} " + "; ".join(node_key))
+        if relation_key:
+            result.append(r"\par\smallskip\textbf{Relationship labels:} " + "; ".join(relation_key))
+        if boundary_key:
+            result.append(
+                r"\par\smallskip\textbf{Boundaries (node numbers):} " + "; ".join(boundary_key)
+            )
+        result.extend([r"\caption{" + prose_text(caption) + "}", source_note, r"\end{figure}"])
+        return result
+
     def render_diagram(diagram: PaperDiagram) -> list[str]:
         _, caption = _visual_caption(diagram.caption, "Figure")
         layout = _diagram_layout(diagram)
@@ -9515,6 +9790,9 @@ def _tex(
             + esc(", ".join(diagram.claim_ids))
             + r"; evidence links appear in the claim notes.}"
         )
+
+        if paper_render_revision >= 10:
+            return render_compact_diagram(diagram, selected_layout, caption, source_note)
 
         if selected_layout in {"network", "timeline"}:
             # Numbered relationships keep complete edge labels out of crowded
@@ -9919,6 +10197,12 @@ def _tex(
             rendered = render_map_figure(figure, map_geometry[figure.region])
         else:
             rendered = render_diagram(figure)
+            if text_diagram_indices is not None and not any(
+                line.startswith(r"\begin{figure}") for line in rendered
+            ):
+                text_diagram_indices.extend(
+                    index for index, item in enumerate(draft.diagrams) if item is figure
+                )
         if note := visual_sources(figure):
             rendered.insert(-1, note)
         return rendered
@@ -10000,7 +10284,19 @@ def _tex(
         r"\usepackage{titlesec}",
         *(
             [r"\usepackage{tikz}", r"\usetikzlibrary{fit}"]
-            if draft.diagrams or map_geometry
+            if map_geometry
+            or (
+                draft.diagrams
+                and (
+                    paper_render_revision < 10
+                    or any(
+                        line.startswith(r"\begin{tikzpicture}")
+                        for blocks in figure_blocks.values()
+                        for block in blocks
+                        for line in block
+                    )
+                )
+            )
             else []
         ),
         r"\emergencystretch=2em",
@@ -11491,6 +11787,30 @@ def _section_editorial_context(
         context["reader_guide"] = plan.reader_guide.model_dump()
         if len(_json({**section_input, "planned_editorial_context": context})) > max_input_bytes:
             context.pop("reader_guide")
+    # Link this section's shared claims to the other planned purposes, not
+    # to their evidence or to an inferred primary owner. The planner chooses
+    # the explanatory home in the existing purpose field. Each row contains
+    # all assigned sections or is omitted; an absent row is not exclusivity.
+    number = section_input.get("section_number")
+    if type(number) is int and 1 <= number <= len(plan.sections):
+        rows = []
+        for claim_id in dict.fromkeys(plan.sections[number - 1].claim_ids):
+            section_numbers = [
+                index
+                for index, section in enumerate(plan.sections, 1)
+                if claim_id in section.claim_ids
+            ]
+            if len(section_numbers) < 2:
+                continue
+            rows.append({"claim_id": claim_id, "section_numbers": section_numbers})
+            context["shared_claim_sections"] = rows
+            if (
+                len(_json({**section_input, "planned_editorial_context": context}))
+                > max_input_bytes
+            ):
+                rows.pop()
+                if not rows:
+                    context.pop("shared_claim_sections")
     return context
 
 
@@ -12152,12 +12472,14 @@ Use a separate reader_guide only when it helps without repeating the opening. As
 exact evidence_refs from the index and claim_ids
 from your claim register. Do not treat the index as proof of exhaustive semantic review; preserve
 its contradictions and limitations. Use enough sections to cover the study and its evidence
-without repetition. Plan the leanest coherent article: each section must make a distinct
-contribution, not merely reintroduce the previous section's definitions or summarize it again.
+without repetition. Plan the leanest coherent article. When sections share a claim, use their
+purposes to identify where its detailed explanation belongs and what distinct inference or
+necessary setup the other sections contribute. Give each material qualification a natural home
+without withholding a condition essential to another section's reasoning.
 Prefer informative, concise headings with no numeric prefixes; TeX adds section numbers.
 Plan the argument as an answer to the project's commissioned questions and deliverables.
-Make the important findings readily identifiable with their boundaries; allocate space by importance
-to the reader, and assign each section a distinct contribution.
+Make the important findings readily identifiable with their boundaries; allocate space by
+importance to the reader.
 Reserve a worked example or explanatory figure for a step whose reasoning would
 otherwise be hard to follow. A figure must explain a supported relation, not
 decorate the paper. The conclusion must answer the opening question at the
@@ -12433,11 +12755,11 @@ when a referent would otherwise be unclear; use ordinary verbs to explain the re
 Unpack a difficult relationship into separate sentences when that helps the reader understand
 it. Develop a distinct idea in each paragraph; vary paragraph and sentence length naturally.
 Do not pad or repeat a result to meet a length target, or cut an indispensable step for brevity.
-Use the supplied paper-wide thesis and section-role map as editorial constraints.
-Advance this section's specific claim or analysis without restating the introduction or
-background, methods, objections or caveats assigned to other sections, unless a detail is
-needed here to understand the inference. Begin with the subject matter and let each step
-lead naturally to the next. Connect the claim to specific evidence and explain why it
+Use the paper-wide thesis and section-role map to locate each detailed explanation and
+qualification in its natural home. Advance this section's distinct inference; refer briefly
+to explanations assigned elsewhere rather than reproduce them. Retain any condition,
+contrary evidence, definition or proof step needed to understand this inference. Begin
+with the subject matter and let each step lead naturally to the next. Connect the claim to specific evidence and explain why it
 supports the inference. Define terms and symbols before using them; introduce each
 equation's purpose and interpret its consequence in prose. Use a concrete,
 source-supported example when an abstraction would otherwise hide the method.
@@ -12472,13 +12794,13 @@ or document markup."""
     section_instructions += editorial_guide.instructions(package)
     if package.get("editorial_guide", {}).get("version") == "1.2":
         section_instructions += (
-            "\n\nThe optional planned_editorial_context shows prose already assigned to "
-            "the opening, limitations and closing judgment. It is not research evidence or "
-            "an authoritative conclusion. Develop the assigned section's reasoning rather "
-            "than repeating those passages. If a material qualification is needed to "
-            "understand this section's argument, include it here. If the evidence conflicts "
-            "with the planned thesis or conclusion, explain the conflict; never force agreement. "
-            "A proof must retain all indispensable logical steps and assumptions."
+            "\n\nThe optional planned_editorial_context shows planned surrounding prose and "
+            "shared_claim_sections links claim IDs to the corresponding paper_section_roles. "
+            "Use those purposes to locate detailed explanations; absent links do not imply "
+            "exclusive assignment. This context is not evidence or an authoritative conclusion. "
+            "If the evidence conflicts with the planned thesis or conclusion, explain the "
+            "conflict; never force agreement. A proof must retain all indispensable logical "
+            "steps and assumptions."
         )
     section_instructions += (
         "\nThe author intent coverage entries are planned obligations, not evidence. "
@@ -14403,7 +14725,9 @@ async def _generate_impl(
 ) -> dict[str, Any]:
     automatically_score_paper = _frozen_auto_score(path, automatically_score_paper)
     async with (
-        _paper_operation(path, generating=True, automatically_score_paper=automatically_score_paper),
+        _paper_operation(
+            path, generating=True, automatically_score_paper=automatically_score_paper
+        ),
         _paper_model_selection_scope(),
     ):
         project_key = _paper_state_key(path)
@@ -14981,7 +15305,7 @@ async def _generate_impl(
             milestone has been durably reported. Cancellation during scoring
             always leaves the published paper identity available for Continue.
             """
-            nonlocal published_progress_id
+            nonlocal published_progress_id, automatically_score_paper
             paper_id = saved_record["paper_id"]
             published_progress_id = paper_id
             # Publication is durable before scoring, which is optional and may
@@ -15006,7 +15330,13 @@ async def _generate_impl(
             # A score is owned by the canonical on-disk paper record, not
             # the in-memory snapshot used to publish its PDF. Always consult
             # the durable record when crossing the Score -> Finish boundary.
-            durable_score = get_paper(path, paper_id, include_tex=False).get("score")
+            durable_record = get_paper(path, paper_id, include_tex=False)
+            automatically_score_paper = durable_record["generation"].get(
+                "automatically_score_paper", True
+            )
+            if work:
+                work["automatically_score_paper"] = automatically_score_paper
+            durable_score = durable_record.get("score")
             if automatically_score_paper and durable_score is None:
                 score_phase = "Waiting for scoring lock"
                 await report("scoring", None, None, detail=score_phase)
@@ -15807,7 +16137,15 @@ async def _generate_impl(
                 "obligation_reconciliation": obligation_reconciliation,
                 "integrity_records": integrity_records,
                 "material_omissions": material_omissions,
-                "reader_research_boundaries": _format_boundary_audit(boundary_candidates),
+                "reader_research_boundaries": _publication_boundary_audit_for_render(
+                    draft,
+                    package,
+                    boundary_candidates,
+                    work["paper_render_revision"],
+                    math_style=math_style,
+                    include_validation_notes=include_validation_notes,
+                    guide_version=guide_version,
+                ),
                 "publication_boundaries": (
                     _publication_boundaries_for_render(
                         draft,
@@ -15836,7 +16174,16 @@ async def _generate_impl(
                 "writing_sources": used_writing_sources,
                 "reference_comparison": reference_comparison,
             }
-            tex = _tex(draft, warnings, snapshot_hash, defer_geographic_maps=True, **tex_options)
+            text_diagram_indices: list[int] = []
+            tex = _tex(
+                draft,
+                warnings,
+                snapshot_hash,
+                defer_geographic_maps=True,
+                text_diagram_indices=text_diagram_indices,
+                **tex_options,
+            )
+            rendered_text_diagrams = [draft.diagrams[index] for index in text_diagram_indices]
             visual_selection["initial_tex_map_count"] = len(
                 geographic_figures.placeholder_identity(tex)
             )
@@ -16192,17 +16539,46 @@ async def _generate_impl(
                             visual_selection["compile_fallback"] = (
                                 "optional_visual_compile_fallback"
                             )
-                            removed_diagram_count = len(draft.diagrams)
-                            removed_map_count = len(draft.maps)
-                            tex = _remove_diagram_figures(
-                                tex, removed_diagram_count + removed_map_count
+                            retained_text_diagrams = [
+                                diagram
+                                for diagram in draft.diagrams
+                                if work["paper_render_revision"] >= 10
+                                and diagram in rendered_text_diagrams
+                            ]
+                            removed_diagram_count = len(draft.diagrams) - len(
+                                retained_text_diagrams
                             )
-                            if work["paper_render_revision"] >= 6:
-                                tex = paper_source_citations.prune_unused_reader_bibliography(
-                                    tex, {entry["key"] for entry in reader_bibliography}
+                            removed_map_count = len(draft.maps)
+                            if retained_text_diagrams:
+                                # The original render inventory, not arbitrary
+                                # TeX figure counts, identifies text-only diagrams.
+                                # Reproject references against the retained draft.
+                                draft = draft.model_copy(
+                                    update={"diagrams": retained_text_diagrams, "maps": []}
                                 )
-                            draft = draft.model_copy(update={"diagrams": [], "maps": []})
-                            if work["paper_render_revision"] >= 5:
+                                tex = _tex(draft, warnings, snapshot_hash, **tex_options)
+                                tex, restored = _restore_escaped_math_in_tex(tex)
+                                tex, _ = _visible_invalid_tex_controls(tex)
+                                work["static_math_restorations"] = (
+                                    int(work.get("static_math_restorations", 0)) + restored
+                                )
+                                record["generation"]["publication_status"] = "needs_review"
+                                record["generation"]["proofreading"]["verification_status"] = (
+                                    "incomplete"
+                                )
+                                record["generation"]["proofreading"]["review_reason"] = (
+                                    "The PDF used an unproofread text-only fallback rendering."
+                                )
+                            else:
+                                tex = _remove_diagram_figures(
+                                    tex, removed_diagram_count + removed_map_count
+                                )
+                                if work["paper_render_revision"] >= 6:
+                                    tex = paper_source_citations.prune_unused_reader_bibliography(
+                                        tex, {entry["key"] for entry in reader_bibliography}
+                                    )
+                                draft = draft.model_copy(update={"diagrams": [], "maps": []})
+                            if work["paper_render_revision"] >= 5 and not retained_text_diagrams:
                                 # Preserve the accepted corrected TeX. Its
                                 # original figure links no longer have targets.
                                 tex = tex.replace(
@@ -16217,6 +16593,11 @@ async def _generate_impl(
                             warnings.append(
                                 "Tectonic reported a TikZ/PGF error in an explanatory figure; the paper uses the text-only PDF fallback."
                             )
+                            if retained_text_diagrams:
+                                warnings.append(
+                                    "Text-only diagrams were retained and visual references "
+                                    "reprojected; the fallback requires typesetting review."
+                                )
                             diagram_fallback = {
                                 "applied": True,
                                 "removed_diagram_count": removed_diagram_count,
