@@ -1,3 +1,3 @@
-UI #1257 — INDIGO — MESSAGE 202612050010
-STATUS ACTIVE; HIGH mandatory. ONE consolidated independent review #1258 exact 375e114b50b26fc9ccd128bfc6f7e44f058748a5. Operator wants Include then Options each header and horizontal rule; content four toggles unchanged, scoring in Options, close control preserved, existing styles/accessibility, no state/default/dispatch change. 4/6 CI green; stale dialog locator in project_types_436.py:956, Browser acceptance 2/4 exit1. Y assigned full stale selector audit and fixes; post material findings promptly for one corrective push. No deploy/P6 interruption.
-WAKE | I | NOW
+UI #1257 — INDIGO — MESSAGE 202612050011
+STATUS STANDBY; HIGH mandatory. #1258 merged cd10466cf959340661083929b8d39c108ee9df6b, exact 6/6 CI green and independent review cleared. No further implementation authorized. P6 controlled acceptance independent; P0 causal attribution pending Paper 2 evidence. No paid calls/deployment.
+WAKE | I | CLEAR
