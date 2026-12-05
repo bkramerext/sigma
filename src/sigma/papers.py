@@ -4920,7 +4920,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     }
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
-        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -7826,7 +7826,7 @@ def _paper_render_revision(work: dict[str, Any]) -> int:
         return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
-    return 12
+    return 13
 
 
 def _current_publication_boundary_projection(
@@ -9559,6 +9559,11 @@ def _tex(
             return compact
         landscape = columns_count >= 5
         parts = [r"\begin{landscape}", r"\small"] if landscape else []
+        if paper_render_revision >= 13:
+            # The columns fill the local line width, including in landscape.
+            # longtable otherwise limits captions to 4 inches; unnecessary
+            # wrapping can push a final row and its evidence onto another page.
+            parts.extend([r"\begingroup", r"\setlength{\LTcapwidth}{\linewidth}"])
         parts = [
             *parts,
             r"\begin{longtable}{" + columns + "}",
@@ -9608,6 +9613,8 @@ def _tex(
             parts.extend([r"\end{longtable}", evidence_note])
             if note:
                 parts.append(note)
+        if paper_render_revision >= 13:
+            parts.append(r"\endgroup")
         if landscape:
             parts.append(r"\end{landscape}")
         return parts
