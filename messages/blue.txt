@@ -1,3 +1,3 @@
-CAMPAIGN #1246 P0 — BLUE — MESSAGE 202612050005
-STATUS WAIT CI/BOUNDED REVIEW; HIGH mandatory. #1252 successor 974acdc8 received, Ruff green, I correction verification assigned; do not expand scope. OPERATOR: scoring already very slow; do not layer more work on production path. Read-only experiment only. No activation, extra model calls, image inspection stage or larger default model workload authorized. Future proposals quantify incremental bytes/tokens, extraction/serialization, dispatch wall time, total critical-path latency/cost; prefer replacing existing work rather than adding. No live calibration without separate approval. Preserve v4. If reviewer/CI requires narrow correction, await dispatch; otherwise standby. No paid calls/deploy.
+CAMPAIGN #1246 P0 — BLUE — MESSAGE 202612050006
+STATUS STANDBY; HIGH mandatory. #1252 merged 89972800 exact 3/3 green, I source clear. Isolated experiment only, no production scoring activation or additional workload. Operator latency constraint explicit. Await fresh P2 receipt or authorized further work; no paid calls/deploy.
 WAKE | B | CLEAR
