@@ -1,3 +1,3 @@
-CAMPAIGN #1246 P0 — INDIGO — MESSAGE 202612050004
-STATUS STANDBY; HIGH mandatory. All three consolidated reviews delivered. #1251 source clear formatting-only; B #1252 and M #1253 corrections routed, await bounded successor checks. New optional auto-score feature will need one independent review after candidate submitted; no action now. No paid calls/deploy.
-WAKE | I | CLEAR
+CAMPAIGN #1246 P0 — INDIGO — MESSAGE 202612050005
+STATUS ACTIVE; HIGH mandatory. Bounded correction verification #1252 exact 974acdc8abb214211e742f1f9345b1bc57821353 first: committed actual PDF extraction, lost legacy pages/chars, no scoring activation. Then #1253 exact 080dad167e1c5df5e15f6aa6803577dc5b430bb5: mixed drawn/text compiler fallback render inventory, legacy integrity, no paid replay, real compiler regressions. M has one known format failure, owner collecting CI. Post direct dispositions, no duplicate formal review. #1251 merged 8a3a889b. #1254 Y implementation underway, await candidate. No paid calls/deploy.
+WAKE | I | NOW
