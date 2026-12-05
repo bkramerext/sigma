@@ -95,6 +95,56 @@ def exercise(ui: str, workspaces: Path) -> None:
 
         owner = owner_context.new_page()
         member = member_context.new_page()
+
+        # User-wide security preference uses the real authenticated API and
+        # existing User Settings auto-save, not Project Settings or localStorage.
+        for page, expected in ((owner, False), (member, False)):
+            page.goto(ui)
+            page.get_by_role("button", name="Settings", exact=True).click()
+            settings = page.get_by_role("dialog", name="User Settings")
+            settings.get_by_role("tab", name="Preferences").click()
+            inactivity = settings.get_by_role(
+                "checkbox", name="Sign out after one hour of inactivity"
+            )
+            expect(inactivity).to_be_enabled()
+            if expected:
+                expect(inactivity).to_be_checked()
+            else:
+                expect(inactivity).not_to_be_checked()
+            expect(inactivity).to_have_attribute("aria-describedby", "sigma-login-inactivity-help")
+            expect(settings.locator("#sigma-login-inactivity-help")).to_contain_text(
+                "Normally, you are signed out after 7 days of inactivity or 30 days after signing in"
+            )
+            if page is owner:
+                inactivity.check()
+                with page.expect_response(
+                    lambda response: (
+                        "/api/user-preferences/login-inactivity" in response.url
+                        and response.request.method == "PUT"
+                    )
+                ) as saved:
+                    settings.get_by_role("button", name="Close Settings").click()
+                assert saved.value.ok, saved.value.text()
+            else:
+                settings.get_by_role("button", name="Close Settings").click()
+            expect(settings).not_to_be_visible()
+
+        owner.reload()
+        owner.get_by_role("button", name="Settings", exact=True).click()
+        settings = owner.get_by_role("dialog", name="User Settings")
+        settings.get_by_role("tab", name="Preferences").click()
+        expect(
+            settings.get_by_role("checkbox", name="Sign out after one hour of inactivity")
+        ).to_be_checked()
+        settings.get_by_role("button", name="Close Settings").click()
+        expect(settings).not_to_be_visible()
+        assert get_json(owner_context.request.get(ui + "/api/user-preferences/login-inactivity"))[
+            "enabled"
+        ]
+        assert not get_json(
+            member_context.request.get(ui + "/api/user-preferences/login-inactivity")
+        )["enabled"]
+
         title = "Local shared acceptance " + secrets.token_hex(4)
         created = owner_context.request.post(
             ui + "/api/projects/create",

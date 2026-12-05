@@ -65,6 +65,17 @@ def main() -> None:
                 text_conversion,
             )
 
+            # The test app supplies a verified identity, not an authorization grant.
+            # Seed real member grants for production transport revalidation.
+            with cloud_auth._db(cloud_auth.config()) as db:
+                db.executemany(
+                    "INSERT INTO grants(kind,value,role,active,updated_at) VALUES('email',?,?,1,?)",
+                    [
+                        (email, "member", cloud_auth._now())
+                        for email in ("a@example.test", "b@example.test")
+                    ],
+                )
+
             principal = cloud_auth.Principal("cloud-a", "a@example.test", "member")
             cloud_auth._persist_user_state(cloud_auth.config(), principal)
             cloud_auth.set_model_access(principal.subject, "sponsored")

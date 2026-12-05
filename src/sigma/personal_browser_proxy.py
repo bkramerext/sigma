@@ -332,7 +332,7 @@ async def websocket_bridge(websocket: WebSocket, window_id: str) -> None:
 
             while True:
                 await asyncio.sleep(5)
-                current = await run_in_threadpool(cloud_auth.resolve_session, raw)
+                current = await run_in_threadpool(cloud_auth.revalidate_admitted_session, raw)
                 if (
                     current is None
                     or current.subject != principal.subject

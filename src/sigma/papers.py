@@ -42,6 +42,7 @@ from sigma import (
     cloud_workspaces,
     editorial_guide,
     geographic_figures,
+    login_activity,
     paper_passages,
     paper_source_citations,
     paper_writing_sources,
@@ -353,7 +354,11 @@ async def _paper_operation(path: str, *, generating: bool):
                 _generating_paper_projects.add(key)
                 admitted = True
                 logging.getLogger("sigma.lifecycle").info("paper.dequeued")
-        yield
+        if generating:
+            async with login_activity.running(path):
+                yield
+        else:
+            yield
     finally:
         async with gate:
             _busy_paper_projects.discard(key)
@@ -10383,6 +10388,7 @@ async def _provider(
     try:
         from sigma import model_dispatch
 
+        login_activity.require_execution_access(project_path_value)
         personal_raw = await model_dispatch.private_response_if_selected(
             binding,
             payload,
@@ -10687,6 +10693,7 @@ async def _provider_structured(
     try:
         from sigma import model_dispatch
 
+        login_activity.require_execution_access(project_path_value)
         # The isolated worker returns a complete response, not the upstream
         # SSE stream. Do not claim provider headers or reasoning were observed.
         if model_dispatch.uses_personal_worker(binding):

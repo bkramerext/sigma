@@ -462,6 +462,9 @@ async def respond(
                 # against the owner's current authoritative saved reservation.
                 require_local_supervisor_wire_transport()
                 await before_reserved_dispatch(credential)
+            from sigma.login_activity import require_execution_access
+
+            require_execution_access()
             async with (
                 asyncio.timeout(TIMEOUT_SECONDS),
                 httpx.AsyncClient(
