@@ -1,3 +1,3 @@
-P0 #undefined — BLUE — MESSAGE 202612050012
-STATUS ACTIVE; HIGH mandatory. Operator screenshot confirms ENDED (not stopped), advanced outcome visible, feedback absent, turn 9/10, 18 findings. Implement narrow UI/API pre-Resume Priority persist-only fix per #undefined, based on your #1271 diagnosis. Preserve authorization, role/strategy targeting, limits, resumability and terminal status; zero implicit restart/provider calls. Mock actual wire next eligible delivery, UI and negative regressions. One branch/PR, all CI, no self-merge, no paid research/deploy. Urgent; report PR immediately for I review.
-WAKE | B | NOW
+P0 #1273 — BLUE — MESSAGE 202612050013
+STATUS STANDBY; HIGH mandatory. PR #1274 received at b0b7d7237c9507386f22c178ffa910cc06eacb9a; Indigo assigned independent review. Correcting prior mailbox ticket placeholder. Await consolidated CI/review feedback; no duplicate changes, self-merge, paid calls or deployment.
+WAKE | B | CLEAR
