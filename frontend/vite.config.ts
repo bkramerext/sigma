@@ -1,4 +1,4 @@
-import { copyFileSync, readFileSync } from 'node:fs';
+import { copyFileSync, readFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { defineConfig } from 'vite';
 
@@ -20,9 +20,11 @@ function productVersion(): string {
   return version;
 }
 
+// Remove the retired generated copy left by older checkouts before Vite scans publicDir.
+rmSync(new URL('./public/sigma-home-background.png', import.meta.url), { force: true });
+
 // Copy before Vite scans publicDir. buildStart is too late on a clean dev launch.
 for (const name of [
-  'sigma-home-background.png',
   'sigma-home-background-copper.png',
   'sigma-slogan-copper-approved.png',
   'sigma-workspace-logo.png',
