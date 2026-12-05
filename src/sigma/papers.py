@@ -1316,11 +1316,12 @@ performed on saved evidence, not imperatives addressed to the writer (such as "U
 "Evaluate", or "Test") or unperformed experiments presented as completed work.
 Supply a reader_guide only if a separate navigation aid materially helps the intended reader;
 otherwise return null. Do not repeat the opening or introduce new findings there.
-Write for first-pass comprehension, not maximum compression. Name the actual people, objects,
+Write for first-pass comprehension with economy and precision. Name the actual people, objects,
 conditions or quantities involved when a referent would otherwise be unclear. Use ordinary
 verbs to explain what happens, what the evidence establishes and what remains uncertain.
 Unpack a difficult relationship into separate sentences when that makes the meaning easier to
-follow; additional words are justified when they clarify a necessary step. Let each paragraph
+follow. There is no minimum length; write only as much as the distinct reasoning genuinely
+requires, including indispensable evidence and qualifications. Let each paragraph
 develop a distinct idea, with natural transitions that carry the argument forward rather than
 a prescribed sentence count or repeated pattern. Use precise technical terms and definitions
 where needed. Explain the purpose and consequence of equations or figures; protect mathematical
@@ -12749,12 +12750,13 @@ supplied notes and the section's fixed claim IDs. Preserve uncertainty, contradi
 results, and study limitations. Do not invent data, analyses, experiments, citations, or claims.
 Explain substantive reasoning and methods rather than narrating internal AI agents, turn counts,
 source IDs, verification workflow or checkpoint mechanics. Avoid repeating generic process caveats;
-state consequential evidence limitations where they matter. Write for first-pass comprehension,
-not maximum compression. Name the actual people, objects, conditions or quantities involved
+state consequential evidence limitations where they matter. Write for first-pass comprehension
+with economy and precision. Name the actual people, objects, conditions or quantities involved
 when a referent would otherwise be unclear; use ordinary verbs to explain the relationships.
 Unpack a difficult relationship into separate sentences when that helps the reader understand
 it. Develop a distinct idea in each paragraph; vary paragraph and sentence length naturally.
-Do not pad or repeat a result to meet a length target, or cut an indispensable step for brevity.
+There is no minimum length; write only as much as the distinct reasoning genuinely requires.
+Never cut an indispensable step or qualification for brevity.
 Use the paper-wide thesis and section-role map to locate each detailed explanation and
 qualification in its natural home. Advance this section's distinct inference; refer briefly
 to explanations assigned elsewhere rather than reproduce them. Retain any condition,

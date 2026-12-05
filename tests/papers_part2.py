@@ -5278,7 +5278,11 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             seen.append(stage)
             assert payload["instructions"].count(guide["markdown"]) == 1
             instructions = " ".join(payload["instructions"].split())
-            assert "first-pass comprehension, not maximum compression" in instructions
+            assert "first-pass comprehension with economy and precision" in instructions
+            assert (
+                "There is no minimum length; write only as much as the distinct reasoning"
+                in instructions
+            )
             if stage != "sigma_long_paper_section":
                 assert (
                     "Give each detailed explanation and decisive qualification one natural home"
