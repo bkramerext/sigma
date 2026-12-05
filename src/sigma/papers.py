@@ -6703,7 +6703,10 @@ def _rebase_explicit_restart(
         provider_calls_total=int(checkpoint.get("provider_calls_total", 0)),
         prior_runs=list(checkpoint.get("prior_runs", [])),
         kind=kind,
-    ) | {"automatically_score_paper": checkpoint.get("automatically_score_paper", True)}
+    ) | {
+        "automatically_score_paper": checkpoint.get("automatically_score_paper", True),
+        "editorial_stage_version": 1,
+    }
 
 
 async def _restart_work_locked(
@@ -7102,7 +7105,12 @@ async def restart_unfinished_step(
                     )
                     if key in work["visual_selection"]
                 }
+        if ordinal < _PAPER_RESTART_ORDER.index("validation"):
+            next_work["editorial_stage_version"] = 1
         if ordinal >= _PAPER_RESTART_ORDER.index("validation"):
+            for field in ("editorial_stage_version", "editorial_revision", "paper_render_revision"):
+                if field in work:
+                    next_work[field] = work[field]
             next_work["validated_draft"] = work["validated_draft"]
             next_work["validated_warnings"] = list(work.get("validated_warnings", []))
             if isinstance(work.get("visual_selection"), dict):
@@ -14748,6 +14756,46 @@ def _publication_compiler_has_writing_headroom(
     return True
 
 
+def _preflight_paper_visuals(draft: PaperDraft, work: dict[str, Any]) -> PaperDraft:
+    """Resolve local visual availability before accepting a fresh manuscript."""
+    valid_diagrams: list[PaperDiagram] = []
+    invalid_diagram_count = 0
+    for diagram in draft.diagrams:
+        diagram_ids = [node.id for node in diagram.nodes]
+        known_ids = set(diagram_ids)
+        if (
+            len(known_ids) != len(diagram_ids)
+            or any(
+                edge.source not in known_ids or edge.target not in known_ids
+                for edge in diagram.edges
+            )
+            or any(set(boundary.node_ids) - known_ids for boundary in diagram.boundaries)
+        ):
+            invalid_diagram_count += 1
+        else:
+            valid_diagrams.append(diagram)
+    valid_maps = [
+        map_spec
+        for map_spec in draft.maps
+        if geographic_figures.available(map_spec.region)
+        and map_spec.caption.strip()
+        and map_spec.claim_ids
+        and map_spec.evidence_refs
+    ]
+    invalid_map_count = len(draft.maps) - len(valid_maps)
+    before_preflight = _visual_counts(draft)
+    draft = draft.model_copy(update={"diagrams": valid_diagrams, "maps": valid_maps})
+    before_render = _visual_counts(draft)
+    visual_selection = work.setdefault("visual_selection", {})
+    visual_selection["preflight_removals"] = _visual_removals(before_preflight, before_render)
+    visual_selection["preflight_reason"] = (
+        "invalid_diagram_or_unavailable_map"
+        if invalid_diagram_count or invalid_map_count
+        else None
+    )
+    return draft
+
+
 async def _generate_impl(
     path: str,
     expected_binding: str | None = None,
@@ -15323,6 +15371,7 @@ async def _generate_impl(
                 prior_runs=list(reset_ledger["prior_runs"]) if reset_ledger else None,
             )
             work["frozen_package"] = package
+            work["editorial_stage_version"] = 1
             work["include_diagrams"] = include_diagrams
             work["automatically_score_paper"] = automatically_score_paper
             _save_work(path, work)
@@ -15839,12 +15888,13 @@ async def _generate_impl(
                 # is available and the UI can show Wrote sections (N).
                 if draft.sections:
                     await report("sections", len(draft.sections), len(draft.sections), "milestone")
-                await report("validation", None, None)
-                draft, _ = _validate_with_local_recovery(draft, package, work)
-                if work["one_shot_draft"] != draft.model_dump():
-                    work["one_shot_draft"] = draft.model_dump()
-                    _save_work(path, work)
-                one_shot_validation_started = True
+                if work.get("editorial_stage_version") != 1:
+                    await report("validation", None, None)
+                    draft, _ = _validate_with_local_recovery(draft, package, work)
+                    if work["one_shot_draft"] != draft.model_dump():
+                        work["one_shot_draft"] = draft.model_dump()
+                        _save_work(path, work)
+                    one_shot_validation_started = True
                 provider_calls = int(work["provider_calls"])
             evidence_batch_count = 0
         else:
@@ -15904,7 +15954,7 @@ async def _generate_impl(
                 validation_warnings = list(work["validated_warnings"])
             obligation_reconciliation = _reconcile_obligations(draft, package)
         else:
-            if not one_shot_validation_started:
+            if not one_shot_validation_started and work.get("editorial_stage_version") != 1:
                 await report("validation", None, None)
             material_omissions = (
                 _material_evidence_omissions(work.get("omitted_evidence", [])) if long_form else []
@@ -15920,6 +15970,10 @@ async def _generate_impl(
                 _repair_paper_references(draft, {item["id"] for item in package["sources"]})
             )
             draft = _annotate_research_completion(draft, package)
+            if work.get("editorial_stage_version") == 1:
+                draft = _preflight_paper_visuals(draft, work)
+                # The mandatory editorial adapter will replace this closed gate.
+                raise ProjectError("The editorial revision stage is not integrated yet.")
             draft, validation_warnings = _validate_with_local_recovery(draft, package, work)
             obligation_reconciliation = _reconcile_obligations(draft, package)
             await report("validation", None, None, "milestone")
@@ -15934,41 +15988,8 @@ async def _generate_impl(
         timestamp = _now()
         from sigma import publication_audit
 
-        valid_diagrams: list[PaperDiagram] = []
-        invalid_diagram_count = 0
-        for diagram in draft.diagrams:
-            diagram_ids = [node.id for node in diagram.nodes]
-            known_ids = set(diagram_ids)
-            if (
-                len(known_ids) != len(diagram_ids)
-                or any(
-                    edge.source not in known_ids or edge.target not in known_ids
-                    for edge in diagram.edges
-                )
-                or any(set(boundary.node_ids) - known_ids for boundary in diagram.boundaries)
-            ):
-                invalid_diagram_count += 1
-            else:
-                valid_diagrams.append(diagram)
-        valid_maps = [
-            map_spec
-            for map_spec in draft.maps
-            if geographic_figures.available(map_spec.region)
-            and map_spec.caption.strip()
-            and map_spec.claim_ids
-            and map_spec.evidence_refs
-        ]
-        invalid_map_count = len(draft.maps) - len(valid_maps)
-        before_preflight = _visual_counts(draft)
-        draft = draft.model_copy(update={"diagrams": valid_diagrams, "maps": valid_maps})
-        before_render = _visual_counts(draft)
-        visual_selection = work.setdefault("visual_selection", {})
-        visual_selection["preflight_removals"] = _visual_removals(before_preflight, before_render)
-        visual_selection["preflight_reason"] = (
-            "invalid_diagram_or_unavailable_map"
-            if invalid_diagram_count or invalid_map_count
-            else None
-        )
+        if work.get("editorial_stage_version") != 1:
+            draft = _preflight_paper_visuals(draft, work)
         paper_project_source = next(
             (
                 source.get("data", {})
@@ -16584,6 +16605,12 @@ async def _generate_impl(
                                 }
                                 _save_work(path, work)
                     if not recovered_authored_tex:
+                        if work.get("editorial_stage_version") == 1:
+                            raise ProjectError(
+                                "PDF compilation failed after editorial acceptance. "
+                                "The validated manuscript is preserved; visual removal "
+                                "would require renewed editorial review and validation."
+                            ) from compile_error
                         if diagnosed_diagram_error:
                             visual_selection["compile_fallback"] = (
                                 "optional_visual_compile_fallback"
