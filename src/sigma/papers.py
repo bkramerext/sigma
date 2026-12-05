@@ -4855,7 +4855,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     }
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
-        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -7721,7 +7721,7 @@ def _paper_render_revision(work: dict[str, Any]) -> int:
         return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
-    return 10
+    return 11
 
 
 def _current_publication_boundary_projection(
@@ -7947,8 +7947,13 @@ def _reader_synthesis_boundary_projection(
     candidates: tuple[list[str], list[dict[str, Any]], int],
     *,
     reader_materiality: bool = False,
+    reader_prose: bool = False,
 ) -> list[str]:
     """Distinguish an analytical article from its complete obligation archive.
+
+    Revision 11 separates diagnostic accounting from the reader's uncertainty.
+    Distinct recorded conditions, dispositions and adverse findings remain visible;
+    exact scope identities and provenance remain available in the diagnostic audit.
 
     Revision 7 selects author-stated limitations/questions, not all
     investigator-blocking notes. Earlier render revisions retain their policy.
@@ -8024,6 +8029,16 @@ def _reader_synthesis_boundary_projection(
         return f"scope {number}"
 
     def scope_summary(records: dict[tuple[str, tuple[str, ...]], dict[str, Any]]) -> str:
+        if reader_prose:
+            # Preserve the connection between each disposition and its exact
+            # scope; overlapping conditions are not interchangeable.
+            details = []
+            for disposition, scope in sorted(records):
+                condition = "; ".join(scope) if scope else "no additional recorded assumptions"
+                details.append(
+                    f"{disposition.replace('_', ' ')} under recorded conditions: {condition}"
+                )
+            return "; ".join(details)
         scopes = {scope for _, scope in records}
         if reader_materiality:
             details = []
@@ -8143,7 +8158,19 @@ def _reader_synthesis_boundary_projection(
             number if reader_materiality else None,
         )
 
-    if current_counts or accepted_closed:
+    if reader_prose and archived_counts:
+        result.append(
+            "The research contains further unresolved or unassessed questions whose "
+            "importance to this analysis has not been independently determined."
+            + (
+                " Some were recorded as blocking the research objective."
+                if archived_blocking
+                else ""
+            )
+            + " They may affect the conclusions; omission does not establish resolution. "
+            "The original questions, conditions and evidence remain available in the research record."
+        )
+    elif not reader_prose and (current_counts or accepted_closed):
         result.append(
             "Evidence boundaries: the frozen ledger records "
             + str(sum(current_counts.values()))
@@ -8170,7 +8197,17 @@ def _reader_synthesis_boundary_projection(
             "The complete original wording, distinct identities, scope assumptions, sources "
             "and disposition histories remain in the frozen research record."
         )
-    if access_counts:
+    if reader_prose and access_counts:
+        result.append(
+            "Some required source material has not been established as inspected."
+            + (
+                " Some of these gaps were recorded as blocking the research objective."
+                if any("objective-blocking" in key for key in access_counts)
+                else ""
+            )
+            + " Retrieving a source would not by itself establish the conclusion."
+        )
+    elif access_counts:
         result.append(
             "Source-inspection gaps: "
             + count_text(access_counts)
@@ -8178,13 +8215,24 @@ def _reader_synthesis_boundary_projection(
             "conditions and history remain in the frozen ledger; retrieval is not substantive verification."
         )
     author_access = sum(_publication_access_only(text) for text in draft.open_obligations)
-    if author_access:
+    if reader_prose and author_access and not access_counts:
+        result.append(
+            "The author identified outstanding source-inspection requests; their exact "
+            "wording remains in the archived draft."
+        )
+    elif author_access and not reader_prose:
         result.append(
             f"The author also listed {author_access} mechanical source-inspection requests; "
             "their exact wording remains in the archived draft."
         )
     for group in groups.values():
         statement = group["text"]
+        if reader_prose:
+            result.append(
+                f"The research records this question or limitation: {statement} "
+                f"({scope_summary(group['scope_records'])})."
+            )
+            continue
         qualifier = count_text(group["counts"])
         if group["blocking"]:
             qualifier += f"; {group['blocking']} recorded objective-blocking"
@@ -8240,6 +8288,13 @@ def _reader_synthesis_boundary_projection(
             increment(group["counts"], finding_type)
             record_scope(group, scope_key(scope), finding_type, {ref})
     for (statement, applicability), group in findings.items():
+        if reader_prose:
+            result.append(
+                f"Reported adverse finding: {statement} ({applicability}; "
+                + scope_summary(group["scope_records"])
+                + ")."
+            )
+            continue
         result.append(
             f"Reported adverse finding: {statement} ({applicability}; "
             + count_text(group["counts"])
@@ -8256,7 +8311,18 @@ def _reader_synthesis_boundary_projection(
             and item["text"] not in narrative
         ):
             caveats.setdefault(item["text"], set()).add(item["source_ref"])
-    if reader_materiality:
+    if reader_prose:
+        if caveats:
+            result.append(
+                "Additional caveats from cited sources remain in the research record. "
+                "Their relevance to the conclusions has not been independently established."
+            )
+        if historical_findings:
+            result.append(
+                "Retracted adverse observations remain archived; they are not relied upon "
+                "as current findings."
+            )
+    elif reader_materiality:
         if caveats or historical_findings:
             result.append(
                 f"The archive also retains {len(caveats)} distinct cited-source caveats "
@@ -8299,11 +8365,35 @@ def _publication_boundaries_for_render(
 ) -> list[str]:
     if revision >= 4 and not math_style:
         return _reader_synthesis_boundary_projection(
-            draft, package, candidates, reader_materiality=revision >= 7
+            draft,
+            package,
+            candidates,
+            reader_materiality=revision >= 7,
+            reader_prose=revision >= 11,
         )
     if revision >= 2:
         return _current_publication_boundary_projection(draft, package, candidates)
     return _publication_boundary_projection(candidates)
+
+
+def _publication_boundary_audit_for_render(
+    draft: PaperDraft,
+    package: dict[str, Any],
+    candidates: tuple[list[str], list[dict[str, Any]], int],
+    revision: int,
+    *,
+    math_style: bool,
+    include_validation_notes: bool,
+    guide_version: str | None,
+) -> list[str]:
+    audit = _format_boundary_audit(candidates)
+    if revision >= 11 and not math_style and guide_version == "1.2" and include_validation_notes:
+        # The old exact accounting projection, with scope mappings and
+        # provenance, belongs in the opt-in diagnostic appendix.
+        audit.extend(
+            _publication_boundaries_for_render(draft, package, candidates, 10, math_style=False)
+        )
+    return audit
 
 
 def _reconcile_obligations(draft: PaperDraft, package: dict[str, Any]) -> list[dict[str, Any]]:
@@ -15930,7 +16020,15 @@ async def _generate_impl(
                 "obligation_reconciliation": obligation_reconciliation,
                 "integrity_records": integrity_records,
                 "material_omissions": material_omissions,
-                "reader_research_boundaries": _format_boundary_audit(boundary_candidates),
+                "reader_research_boundaries": _publication_boundary_audit_for_render(
+                    draft,
+                    package,
+                    boundary_candidates,
+                    work["paper_render_revision"],
+                    math_style=math_style,
+                    include_validation_notes=include_validation_notes,
+                    guide_version=guide_version,
+                ),
                 "publication_boundaries": (
                     _publication_boundaries_for_render(
                         draft,
