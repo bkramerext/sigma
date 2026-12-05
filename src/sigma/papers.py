@@ -3024,6 +3024,78 @@ def _long_plan_input(
     }
 
 
+def _visual_counts(paper: PaperDraft | LongPaperPlan) -> dict[str, int | None]:
+    """Count structured candidates, not rendered PDF content."""
+    return {
+        "maps": len(paper.maps),
+        "diagrams": len(paper.diagrams),
+        "tables": (
+            sum(len(section.tables) for section in paper.sections)
+            if isinstance(paper, PaperDraft)
+            else None
+        ),
+    }
+
+
+def _visual_removals(
+    before: dict[str, int | None] | None, after: dict[str, int | None] | None
+) -> dict[str, int | None]:
+    return {
+        kind: (
+            max(0, before[kind] - after[kind])
+            if before is not None
+            and after is not None
+            and isinstance(before.get(kind), int)
+            and isinstance(after.get(kind), int)
+            else None
+        )
+        for kind in ("maps", "diagrams", "tables")
+    }
+
+
+def _visual_selection_receipt(
+    work: Mapping[str, Any],
+    enabled: bool,
+    before_render: dict[str, int | None],
+    final: PaperDraft,
+) -> dict[str, Any]:
+    """Expose only observed stage counts and bounded reason codes.
+
+    A legacy checkpoint cannot prove what the original model proposed.
+    Final draft counts are not an assertion of visual inspection of the PDF.
+    """
+    observed = work.get("visual_selection", {})
+    if not isinstance(observed, dict):
+        observed = {}
+    final_counts = _visual_counts(final)
+    return {
+        "enabled": enabled,
+        "planner_candidates": observed.get("planner_candidates"),
+        "plan_reference_removals": observed.get("plan_reference_removals"),
+        "contextual_fallback": observed.get("contextual_fallback"),
+        "retained_plan": observed.get("retained_plan"),
+        "section_table_reference_removals": observed.get("section_table_reference_removals"),
+        "authored_candidates": observed.get("authored_candidates"),
+        "validation_removals": _visual_removals(
+            observed.get("authored_candidates"), observed.get("validated")
+        ),
+        "validation_reason": (
+            "disabled_or_local_validation" if not enabled else "local_reference_or_validation"
+        ) if observed.get("validated") is not None else None,
+        "preflight_removals": observed.get("preflight_removals"),
+        "preflight_reason": observed.get("preflight_reason"),
+        "initial_tex_map_count": observed.get("initial_tex_map_count"),
+        "expanded_tex_map_count": observed.get("expanded_tex_map_count"),
+        "compile_removals": _visual_removals(before_render, final_counts),
+        "compile_reason": (
+            "optional_visual_compile_fallback"
+            if before_render != final_counts
+            else None
+        ),
+        "final_draft": final_counts,
+    }
+
+
 def _with_contextual_geography(
     plan: LongPaperPlan,
     project_data: Mapping[str, Any],
@@ -3031,9 +3103,14 @@ def _with_contextual_geography(
     sources: list[dict[str, Any]],
     *,
     include_diagrams: bool,
+    diagnostics: dict[str, Any] | None = None,
 ) -> LongPaperPlan:
     """Recover a missing broad orientation map without another provider call."""
     if not include_diagrams or plan.maps:
+        if diagnostics is not None:
+            diagnostics["contextual_fallback"] = (
+                "disabled" if not include_diagrams else "existing_map"
+            )
         return plan
     commission = " ".join(
         str(project_data.get(field) or "")
@@ -3041,7 +3118,11 @@ def _with_contextual_geography(
     )
     regions = geographic_figures.named_regions(commission)
     if not regions:
+        if diagnostics is not None:
+            diagnostics["contextual_fallback"] = "no_supported_region"
         return plan
+    if diagnostics is not None:
+        diagnostics["contextual_fallback"] = "no_eligible_evidence"
     claims = {claim.id: claim for claim in plan.claims}
     sources_by_ref = {source["id"]: source for source in sources}
 
@@ -3083,8 +3164,14 @@ def _with_contextual_geography(
                     and ref in section.evidence_refs
                     and eligible(note, ref)
                 }
-                if not refs or not geographic_figures.available(region):
+                if not refs:
                     continue
+                if not geographic_figures.available(region):
+                    if diagnostics is not None:
+                        diagnostics["contextual_fallback"] = "data_unavailable"
+                    continue
+                if diagnostics is not None:
+                    diagnostics["contextual_fallback"] = "selected"
                 return plan.model_copy(
                     update={
                         "maps": [
@@ -4679,6 +4766,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "planning_fallback_pending",
         "planning_origin",
         "planning_fallback_reason",
+        "visual_selection",
         "paper_render_revision",
         "section_dispatches",
         "legacy_ambiguous_sections",
@@ -4942,6 +5030,9 @@ def _load_work(path: str) -> dict[str, Any] | None:
     value.setdefault("one_shot_draft", None)
     if "include_diagrams" in value and type(value["include_diagrams"]) is not bool:
         raise ProjectError("Long-paper diagram selection is invalid")
+    # Optional diagnostic metadata must never block recovery of paid work.
+    if "visual_selection" in value and not isinstance(value["visual_selection"], dict):
+        value.pop("visual_selection")
     if (
         type(value["proofreading_calls_prior"]) is not int
         or not 0 <= value["proofreading_calls_prior"] <= MAX_PROOFREAD_CALLS
@@ -6803,9 +6894,31 @@ async def restart_unfinished_step(
                 raise ProjectError("Writing plan checkpoint is unavailable.")
             next_work["plan"] = work["plan"]
             next_work.update(_planning_provenance(work))
+            if isinstance(work.get("visual_selection"), dict):
+                next_work["visual_selection"] = {
+                    key: work["visual_selection"][key]
+                    for key in (
+                        "planner_candidates",
+                        "plan_reference_removals",
+                        "contextual_fallback",
+                        "retained_plan",
+                    )
+                    if key in work["visual_selection"]
+                }
         if ordinal >= _PAPER_RESTART_ORDER.index("validation"):
             next_work["validated_draft"] = work["validated_draft"]
             next_work["validated_warnings"] = list(work.get("validated_warnings", []))
+            if isinstance(work.get("visual_selection"), dict):
+                next_work["visual_selection"] = {
+                    key: value
+                    for key, value in work["visual_selection"].items()
+                    if key not in {
+                        "preflight_removals",
+                        "preflight_reason",
+                        "initial_tex_map_count",
+                        "expanded_tex_map_count",
+                    }
+                }
         if stage == "validation":
             next_work["checkpoint_revalidate_pending"] = True
         if stage == "pdf":
@@ -7120,6 +7233,7 @@ def _revalidate_rewind_manuscript(
     checked, warnings = _validate_with_local_recovery(draft, package, work)
     work["validated_draft"] = checked.model_dump()
     work["validated_warnings"] = list(warnings)
+    work.setdefault("visual_selection", {})["validated"] = _visual_counts(checked)
     if published_rewind:
         work["rewind_validation_done"] = True
     if checkpoint_rewind:
@@ -12059,10 +12173,17 @@ Return the complete plan JSON matching the schema."""
                 validating_plan = True
                 if progress:
                     await progress("planning", None, None, "active", detail="Validating outline")
+                raw_plan = LongPaperPlan.model_validate(plan)
                 long_plan = LongPaperPlan.model_validate(
-                    _repair_paper_references(LongPaperPlan.model_validate(plan), indexed_refs)
+                    _repair_paper_references(raw_plan, indexed_refs)
                 )
                 _validate_long_plan_references(long_plan, indexed_refs)
+                state["visual_selection"] = {
+                    "planner_candidates": _visual_counts(raw_plan),
+                    "plan_reference_removals": _visual_removals(
+                        _visual_counts(raw_plan), _visual_counts(long_plan)
+                    ),
+                }
             except (ProjectError, ValidationError) as exc:
                 fallback_reason = _planning_failure_reason(exc, validating=validating_plan)
                 state["planning_fallback_pending"] = True
@@ -12092,6 +12213,10 @@ Return the complete plan JSON matching the schema."""
                         package.get("editorial_guide", {}).get("version") == "1.2"
                     ),
                 )
+        if used_fallback:
+            state["visual_selection"] = {}
+        visual_selection = state.setdefault("visual_selection", {})
+        visual_selection["contextual_fallback"] = "guide_not_applicable"
         if package.get("editorial_guide", {}).get("version") == "1.2":
             long_plan = _with_contextual_geography(
                 long_plan,
@@ -12099,7 +12224,9 @@ Return the complete plan JSON matching the schema."""
                 notes,
                 package["sources"],
                 include_diagrams=include_diagrams,
+                diagnostics=visual_selection,
             )
+        visual_selection["retained_plan"] = _visual_counts(long_plan)
         if progress:
             await progress("planning", None, None, "active", detail="Saving plan")
         state.update(
@@ -12433,7 +12560,11 @@ or document markup."""
                 legacy=not fast_path,
                 section_stall_recovery=stalled_recovery,
             )
-            section_draft = sanitize_section_tables(section, LongSectionDraft.model_validate(body))
+            raw_section = LongSectionDraft.model_validate(body)
+            section_draft = sanitize_section_tables(section, raw_section)
+            state.setdefault("visual_selection", {}).setdefault("section_tables", {})[
+                section_key
+            ] = len(raw_section.tables) - len(section_draft.tables)
             # A completed, schema-valid response is paid authored content.
             # Preserve its full prose and evidence-bearing examples. Provider
             # transport, checkpoint storage, and render bounds remain in force;
@@ -12725,6 +12856,13 @@ or document markup."""
             for number, section in enumerate(long_plan.sections, start=1)
         ]
 
+    visual_selection = state.setdefault("visual_selection", {})
+    section_tables = visual_selection.get("section_tables", {})
+    visual_selection["section_table_reference_removals"] = (
+        sum(section_tables[str(number)] for number in range(1, len(long_plan.sections) + 1))
+        if all(str(number) in section_tables for number in range(1, len(long_plan.sections) + 1))
+        else None
+    )
     warning_items = [*long_plan.validation_warnings[:8]]
     if conflict_note_count:
         warning_items.append(
@@ -15131,6 +15269,7 @@ async def _generate_impl(
                 # TeX compilation so a recoverable defect cannot trigger
                 # another inference request.
                 work["one_shot_draft"] = draft.model_dump()
+                work.setdefault("visual_selection", {})["authored_candidates"] = _visual_counts(draft)
                 _save_work(path, work)
                 draft = PaperDraft.model_validate(
                     _repair_paper_references(draft, {item["id"] for item in package["sources"]})
@@ -15214,6 +15353,9 @@ async def _generate_impl(
             )
             if material_omissions:
                 draft = _apply_omission_limits(draft, material_omissions)
+            visual_selection = work.setdefault("visual_selection", {})
+            if long_form:
+                visual_selection["authored_candidates"] = _visual_counts(draft)
             if not include_diagrams:
                 draft = _without_optional_visuals(draft)
             draft = PaperDraft.model_validate(
@@ -15225,6 +15367,7 @@ async def _generate_impl(
             await report("validation", None, None, "milestone")
             work["validated_draft"] = draft.model_dump()
             work["validated_warnings"] = list(validation_warnings)
+            visual_selection["validated"] = _visual_counts(draft)
             _save_work(path, work)
         # The accepted model, account and frozen evidence belong to this
         # generation. Rechecking changing live inputs here could discard
@@ -15258,7 +15401,14 @@ async def _generate_impl(
             and map_spec.evidence_refs
         ]
         invalid_map_count = len(draft.maps) - len(valid_maps)
+        before_preflight = _visual_counts(draft)
         draft = draft.model_copy(update={"diagrams": valid_diagrams, "maps": valid_maps})
+        before_render = _visual_counts(draft)
+        visual_selection = work.setdefault("visual_selection", {})
+        visual_selection["preflight_removals"] = _visual_removals(before_preflight, before_render)
+        visual_selection["preflight_reason"] = (
+            "invalid_diagram_or_unavailable_map" if invalid_diagram_count or invalid_map_count else None
+        )
         paper_project_source = next(
             (
                 source.get("data", {})
@@ -15505,6 +15655,9 @@ async def _generate_impl(
                 "reference_comparison": reference_comparison,
             }
             tex = _tex(draft, warnings, snapshot_hash, defer_geographic_maps=True, **tex_options)
+            visual_selection["initial_tex_map_count"] = len(
+                geographic_figures.placeholder_identity(tex)
+            )
             raw_tex_sha256 = hashlib.sha256(tex.encode()).hexdigest()
             ready_proofreading = work.get("proofread_ready")
             if (
@@ -15659,7 +15812,12 @@ async def _generate_impl(
                 _save_work(path, work)
             # Only compact region placeholders enter the existing proofreader.
             # Compile and export the original pinned geometry, never model-edited coordinates.
+            figure_count_before_expansion = tex.count(r"\begin{figure}")
             tex = geographic_figures.expand_placeholders(tex)
+            visual_selection["expanded_tex_map_count"] = (
+                visual_selection["initial_tex_map_count"]
+                - (figure_count_before_expansion - tex.count(r"\begin{figure}"))
+            )
             record["generation"]["proofreading"] = {
                 "attempted": True,
                 "ai_performed": proofreading.get("ai_performed", False),
@@ -16232,6 +16390,9 @@ async def _generate_impl(
                 str(paper_project_source.get("paper_requirements", "")), draft.model_dump()
             )
         record["generation"]["diagram_fallback"] = diagram_fallback
+        record["generation"]["visual_selection"] = _visual_selection_receipt(
+            work, include_diagrams, before_render, draft
+        )
         record["generation"]["proofreading"]["unresolved_diagnostics"] = list(
             dict.fromkeys(
                 [

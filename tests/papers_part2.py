@@ -6906,9 +6906,11 @@ def _check_optional_geographic_figures() -> None:
         )
     ]
     sources = package["sources"]
+    diagnostics: dict = {}
     selected = papers._with_contextual_geography(
-        plan, project, notes, sources, include_diagrams=True
+        plan, project, notes, sources, include_diagrams=True, diagnostics=diagnostics
     )
+    assert diagnostics == {"contextual_fallback": "selected"}
     assert len(selected.maps) == 1
     assert selected.maps[0].region == "Amazon basin"
     assert selected.maps[0].evidence_refs == [ref]
@@ -6918,11 +6920,18 @@ def _check_optional_geographic_figures() -> None:
         plan, project, notes, sources, include_diagrams=False
     ).maps
     assert not papers._with_contextual_geography(
-        plan, project, [], sources, include_diagrams=True
+        plan, project, [], sources, include_diagrams=True, diagnostics=diagnostics
     ).maps
+    assert diagnostics["contextual_fallback"] == "no_eligible_evidence"
     assert not papers._with_contextual_geography(
-        plan, {"problem": "Analyze an algebraic proof."}, notes, sources, include_diagrams=True
+        plan,
+        {"problem": "Analyze an algebraic proof."},
+        notes,
+        sources,
+        include_diagrams=True,
+        diagnostics=diagnostics,
     ).maps
+    assert diagnostics["contextual_fallback"] == "no_supported_region"
     assert (
         papers._with_contextual_geography(selected, project, notes, sources, include_diagrams=True)
         == selected
@@ -6994,6 +7003,14 @@ def _check_optional_geographic_figures() -> None:
         assert dispatched.count("sigma_long_paper_plan") == (0 if recover else 1)
         assert len(result.maps) == int(enabled)
         assert state["planning_origin"] == ("fallback" if recover else "ai")
+        receipt = state["visual_selection"]
+        assert receipt["contextual_fallback"] == ("selected" if enabled else "disabled")
+        assert receipt["retained_plan"]["maps"] == int(enabled)
+        assert receipt["section_table_reference_removals"] == 0
+        if recover:
+            assert "planner_candidates" not in receipt
+        else:
+            assert receipt["planner_candidates"]["maps"] == 0
         before = len(dispatched)
         with patch.object(papers, "_provider_structured", new=provider):
             resumed, _, _ = await papers._generate_long_draft(
@@ -7007,6 +7024,18 @@ def _check_optional_geographic_figures() -> None:
             )
         assert resumed.maps == result.maps
         assert len(dispatched) == before
+        assert state["visual_selection"] == receipt
+        final_counts = papers._visual_counts(result)
+        final_receipt = papers._visual_selection_receipt(state, enabled, final_counts, result)
+        assert final_receipt["final_draft"] == final_counts
+        assert final_receipt["compile_removals"] == {"maps": 0, "diagrams": 0, "tables": 0}
+        legacy = papers._visual_selection_receipt({}, enabled, final_counts, result)
+        assert legacy["planner_candidates"] is None
+        assert legacy["contextual_fallback"] is None
+        assert legacy["validation_removals"]["maps"] is None
+        removed = result.model_copy(update={"maps": []})
+        dropped = papers._visual_selection_receipt(state, enabled, final_counts, removed)
+        assert dropped["compile_removals"]["maps"] == int(enabled)
         return result
 
     generated = asyncio.run(generate(recover=True, enabled=True))
