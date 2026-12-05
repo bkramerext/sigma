@@ -829,9 +829,8 @@ def _finding_fields(
     if not isinstance(value, dict):
         return []
     # No-result summaries may contain arbitrary termination-reason prose.
-    if (
-        isinstance(value.get("summary"), str)
-        and value["summary"].strip().casefold().startswith(_ABSENCE_NOTICES)
+    if isinstance(value.get("summary"), str) and value["summary"].strip().casefold().startswith(
+        _ABSENCE_NOTICES
     ):
         return []
     if value.get("status") in ("no_result", "execution_failed"):
@@ -1007,8 +1006,10 @@ def _research_projection(source: dict[str, Any]) -> tuple[dict[str, Any], bool]:
 
     opposing_fields = sorted(
         (item for item in findings if opposing(item)),
-        key=lambda item: not item[0].startswith(
-            ("/negative_findings", "/contradictory_findings", "/counterexamples", "/caveats")
+        key=lambda item: (
+            not item[0].startswith(
+                ("/negative_findings", "/contradictory_findings", "/counterexamples", "/caveats")
+            )
         ),
     )
     anchors = [
@@ -1071,7 +1072,9 @@ def _selected_sources(
     budget = min(QA_SOURCE_BYTES, QA_INPUT_BYTES - len(_json(envelope)) - 1024)
     intent: dict[str, Any] = {"title": _clip_text(project.title, 400)}
     fields = {"research_subject": project.problem, "desired_outcomes": project.desired_outcomes}
-    if re.search(r"\b(?:paper|publication|manuscript|typesetting|latex)\b", question, re.I):
+    if re.search(
+        r"\b(?:paper|publication|manuscript|typesetting|latex)\b", question, re.IGNORECASE
+    ):
         fields["paper_requirements"] = project.paper_requirements
     field_limit = min((QA_ROW_BYTES - 1000) // len(fields), budget // 5)
     truncated_intent = [] if intent["title"] == project.title else ["title"]
