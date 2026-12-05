@@ -302,7 +302,9 @@ def curated_common_references() -> dict[str, list[dict[str, str]]]:
     return {field: list(_validate_references(raw[field], field)) for field in REFERENCE_FIELDS}
 
 
-def _validate_common_custom_references(value: Any) -> dict[str, list[dict[str, str]]]:
+def _validate_common_custom_references(
+    value: Any, *, allow_curated_overlap: bool = False
+) -> dict[str, list[dict[str, str]]]:
     if not isinstance(value, dict) or set(value) - set(REFERENCE_FIELDS):
         raise ProjectError("Common custom references must have research or publication categories")
     curated = curated_common_references()
@@ -310,15 +312,20 @@ def _validate_common_custom_references(value: Any) -> dict[str, list[dict[str, s
     for field in REFERENCE_FIELDS:
         refs = list(_validate_references(value.get(field, []), field))
         forbidden = {ref["url"] for ref in curated[field]}
-        if any(ref["url"] in forbidden for ref in refs):
+        if any(ref["url"] in forbidden for ref in refs) and not allow_curated_overlap:
             raise ProjectError("Built-in common references cannot be replaced")
-        result[field] = refs
+        # A formerly private URL may become a curated default in a later release.
+        # Keep its URL-based preference, expose just the canonical curated record,
+        # and never rewrite stored catalogs merely because they were read.
+        result[field] = [ref for ref in refs if ref["url"] not in forbidden]
     return result
 
 
 def common_custom_references() -> dict[str, list[dict[str, str]]]:
     """Private user-created common guides, separate from built-in definitions."""
-    return _validate_common_custom_references(_read_catalog().get("common_custom_references", {}))
+    return _validate_common_custom_references(
+        _read_catalog().get("common_custom_references", {}), allow_curated_overlap=True
+    )
 
 
 def _validate_builtin_custom_references(value: Any) -> dict[str, dict[str, list[dict[str, str]]]]:
@@ -706,7 +713,8 @@ def _write_custom(
         saved_custom_common = _validate_common_custom_references(
             existing_catalog.get("common_custom_references", {})
             if common_custom_references_update is None
-            else common_custom_references_update
+            else common_custom_references_update,
+            allow_curated_overlap=common_custom_references_update is None,
         )
         saved_builtin_custom = _validate_builtin_custom_references(
             existing_catalog.get("builtin_custom_references", {})
