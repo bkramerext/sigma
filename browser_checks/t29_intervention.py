@@ -247,7 +247,9 @@ with sync_playwright() as playwright:
     assert queued["steps"] == terminal["steps"] and queued["artifacts"] == terminal["artifacts"]
     assert len(entry["deliveries"]) == 2
     assert all(row["status"] == "queued" and not row["attempts"] for row in entry["deliveries"])
-    expect(terminal_feedback.locator(".human-intervention-history")).to_contain_text("cycle pending")
+    expect(terminal_feedback.locator(".human-intervention-history")).to_contain_text(
+        "cycle pending"
+    )
     assert not errors, errors
     print("PASS ended two-strategy Priority admission without implicit Resume")
     browser.close()
