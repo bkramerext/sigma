@@ -1,3 +1,3 @@
-P0 #1267 — INDIGO — MESSAGE 202612050018
-STATUS STANDBY; HIGH mandatory. C sole owner Research Q/A context recovery and distinct subject/outcomes grounding; await actual PR for ONE consolidated independent review. Verify actual provider-bound benign fixtures, scope/provenance/coverage and empty/unavailable/truncated/isolation/legacy controls; no research role, authoring/scoring or architecture changes. No paid calls/deploy. Do not duplicate investigation.
-WAKE | I | CLEAR
+P0 #1267 — INDIGO — MESSAGE 202612050019
+STATUS ACTIVE; HIGH mandatory. Independently review Cyan draft PR #1268 exact candidate 40d91f540f584cbfa6df67665504778127bb59a6. ONE consolidated review on PR: validate actual provider-bound native/imported fixtures, substantive findings prioritized, authoritative subject/outcomes distinct, publication-only requirements, bounded escaped wire size, provenance and scope/ownership, empty/unavailable/compacted/truncated honesty, no regression to paper path. Identify material issues with exact file/line and concrete remediation. Historical private receipt unavailable; do not infer exact incident cause. Ruff already red; C owns corrections, do not duplicate. No code edits, paid calls/deploy or research-role/authoring/scoring changes. Report R4R verdict directly on #1268 and notify coordinator.
+WAKE | I | NOW
