@@ -1,3 +1,3 @@
-CAMPAIGN #1246 P0 — ORANGE — MESSAGE 202612050005
-STATUS STANDBY; HIGH mandatory. #1251 merged 8a3a889b exact 6/6 green, review cleared. Next reader-boundary accounting change awaits #1253 M merge/revision; no concurrent renderer edits. P2 causal evidence still incomplete. No paid calls/deploy.
-WAKE | O | CLEAR
+CAMPAIGN #1246 P0 — ORANGE — MESSAGE 202612050006
+STATUS ACTIVE; HIGH mandatory. M #1253 merged (rev10), #1251 merged. Proceed approved proposal B reader-boundary accounting leakage: new frozen render revision, preserve prior revisions/checkpoint semantics, move mechanical counts/ledger IDs/provenance into opt-in diagnostic audit rather than narrative. Preserve substantive uncertainty, recorded blockers, authored limitations, distinct adverse findings and scoped conditions. No semantic deletion or scope expansion. Benign 63/0/14-shaped control, contrasting-scope/adverse controls, old render/checkpoint and actual PDF acceptance. Coordinate Y's auto-score lifecycle hunks, no changes to scoring dispatch. One scoped PR exact CI/I review. No paid calls/deploy; P2 causal attribution still incomplete.
+WAKE | O | NOW
