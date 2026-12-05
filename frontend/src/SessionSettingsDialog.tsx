@@ -110,8 +110,8 @@ export default function SessionSettingsDialog({ settings, mode, onClose, onApply
           </label>
         </div>
         <div className="session-settings-field session-settings-supervisor">
-          <label htmlFor="session-settings-supervisor" tabIndex={0} data-tooltip={getHoverText('steeringLevel')}>Steering level</label>
-          <SigmaSelect id="session-settings-supervisor" ariaLabel="Steering level"
+          <label htmlFor="session-settings-supervisor" tabIndex={0} data-tooltip={getHoverText('steeringLevel')}>Supervisor steering level</label>
+          <SigmaSelect id="session-settings-supervisor" ariaLabel="Supervisor steering level"
             value={draft.supervisor_mode}
             options={[{ value: 'none', label: 'None' }, { value: 'light', label: 'Light' }, { value: 'medium', label: 'Medium' }, { value: 'heavy', label: 'Heavy' }]}
             onChange={value => setDraft(current => ({ ...current, supervisor_mode: value as SupervisorMode }))}/>

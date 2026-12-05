@@ -284,14 +284,14 @@ with tempfile.TemporaryDirectory(prefix="sigma-session-hovertext-") as temporary
             )
             check_hint(
                 page,
-                dialog.get_by_text("Steering level", exact=True).first,
-                "Steering level",
+                dialog.get_by_text("Supervisor steering level", exact=True).first,
+                "Supervisor steering level",
                 "does not direct the research",
             )
             expect(dialog.locator(".session-settings-supervisor-help")).to_contain_text(
                 "Medium offers earlier, evidence-qualified nudges"
             )
-            selector = dialog.get_by_role("combobox", name="Steering level")
+            selector = dialog.get_by_role("combobox", name="Supervisor steering level")
             selector.click()
             expect(dialog.get_by_role("option", name="None", exact=True)).to_be_visible()
             expect(dialog.get_by_role("option", name="Light", exact=True)).to_be_visible()

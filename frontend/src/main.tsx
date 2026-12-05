@@ -7639,7 +7639,7 @@ function ImportProjectDialog({ onOpen, onCancel }: { onOpen: (view: ProjectView)
     finally { setBusy(false); }
   }
   return <dialog ref={dialog} className="project-entry-dialog import-project-dialog" aria-labelledby="import-project-heading" onCancel={event => { event.preventDefault(); if (!busy) onCancel(); }}>
-    <header className="entry-dialog-header"><h2 id="import-project-heading">Upload Project</h2><button type="submit" form="import-project-form" className="entry-import" disabled={!file || busy}>{busy ? 'Uploading…' : 'Upload'}</button><DialogDismissButton label="Cancel upload" disabled={busy} onClick={onCancel}/></header>
+    <header className="entry-dialog-header"><h2 id="import-project-heading">Import Project</h2><button type="submit" form="import-project-form" className="entry-import" disabled={!file || busy}>{busy ? 'Uploading…' : 'Upload'}</button><DialogDismissButton label="Cancel upload" disabled={busy} onClick={onCancel}/></header>
     <p className="entry-help">Upload a complete SIGMA JSON project bundle. Existing projects are never replaced.</p>
     <form id="import-project-form" onSubmit={submit}><fieldset disabled={busy}><div className="import-project-label-row"><label htmlFor="import-project-file">Project file</label><button className="choose-project-file" type="button" onClick={() => fileInput.current?.click()}>Choose</button></div>
       <input ref={fileInput} className="sr-only" id="import-project-file" type="file" accept=".json,application/json" required onChange={event => setFile(event.target.files?.[0] ?? null)}/>
@@ -9266,7 +9266,7 @@ function Home({ initialPath, onOpen, getCachedView, onNavigateActivity, cacheSco
           <h1 id="home-projects-heading" ref={heading} tabIndex={-1} aria-label="Projects">{catalogTab === 'most-recent' ? 'Projects' : <button type="button" className="home-projects-title-toggle" aria-label="Collapse or expand project type groups" data-tooltip="Collapse or expand project type groups" onClick={() => window.dispatchEvent(new Event('sigma-home-projects-toggle-groups'))}>Projects</button>}</h1>
           {(!cloud?.enabled || !cloud.authenticated || cloud.user?.role !== 'guest') && <>
             <button type="button" ref={newButton} className="home-project-action home-icon-action" aria-label="New project" data-tooltip="New project" onClick={() => setEntry('new')}><CirclePlusIcon/></button>
-          {(!cloud?.enabled || cloud.authenticated) && <button type="button" className="home-project-action home-icon-action" aria-label="Upload project" data-tooltip="Upload project" onClick={() => setEntry('import')}><UploadProjectIcon/></button>}
+          {(!cloud?.enabled || cloud.authenticated) && <button type="button" className="home-project-action home-icon-action" aria-label="Import project" data-tooltip="Import project" onClick={() => setEntry('import')}><UploadProjectIcon/></button>}
           </>}
         </div>
         <HomeCatalog key={cacheScope} cacheScope={cacheScope} getCachedView={getCachedView} onOpen={onOpen} onNavigateActivity={onNavigateActivity} onTabChange={setCatalogTab} guest={!!cloud?.enabled && !cloud.authenticated}/>

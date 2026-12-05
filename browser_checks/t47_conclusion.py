@@ -449,7 +449,9 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                     assert settings_bounds and settings_bounds["height"] < 470, settings_bounds
                     expect(settings_dialog.get_by_role("button", name="Save")).to_have_count(0)
                     expect(settings_dialog.get_by_role("button", name="Cancel")).to_have_count(0)
-                    supervisor = settings_dialog.get_by_role("combobox", name="Steering level")
+                    supervisor = settings_dialog.get_by_role(
+                        "combobox", name="Supervisor steering level", exact=True
+                    )
                     expect(supervisor).to_be_visible()
                     expect(settings_dialog.get_by_text("Unlimited", exact=True)).to_be_visible()
                     expect(
