@@ -524,11 +524,6 @@ def main(part: int = 1):
                 root / "live-transcript-dispatch.sigma"
             )
         )
-        asyncio.run(
-            test_ended_priority_is_persisted_before_resume(
-                root / "human-intervention-ended.sigma"
-            )
-        )
         test_intervention_recovery_supersession_and_rejection(
             root / "human-intervention-recovery.sigma"
         )
@@ -613,6 +608,9 @@ def main(part: int = 1):
         test_resume_rejected_pair_is_not_a_missing_provider_role()
         asyncio.run(
             test_resume_isolates_duplicate_uncommitted_pair(root / "duplicate-resume.sigma")
+        )
+        asyncio.run(
+            test_ended_priority_is_persisted_before_resume(root / "human-intervention-ended.sigma")
         )
     print("Persistent research session scenarios passed.")  # CI retrigger
 

@@ -6426,12 +6426,12 @@ def read_session_snapshot(path: str) -> tuple[list[dict[str, Any]], int]:
 
 
 def _pre_resume_priority_available(record: dict[str, Any]) -> bool:
-    """An ended finite paired Session may queue guidance, not execution."""
+    """Queue guidance only for an ended finite paired roster without repair isolation."""
     return (
         record.get("status") == "ended"
         and rq_bounded_admission.KEY not in record
         and research_slot_progress.project(record) is not None
-        and any(
+        and all(
             not branch.get("protocol_repair_isolation")
             for branch in record.get("strategy_runs", [])
         )

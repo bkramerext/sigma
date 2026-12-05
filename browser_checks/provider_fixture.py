@@ -62,6 +62,29 @@ def set_paper_failure(body: dict[str, object]):
     return {"configured": True}
 
 
+@app.post("/api/__fixture/ended-priority")
+async def ended_priority_fixture(body: dict[str, str]):
+    """Construct the terminal boundary using actual completed mocked role history."""
+    from sigma import research_sessions
+
+    path, session_id = body["path"], body["session_id"]
+    worker = research_sessions._tasks.get(session_id)
+    if worker is not None:
+        await asyncio.shield(worker)
+    record = research_sessions._read(path, session_id)
+    assert record["status"] in {"completed", "ended"}
+    assert len(record["artifacts"]) == 2
+    assert len(record["strategy_runs"]) == 2
+    record["status"] = "ended"
+    record["termination_reason_code"] = "turn_limit_reached"
+    for branch in record["strategy_runs"]:
+        branch["status"] = "ended"
+    research_sessions._save(path, record)
+    return await research_sessions.update_session_configuration(
+        path, session_id, {**record["session_settings"], "turn_limit": 2}
+    )
+
+
 @app.post("/api/__fixture/qa-control")
 def set_qa_control(body: dict[str, object]):
     delay = body.get("delay_seconds", 0)

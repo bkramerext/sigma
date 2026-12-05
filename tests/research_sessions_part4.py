@@ -2016,9 +2016,7 @@ async def test_ended_priority_is_persisted_before_resume(path: Path) -> None:
         role = payload["text"]["format"]["name"].removeprefix("research_")
         contexts.append((role, context))
         output = (
-            investigation(context["cycle"])
-            if role == "investigator"
-            else skeptic(context["cycle"])
+            investigation(context["cycle"]) if role == "investigator" else skeptic(context["cycle"])
         )
         output["human_guidance_reviews"] = [
             {
@@ -2068,14 +2066,34 @@ async def test_ended_priority_is_persisted_before_resume(path: Path) -> None:
         assert not research_sessions._pre_resume_priority_available(
             {**record, research_sessions.rq_bounded_admission.KEY: {}}
         )
-        assert not research_sessions._pre_resume_priority_available(
-            {**record, "strategy_runs": []}
-        )
+        assert not research_sessions._pre_resume_priority_available({**record, "strategy_runs": []})
         await research_sessions.update_session_configuration(
             str(path), session_id, {**finished["session_settings"], "turn_limit": 2}
         )
         before = research_sessions.get_session(str(path), session_id)
         assert before["status"] == "ended" and before["pre_resume_priority_available"]
+        assert before["protocol_slot_progress"]["unstarted"] == 4
+        saved_record = research_sessions._read(str(path), session_id)
+        for count in (1, 2):
+            isolated = deepcopy(saved_record)
+            for branch in isolated["strategy_runs"][:count]:
+                branch["protocol_repair_isolation"] = {"reason": "Fixture isolation"}
+            research_sessions._save(str(path), isolated)
+            assert not research_sessions._pre_resume_priority_available(isolated)
+            try:
+                await research_sessions.submit_intervention(
+                    str(path),
+                    session_id,
+                    "priority",
+                    "Isolated roster.",
+                    strategy_ids,
+                    ["investigator"],
+                )
+            except ProjectError:
+                pass
+            else:
+                raise AssertionError("An isolated terminal roster accepted feedback")
+        research_sessions._save(str(path), saved_record)
         for kind, targets in (("objection", strategy_ids), ("priority", [str(uuid4())])):
             try:
                 await research_sessions.submit_intervention(
@@ -2093,10 +2111,15 @@ async def test_ended_priority_is_persisted_before_resume(path: Path) -> None:
         item = queued["interventions"][-1]
         assert item["status"] == "queued"
         assert len(item["deliveries"]) == 2
-        assert all(
-            row["status"] == "queued" and not row["attempts"] for row in item["deliveries"]
-        )
-        for field in ("status", "calls_used", "call_limit", "steps", "artifacts", "session_settings"):
+        assert all(row["status"] == "queued" and not row["attempts"] for row in item["deliveries"])
+        for field in (
+            "status",
+            "calls_used",
+            "call_limit",
+            "steps",
+            "artifacts",
+            "session_settings",
+        ):
             assert queued[field] == before[field], field
         assert len(contexts) == prior_context_count
         worker = research_sessions._tasks.get(session_id)

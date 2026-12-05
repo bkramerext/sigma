@@ -190,4 +190,64 @@ with sync_playwright() as playwright:
     print(
         "PASS Chrome feedback controls, single-agent submission, no hidden call, acknowledgment and mobile layout"
     )
+    # Exercise the actual terminal UI and API with two saved branches.
+    page.set_viewport_size({"width": 1440, "height": 1000})
+    terminal = page.evaluate(
+        """async ({path, first}) => {
+          const post = async (url, body) => {
+            const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+            if (!r.ok) throw new Error(await r.text());
+            return r.json();
+          };
+          const created = await post('/api/projects/strategies', {path,
+            title:'Independent fixture strategy', approach:'Check a distinct boundary case.'});
+          const ids = [first, created.project.strategies.at(-1).id];
+          const query = new URLSearchParams({path});
+          const config = await (await fetch('/api/projects/proposals/config?' + query)).json();
+          const limits = await (await fetch('/api/projects/research-limits?' + query)).json();
+          const started = await post('/api/projects/research-sessions/start', {path,
+            strategy_id:first, strategy_ids:ids, expected_project_id:created.project.id,
+            expected_binding:config.binding, expected_limits:limits, idempotency_key:crypto.randomUUID(),
+            session_settings:{turn_limit:1, supervisor_mode:'none'}});
+          return post('/api/__fixture/ended-priority', {path, session_id:started.id});
+        }""",
+        {"path": path, "first": strategy["id"]},
+    )
+    assert terminal["status"] == "ended" and terminal["pre_resume_priority_available"]
+    assert terminal["protocol_slot_progress"]["unstarted"] == 4
+    page.reload()
+    ended = page.locator(f"li[data-session-id='{terminal['id']}']")
+    expect(ended.locator(".session-status")).to_have_text("ended", timeout=15000)
+    if not ended.locator(".session-row-content").is_visible():
+        ended.locator(".session-row-disclosure").click()
+    advanced = ended.get_by_role("button", name="Advanced Outcome", exact=True)
+    if advanced.is_visible():
+        advanced.click()
+    terminal_feedback = ended.locator("details.human-interventions")
+    expect(terminal_feedback).to_be_visible()
+    if not terminal_feedback.evaluate("el => el.open"):
+        terminal_feedback.locator("summary").click()
+    terminal_form = terminal_feedback.locator(".human-intervention-form")
+    expect(terminal_form).to_be_visible()
+    expect(terminal_form.get_by_label("Priority")).to_be_checked()
+    expect(terminal_form.get_by_label("Objection")).to_be_disabled()
+    expect(terminal_form.get_by_label("New Evidence")).to_be_disabled()
+    terminal_form.get_by_label("For investigator").check()
+    terminal_form.get_by_role("textbox", name="Feedback").fill("Check the independent boundary.")
+    terminal_form.get_by_role("button", name="Add", exact=True).click()
+    expect(terminal_feedback.locator(".human-intervention-history")).to_contain_text(
+        "Check the independent boundary."
+    )
+    queued = page.evaluate(
+        "async ({path,id}) => await (await fetch('/api/projects/research-sessions/' + id + '?' + new URLSearchParams({path}))).json()",
+        {"path": path, "id": terminal["id"]},
+    )
+    entry = queued["interventions"][-1]
+    assert queued["status"] == "ended" and queued["calls_used"] == terminal["calls_used"]
+    assert queued["steps"] == terminal["steps"] and queued["artifacts"] == terminal["artifacts"]
+    assert len(entry["deliveries"]) == 2
+    assert all(row["status"] == "queued" and not row["attempts"] for row in entry["deliveries"])
+    expect(terminal_feedback.locator(".human-intervention-history")).to_contain_text("cycle pending")
+    assert not errors, errors
+    print("PASS ended two-strategy Priority admission without implicit Resume")
     browser.close()

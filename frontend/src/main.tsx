@@ -1425,7 +1425,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
             options={[{ value: '*', label: 'All strategies' }, ...targetStrategies.map(item => ({ value: item.strategy_id, label: item.strategy_title }))]}
             onChange={setInterventionStrategy}/></div>
           <label className="human-intervention-text">Feedback<textarea value={interventionText} rows={3} onChange={event => setInterventionText(event.target.value)} placeholder="Add a research instruction or evidence note."/></label>
-          <div className="human-intervention-submit"><button type="submit" className="text-view-link" aria-describedby={`human-feedback-help-${session.id}`} disabled={interventionBusy || busy || !interventionText.trim()}>{interventionBusy ? 'Adding…' : 'Add'}</button><small id={`human-feedback-help-${session.id}`}>Applies on next resume.</small></div>
+          <div className="human-intervention-submit"><button type="submit" className="text-view-link" aria-describedby={`human-feedback-help-${session.id}`} disabled={interventionBusy || busy || !interventionText.trim()}>{interventionBusy ? 'Adding…' : 'Add'}</button><small id={`human-feedback-help-${session.id}`}>{preResumePriorityOnly ? 'Applies on next resume.' : 'Applies on a later call; no call starts now.'}</small></div>
           {interventionError && <p className="error" role="alert">{interventionError}</p>}
         </form>}
         {!!visibleInterventions.length && <ol className="human-intervention-history">{visibleInterventions.slice(-8).reverse().map(item => <li key={item.id}>
