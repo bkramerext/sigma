@@ -150,6 +150,9 @@ async def create(
         )
         work["frozen_package"] = frozen
         work["include_diagrams"] = bool(source["generation"].get("include_diagrams", True))
+        work["automatically_score_paper"] = source["generation"].get(
+            "automatically_score_paper", True
+        )
         work["rewind_origin"] = origin
         if stage != "started":
             # Earlier editorial work belongs to this immutable publication.

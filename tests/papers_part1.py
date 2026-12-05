@@ -5058,7 +5058,7 @@ def test_literature_paper_prompts_are_literary_and_preserve_citations() -> None:
 
 
 def _run_publication_checkpoint_recovery_scenario(
-    interrupt_at: str, legacy_revision: int = 1
+    interrupt_at: str, legacy_revision: int = 1, *, auto_score: bool = True
 ) -> None:
     """Stop/Play must never repeat paid authoring or completed PDF work."""
     with TemporaryDirectory() as temporary:
@@ -5157,7 +5157,12 @@ def _run_publication_checkpoint_recovery_scenario(
                         papers, "_paper_render_revision", return_value=legacy_revision
                     ):
                         asyncio.run(
-                            papers.generate(str(path), credential["identity"], view.project.id)
+                            papers.generate(
+                                str(path),
+                                credential["identity"],
+                                view.project.id,
+                                automatically_score_paper=auto_score,
+                            )
                         )
                 else:
                     asyncio.run(papers.generate(str(path), credential["identity"], view.project.id))
@@ -5171,6 +5176,7 @@ def _run_publication_checkpoint_recovery_scenario(
             assert checkpoint is not None
             assert checkpoint.get("validated_draft") is not None
             assert checkpoint.get("proofread_ready") is not None
+            assert checkpoint["automatically_score_paper"] is auto_score
             if score_case:
                 assert checkpoint.get("published_paper_id")
                 assert len(papers.list_papers(str(path))) == 1
@@ -5213,6 +5219,12 @@ def _run_publication_checkpoint_recovery_scenario(
                     legacy_revision >= 3
                 )
                 papers._save_work(str(path), checkpoint)
+            if not auto_score:
+                status = papers._read_progress_status(str(path))
+                assert status is not None
+                status.pop("automatically_score_paper", None)
+                papers._write_progress_status(str(path), status)
+                assert papers._frozen_auto_score(str(path), True) is False
             proofread_before_resume = proofreading_calls
             compiled_before_resume = compile_calls
             result = asyncio.run(
@@ -5221,8 +5233,13 @@ def _run_publication_checkpoint_recovery_scenario(
                     credential["identity"],
                     view.project.id,
                     progress=collect,
+                    automatically_score_paper=not auto_score,
                 )
             )
+            assert result["generation"]["automatically_score_paper"] is auto_score
+            if not auto_score:
+                assert result["score"] is None
+                assert "scoring" not in [event["stage"] for event in resumed_events]
             if score_case:
                 from sigma import paper_scores
 
@@ -5238,7 +5255,7 @@ def _run_publication_checkpoint_recovery_scenario(
         assert author_calls == 1, "Resume replayed a paid author request"
         assert proofreading_calls == proofread_before_resume, "Resume replayed paid proofreading"
         assert compile_calls - compiled_before_resume == (0 if score_case else 1)
-        assert score_calls == (2 if score_case else 1)
+        assert score_calls == (2 if score_case else int(auto_score))
         assert len(papers.list_papers(str(path))) == 1, "Resume duplicated the paper version"
         assert papers._load_work(str(path)) is None
         assert papers.get_paper(str(path), result["paper_id"])["pdf_available"]
@@ -5252,7 +5269,13 @@ def _run_publication_checkpoint_recovery_scenario(
             )
 
 
-def _assert_automatic_score_handoff_for_suffix(suffix: str, *, busy_metadata: bool = False) -> None:
+def _assert_automatic_score_handoff_for_suffix(
+    suffix: str,
+    *,
+    busy_metadata: bool = False,
+    auto_score: bool | None = None,
+    interrupt_finish: bool = False,
+) -> None:
     """The Score step and saved-paper metadata share one durable evaluation."""
     from sigma import paper_scores
 
@@ -5277,6 +5300,7 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str, *, busy_metadata: bo
         elapsed: list[int] = []
         time_offset = 0
         original_monotonic = papers.monotonic
+        interrupted_finish = False
 
         async def author(package, *_args):
             nonlocal author_calls
@@ -5295,8 +5319,12 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str, *, busy_metadata: bo
             }
 
         async def collect(event: papers.PaperProgressEvent) -> None:
+            nonlocal interrupted_finish
             stages.append(event["stage"])
             elapsed.append(event["elapsed_seconds"])
+            if interrupt_finish and not interrupted_finish and event["stage"] == "finishing":
+                interrupted_finish = True
+                raise asyncio.CancelledError()
 
         async def persist_score(path_value, paper_id, *_args, **_kwargs):
             nonlocal score_calls, time_offset
@@ -5339,11 +5367,91 @@ def _assert_automatic_score_handoff_for_suffix(suffix: str, *, busy_metadata: bo
             ),
             mock_pdf_inspection(),
         ):
-            finished = asyncio.run(
-                papers.generate(
-                    str(path), credential["identity"], view.project.id, progress=collect
+
+            async def run_generation(choice: bool | None):
+                if choice is None:
+                    return await papers.generate(
+                        str(path), credential["identity"], view.project.id, progress=collect
+                    )
+                return await papers.generate(
+                    str(path),
+                    credential["identity"],
+                    view.project.id,
+                    progress=collect,
+                    automatically_score_paper=choice,
                 )
-            )
+
+            async def cancel_before_admission() -> None:
+                with patch.object(papers, "MAX_CONCURRENT_PAPER_GENERATIONS", 0):
+                    task = asyncio.create_task(run_generation(False))
+                    papers.register_submission(str(path), task, automatically_score_paper=False)
+                    assert papers._frozen_auto_score(str(path), True) is False
+                    for _ in range(100):
+                        if papers._paper_state_key(str(path)) in papers._queued_progress:
+                            break
+                        await asyncio.sleep(0)
+                    queued = papers.progress_status(str(path))
+                    assert queued is not None and queued["status"] == "queued"
+                    assert queued["automatically_score_paper"] is False
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                receipt = papers._read_queue_status(str(path))
+                assert receipt is not None and receipt["status"] == "cancelled"
+                assert receipt["automatically_score_paper"] is False
+                assert papers._load_work(str(path)) is None
+                reloaded = papers.progress_status(str(path))
+                assert reloaded is not None and reloaded["automatically_score_paper"] is False
+                assert author_calls == score_calls == 0
+
+            if auto_score is False:
+                asyncio.run(cancel_before_admission())
+            # A cancelled queue receipt owns the choice, even if the next
+            # request carries the opposite preference.
+            choice = True if auto_score is False else auto_score
+            try:
+                finished = asyncio.run(run_generation(choice))
+            except asyncio.CancelledError:
+                assert interrupt_finish and interrupted_finish and auto_score is False
+                checkpoint = papers._load_work(str(path))
+                receipt = papers._read_progress_status(str(path))
+                assert checkpoint is not None and checkpoint["automatically_score_paper"] is False
+                assert receipt is not None and receipt["stage"] == "finishing"
+                paper_id = checkpoint["published_paper_id"]
+                assert len(papers.list_papers(str(path))) == 1
+                assert score_calls == 0
+                # Simulate the legacy publication recovery seam: only the
+                # immutable paper and a sidecar without the new flag survive.
+                receipt.pop("automatically_score_paper")
+                papers._write_progress_status(str(path), receipt)
+                assert papers._frozen_auto_score(str(path), True) is False
+                papers._work_file(str(path), create=False).unlink()
+                assert papers._frozen_auto_score(str(path), True) is False
+                finished = asyncio.run(run_generation(True))
+                assert finished["paper_id"] == paper_id
+                assert len(papers.list_papers(str(path))) == 1
+            else:
+                assert not interrupt_finish
+            if auto_score is False:
+                assert finished["score"] is None
+                assert score_calls == 0 and author_calls == 1
+                assert "scoring" not in stages
+                assert stages[-2:] == ["finishing", "complete"]
+                paper_id = finished["paper_id"]
+                saved = papers.get_paper(str(path), paper_id, include_tex=False)
+                assert saved["generation"]["automatically_score_paper"] is False
+                assert papers.list_papers(str(path))[0]["score_status"] == "never_scored"
+                receipt = papers._read_progress_status(str(path))
+                assert receipt is not None and receipt["automatically_score_paper"] is False
+                assert receipt["status"] == "complete"
+                assert papers._load_work(str(path)) is None
+                manual = asyncio.run(
+                    paper_scores.score_paper(
+                        str(path), paper_id, credential["identity"], view.project.id
+                    )
+                )
+                assert manual is not None and score_calls == 1
+                assert papers.get_paper(str(path), paper_id)["score"] == manual
+                return
 
         paper_id = finished["paper_id"]
         raw = papers._read_one(str(path), paper_id)
@@ -5391,6 +5499,9 @@ def test_automatic_score_persists_once_and_handoff_reuses_saved_score() -> None:
     for suffix in (".sigma", ".json"):
         _assert_automatic_score_handoff_for_suffix(suffix)
         _assert_automatic_score_handoff_for_suffix(suffix, busy_metadata=True)
+        _assert_automatic_score_handoff_for_suffix(suffix, auto_score=True)
+        _assert_automatic_score_handoff_for_suffix(suffix, auto_score=False)
+    _assert_automatic_score_handoff_for_suffix(".sigma", auto_score=False, interrupt_finish=True)
 
 
 def test_score_interruption_resumes_published_pdf_without_reauthoring() -> None:
@@ -5400,6 +5511,7 @@ def test_score_interruption_resumes_published_pdf_without_reauthoring() -> None:
 def test_pdf_pass_interruption_resumes_next_pass_without_reauthoring() -> None:
     for legacy_revision in (1, 2, 3, 4):
         _run_publication_checkpoint_recovery_scenario("pdf", legacy_revision)
+    _run_publication_checkpoint_recovery_scenario("pdf", 4, auto_score=False)
 
 
 def test_legacy_score_receipt_resumes_without_generation_checkpoint() -> None:

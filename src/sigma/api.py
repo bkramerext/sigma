@@ -753,6 +753,7 @@ class PaperGenerateRequest(OpenRequest):
     include_sigma_issues: bool = False
     # Keep the request name for compatibility; this selects both visual types.
     include_diagrams: bool = True
+    automatically_score_paper: bool = True
     # Only an affirmative, section-specific user action may replay a paid
     # request that was dispatched but not saved. This is never a default.
     authorized_recovery_section: int | None = Field(default=None, ge=1, le=48)
@@ -1563,6 +1564,11 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
                 include_research_excerpts=body.include_research_excerpts,
                 include_sigma_issues=body.include_sigma_issues,
                 include_diagrams=body.include_diagrams,
+                **(
+                    {"automatically_score_paper": False}
+                    if not body.automatically_score_paper
+                    else {}
+                ),
                 authorized_recovery_section=body.authorized_recovery_section,
                 **(
                     {"authorized_recovery_sections": body.authorized_recovery_sections}
@@ -1575,7 +1581,9 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
         )
         try:
             # Synchronous, durable receipt: an immediate Stop sees the task.
-            papers.register_submission(body.path, task)
+            papers.register_submission(
+                body.path, task, automatically_score_paper=body.automatically_score_paper
+            )
         except BaseException:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
