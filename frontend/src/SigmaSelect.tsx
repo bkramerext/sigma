@@ -63,7 +63,7 @@ export default function SigmaSelect({ id, ariaLabel, value, options, onChange, d
   return <div ref={root} className={'sigma-select ' + className}>
     {className.split(' ').includes('sigma-select-compact') && <span className="sigma-select-size" aria-hidden="true">{options.map(item => <span key={item.value}>{item.label}</span>)}</span>}
     <button id={id} ref={trigger} type="button" className="sigma-select-trigger" role="combobox"
-      aria-label={ariaLabel} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}
+      data-value={value} aria-label={ariaLabel} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}
       disabled={disabled} onClick={() => { setActive(selectedIndex); setOpen(current => !current); }}
       onKeyDown={event => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -77,7 +77,7 @@ export default function SigmaSelect({ id, ariaLabel, value, options, onChange, d
     </button>
     {open && <div ref={popup} popover="manual" style={rectStyle} className="sigma-select-options" id={listId} role="listbox" aria-label={ariaLabel}>
       {options.map((item, index) => <button key={item.value} ref={element => { items.current[index] = element; }}
-        type="button" role="option" aria-selected={item.value === value}
+        type="button" role="option" data-value={item.value} aria-selected={item.value === value}
         tabIndex={active === index ? 0 : -1} onFocus={() => setActive(index)}
         onClick={() => choose(item.value)} onKeyDown={event => {
           if (event.key === 'ArrowDown') { event.preventDefault(); move(index + 1); }
