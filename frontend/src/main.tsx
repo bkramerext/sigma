@@ -5766,7 +5766,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           <button type="button" className="text-view-link session-start-link" disabled={loading || busy} onClick={() => {
             if (guest) { setConfirmNewPaper(false); setGuestPaperPreview(true); return; }
             setConfirmNewPaper(false); selectPaperRun(crypto.randomUUID().replaceAll('-', ''));
-            setPaperProgress(null); setNewPaperRequested(true); setDraftPaperExpanded(true);
+            setPaperProgress({ status: 'interrupted', stage: 'queued', current: null, total: null, started_at: new Date().toISOString(), elapsed_seconds: 0, automatically_score_paper: automaticallyScorePaper }); setNewPaperRequested(true); setDraftPaperExpanded(true);
             setCheckpointMismatch(null); setRestartableCheckpoint(null); setRestartReady(false);
             setContinuationAvailable(false); setResumeDetails(null); void generatePaper();
           }}>Start Paper</button>
@@ -5883,7 +5883,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
             progress={paperProgress && (paperProgress.status === 'active' || paperProgress.status === 'queued')
               ? paperProgress
               : { ...(paperProgress ?? selectedRun?.progress ?? {}),
-                  automatically_score_paper: paperProgress?.automatically_score_paper ?? selectedRun?.progress?.automatically_score_paper ?? (selectedRunId ? true : automaticallyScorePaper),
+                  automatically_score_paper: paperProgress?.automatically_score_paper ?? selectedRun?.progress?.automatically_score_paper ?? (selectedRun ? true : automaticallyScorePaper),
                   resume_stage: paperProgress?.resume_stage ?? selectedRun?.progress?.resume_stage }}
             onSelectStep={!guest && !selectedRun?.paper_id && (canResumeDraft || canControlDraft)
               ? (step, anchor) => {
