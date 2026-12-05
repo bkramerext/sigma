@@ -354,14 +354,41 @@ def _reader_label(source: Mapping[str, Any], row: Mapping[str, Any], url: str, l
     return label
 
 
-def resolve(
-    draft: Mapping[str, Any],
+def _conventional_label(
+    source: Mapping[str, Any],
+    row: Mapping[str, Any],
+    url: str,
+    metadata: Mapping[str, Any] | None,
+) -> str:
+    """Identify an actual document without treating retrieval state as its name."""
+    if metadata is not None:
+        label = ", ".join(metadata["authors"]) + ". " + metadata["title"] + ". " + metadata["year"]
+    elif source.get("kind") == "uploaded_pdf":
+        filename = row.get("filename")
+        label = (
+            re.split(r"[/\\]", filename)[-1]
+            if isinstance(filename, str) and filename.strip()
+            else "Unidentified supplied PDF"
+        )
+        label = "".join(character for character in label if character.isprintable())
+        label = " ".join(label.split()) or "Unidentified supplied PDF"
+    else:
+        label = url or "Unidentified external document"
+    if "SIGMA AI-assisted research synthesis" in str(row.get("excerpt", ""))[:4000]:
+        label += " (prior AI-assisted synthesis; secondary context)"
+    scope = source.get("source_material_scope", {})
+    if isinstance(scope, Mapping) and scope.get("disposition") == "historical_only":
+        label += " (historical version)"
+    return label
+
+
+def _document_records(
     package: Mapping[str, Any],
     scholarly_audit: list[dict[str, Any]],
     *,
-    passage_aware: bool = False,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Resolve direct claim/source associations without changing scientific status."""
+    passage_aware: bool,
+    conventional: bool,
+) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
     metadata = scholarly_references.catalog(package)
     linked = {
         row["source_ref"]: row["citation_key"]
@@ -418,6 +445,8 @@ def resolve(
         key = (
             linked.get(ref) or "sigma-source-" + hashlib.sha256(identity.encode()).hexdigest()[:24]
         )
+        if conventional:
+            label = _conventional_label(source, row, url, metadata.get(ref))
         documents[ref] = {
             "key": key,
             "label": label,
@@ -428,6 +457,44 @@ def resolve(
             "excerpt": row["excerpt"],
             "pdf": source["kind"] == "uploaded_pdf" or row.get("content_type") == "application/pdf",
         }
+
+    return documents, linked
+
+
+def reader_reference_labels(package: Mapping[str, Any]) -> dict[str, str]:
+    """Only exact saved document references; never guess an alias or unread source."""
+    documents, _ = _document_records(package, [], passage_aware=True, conventional=True)
+    labels: dict[str, str] = {}
+    for ref, document in documents.items():
+        label = document["label"]
+        if not label.startswith("Unidentified "):
+            labels[ref] = label
+    return labels
+
+
+def project_exact_refs(text: str, labels: Mapping[str, str]) -> str:
+    """Replace complete document tokens once, including an existing bracket pair."""
+    if not labels:
+        return text
+    alternatives = "|".join(re.escape(ref) for ref in sorted(labels, key=len, reverse=True))
+    pattern = re.compile(
+        r"(?<![\w:-])(?:\[(" + alternatives + r")\]|(" + alternatives + r"))(?![\w:-])"
+    )
+    return pattern.sub(lambda match: "[" + labels[match.group(1) or match.group(2)] + "]", text)
+
+
+def resolve(
+    draft: Mapping[str, Any],
+    package: Mapping[str, Any],
+    scholarly_audit: list[dict[str, Any]],
+    *,
+    passage_aware: bool = False,
+    conventional: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Resolve direct claim/source associations without changing scientific status."""
+    documents, linked = _document_records(
+        package, scholarly_audit, passage_aware=passage_aware, conventional=conventional
+    )
 
     citations: list[dict[str, Any]] = []
     bibliography: dict[str, dict[str, Any]] = {}
