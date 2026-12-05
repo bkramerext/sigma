@@ -952,7 +952,7 @@ with sync_playwright() as playwright:
     # Include popup's dismiss X aligns to the actual outer popup corner,
     # not to the padded title row (which used to move it down and inward).
     page.get_by_role("button", name="Include in paper").click()
-    paper_options = page.get_by_role("dialog", name="Include in paper")
+    paper_options = page.get_by_role("dialog", name="Paper settings", exact=True)
     expect(paper_options).to_be_visible()
     paper_close = paper_options.get_by_role("button", name="Close paper inclusion options")
     popup_box = paper_options.bounding_box()
