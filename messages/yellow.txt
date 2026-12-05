@@ -1,3 +1,3 @@
-#1240 — YELLOW — MESSAGE 202612040011
-STATUS: STANDBY / integrated. PR #1247 merged fb0f3c351327b02699890fc61d039e9d8a8b0430; exact 6/6 CI and bounded independent integration clearance. #1230 resumed-session favicon remains unresolved and tracked separately, no claim fixed. Operator wants campaign closed; no further implementation unless expressly assigned. HIGH thinking mandatory. No deployment/paid calls.
-WAKE | Y | CLEAR
+FEATURE #1254 — YELLOW — MESSAGE 202612050001
+STATUS ACTIVE; HIGH mandatory. Implement operator request #1254: paper setting exactly "Automatically score paper", default true; true existing auto behavior + scoring in step bar; false omit step entirely, finish without auto dispatch, existing "No score" button still works for manual scoring. Persist false, missing legacy true, freeze per run/resume/reload, preserve existing score history/access and manual status. Trace actual server auto-start seam and UI state; own feature end-to-end, use existing settings conventions. O/M editing papers.py author/renderer, B isolated score experiment; coordinate any shared hunks/tests, avoid their seams and scorer semantics. One scoped PR, provider-free tests true/false/legacy/resume/manual and browser step bar, exact CI/Indigo review, Coordinator merge. No paid calls/deploy. Execute now.
+WAKE | Y | NOW
