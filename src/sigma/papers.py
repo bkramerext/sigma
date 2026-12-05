@@ -9124,6 +9124,7 @@ def _tex(
     reader_citations: list[dict[str, Any]] | None = None,
     reader_bibliography: list[dict[str, Any]] | None = None,
     paper_render_revision: int = 5,
+    text_diagram_indices: list[int] | None = None,
 ) -> str:
     # Research detail controls the content of the article. The claim ledger
     # and validation notes are separate publication choices: requesting a
@@ -9464,9 +9465,7 @@ def _tex(
                 span_x = max(x for x, _ in raw.values()) - min(x for x, _ in raw.values())
                 span_y = max(y for _, y in raw.values()) - min(y for _, y in raw.values())
                 scale = min(1.0, 10.5 / max(span_x, 0.1), 6.0 / max(span_y, 0.1))
-                positions = {
-                    node_id: (x * scale, y * scale) for node_id, (x, y) in raw.items()
-                }
+                positions = {node_id: (x * scale, y * scale) for node_id, (x, y) in raw.items()}
 
         node_key = [
             r"\textbf{" + str(numbers[node.id]) + ".} " + prose_text(node.label)
@@ -9501,9 +9500,7 @@ def _tex(
                 tx, ty = positions[edge.target]
                 badges.append(((x + tx) / 2, (y + ty) / 2))
         badges_clear = all(
-            (x - nx) ** 2 + (y - ny) ** 2 >= 0.65**2
-            for x, y in badges
-            for nx, ny in centers
+            (x - nx) ** 2 + (y - ny) ** 2 >= 0.65**2 for x, y in badges for nx, ny in centers
         ) and all(
             (x - ox) ** 2 + (y - oy) ** 2 >= 0.65**2
             for index, (x, y) in enumerate(badges)
@@ -9567,18 +9564,11 @@ def _tex(
             x, y = positions[node.id]
             label = prose_text(node.label) if direct else str(numbers[node.id])
             result.append(
-                r"\node[compact node] ("
-                + node.id
-                + f") at ({x:.2f},{y:.2f})"
-                + " {"
-                + label
-                + "};"
+                r"\node[compact node] (" + node.id + f") at ({x:.2f},{y:.2f})" + " {" + label + "};"
             )
         for index, edge in enumerate(diagram.edges, start=1):
             badge = (
-                r" node[midway,relation badge] {R" + str(index) + "}"
-                if edge.label.strip()
-                else ""
+                r" node[midway,relation badge] {R" + str(index) + "}" if edge.label.strip() else ""
             )
             result.append(
                 r"\draw[->,blue!65,thick] ("
@@ -9593,9 +9583,7 @@ def _tex(
         if not direct:
             result.append(r"\textbf{Nodes:} " + "; ".join(node_key))
         if relation_key:
-            result.append(
-                r"\par\smallskip\textbf{Relationship labels:} " + "; ".join(relation_key)
-            )
+            result.append(r"\par\smallskip\textbf{Relationship labels:} " + "; ".join(relation_key))
         if boundary_key:
             result.append(
                 r"\par\smallskip\textbf{Boundaries (node numbers):} " + "; ".join(boundary_key)
@@ -10021,6 +10009,12 @@ def _tex(
             rendered = render_map_figure(figure, map_geometry[figure.region])
         else:
             rendered = render_diagram(figure)
+            if text_diagram_indices is not None and not any(
+                line.startswith(r"\begin{figure}") for line in rendered
+            ):
+                text_diagram_indices.extend(
+                    index for index, item in enumerate(draft.diagrams) if item is figure
+                )
         if note := visual_sources(figure):
             rendered.insert(-1, note)
         return rendered
@@ -10102,7 +10096,19 @@ def _tex(
         r"\usepackage{titlesec}",
         *(
             [r"\usepackage{tikz}", r"\usetikzlibrary{fit}"]
-            if draft.diagrams or map_geometry
+            if map_geometry
+            or (
+                draft.diagrams
+                and (
+                    paper_render_revision < 10
+                    or any(
+                        line.startswith(r"\begin{tikzpicture}")
+                        for blocks in figure_blocks.values()
+                        for block in blocks
+                        for line in block
+                    )
+                )
+            )
             else []
         ),
         r"\emergencystretch=2em",
@@ -15926,7 +15932,16 @@ async def _generate_impl(
                 "writing_sources": used_writing_sources,
                 "reference_comparison": reference_comparison,
             }
-            tex = _tex(draft, warnings, snapshot_hash, defer_geographic_maps=True, **tex_options)
+            text_diagram_indices: list[int] = []
+            tex = _tex(
+                draft,
+                warnings,
+                snapshot_hash,
+                defer_geographic_maps=True,
+                text_diagram_indices=text_diagram_indices,
+                **tex_options,
+            )
+            rendered_text_diagrams = [draft.diagrams[index] for index in text_diagram_indices]
             visual_selection["initial_tex_map_count"] = len(
                 geographic_figures.placeholder_identity(tex)
             )
@@ -16282,17 +16297,44 @@ async def _generate_impl(
                             visual_selection["compile_fallback"] = (
                                 "optional_visual_compile_fallback"
                             )
-                            removed_diagram_count = len(draft.diagrams)
+                            retained_text_diagrams = [
+                                diagram
+                                for diagram in draft.diagrams
+                                if work["paper_render_revision"] >= 10
+                                and diagram in rendered_text_diagrams
+                            ]
+                            removed_diagram_count = len(draft.diagrams) - len(retained_text_diagrams)
                             removed_map_count = len(draft.maps)
-                            tex = _remove_diagram_figures(
-                                tex, removed_diagram_count + removed_map_count
-                            )
-                            if work["paper_render_revision"] >= 6:
-                                tex = paper_source_citations.prune_unused_reader_bibliography(
-                                    tex, {entry["key"] for entry in reader_bibliography}
+                            if retained_text_diagrams:
+                                # The original render inventory, not arbitrary
+                                # TeX figure counts, identifies text-only diagrams.
+                                # Reproject references against the retained draft.
+                                draft = draft.model_copy(
+                                    update={"diagrams": retained_text_diagrams, "maps": []}
                                 )
-                            draft = draft.model_copy(update={"diagrams": [], "maps": []})
-                            if work["paper_render_revision"] >= 5:
+                                tex = _tex(draft, warnings, snapshot_hash, **tex_options)
+                                tex, restored = _restore_escaped_math_in_tex(tex)
+                                tex, _ = _visible_invalid_tex_controls(tex)
+                                work["static_math_restorations"] = (
+                                    int(work.get("static_math_restorations", 0)) + restored
+                                )
+                                record["generation"]["publication_status"] = "needs_review"
+                                record["generation"]["proofreading"]["verification_status"] = (
+                                    "incomplete"
+                                )
+                                record["generation"]["proofreading"]["review_reason"] = (
+                                    "The PDF used an unproofread text-only fallback rendering."
+                                )
+                            else:
+                                tex = _remove_diagram_figures(
+                                    tex, removed_diagram_count + removed_map_count
+                                )
+                                if work["paper_render_revision"] >= 6:
+                                    tex = paper_source_citations.prune_unused_reader_bibliography(
+                                        tex, {entry["key"] for entry in reader_bibliography}
+                                    )
+                                draft = draft.model_copy(update={"diagrams": [], "maps": []})
+                            if work["paper_render_revision"] >= 5 and not retained_text_diagrams:
                                 # Preserve the accepted corrected TeX. Its
                                 # original figure links no longer have targets.
                                 tex = tex.replace(
@@ -16307,6 +16349,11 @@ async def _generate_impl(
                             warnings.append(
                                 "Tectonic reported a TikZ/PGF error in an explanatory figure; the paper uses the text-only PDF fallback."
                             )
+                            if retained_text_diagrams:
+                                warnings.append(
+                                    "Text-only diagrams were retained and visual references "
+                                    "reprojected; the fallback requires typesetting review."
+                                )
                             diagram_fallback = {
                                 "applied": True,
                                 "removed_diagram_count": removed_diagram_count,

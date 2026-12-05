@@ -7521,13 +7521,83 @@ def _check_compact_diagram_publication() -> None:
             ],
         }
     )
-    fallback = draft("project:pid").model_copy(update={"diagrams": [unsupported]})
+    dense = diagram.model_copy(
+        update={
+            "layout": "network",
+            "edges": [
+                papers.DiagramEdge(
+                    source=source.id,
+                    target=target.id,
+                    label=f"Review {source.id} to {target.id} preserves the original record",
+                )
+                for source in nodes
+                for target in nodes
+                if source.id != target.id
+            ],
+        }
+    )
+    dense_tex = papers._tex(
+        draft("project:pid").model_copy(update={"diagrams": [dense]}),
+        [],
+        "f" * 64,
+        paper_render_revision=10,
+    )
+    assert "Diagram (readable relationship list)." in dense_tex
+    assert all(dense_tex.count(edge.label) == 1 for edge in dense.edges)
+    fallback = draft("project:pid").model_copy(update={"diagrams": [unsupported, dense]})
     fallback_warnings: list[str] = []
     fallback_tex = papers._tex(fallback, fallback_warnings, "f" * 64, paper_render_revision=10)
     assert "Diagram (readable relationship list)." in fallback_tex
     assert "Reciprocal review" in fallback_tex
     assert any("compact drawing" in warning for warning in fallback_warnings)
-    for item in (diagram, branching, cycle, direct):
+    if shutil.which("tectonic"):
+        diagnostics: list[str] = []
+        pdf = papers._compile_pdf(fallback_tex, timeout_seconds=120, diagnostics=diagnostics)
+        assert not papers._publication_layout_warnings(diagnostics), diagnostics
+        _, bounds = papers._pdf_text_bounds_diagnostics(pdf)
+        assert not bounds, bounds
+        document = pypdfium2.PdfDocument(pdf)
+        try:
+            text = " ".join(
+                document[index].get_textpage().get_text_range() for index in range(len(document))
+            )
+            normalized = " ".join(text.split())
+            assert all(node.label in normalized for node in unsupported.nodes), normalized
+            assert all(edge.label in normalized for edge in unsupported.edges), normalized
+            assert all(edge.label in normalized for edge in dense.edges), normalized
+        finally:
+            document.close()
+    bounded = diagram.model_copy(
+        update={
+            "layout": "architecture",
+            "boundaries": [
+                papers.DiagramBoundary(label="Independent review group", node_ids=["n1", "n2"])
+            ],
+        }
+    )
+    longest = diagram.model_copy(
+        update={
+            "nodes": [
+                papers.DiagramNode(
+                    id=f"n{index}",
+                    label=(
+                        f"Stage {index} preserves complete original evidence for independent review"
+                        " and analysis"
+                    ),
+                )
+                for index in range(1, 9)
+            ],
+            "edges": [
+                papers.DiagramEdge(
+                    source=f"n{index}",
+                    target=f"n{index + 1}",
+                    label=f"Step {index} retains all original observations and uncertainties",
+                )
+                for index in range(1, 8)
+            ],
+        }
+    )
+    for item in (diagram, branching, cycle, direct, bounded, longest):
         value = draft("project:pid").model_copy(update={"diagrams": [item]})
         warnings: list[str] = []
         tex = papers._tex(value, warnings, "f" * 64, paper_render_revision=10)
@@ -7537,6 +7607,8 @@ def _check_compact_diagram_publication() -> None:
         assert all(tex.count(edge.label) == 1 for edge in item.edges)
         if item is direct:
             assert r"\textbf{Nodes:}" not in tex
+        if item is bounded:
+            assert "Independent review group (1, 2)" in tex
         for index, edge in enumerate(item.edges, start=1):
             assert (
                 f"({edge.source}) -- node[midway,relation badge] {{R{index}}} ({edge.target})"
@@ -7560,6 +7632,8 @@ def _check_compact_diagram_publication() -> None:
                 normalized = " ".join(text.split())
                 assert all(node.label in normalized for node in item.nodes), normalized
                 assert all(edge.label in normalized for edge in item.edges), normalized
+                if item is bounded:
+                    assert "Independent review group (1, 2)" in normalized
                 for index in range(len(document)):
                     image = document[index].render(scale=1).to_pil()
                     assert image.width > 500 and image.height > 500
