@@ -11420,7 +11420,10 @@ def _section_editorial_context(
                 continue
             rows.append({"claim_id": claim_id, "section_numbers": section_numbers})
             context["shared_claim_sections"] = rows
-            if len(_json({**section_input, "planned_editorial_context": context})) > max_input_bytes:
+            if (
+                len(_json({**section_input, "planned_editorial_context": context}))
+                > max_input_bytes
+            ):
                 rows.pop()
                 if not rows:
                     context.pop("shared_claim_sections")

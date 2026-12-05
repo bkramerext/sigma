@@ -4936,7 +4936,9 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
     for budget in (len(papers._json(near_limit)) + 100, 218_000):
         selected = papers._section_editorial_context(plan, near_limit, budget)
         if selected:
-            assert len(papers._json({**near_limit, "planned_editorial_context": selected})) <= budget
+            assert (
+                len(papers._json({**near_limit, "planned_editorial_context": selected})) <= budget
+            )
         assert selected.get("shared_claim_sections", []) in ([], shared_rows)
     assert near_limit == near_limit_original
     state = papers._new_work(digest, "fast-fixture", "b" * 64, "fixture-model", "high")
@@ -5278,8 +5280,9 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             instructions = " ".join(payload["instructions"].split())
             assert "first-pass comprehension, not maximum compression" in instructions
             if stage != "sigma_long_paper_section":
-                assert "Give each detailed explanation and decisive qualification one natural home" in (
-                    instructions
+                assert (
+                    "Give each detailed explanation and decisive qualification one natural home"
+                    in (instructions)
                 )
             assert "normally in two to five sentences" not in instructions
             assert "Unpack a difficult relationship into separate sentences" in instructions
