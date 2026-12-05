@@ -2372,10 +2372,16 @@ def _paper_source_material(path: str, sessions: list[dict[str, Any]]) -> list[di
     return sources
 
 
-def _snapshot(path: str) -> tuple[dict[str, Any], str]:
-    from sigma.api import export_project_view
+def _snapshot(
+    path: str, *, saved_sessions: list[dict[str, Any]] | None = None
+) -> tuple[dict[str, Any], str]:
+    from sigma.api import _export_project_view, export_project_view
 
-    data = export_project_view(path)
+    data = (
+        export_project_view(path)
+        if saved_sessions is None
+        else _export_project_view(path, saved_sessions=saved_sessions)
+    )
     sources: list[dict[str, Any]] = []
     project = data.get("project", {})
     project_data = dict(project)
