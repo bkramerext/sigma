@@ -5781,19 +5781,21 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         </>}
         <span className="paper-includes-anchor">
           <button ref={includeButtonRef} type="button" className="text-view-link papers-header-action papers-include-action sigma-heading-icon-action" aria-label="Include in paper" data-tooltip="Include in paper" aria-haspopup="dialog" aria-expanded={includeOptionsOpen} aria-controls="paper-include-options" disabled={loading || (!guest && confirmNewPaper) || busy} onClick={() => includeOptionsOpen ? setIncludeOptionsOpen(false) : openIncludeOptions()}><SlidersSettingsIcon/></button>
-          {includeOptionsOpen && <div ref={includePopupRef} id="paper-include-options" className={`paper-includes-dialog${includePopupAbove ? ' paper-includes-dialog-above' : ''}`} role="dialog" aria-modal="false" aria-labelledby="paper-includes-title" style={{ left: includePopupOffset, maxHeight: includePopupMaxHeight }}>
-      <div className="paper-includes-dialog-heading"><h3 id="paper-includes-title">Include in paper</h3><DialogDismissButton label="Close paper inclusion options" onClick={() => { setIncludeOptionsOpen(false); includeButtonRef.current?.focus(); }}/></div>
-      <fieldset className="ai-paper-includes">
-
-        <legend className="sr-only">Include</legend>
+          {includeOptionsOpen && <div ref={includePopupRef} id="paper-include-options" className={`paper-includes-dialog${includePopupAbove ? ' paper-includes-dialog-above' : ''}`} role="dialog" aria-modal="false" aria-label="Paper settings" style={{ left: includePopupOffset, maxHeight: includePopupMaxHeight }}>
+      <div className="paper-includes-dialog-heading"><h3 id="paper-includes-title">Include</h3><DialogDismissButton label="Close paper inclusion options" onClick={() => { setIncludeOptionsOpen(false); includeButtonRef.current?.focus(); }}/></div>
+      <fieldset className="ai-paper-includes" aria-labelledby="paper-includes-title">
         <div className="ai-paper-options">
-          <label className="ai-paper-details"><input type="checkbox" checked={automaticallyScorePaper} disabled={generating} onChange={event => (window.localStorage.setItem('sigma.paper.autoScore:' + projectId, String(event.target.checked)), setAutomaticallyScorePaper(event.target.checked))}/>Automatically score paper</label>
           <label className="ai-paper-details"><input type="checkbox" checked={includeDiagramsAndTables} disabled={generating} onChange={event => (window.localStorage.setItem('sigma.paper.diagrams:' + projectId, String(event.target.checked)), setIncludeDiagramsAndTables(event.target.checked))}/>Figures and tables</label>
           <label className="ai-paper-details"><input type="checkbox" checked={includeClaimDetails} disabled={generating} onChange={event => (window.localStorage.setItem('sigma.paper.claims:' + projectId, String(event.target.checked)), setIncludeClaimDetails(event.target.checked))}/>Claim details</label>
           <label className="ai-paper-details"><input type="checkbox" checked={includeValidationNotes} disabled={generating} onChange={event => (window.localStorage.setItem('sigma.paper.validation:' + projectId, String(event.target.checked)), setIncludeValidationNotes(event.target.checked))}/>Research issues and limitations</label>
           <label className="ai-paper-details"><input type="checkbox" checked={includeResearchExcerpts} disabled={generating} onChange={event => (window.localStorage.setItem('sigma.paper.excerpts:' + projectId, String(event.target.checked)), setIncludeResearchExcerpts(event.target.checked))}/>Research excerpts</label>
         </div>
-
+      </fieldset>
+      <div className="paper-includes-dialog-heading paper-options-heading"><h3 id="paper-options-title">Options</h3></div>
+      <fieldset className="ai-paper-includes" aria-labelledby="paper-options-title">
+        <div className="ai-paper-options">
+          <label className="ai-paper-details"><input type="checkbox" checked={automaticallyScorePaper} disabled={generating} onChange={event => (window.localStorage.setItem('sigma.paper.autoScore:' + projectId, String(event.target.checked)), setAutomaticallyScorePaper(event.target.checked))}/>Automatically score paper</label>
+        </div>
       </fieldset>
           </div>}
         </span>
