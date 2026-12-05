@@ -5903,7 +5903,9 @@ def _read_reset_ledger(path: str) -> dict[str, Any] | None:
                 or type(run.get("provider_calls_attempted")) is not int
                 or not 0
                 <= run["provider_calls_attempted"]
-                <= MAX_LONG_PAPER_CALLS + MAX_PROOFREAD_CALLS
+                <= (
+                    MAX_LONG_PAPER_CALLS + MAX_PROOFREAD_CALLS + paper_editorial_revision.MAX_ATTEMPTS + 1
+                )
                 or not isinstance(run.get("reset_at"), str)
                 for run in runs
             )
@@ -6757,9 +6759,9 @@ async def _restart_work_locked(
                 item["provider_calls_attempted"] for item in ledger["prior_runs"]
             ),
             "maximum_provider_calls": (
-                MAX_LONG_PAPER_CALLS + MAX_PROOFREAD_CALLS
-                if kind == "long_form"
-                else 1 + MAX_PROOFREAD_CALLS
+                (MAX_LONG_PAPER_CALLS if kind == "long_form" else 1)
+                + MAX_PROOFREAD_CALLS
+                + paper_editorial_revision.MAX_ATTEMPTS
             ),
             "snapshot_bytes": ledger["snapshot_bytes"],
             "snapshot_sha256": digest,
@@ -6807,9 +6809,9 @@ async def _restart_work_locked(
         "provider_calls_attempted": 0,
         "provider_calls_previous_runs": sum(item["provider_calls_attempted"] for item in history),
         "maximum_provider_calls": (
-            MAX_LONG_PAPER_CALLS + MAX_PROOFREAD_CALLS
-            if kind == "long_form"
-            else 1 + MAX_PROOFREAD_CALLS
+            (MAX_LONG_PAPER_CALLS if kind == "long_form" else 1)
+            + MAX_PROOFREAD_CALLS
+            + paper_editorial_revision.MAX_ATTEMPTS
         ),
         "snapshot_bytes": len(_json(package)),
         "snapshot_sha256": snapshot_hash,
@@ -14816,6 +14818,20 @@ def _editorial_attempt_count(checkpoint: Mapping[str, Any] | None) -> int:
     return sum(len(unit["attempts"]) for unit in checkpoint["units"].values())
 
 
+def _recoverable_editorial_unit(work: Mapping[str, Any]) -> str | None:
+    checkpoint = work.get("editorial_revision")
+    if not isinstance(checkpoint, dict) or checkpoint.get("status") != "running":
+        return None
+    unknown = [
+        key
+        for key, unit in checkpoint["units"].items()
+        if unit["attempts"] and unit["attempts"][-1]["status"] == "dispatched"
+    ]
+    if len(unknown) > 1:
+        raise ProjectError("Multiple uncertain editorial dispatches; recovery is unsafe.")
+    return unknown[0] if unknown else None
+
+
 def _editorial_accepted_draft(work: Mapping[str, Any]) -> PaperDraft:
     checkpoint = work.get("editorial_revision")
     if (
@@ -14897,7 +14913,12 @@ async def _revise_paper_manuscript(
         return response
 
     async def progress(current: int, total: int | None, detail: str) -> None:
-        await report("editorial_revision", current if total is not None else None, total, detail=detail)
+        await report(
+            "editorial_revision",
+            current if total is not None else None,
+            total,
+            detail=f"{detail} (attempt {current})",
+        )
 
     await report("editorial_revision", None, None)
     try:
@@ -15524,6 +15545,13 @@ async def _generate_impl(
             resumed_checkpoint=checkpoint is not None and compatible,
         )
 
+        if authorized_editorial_recovery_unit is not None and (
+            checkpoint is None
+            or not compatible
+            or authorized_editorial_recovery_unit != _recoverable_editorial_unit(work)
+        ):
+            raise ProjectError("Editorial recovery authorization does not match saved work.")
+
         async def finalize_published(saved_record: dict[str, Any]) -> dict[str, Any]:
             """Resume scoring/finalization from the immutable published PDF.
 
@@ -16142,6 +16170,7 @@ async def _generate_impl(
                 raise ProjectError("Validated manuscript differs from editorial acceptance.")
         else:
             draft = _preflight_paper_visuals(draft, work)
+        before_render = _visual_counts(draft)
         paper_project_source = next(
             (
                 source.get("data", {})
@@ -16182,11 +16211,12 @@ async def _generate_impl(
         warnings = list(
             dict.fromkeys([*validation_warnings, *draft.validation_warnings, *audit_warnings])
         )
-        if invalid_diagram_count:
+        preflight_removals = work.get("visual_selection", {}).get("preflight_removals", {})
+        if preflight_removals.get("diagrams"):
             warnings.append(
                 "An experimental diagram had invalid node references and was omitted; the paper continues as text."
             )
-        if invalid_map_count:
+        if preflight_removals.get("maps"):
             warnings.append("An unavailable optional geographic illustration was omitted.")
         source_reference_records = _source_reference_records(package)
         source_reference_map = {
@@ -16242,6 +16272,11 @@ async def _generate_impl(
                 "call_limit": (
                     (MAX_LONG_PAPER_CALLS if long_form else 1)
                     + MAX_PROOFREAD_CALLS
+                    + (
+                        paper_editorial_revision.MAX_ATTEMPTS
+                        if work.get("editorial_stage_version") == 1
+                        else 0
+                    )
                     + int(work.get("publication_compiler_calls", 0))
                 ),
                 "provider_calls_attempted": (
@@ -16623,6 +16658,11 @@ async def _generate_impl(
             record["generation"]["call_limit"] = (
                 (MAX_LONG_PAPER_CALLS if long_form else 1)
                 + MAX_PROOFREAD_CALLS
+                + (
+                    paper_editorial_revision.MAX_ATTEMPTS
+                    if work.get("editorial_stage_version") == 1
+                    else 0
+                )
                 + int(work.get("publication_compiler_calls", 0))
             )
             compile_diagnostics: list[str] = []
@@ -17609,7 +17649,10 @@ def preflight(
         )
     )
     maximum_restart_calls = (
-        maximum_restart_author_calls + MAX_PROOFREAD_CALLS + int(has_publication_refs)
+        maximum_restart_author_calls
+        + MAX_PROOFREAD_CALLS
+        + paper_editorial_revision.MAX_ATTEMPTS
+        + int(has_publication_refs)
     )
     saved_proofreading = work_state.get("proofreading") if resume_available else None
     completed_authoring = bool(
@@ -17664,14 +17707,27 @@ def preflight(
         if resume_available
         else maximum_author_calls
     )
-    calls_remaining = author_remaining + proofread_remaining + publication_compiler_remaining
-    maximum_calls = (
-        calls_remaining
+    editorial_remaining = (
+        0
         if resume_available
-        else (maximum_author_calls + MAX_PROOFREAD_CALLS + publication_compiler_remaining)
+        and (
+            work_state.get("editorial_stage_version") != 1
+            or completed_authoring
+            or (work_state.get("editorial_revision") or {}).get("status") in {"accepted", "failed"}
+        )
+        else max(
+            0,
+            paper_editorial_revision.MAX_ATTEMPTS
+            - int(work_state.get("editorial_provider_calls", 0)),
+        )
     )
+    calls_remaining = (
+        author_remaining + editorial_remaining + proofread_remaining + publication_compiler_remaining
+    )
+    maximum_calls = calls_remaining
     maximum_output_tokens = (
-        (author_remaining + proofread_remaining) * 12_000 + publication_compiler_remaining * 4_000
+        (author_remaining + editorial_remaining + proofread_remaining) * 12_000
+        + publication_compiler_remaining * 4_000
         if mode == "api_key"
         else None
     )
@@ -17684,6 +17740,7 @@ def preflight(
         if long_form
         else size
     )
+    maximum_structured_input_bytes += editorial_remaining * MAX_PROVIDER_INPUT_BYTES
     return {
         "snapshot_sha256": fingerprint,
         "snapshot_bytes": size,
@@ -17693,6 +17750,7 @@ def preflight(
         "evidence_strategy": "structured_v1" if fast_preflight else "legacy_field_extraction",
         "maximum_provider_calls": maximum_calls,
         "maximum_publication_compiler_calls": publication_compiler_remaining,
+        "maximum_editorial_calls": editorial_remaining,
         "maximum_restart_provider_calls": maximum_restart_calls,
         "maximum_evidence_calls": len(batches),
         "maximum_index_reduction_calls": 0
@@ -17716,6 +17774,7 @@ def preflight(
         "maximum_fresh_run_requested_output_tokens": (
             maximum_restart_author_calls * 12_000
             + MAX_PROOFREAD_CALLS * 12_000
+            + paper_editorial_revision.MAX_ATTEMPTS * 12_000
             + int(has_publication_refs) * 4_000
             if mode == "api_key"
             else None
@@ -17753,15 +17812,20 @@ def preflight(
         "recovery_sections": (
             _recoverable_dispatched_sections(work_state) if resume_available else []
         ),
+        "editorial_recovery_unit": (
+            _recoverable_editorial_unit(work_state) if resume_available else None
+        ),
         "evidence_fields_omitted": (
             len(work_state.get("omitted_evidence", [])) if resume_available else 0
         ),
         "provider_calls_attempted": work_state.get("provider_calls", 0)
         + work_state.get("publication_compiler_calls", 0)
+        + work_state.get("editorial_provider_calls", 0)
         + work_state.get("proofreading_calls_prior", 0)
         + (saved_proofreading or {}).get("provider_calls_attempted", 0),
         "provider_calls_previous_runs": previous_calls,
         "publication_compiler_calls_attempted": work_state.get("publication_compiler_calls", 0),
+        "editorial_provider_calls_attempted": work_state.get("editorial_provider_calls", 0),
         "provider_calls_lifetime_total": work_state.get("provider_calls_total", 0),
         "provider_calls_remaining": calls_remaining,
         "checkpoint_can_restart": work is not None,
