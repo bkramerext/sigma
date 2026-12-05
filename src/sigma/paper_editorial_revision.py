@@ -18,6 +18,7 @@ MAX_ROWS = 48
 MAX_PATCH_GROUPS = 16
 MAX_REDUCTIONS = 12
 MAX_ATTEMPTS = 160
+MAX_PROVIDER_CALLS = MAX_ATTEMPTS
 MAX_LEAF_CHARS = 4_000
 
 
@@ -357,12 +358,38 @@ Call = Callable[[str, dict, str, type[BaseModel], dict], Awaitable[BaseModel]]
 Progress = Callable[[int, int | None, str], Awaitable[None]]
 
 
-def accepted_candidate(checkpoint: dict) -> dict:
+def recoverable_unit(checkpoint: dict) -> str | None:
+    """Return the sole uncertain dispatch; never authorize implicit replay."""
+    if checkpoint.get("status") != "running":
+        return None
+    unknown = [
+        key
+        for key, unit in checkpoint.get("units", {}).items()
+        if unit["attempts"] and unit["attempts"][-1]["status"] == "dispatched"
+    ]
+    _require(len(unknown) <= 1, "Multiple uncertain editorial dispatches.")
+    return unknown[0] if unknown else None
+
+
+def accepted_candidate(
+    checkpoint: dict,
+    *,
+    snapshot_sha256: str | None = None,
+    disclosures: list[dict] | None = None,
+    candidate: dict | None = None,
+) -> dict:
     _require(
         checkpoint.get("version") == VERSION and checkpoint.get("status") == "accepted",
         "Mandatory Editorial Revision has not been accepted.",
     )
-    candidate = checkpoint.get("candidate")
+    stored = checkpoint.get("candidate")
+    _require(
+        (snapshot_sha256 is None or checkpoint.get("snapshot_sha256") == snapshot_sha256)
+        and (disclosures is None or checkpoint.get("required_disclosures_sha256") == digest(disclosures))
+        and (candidate is None or candidate == stored),
+        "Editorial acceptance does not match final publication identity.",
+    )
+    candidate = stored
     acceptance = checkpoint.get("acceptance", {})
     _require(
         isinstance(candidate, dict)
