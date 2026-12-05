@@ -342,7 +342,9 @@ with sync_playwright() as playwright:
     expect(settings.get_by_label("Research rounds")).to_have_value("2")
     expect(settings.get_by_label("Maximum agent turns")).to_have_value("12")
     expect(settings.get_by_label("Maximum session duration", exact=True)).to_have_value("30")
-    expect(settings.get_by_label("Maximum session duration unit")).to_have_value("minutes")
+    expect(settings.get_by_label("Maximum session duration unit")).to_have_attribute(
+        "data-value", "minutes"
+    )
     expect(settings.get_by_label("Maximum output tokens per call")).to_have_value("4000")
     page.screenshot(path="/tmp/sigma-a177-after-settings-short-desktop.png")
     locked_scroll = page.evaluate("window.scrollY")
@@ -360,7 +362,10 @@ with sync_playwright() as playwright:
     rounds_input.fill("3")
     duration_input = settings.get_by_label("Maximum session duration", exact=True)
     duration_unit = settings.get_by_label("Maximum session duration unit")
-    duration_unit.select_option("days")
+    duration_unit.click()
+    page.get_by_role("listbox", name="Maximum session duration unit").get_by_role(
+        "option", name="Days", exact=True
+    ).click()
     duration_input.fill("8")
     expect(settings.get_by_role("alert").filter(has_text="1 minute to 7 days")).to_be_visible()
     expect(save_settings).to_be_disabled()
@@ -433,9 +438,14 @@ with sync_playwright() as playwright:
     settings = page.get_by_role("dialog", name="Settings")
     settings.get_by_role("tab", name="Limits").click()
     expect(settings.get_by_label("Maximum session duration", exact=True)).to_have_value("7")
-    expect(settings.get_by_label("Maximum session duration unit")).to_have_value("days")
+    expect(settings.get_by_label("Maximum session duration unit")).to_have_attribute(
+        "data-value", "days"
+    )
     settings.get_by_label("Maximum session duration", exact=True).fill("2")
-    settings.get_by_label("Maximum session duration unit").select_option("hours")
+    settings.get_by_label("Maximum session duration unit").click()
+    page.get_by_role("listbox", name="Maximum session duration unit").get_by_role(
+        "option", name="Hours", exact=True
+    ).click()
     cost_input = settings.get_by_label("Maximum estimated session cost (USD)")
     cost_input.fill("  $2.00  ")
     settings.get_by_role("button", name="Save", exact=True).click()
@@ -450,7 +460,9 @@ with sync_playwright() as playwright:
     settings = page.get_by_role("dialog", name="Settings")
     settings.get_by_role("tab", name="Limits").click()
     expect(settings.get_by_label("Maximum session duration", exact=True)).to_have_value("2")
-    expect(settings.get_by_label("Maximum session duration unit")).to_have_value("hours")
+    expect(settings.get_by_label("Maximum session duration unit")).to_have_attribute(
+        "data-value", "hours"
+    )
     expect(settings.get_by_label("Maximum estimated session cost (USD)")).to_have_value("2")
     settings.get_by_role("button", name="Cancel", exact=True).click()
     assert page.evaluate("getComputedStyle(document.documentElement).overflow") != "hidden"
@@ -914,6 +926,33 @@ with sync_playwright() as playwright:
         """async ({path, id}) => await (await fetch('/api/projects/research-sessions/' + id + '?' + new URLSearchParams({path}))).json()""",
         {"path": path, "id": pause_row.get_attribute("data-session-id")},
     )
+
+    def expect_workspace_activity(active):
+        # Use the real activity endpoint, not a mocked global projection.
+        page.wait_for_function(
+            """async ({id, active}) => {
+                const response = await fetch('/api/projects/recent/activity', {cache: 'no-store'});
+                if (!response.ok) return false;
+                const row = (await response.json()).projects.find(item => item.id === id);
+                return row?.research_running === active;
+            }""",
+            arg={"id": running_record["project_id"], "active": active},
+            polling=500,
+            timeout=10000,
+        )
+        page.wait_for_function(
+            """active => {
+                const href = document.querySelector('link[rel="icon"]')?.getAttribute('href');
+                return active
+                    ? href?.startsWith('data:image/svg+xml,') &&
+                        decodeURIComponent(href).includes('fill="#55bd70"')
+                    : href === '/favicon.svg';
+            }""",
+            arg=active,
+            timeout=10000,
+        )
+
+    expect_workspace_activity(True)
     has_live_text = bool(
         running_record.get("current_action") or running_record.get("current_question")
     )
@@ -972,6 +1011,7 @@ with sync_playwright() as playwright:
     expect(dot).to_have_css("animation-name", "none")
     page.get_by_role("button", name="Stop research session", exact=True).click()
     expect(pause_row.locator(".session-status")).to_contain_text("stopped", timeout=5000)
+    expect_workspace_activity(False)
     expect(pause_row.locator(".outcome-provider-attempts")).to_be_visible()
     expect(pause_row.get_by_role("button", name="Remove", exact=True)).to_be_visible()
     pause_row.get_by_role("button", name="Resume", exact=True).click()
@@ -981,8 +1021,11 @@ with sync_playwright() as playwright:
     expect(pause_row.locator(".session-remove-link")).to_have_count(0)
     expect(pause_row.locator(".session-remove-actions")).to_have_count(0)
     expect(page.get_by_role("group", name="Confirm resume Session 2")).to_have_count(0)
+    expect(pause_row.locator(".session-status")).to_contain_text("running", timeout=10000)
+    expect_workspace_activity(True)
     pause_row.get_by_role("button", name="Stop", exact=True).click()
     expect(pause_row.locator(".session-status")).to_contain_text("stopped", timeout=5000)
+    expect_workspace_activity(False)
     expect(pause_row.get_by_role("button", name="Remove", exact=True)).to_be_visible()
     page.set_viewport_size({"width": 390, "height": 844})
     actions_box = pause_row.locator(".session-heading-actions")

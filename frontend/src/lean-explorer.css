@@ -266,7 +266,7 @@
 .leanx-dossier-pane label, .leanx-objective-label {
   color: #e7ba86; font-size: .8rem; font-weight: 600;
 }
-.leanx-mode-select { display: block; min-width: 185px; margin: 7px 0; }
+.leanx-ui .leanx-mode-select { min-width: 0; margin: 7px 0; }
 .leanx-input-row { display: flex; align-items: stretch; flex-wrap: wrap; gap: 9px; margin: 8px 0; }
 .leanx-input-row input { flex: 1 1 360px; }
 .leanx-local-hint, .leanx-pane-footer, .leanx-source-line {
@@ -389,7 +389,7 @@
 .leanx-dossier-pane { padding-bottom: 14px; }
 .leanx-dossier-pane label { display: block; margin: 12px 15px 6px; }
 .leanx-dossier-select-row { display: flex; align-items: center; gap: 8px; margin: 0 15px; }
-.leanx-dossier-select-row select { flex: 1; }
+.leanx-dossier-select-row .sigma-select { flex: 0 1 auto; min-width: 0; }
 .leanx-download-link { display: inline-block; margin: 12px 15px; font-size: .8rem; }
 .leanx-dossier-entries { margin: 0 15px; max-height: 200px; overflow: auto; }
 .leanx-dossier-entries button { display: block; border-bottom: 1px solid #3c3e3b; }
@@ -776,10 +776,10 @@
   font-size: 12px;
   font-weight: 600;
 }
-.leanx-section-selection-line select {
-  flex: 1 1 330px;
-  max-width: 660px;
-  font-size: 12px;
+.leanx-section-selection-line .sigma-select {
+  flex: 0 1 auto;
+  max-width: min(660px, 100%);
+  min-width: 0;
 }
 .leanx-section-selection-line .leanx-section-provenance,
 .leanx-section-selection-line a {color: #a3b4c1; font-size: 11px;}

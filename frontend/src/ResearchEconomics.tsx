@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import './research-economics.css';
 import { DiagnosticLabel, DiagnosticSummary } from './DiagnosticDisclosure';
 import { diagnosticStatusId } from './diagnosticHoverText';
@@ -48,7 +49,8 @@ function Usage({ row }: { row: Row }) {
   </dl>;
 }
 
-function Scope({ name, row }: { name: string; row: Row }) {
+function Scope({ name, row, compact = false }: { name: string; row: Row; compact?: boolean }) {
+  if (compact) return <section className="economics-usage-row"><h6><DiagnosticLabel id="usage">{name}</DiagnosticLabel></h6><Usage row={row}/></section>;
   return <details className="outcome-subsection economics-scope"><DiagnosticSummary id="usage">{name}</DiagnosticSummary><div className="outcome-subsection-content"><Usage row={row}/></div></details>;
 }
 
@@ -90,7 +92,7 @@ function Timeline({ value }: { value: unknown }) {
     group.push(row);
     groups.set(id, group);
   }
-  return <details className="outcome-subsection economics-group"><DiagnosticSummary id="supervisor">Supervisor dimensions over time</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Supervisor longitudinal dimensions">
+  return <details className="outcome-subsection economics-group economics-peer"><DiagnosticSummary id="supervisor">Supervisor dimensions over time</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Supervisor longitudinal dimensions">
     <p>Recorded process observations, not independent research quality. Fixed 0–10 scale; missing assessments are not zero.</p>
     {!groups.size && <p>No recorded Supervisor assessments.</p>}
     {[...groups.entries()].map(([id, slots], groupIndex) => <details key={groupIndex} className="outcome-subsection economics-scope">
@@ -118,30 +120,35 @@ function Advisory({ value }: { value: unknown }) {
     : 'Insufficient independent evidence to assess diminishing returns.';
   const blockers = Array.isArray(row.blockers) ? rows(row.blockers) : rows(row.recorded_blockers);
   const categories = object(row.provider_limit_categories);
-  return <section aria-label="Research advisory">
-    <h5><DiagnosticLabel id="advisory">Research advisory</DiagnosticLabel></h5><p>{explanation}</p>
+  return <details className="outcome-subsection economics-peer"><DiagnosticSummary id="advisory">Research advisory</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Research advisory">
+    <p>{explanation}</p>
     <p>Advisory only — no automatic stop. Difficult, worthwhile research can have long periods without a resolved result.</p>
-    <details className="outcome-subsection economics-scope"><DiagnosticSummary id="advisoryBlockers">Recorded blockers</DiagnosticSummary><div className="outcome-subsection-content">
+    <h6><DiagnosticLabel id="advisoryBlockers">Recorded blockers</DiagnosticLabel></h6>
     {blockers.length ? <ul>{blockers.map((item, index) => <li key={index}><DiagnosticLabel id="advisoryCode">{humanize(item.kind)} · {humanize(item.code)}</DiagnosticLabel>{typeof item.source_id === 'string' && <> · source {item.source_id}</>}</li>)}</ul>
       : <p>{Array.isArray(row.blockers) || Array.isArray(row.recorded_blockers) ? 'No blockers recorded in this inventory.' : 'Blocker inventory unavailable.'}</p>}
-    </div></details><details className="outcome-subsection economics-scope"><DiagnosticSummary id="advisoryLimits">Provider access and limits</DiagnosticSummary><div className="outcome-subsection-content">
+    <h6><DiagnosticLabel id="advisoryLimits">Provider access and limits</DiagnosticLabel></h6>
     {Object.entries(categories).filter(([, count]) => numeric(count)).length ? <ul>{Object.entries(categories).filter(([, count]) => numeric(count)).map(([key, count]) => <li key={key}><DiagnosticLabel id={diagnosticStatusId('provider', key)}>{humanize(key)}</DiagnosticLabel>: {String(count)}</li>)}</ul> : <p>No provider-limit counts available.</p>}
-    <p>Provider access and recovery are not scientific closure.</p></div></details>
-  </section>;
+    <p>Provider access and recovery are not scientific closure.</p>
+  </section></details>;
 }
 
-export default function ResearchEconomics({ value }: { value: unknown }) {
+export default function ResearchEconomics({ value, children }: { value: unknown; children?: ReactNode }) {
   const data = object(value);
-  if (data.version !== 1) return <p className="outcome-unavailable">Detailed token economics and longitudinal observations are unavailable for this session.</p>;
-  return <div className="research-economics" aria-label="Research measurement details">
-    <section aria-label="Token usage and API-rate equivalent">
-      <h5><DiagnosticLabel id="usage">Token usage and API-rate equivalent</DiagnosticLabel></h5>
+  if (data.version !== 1) return <div className="research-economics" aria-label="Research measurement details">{children}
+    <details className="outcome-subsection economics-peer"><DiagnosticSummary id="usage">Token usage</DiagnosticSummary><div className="outcome-subsection-content"><p className="outcome-unavailable">Detailed token economics and longitudinal observations are unavailable for this session.</p></div></details>
+    <details className="outcome-subsection economics-peer"><DiagnosticSummary id="supervisor">Supervisor dimensions over time</DiagnosticSummary><div className="outcome-subsection-content"><p className="outcome-unavailable">Recorded Supervisor assessments are unavailable for this session.</p></div></details>
+    <details className="outcome-subsection economics-peer"><DiagnosticSummary id="advisory">Research advisory</DiagnosticSummary><div className="outcome-subsection-content"><p className="outcome-unavailable">Research advisory is unavailable for this session.</p></div></details>
+  </div>;
+  return <div className="research-economics" aria-label="Research measurement details">{children}
+    <details className="outcome-subsection economics-peer"><DiagnosticSummary id="usage">Token usage</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Token usage">
       <p>{label(object(data.definitions).price_basis, 'Historical pricing basis unavailable.')} Cached input is part of input; reasoning is part of output. Costs are estimates, not a provider bill or subscription allowance.</p>
       <h6><DiagnosticLabel id="sessionTotals">Session totals</DiagnosticLabel></h6><Usage row={object(data.session)}/>
-      <details className="outcome-subsection economics-group"><DiagnosticSummary id="roles">By role</DiagnosticSummary><div className="outcome-subsection-content">{rows(data.roles).map((row, index) => <Scope key={index} name={'Role · ' + humanize(row.role)} row={row}/>)}
-      </div></details><details className="outcome-subsection economics-group"><DiagnosticSummary id="strategies">By strategy and turn</DiagnosticSummary><div className="outcome-subsection-content">
-      {rows(data.strategies).map((row, index) => <Scope key={index} name={'Strategy · ' + label(row.strategy_id, 'unattributed')} row={row}/>)}
+      <details className="outcome-subsection economics-group"><DiagnosticSummary id="roles">Usage breakdown</DiagnosticSummary><div className="outcome-subsection-content economics-breakdown">
+      <h6><DiagnosticLabel id="roles">By role</DiagnosticLabel></h6>{rows(data.roles).map((row, index) => <Scope compact key={index} name={'Role · ' + humanize(row.role)} row={row}/>)}
+      <h6><DiagnosticLabel id="strategies">By strategy and turn</DiagnosticLabel></h6>
+      {rows(data.strategies).map((row, index) => <Scope compact key={index} name={'Strategy · ' + label(row.strategy_id, 'unattributed')} row={row}/>)}
       {rows(data.turns).map((row, index) => <Scope key={index} name={'Turn · ' + label(row.strategy_id, 'unattributed') + ' · cycle ' + cycleLabel(row.cycle) + ' · ' + humanize(row.role)} row={row}/>)}
+      <h6><DiagnosticLabel id="unattributed">Unattributed usage</DiagnosticLabel></h6>{Object.entries(object(data.unattributed_usage)).map(([key, row]) => <Scope compact key={key} name={'Unknown ' + humanize(key)} row={object(row)}/>)}
       </div></details><details className="outcome-subsection economics-scope"><DiagnosticSummary id="receipts">Attempt receipts and recovery</DiagnosticSummary><div className="outcome-subsection-content">
         {rows(data.attempts).map((row, index) => <details className="outcome-subsection economics-slot" key={index}>
           <DiagnosticSummary id="receiptState">{humanize(row.role)} · {label(row.strategy_id, 'unattributed')} · cycle {cycleLabel(row.cycle)} · {humanize(row.status)}</DiagnosticSummary>
@@ -150,8 +157,7 @@ export default function ResearchEconomics({ value }: { value: unknown }) {
         </details>)}
         <p><DiagnosticLabel id="unrecordedAttempts">Unrecorded attempts</DiagnosticLabel>: {numeric(data.unrecorded_attempts) ? data.unrecorded_attempts : 'Unavailable'} · <DiagnosticLabel id="notDispatched">Not dispatched</DiagnosticLabel>: {numeric(data.not_dispatched_attempts) ? data.not_dispatched_attempts : 'Unavailable'}</p>
       </div></details>
-      <details className="outcome-subsection economics-scope"><DiagnosticSummary id="unattributed">Unattributed usage</DiagnosticSummary><div className="outcome-subsection-content">{Object.entries(object(data.unattributed_usage)).map(([key, row]) => <Scope key={key} name={'Unknown ' + humanize(key)} row={object(row)}/>)}</div></details>
-    </section>
+    </section></details>
     <Timeline value={data.supervisor_timeline}/>
     <Advisory value={data.advisory}/>
   </div>;

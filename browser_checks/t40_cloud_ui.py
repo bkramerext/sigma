@@ -550,7 +550,10 @@ def main() -> None:
             )
             expect(added).to_be_visible()
             expect(dialog.get_by_text("Authorization added.", exact=True)).to_have_count(0)
-            added.get_by_label("Role for reviewer@example.org").select_option("admin")
+            added.get_by_label("Role for reviewer@example.org").click()
+            page.get_by_role("listbox", name="Role for reviewer@example.org").get_by_role(
+                "option", name="Admin", exact=True
+            ).click()
             added.get_by_label("ChatGPT allowance for reviewer@example.org").fill("5.25")
             dialog.get_by_role("button", name="Save").click()
             expect(dialog.get_by_role("button", name="Save")).to_have_count(0)

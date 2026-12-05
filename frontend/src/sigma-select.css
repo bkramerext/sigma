@@ -37,3 +37,14 @@
 .sigma-select-options [role="option"][aria-selected="true"]:hover {
   background: #241a16;
 }
+
+/* Compact pickers use an intrinsic width sufficient for their option labels. */
+.sigma-select.sigma-select-compact { width: max-content; max-width: 100%; }
+.sigma-select.sigma-select-compact .sigma-select-trigger { min-width: 0; }
+
+.sigma-select.sigma-select-compact { display: grid; grid-template-columns: minmax(0, 1fr); }
+.sigma-select-compact > .sigma-select-size, .sigma-select-compact > .sigma-select-trigger { grid-area: 1 / 1; }
+.sigma-select-compact > .sigma-select-size { display: grid; visibility: hidden; pointer-events: none; min-width: 0; padding: 9px 32px 9px 12px; font: 14px/1.5 Inter, ui-sans-serif, system-ui, sans-serif; }
+.sigma-select-compact > .sigma-select-size > span { grid-area: 1 / 1; white-space: nowrap; overflow: hidden; }
+.sigma-select-compact .sigma-select-trigger > span { margin-left: 0; }
+.sigma-select-options [role="option"] > span { min-width: 0; margin-left: 0; overflow-wrap: anywhere; }

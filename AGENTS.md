@@ -15,6 +15,8 @@ every 30 seconds with a clean tree and fast-forward-only synchronization.
 
 ## UI conventions
 
+Dropdowns must use SIGMA-rendered menus (the shared SigmaSelect or an established equivalent), not native browser/OS option popups. Use content-appropriate compact widths by default; full-width controls require a clear layout need. Preserve keyboard navigation, accessible names, focus, option semantics and responsive sizing.
+
 **All new or modified UI must follow SIGMA's existing design and interaction conventions.** Inspect comparable screens, components, and styles in the current codebase before implementing a control, dialog, icon, layout, tooltip, or interaction. Reuse established SIGMA components and patterns; do not assume browser defaults, framework defaults, generic design conventions, or invent a new pattern just because it seems reasonable.
 
 For example, use SIGMA's standardized tooltip system, **never native browser tooltips** (including HTML `title` attributes or SVG `<title>` hover bubbles). Disclosure tooltips describe the action a click will perform (`Expand` or `Collapse`), not the current state.
