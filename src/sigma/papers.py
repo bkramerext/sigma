@@ -16303,7 +16303,9 @@ async def _generate_impl(
                                 if work["paper_render_revision"] >= 10
                                 and diagram in rendered_text_diagrams
                             ]
-                            removed_diagram_count = len(draft.diagrams) - len(retained_text_diagrams)
+                            removed_diagram_count = len(draft.diagrams) - len(
+                                retained_text_diagrams
+                            )
                             removed_map_count = len(draft.maps)
                             if retained_text_diagrams:
                                 # The original render inventory, not arbitrary

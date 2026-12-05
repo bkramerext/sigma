@@ -7561,7 +7561,7 @@ def _check_compact_diagram_publication() -> None:
             text = " ".join(
                 document[index].get_textpage().get_text_range() for index in range(len(document))
             )
-            normalized = " ".join(text.split())
+            normalized = " ".join(text.replace("\ufffe", "").split())
             assert all(node.label in normalized for node in unsupported.nodes), normalized
             assert all(edge.label in normalized for edge in unsupported.edges), normalized
             assert all(edge.label in normalized for edge in dense.edges), normalized
@@ -7629,7 +7629,7 @@ def _check_compact_diagram_publication() -> None:
                     document[index].get_textpage().get_text_range()
                     for index in range(len(document))
                 )
-                normalized = " ".join(text.split())
+                normalized = " ".join(text.replace("\ufffe", "").split())
                 assert all(node.label in normalized for node in item.nodes), normalized
                 assert all(edge.label in normalized for edge in item.edges), normalized
                 if item is bounded:
