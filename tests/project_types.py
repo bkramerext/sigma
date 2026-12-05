@@ -109,9 +109,7 @@ def check_common_catalog_capacity_upgrade() -> None:
     field = "publication_standards_references"
     all_common = catalog["common_references"][field]
     previous = [
-        ref
-        for ref in all_common
-        if ref["name"].startswith(("UW–Madison", "Brandeis University"))
+        ref for ref in all_common if ref["name"].startswith(("UW–Madison", "Brandeis University"))
     ]
     new_urls = sorted({ref["url"] for ref in all_common} - {ref["url"] for ref in previous})
     catalog["common_references"][field] = previous
@@ -157,6 +155,12 @@ def check_common_catalog_capacity_upgrade() -> None:
             assert catalog_file.read_bytes() == catalog_bytes
             assert project_file.read_bytes() == project_bytes
             assert inspect_project(project.path).project.project_type_snapshot == snapshot
+            try:
+                create_project("Overflow", "Reject unsafe snapshot", "mathematical")
+            except ProjectError as exc:
+                assert "Disable unneeded references" in str(exc)
+            else:
+                raise AssertionError("Created a project with an oversized reference snapshot")
 
             # A deliberate user selection can restore capacity. Nothing is
             # silently truncated, including existing private references.

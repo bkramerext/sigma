@@ -585,7 +585,7 @@ def get_type(identifier: str) -> ProjectType | None:
     return _effective_type(identifier, definitions, common_references(), reference_preferences())
 
 
-def _require_snapshot_capacity(item: ProjectType) -> None:
+def require_snapshot_capacity(item: ProjectType) -> None:
     if any(len(getattr(item, field)) > MAX_REFERENCES for field in REFERENCE_FIELDS):
         raise ProjectError(
             f"Project type {item.name!r} exceeds the {MAX_REFERENCES}-reference "
@@ -691,7 +691,7 @@ def _propagate_project_standards() -> None:
             current = get_type(identifier)
             if current is None:
                 return project  # A deleted type retains its valid snapshot.
-            _require_snapshot_capacity(current)
+            require_snapshot_capacity(current)
             snapshot = current.record()
             if project.project_type_snapshot == snapshot:
                 return project
@@ -761,7 +761,7 @@ def _write_custom(
         for identifier in definitions:
             effective = _effective_type(identifier, definitions, effective_common, preferences)
             if effective is not None:
-                _require_snapshot_capacity(effective)
+                require_snapshot_capacity(effective)
         document = {
             "schema_version": 1,
             "project_types": [item.record() for item in items],

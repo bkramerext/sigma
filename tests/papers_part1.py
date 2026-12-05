@@ -4971,22 +4971,21 @@ def test_writing_source_selection_reuses_complete_prior_set_and_skips_failures()
         raise RuntimeError("unavailable writing source")
 
     async def check() -> None:
-        audit = {}
+        audit: dict[str, Any] = {}
         larger = {**project, "publication_references": expanded}
-        bounded, mode = await paper_writing_sources.select(
-            larger, fetch=fetch, diagnostics=audit
-        )
+        bounded, mode = await paper_writing_sources.select(larger, fetch=fetch, diagnostics=audit)
         assert mode == "selected" and len(bounded) == paper_writing_sources.MAX_SELECTED == 3
         assert bounded[0]["url"] in math_only
         assert {item["url"] for item in bounded} <= {item["url"] for item in expanded}
         assert audit["configured_count"] == len(expanded)
         assert audit["snapshot_omitted_count"] == audit["filtered_or_capped_count"] == 0
         assert paper_writing_sources.valid_selection_diagnostics(audit)
-        assert {
+        omitted = {
             row["url"]
             for row in audit["references"]
             if row["status"] == "omitted_selection_limit"
-        } == {item["url"] for item in expanded} - {item["url"] for item in bounded}
+        }
+        assert omitted == {item["url"] for item in expanded} - {item["url"] for item in bounded}
         assert calls == [item["url"] for item in bounded]
         count = len(calls)
         reused, mode = await paper_writing_sources.select(
