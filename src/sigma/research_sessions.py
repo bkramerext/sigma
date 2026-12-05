@@ -21084,7 +21084,7 @@ async def _portfolio_supervisor_call(
                 )
                 _save(path, record)
                 return
-            objective = str(record.get("problem") or record.get("desired_outcomes") or "")[:6000]
+            objective = session_supervisor.research_objective(record)
             model = record["model"]
             effort = record["reasoning_effort"]
             # Conservatively bound the provider envelope, not only the raw pair.

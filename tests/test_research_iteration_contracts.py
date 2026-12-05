@@ -79,6 +79,37 @@ SUPERVISOR_RESPONSE = json.dumps(
 
 
 class SupervisorParserTests(unittest.TestCase):
+    def test_frozen_supervisor_objective_keeps_both_fields_within_existing_limit(self):
+        subject = "Distinct frozen subject"
+        outcomes = "Distinct frozen outcomes"
+        objective = session_supervisor.research_objective(
+            {"problem": subject, "desired_outcomes": outcomes}
+        )
+        self.assertEqual(
+            objective,
+            f"Frozen Research Subject:\n{subject}\n\nFrozen Desired Outcomes:\n{outcomes}",
+        )
+        self.assertEqual(session_supervisor.research_objective({"problem": subject}), subject)
+        self.assertEqual(
+            session_supervisor.research_objective({"desired_outcomes": outcomes}), outcomes
+        )
+        for long_subject, long_outcomes in (
+            (subject * 1000, outcomes),
+            (subject, outcomes * 1000),
+            (subject * 1000, outcomes * 1000),
+        ):
+            bounded = session_supervisor.research_objective(
+                {"problem": long_subject, "desired_outcomes": long_outcomes}
+            )
+            self.assertLessEqual(len(bounded), session_supervisor.OBJECTIVE_CHARS)
+            self.assertIn(f"Frozen Research Subject:\n{subject}", bounded)
+            self.assertIn(f"Frozen Desired Outcomes:\n{outcomes}", bounded)
+            self.assertIn("Truncated to fit the Supervisor objective budget.", bounded)
+            if long_subject == subject:
+                self.assertIn(subject + "\n\nFrozen Desired Outcomes:", bounded)
+            if long_outcomes == outcomes:
+                self.assertTrue(bounded.endswith(outcomes))
+
     def test_versioned_steering_configuration_and_legacy_wires(self):
         normalize = research_sessions._session_configuration
         requested = research_sessions._requested_session_configuration
@@ -623,7 +654,8 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             ),
         ):
             path = Path(directory) / "steering.sigma"
-            view, strategy, credential, config = await setup(path)
+            outcomes = "Distinguish established claims from unresolved assumptions."
+            view, strategy, credential, config = await setup(path, desired_outcomes=outcomes)
             key = session_supervisor.STEERING_KEY
             received = []
             role_wires = []
@@ -647,6 +679,9 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     )
                     return httpx.Response(200, json=provider_response(output))
                 received.append(payload)
+                content = payload["input"][0]["content"]
+                self.assertIn("Frozen Research Subject:\nA bounded mathematical question", content)
+                self.assertIn(f"Frozen Desired Outcomes:\n{outcomes}", content)
                 if len(received) == 1:
                     first_review.set()
                     await asyncio.wait_for(release_review.wait(), timeout=15)

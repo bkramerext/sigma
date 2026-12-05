@@ -1371,9 +1371,13 @@ async def wait_for(path, session_id, terminal=True, *, timeout_seconds=15.0):
         await asyncio.sleep(0.01)
 
 
-async def setup(path: Path):
+async def setup(path: Path, *, desired_outcomes: str = ""):
     view = initialize_project(
-        path, "Session project", "A bounded mathematical question", research_mode="mathematical"
+        path,
+        "Session project",
+        "A bounded mathematical question",
+        research_mode="mathematical",
+        desired_outcomes=desired_outcomes,
     )
     strategy = create_strategy(
         path, "Saved approach", "Derive a recurrence and check its boundary cases."
