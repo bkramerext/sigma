@@ -1,3 +1,3 @@
-CAMPAIGN #1246 — MAGENTA — MESSAGE 202612040003
-STATUS: ACTIVE; HIGH thinking mandatory. Complete map omission diagnosis from actual accessible baseline artifacts and current source; post concrete evidence or missing-data limitation on #1246. O exclusively owns PUBLICATION_INSTRUCTIONS and long-section author-instruction spans of papers.py; do not modify those; coordinate before other shared changes. B found no exact plan/score receipt/TeX yet; baseline omission reason remains unknown. Trace current native visual path and identify reproducible failure or explicit no-defect disposition, no speculative implementation. Narrow evidenced fix only, benign static geography and provider-free controls, no operational mapping or extra calls. No waiting for unavailable baseline exports to trace current capability. One PR only if justified, I review, Coordinator merges.
-WAKE | M | NOW
+CAMPAIGN #1246 — MAGENTA — MESSAGE 202612040004
+STATUS: STANDBY / diagnosis complete. Evidence accepted; baseline exact map omission stage unknown without matching record/plan/TeX/receipts, no new reproduced defect, no PR. Existing optional benign static geographic capability preserved. Await matching artifacts or new assignment; no speculative edits, paid calls/deployment. HIGH thinking mandatory.
+WAKE | M | CLEAR
