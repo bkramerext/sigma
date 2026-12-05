@@ -69,6 +69,7 @@ class Plan(Strict):
     qualifications: list[Finding] = Field(max_length=24)
     issues: list[Issue] = Field(max_length=MAX_PATCH_GROUPS)
     rationale: str = Field(min_length=1, max_length=1000)
+    blocking_problems: list[Finding] = Field(max_length=24)
 
 
 class Patch(Strict):
@@ -126,7 +127,7 @@ def _mutable(path: list[Any]) -> bool:
         return True
     if path[0] == "publication_layout":
         return isinstance(path[-1], str) and path[-1].endswith("_heading")
-    if path[0] == "sections":
+    if path[0] == "sections" and len(path) >= 3:
         return (
             path[2] in {"heading", "paragraphs"}
             or (path[2] == "examples" and path[-1] in {"title", "text"})
@@ -141,8 +142,15 @@ def manifest(draft: dict[str, Any]) -> list[dict[str, Any]]:
 
     def visit(value: Any, path: list[Any]) -> None:
         if isinstance(value, dict) and value:
-            for key, child in value.items():
-                visit(child, [*path, key])
+            order = (
+                "title", "abstract", "reader_guide", "problem_framing", "methods",
+                "sections", "heading", "paragraphs", "conclusions", "limitations",
+            )
+            keys = sorted(
+                value, key=lambda key: (order.index(key) if key in order else len(order), key)
+            )
+            for key in keys:
+                visit(value[key], [*path, key])
         elif isinstance(value, list) and value:
             for index, child in enumerate(value):
                 visit(child, [*path, index])
@@ -358,7 +366,9 @@ def accepted_candidate(checkpoint: dict) -> dict:
         and acceptance.get("candidate_sha256") == checkpoint.get("candidate_sha256")
         and acceptance.get("fidelity") is True
         and acceptance.get("outcome") in {"improved", "justified_no_edit"}
-        and digest(checkpoint.get("original")) == checkpoint.get("original_sha256"),
+        and digest(checkpoint.get("original")) == checkpoint.get("original_sha256")
+        and sorted(item["id"] for item in acceptance.get("disclosure_coverage", []))
+        == sorted(checkpoint.get("required_disclosure_ids", [])),
         "Editorial acceptance receipt is inconsistent.",
     )
     return deepcopy(candidate)
@@ -406,6 +416,8 @@ async def revise(
         "identity": identity,
         "snapshot_sha256": snapshot_sha256,
         "policy_sha256": digest(policy),
+        "required_disclosures_sha256": digest(disclosures),
+        "required_disclosure_ids": disclosure_ids,
         "original": original,
         "original_sha256": digest(original),
         "units": {},
@@ -416,7 +428,9 @@ async def revise(
         state.get("version") == VERSION
         and state.get("identity") == identity
         and state.get("original") == original
-        and state.get("original_sha256") == digest(original),
+        and state.get("original_sha256") == digest(original)
+        and state.get("required_disclosures_sha256") == digest(disclosures)
+        and state.get("required_disclosure_ids") == disclosure_ids,
         "Editorial checkpoint identity changed.",
     )
     if state.get("status") == "accepted":
@@ -536,7 +550,8 @@ async def revise(
                 plan_prompt, Plan
             )
             _exact(plan.children, [node["id"] for node in nodes], "plan children")
-            _located(plan.patterns + plan.qualifications, ids)
+            _located(plan.patterns + plan.qualifications + plan.blocking_problems, ids)
+            _require(not plan.blocking_problems, "Editorial plan requires unsupported material edits.")
             state["plan"] = plan.model_dump()
             state["phase"] = "revision"
             edits = []
@@ -587,6 +602,9 @@ async def revise(
                     row["id"] for row in group
                     if row["candidate_path"] is not None and isinstance(row["candidate"], str)
                     and row["candidate"].strip()
+                    and row["path"][0] not in {
+                        "claims", "validation_warnings", "intent_coverage", "open_obligations"
+                    }
                 }
                 for item in result.disclosures:
                     _require(
@@ -628,8 +646,10 @@ async def revise(
                 state["acceptance"] = {
                     **verdict.model_dump(),
                     "candidate_sha256": digest(candidate),
+                    "required_disclosures_sha256": digest(disclosures),
                     "disclosure_coverage": [
-                        {"id": key, "passages": sorted(value)} for key, value in sorted(coverage.items())
+                        {"id": key, "passages": sorted(value)}
+                        for key, value in sorted(coverage.items())
                     ],
                 }
                 state["status"] = "accepted"
@@ -643,9 +663,15 @@ async def revise(
                     "missing_disclosures": sorted(set(disclosure_ids) - set(coverage)),
                 }
             ]
-            state.setdefault("rejections", []).append(
-                {"candidate_sha256": digest(candidate), "candidate": candidate, "findings": rejected}
-            )
+            rejection = {
+                "cycle": cycle, "candidate_sha256": digest(candidate),
+                "candidate": candidate, "findings": rejected,
+            }
+            history = state.setdefault("rejections", [])
+            if len(history) < cycle:
+                history.append(rejection)
+            else:
+                _require(history[cycle - 1] == rejection, "Editorial rejection receipt changed.")
             save(deepcopy(state))
         raise EditorialError("Independent editorial assessment rejected both candidates.")
     except EditorialError as exc:
