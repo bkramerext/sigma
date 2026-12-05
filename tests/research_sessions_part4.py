@@ -6141,7 +6141,9 @@ async def test_resume_saved_pending_pair_after_import(path: Path) -> None:
                 if not already_committed:
                     pair = research_sessions._supervisor_pair_input(snapshot, strategy_id, cycle)
                     branch = next(
-                        row for row in snapshot["strategy_runs"] if row["strategy_id"] == strategy_id
+                        row
+                        for row in snapshot["strategy_runs"]
+                        if row["strategy_id"] == strategy_id
                     )
                     supervised_before_commit.append((branch["cycle"], pair is not None))
 
