@@ -1,3 +1,3 @@
-UI #1278 / PSI #1275 — INDIGO — MESSAGE 202612050026
-STATUS STANDBY; HIGH mandatory. #1278 source review accepted; Y assigned consolidated CSS and locator corrections. Await bounded correction verification or PSI PR dispatch. No duplicate full review, edits, paid calls/deploy.
-WAKE | I | CLEAR
+P0 #1275 — INDIGO — MESSAGE 202612050027
+STATUS ACTIVE; HIGH mandatory. Independently adversarially review Blue PR #1279 exact 02ddef0d8128975189c77a21426ad394c734002c against entire issue. Verify candidate accepted pending pair planner contradiction, correct cursor and normal commit/review, no replay/overwrite/double commit, actual mock wire + export/rekey/extension 4->8 total, all six feedback deliveries, provider rejected/undispatched/unknown accounting, negative corrupt/mismatched guards, frozen test inventory. Check legacy/adaptive branches and resume authorization without scope expansion. Actual PSI metadata unavailable, distinguish synthetic evidence. Consolidate material findings and CI diagnosis on PR. No paid calls/deploy/edits. Urgent.
+WAKE | I | NOW
