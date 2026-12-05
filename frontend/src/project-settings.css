@@ -356,6 +356,11 @@
   margin: 0;
   vertical-align: middle;
 }
+/* Narrow only the passive formatting indicator, not the interactive Markdown button. */
+.project-settings-dialog.research-qa-dialog .qa-markdown-control .sigma-unified-hourglass {
+  flex-basis: 20px;
+  width: 20px; min-width: 20px;
+}
 .project-settings-dialog.research-qa-dialog .qa-markdown-control .text-view-format-status {
   color: var(--sigma-copper-foreground);
   font: 11px/1.3 Inter, ui-sans-serif, system-ui, sans-serif;
@@ -641,6 +646,11 @@
   display: inline-flex; gap: 12px; align-items: baseline;
 }
 .project-settings-dialog.research-qa-dialog .research-qa-question-heading label { margin: 0; }
+/* Match the operator-approved Formatting with AI status typography. */
+.project-settings-dialog.research-qa-dialog .research-qa-question-heading .sigma-inert-progress {
+  color: var(--sigma-copper-foreground);
+  font: 11px/1.3 Inter, ui-sans-serif, system-ui, sans-serif;
+}
 
 /* Paper confirmation is a sibling of the scrolling settings-body. Match the
    session Remove popover without clipping it inside the saved-paper card. */
