@@ -14,7 +14,7 @@ import logging
 import os
 import stat
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -849,7 +849,10 @@ async def score_paper(
             )
 
             async def evaluate() -> dict[str, Any]:
-                async with _exclusive_scoring_lease(path, paper_id) as contended:
+                async with (
+                    _exclusive_scoring_lease(path, paper_id) as contended,
+                    AsyncExitStack() as activity,
+                ):
                     latest = papers.get_paper(path, paper_id, include_tex=False)
                     if latest["pdf_sha256"] != sha or latest["project_id"] != expected_project_id:
                         raise ProjectError("Paper identity changed while scoring")
@@ -884,6 +887,7 @@ async def score_paper(
                             "A previous score may have been billed. Use Score paper to retry."
                         )
 
+                    await activity.enter_async_context(login_activity.running(path))
                     set_phase("Checking AI connection")
                     try:
                         async with asyncio.timeout(SCORE_PREFLIGHT_SECONDS):
@@ -988,7 +992,7 @@ async def score_paper(
                     )
                     return persisted
 
-            task = asyncio.create_task(login_activity.run(evaluate))
+            task = asyncio.create_task(evaluate())
             flight.task = task
             memory_guard.track_task(task)
             _tasks[key] = flight

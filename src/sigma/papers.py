@@ -354,7 +354,11 @@ async def _paper_operation(path: str, *, generating: bool):
                 _generating_paper_projects.add(key)
                 admitted = True
                 logging.getLogger("sigma.lifecycle").info("paper.dequeued")
-        yield
+        if generating:
+            async with login_activity.running(path):
+                yield
+        else:
+            yield
     finally:
         async with gate:
             _busy_paper_projects.discard(key)
@@ -10384,6 +10388,7 @@ async def _provider(
     try:
         from sigma import model_dispatch
 
+        login_activity.require_execution_access(project_path_value)
         personal_raw = await model_dispatch.private_response_if_selected(
             binding,
             payload,
@@ -10688,6 +10693,7 @@ async def _provider_structured(
     try:
         from sigma import model_dispatch
 
+        login_activity.require_execution_access(project_path_value)
         # The isolated worker returns a complete response, not the upstream
         # SSE stream. Do not claim provider headers or reasoning were observed.
         if model_dispatch.uses_personal_worker(binding):
@@ -14091,11 +14097,7 @@ async def _generate_impl(
     authorized_provider_change: bool = False,
     authorized_recovery_sections: list[int] | None = None,
 ) -> dict[str, Any]:
-    async with (
-        _paper_operation(path, generating=True),
-        _paper_model_selection_scope(),
-        login_activity.running(),
-    ):
+    async with _paper_operation(path, generating=True), _paper_model_selection_scope():
         project_key = _paper_state_key(path)
         _started_paper_attempts.add(project_key)
         logging.getLogger("sigma.lifecycle").info(

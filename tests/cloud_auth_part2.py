@@ -2569,7 +2569,7 @@ class CloudAuthTests(CloudAuthFixture):
         cfg = cloud_auth.config()
         with cloud_auth._db(cfg) as db:
             row = login_sessions.lookup(db, raw, cloud_auth._now())
-            self.assertIsNotNone(row)
+            assert row is not None
             created = row["created_at"]
             self.assertEqual(row["expires_at"], created + login_sessions.ABSOLUTE_SECONDS)
             self.assertEqual(row["last_activity_at"], created)
@@ -2586,9 +2586,7 @@ class CloudAuthTests(CloudAuthFixture):
             patch.object(cloud_auth, "_now", return_value=rotate_at),
             ThreadPoolExecutor(max_workers=2) as pool,
         ):
-            replies = list(
-                pool.map(lambda client: client.get("/api/cloud-auth/status"), clients)
-            )
+            replies = list(pool.map(lambda client: client.get("/api/cloud-auth/status"), clients))
         for reply in replies:
             self.assertTrue(reply.json()["authenticated"], reply.text)
             self.assertNotIn(cloud_auth.SESSION_COOKIE, reply.cookies)
@@ -2643,6 +2641,7 @@ class CloudAuthTests(CloudAuthFixture):
         )
         with cloud_auth._db(cfg) as db:
             row = login_sessions.lookup(db, raw, cloud_auth._now())
+            assert row is not None
             last = row["last_activity_at"]
             other_raw = "different-account-fixture"
             db.execute(
@@ -2704,7 +2703,7 @@ class CloudAuthTests(CloudAuthFixture):
         cfg = cloud_auth.config()
         clock = [cloud_auth._now()]
         principal = cloud_auth.resolve_session(raw)
-        self.assertIsNotNone(principal)
+        assert principal is not None
         with cloud_auth._db(cfg) as db:
             login_sessions.set_short_idle(db, principal.subject, True, clock[0])
             other = "other-running-fixture"
@@ -2726,9 +2725,9 @@ class CloudAuthTests(CloudAuthFixture):
                 await activity.finish()
                 end = clock[0]
                 with cloud_auth._db(cfg) as db:
-                    self.assertEqual(
-                        login_sessions.lookup(db, raw, end)["last_activity_at"], end
-                    )
+                    row = login_sessions.lookup(db, raw, end)
+                    assert row is not None
+                    self.assertEqual(row["last_activity_at"], end)
                 clock[0] = end + login_sessions.SHORT_IDLE_SECONDS - 1
                 self.assertIsNotNone(cloud_auth.resolve_session(raw))
                 clock[0] += 1
@@ -2746,7 +2745,9 @@ class CloudAuthTests(CloudAuthFixture):
         signed = self.finish()
         raw = signed.cookies[cloud_auth.SESSION_COOKIE]
         with cloud_auth._db(cloud_auth.config()) as db:
-            created = login_sessions.lookup(db, raw, cloud_auth._now())["created_at"]
+            row = login_sessions.lookup(db, raw, cloud_auth._now())
+            assert row is not None
+            created = row["created_at"]
         headers = {"Origin": ORIGIN}
         endpoint = "/api/cloud-auth/admin/grants"
         grant = {"kind": "email", "value": "new@example.net", "role": "member"}
@@ -2760,6 +2761,354 @@ class CloudAuthTests(CloudAuthFixture):
             self.assertEqual(self.finish().status_code, 303)
             accepted = self.client.post(endpoint, json=grant, headers=headers)
             self.assertEqual(accepted.status_code, 200, accepted.text)
+
+    def test_logout_admission_survives_rotation_grace_and_revokes_socket(self):
+        import asyncio
+
+        from starlette.requests import Request
+
+        from sigma import login_sessions
+
+        signed = self.finish()
+        raw = signed.cookies[cloud_auth.SESSION_COOKIE]
+        cfg = cloud_auth.config()
+        now = cloud_auth._now()
+        with cloud_auth._db(cfg) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = login_sessions.lookup(db, raw, now)
+            assert row is not None
+            rotate_at = row["created_at"] + login_sessions.ROTATION_SECONDS
+            renewed = login_sessions.renew(db, raw, rotate_at)
+            assert renewed is not None
+            proof, _ = renewed
+            login_sessions.issue(
+                db, "independent", "other", "other@example.net", rotate_at, persistent=True
+            )
+        clock = [rotate_at]
+        request = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/cloud-auth/logout",
+                "headers": [
+                    (b"origin", ORIGIN.encode()),
+                    (b"cookie", f"{cloud_auth.SESSION_COOKIE}={raw}".encode()),
+                ],
+                "query_string": b"",
+            }
+        )
+
+        async def delayed_logout(admitted):
+            clock[0] += login_sessions.ROTATION_GRACE_SECONDS
+            self.assertIsNone(cloud_auth.resolve_session(raw))
+            self.assertIsNotNone(cloud_auth.resolve_session(f"{raw}.{proof}"))
+            return cloud_auth.logout(admitted)
+
+        with patch.object(cloud_auth, "_now", side_effect=lambda: clock[0]):
+            response = asyncio.run(cloud_auth.middleware(request, delayed_logout))
+            self.assertEqual(response.status_code, 204)
+            self.assertIsNone(cloud_auth.resolve_session(f"{raw}.{proof}"))
+            self.assertIsNone(cloud_auth.revalidate_admitted_session(raw))
+            with cloud_auth._db(cfg) as db:
+                self.assertIsNotNone(login_sessions.lookup(db, "independent", clock[0]))
+
+    def test_lost_renewal_fails_closed_without_adopting_another_account(self):
+        from sigma import login_sessions
+
+        self.client.base_url = "https://127.0.0.1"
+        signed = self.finish()
+        raw = signed.cookies[cloud_auth.SESSION_COOKIE]
+        cfg = cloud_auth.config()
+        window = "f" * 32
+        scoped = cloud_auth._session_cookie_name(cfg, window)
+        self.client.cookies.set(scoped, raw)
+        with cloud_auth._db(cfg) as db:
+            row = login_sessions.lookup(db, raw, cloud_auth._now())
+            assert row is not None
+            now = row["created_at"] + login_sessions.ROTATION_SECONDS
+            db.execute("BEGIN IMMEDIATE")
+            renewed = login_sessions.renew(db, raw, now)
+            assert renewed is not None
+            proof, _ = renewed
+            db.execute(
+                "INSERT INTO grants(kind,value,role,active,updated_at) VALUES('email',?,?,1,?)",
+                ("other@example.net", "member", now),
+            )
+            login_sessions.issue(
+                db, "other-selector", "other", "other@example.net", now, persistent=True
+            )
+        self.client.cookies.clear()
+        self.client.cookies.set(cloud_auth.SESSION_COOKIE, "other-selector")
+        self.client.cookies.set(scoped, raw)
+        orphan = cloud_auth._proof_cookie_name(cfg, "obsolete")
+        self.client.cookies.set(orphan, "obsolete-proof")
+        with patch.object(
+            cloud_auth, "_now", return_value=now + login_sessions.ROTATION_GRACE_SECONDS
+        ):
+            status = self.client.get("/api/cloud-auth/status", headers={"X-Sigma-Window": window})
+            self.assertFalse(status.json()["authenticated"])
+            self.assertIn(orphan, status.headers.get("set-cookie", ""))
+            adopted = self.client.post(
+                "/api/cloud-auth/window/adopt",
+                headers={"Origin": ORIGIN, "X-Sigma-Window": window},
+            )
+            self.assertEqual(adopted.json(), {"scoped": True, "adopted": False})
+            self.assertEqual(
+                self.client.get("/api/cloud-auth/status").json()["user"]["email"],
+                "other@example.net",
+            )
+            self.assertIsNone(cloud_auth.resolve_session(raw))
+            self.assertIsNotNone(cloud_auth.resolve_session(f"{raw}.{proof}"))
+
+    def test_successful_actions_not_failed_mutations_refresh_idle_clock(self):
+        from sigma import login_sessions
+
+        self.client.base_url = "https://127.0.0.1"
+        signed = self.finish()
+        raw = signed.cookies[cloud_auth.SESSION_COOKIE]
+        cfg = cloud_auth.config()
+        endpoint = "/api/user-preferences/login-inactivity"
+        headers = {"Origin": ORIGIN}
+        with cloud_auth._db(cfg) as db:
+            row = login_sessions.lookup(db, raw, cloud_auth._now())
+            assert row is not None
+            now = row["created_at"]
+        with patch.object(cloud_auth, "_now", return_value=now + 600):
+            rejected = self.client.put(endpoint, json={"enabled": "bad"}, headers=headers)
+            self.assertEqual(rejected.status_code, 422)
+            self.client.post(
+                "/api/projects/papers/unfinished-checkpoints", json={}, headers=headers
+            )
+            self.client.get("/api/cloud-auth/status")
+            with cloud_auth._db(cfg) as db:
+                row = login_sessions.lookup(db, raw, now + 600)
+                assert row is not None
+                self.assertEqual(row["last_activity_at"], now)
+            changed = self.client.put(endpoint, json={"enabled": True}, headers=headers)
+            self.assertEqual(changed.status_code, 200, changed.text)
+            with cloud_auth._db(cfg) as db:
+                row = login_sessions.lookup(db, raw, now + 600)
+                assert row is not None
+                self.assertEqual(row["last_activity_at"], now + 600)
+
+    def test_login_migration_retains_fixed_expiry_and_guest_policy(self):
+        from sigma import login_sessions
+
+        db = sqlite3.connect(self.root / "old-sessions.sqlite")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.execute(
+            "CREATE TABLE sessions (token_hash TEXT PRIMARY KEY,subject TEXT NOT NULL,"
+            "email TEXT NOT NULL,expires_at INTEGER NOT NULL)"
+        )
+        now = cloud_auth._now()
+        expires = now + 1200
+        db.execute(
+            "INSERT INTO sessions VALUES(?,?,?,?)",
+            (login_sessions.digest("legacy"), "legacy-subject", "old@example.net", expires),
+        )
+        db.commit()
+        login_sessions.initialize(db)
+        row = login_sessions.lookup(db, "legacy", now)
+        assert row is not None
+        self.assertIsNone(row["created_at"])
+        self.assertIsNone(row["last_activity_at"])
+        self.assertEqual(login_sessions.expiry(db, row), expires)
+        login_sessions.activate_legacy_member(db, row, now)
+        row = login_sessions.lookup(db, "legacy", now)
+        assert row is not None
+        self.assertEqual(row["last_activity_at"], now)
+        self.assertEqual(row["expires_at"], expires)
+        self.assertIsNone(login_sessions.lookup(db, "legacy", expires))
+        guest_expiry = login_sessions.issue(
+            db, "guest", "guest-subject", "guest@example.net", now, persistent=False
+        )
+        self.assertEqual(guest_expiry, now + login_sessions.LEGACY_SECONDS)
+        login_sessions.touch_subject(db, "guest-subject", now + 1800)
+        row = login_sessions.lookup(db, "guest", guest_expiry - 1)
+        assert row is not None
+        self.assertIsNone(row["created_at"])
+        self.assertEqual(login_sessions.expiry(db, row), guest_expiry)
+        self.assertIsNone(login_sessions.lookup(db, "guest", guest_expiry))
+        db.commit()
+        with sqlite3.connect(self.root / "old-sessions.sqlite") as restarted:
+            restarted.row_factory = sqlite3.Row
+            login_sessions.initialize(restarted)
+            row = login_sessions.lookup(restarted, "legacy", now)
+            assert row is not None
+            self.assertEqual(row["expires_at"], expires)
+
+    def test_invited_local_member_rotation_and_removal_use_same_role(self):
+        from sigma import login_sessions, project_collaboration
+
+        with patch.dict(
+            os.environ,
+            {
+                "SIGMA_CLOUD_AUTH_LOCAL": "true",
+                "SIGMA_CLOUD_PUBLIC_ORIGIN": "http://127.0.0.1:5173",
+            },
+        ):
+            self.finish()
+            cfg = cloud_auth.config()
+            path = str(self.root / "shared.sigma")
+            now = cloud_auth._now()
+            with project_collaboration._db() as db:
+                db.execute(
+                    "INSERT INTO shared_projects"
+                    "(path,project_id,owner_hash,owner_email,model,thinking,last_writer,updated_at)"
+                    " VALUES(?,?,?,?,?,?,?,?)",
+                    (path, "p", "owner", "admin@example.org", "gpt-6.1-sol", "low", "owner", now),
+                )
+                for email in ("invited@example.net", "admin@example.org"):
+                    db.execute(
+                        "INSERT INTO shared_collaborators(path,email) VALUES(?,?)", (path, email)
+                    )
+                db.commit()
+            signed = self.finish(email="invited@example.net", subject="invited-subject")
+            cookie = cloud_auth._cookie_name(cloud_auth.SESSION_COOKIE, cfg)
+            raw = signed.cookies[cookie]
+            principal = cloud_auth.resolve_session(raw)
+            assert principal is not None
+            self.assertEqual(principal.role, "member")
+            self.assertEqual(cloud_auth.account_role(principal), "member")
+            self.assertIsNone(
+                cloud_auth.account_role(
+                    cloud_auth.Principal("wrong-subject", "admin@example.org", "member")
+                )
+            )
+            with cloud_auth._db(cfg) as db:
+                row = login_sessions.lookup(db, raw, cloud_auth._now())
+                assert row is not None
+                rotate_at = row["created_at"] + login_sessions.ROTATION_SECONDS
+            with patch.object(cloud_auth, "_now", return_value=rotate_at):
+                self.client.cookies.set(cookie, raw)
+                status = self.client.get("/api/cloud-auth/status")
+                self.assertTrue(status.json()["authenticated"])
+                proof = status.cookies[cloud_auth._proof_cookie_name(cfg, raw)]
+                adopted = self.client.post(
+                    "/api/cloud-auth/window/adopt",
+                    headers={"Origin": cfg.origin or "", "X-Sigma-Window": "d" * 32},
+                )
+                self.assertTrue(adopted.json()["adopted"])
+                with project_collaboration._db() as db:
+                    db.execute("DELETE FROM shared_collaborators WHERE email=?", (principal.email,))
+                    db.commit()
+                self.assertIsNone(cloud_auth.resolve_session(f"{raw}.{proof}"))
+                self.assertIsNone(cloud_auth.account_role(principal))
+
+    def test_real_research_worker_and_paper_admission_idle_clock(self):
+        import asyncio
+
+        from sigma import login_sessions, papers, research_sessions
+
+        signed = self.finish()
+        raw = signed.cookies[cloud_auth.SESSION_COOKIE]
+        cfg = cloud_auth.config()
+        principal = cloud_auth.resolve_session(raw)
+        assert principal is not None
+        clock = [cloud_auth._now()]
+        with cloud_auth._db(cfg) as db:
+            login_sessions.set_short_idle(db, principal.subject, True, clock[0])
+        path = str(self.root / "login-worker.sigma")
+        initialize_project(path, "Login worker", "Verify activity admission")
+        sid = str(uuid4())
+        record = {"id": sid, "project_id": "fixture", "status": "running", "calls_used": 0}
+
+        async def run_worker():
+            clock[0] += 30
+            # Real _worker enters the portfolio body only after capacity admission.
+            with cloud_auth._db(cfg) as db:
+                row = login_sessions.lookup(db, raw, clock[0])
+                assert row is not None
+                self.assertEqual(row["last_activity_at"], clock[0] - 30)
+            record["status"] = "stopped"
+
+        async def exercise():
+            binding = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+            try:
+                clock[0] += 100
+                with (
+                    patch.object(
+                        research_sessions, "_worker_lock_path", return_value=self.root / "run.lock"
+                    ),
+                    patch.object(research_sessions, "_read", return_value=record),
+                    patch.object(
+                        research_sessions.rq_bounded_admission, "validate_execution_record"
+                    ),
+                    patch.object(research_sessions, "_pause_for_stop_advisory", return_value=False),
+                    patch.object(
+                        research_sessions, "_await_session_execution_slot", AsyncMock(return_value=True)
+                    ),
+                    patch.object(
+                        research_sessions,
+                        "_prepare_worker_external_work",
+                        AsyncMock(return_value="portfolio"),
+                    ),
+                    patch.object(
+                        research_sessions.cloud_research, "billing_enabled", return_value=False
+                    ),
+                ):
+                    async def portfolio(*_):
+                        await run_worker()
+
+                    with patch.object(research_sessions, "_portfolio_worker", new=portfolio):
+                        await research_sessions._worker(sid, path)
+                with cloud_auth._db(cfg) as db:
+                    row = login_sessions.lookup(db, raw, clock[0])
+                    assert row is not None
+                    self.assertEqual(row["last_activity_at"], clock[0])
+                clock[0] += 100
+                async with papers._paper_operation(path, generating=True):
+                    with cloud_auth._db(cfg) as db:
+                        row = login_sessions.lookup(db, raw, clock[0])
+                        assert row is not None
+                        self.assertEqual(row["last_activity_at"], clock[0])
+                    clock[0] += 37
+                with cloud_auth._db(cfg) as db:
+                    row = login_sessions.lookup(db, raw, clock[0])
+                    assert row is not None
+                    self.assertEqual(row["last_activity_at"], clock[0])
+            finally:
+                cloud_auth._CURRENT_PRINCIPAL.reset(binding)
+
+        with patch.object(cloud_auth, "_now", side_effect=lambda: clock[0]):
+            asyncio.run(exercise())
+
+    def test_cached_transport_rechecks_access_but_logout_does_not_revoke_grant(self):
+        import asyncio
+
+        from sigma import login_sessions, model_dispatch
+        from sigma.projects import ProjectError
+
+        cfg = cloud_auth.config()
+        now = cloud_auth._now()
+        with cloud_auth._db(cfg) as db:
+            db.execute(
+                "INSERT INTO grants(kind,value,role,active,updated_at) VALUES('email',?,?,1,?)",
+                ("member@example.net", "member", now),
+            )
+            login_sessions.issue(
+                db, "member", "member-sub", "member@example.net", now, persistent=True
+            )
+        principal = cloud_auth.resolve_session("member")
+        assert principal is not None
+
+        async def exercise():
+            binding = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+            try:
+                with cloud_auth._db(cfg) as db:
+                    login_sessions.revoke(db, "member", now)
+                self.assertIsNone(
+                    await model_dispatch.private_response_if_selected({}, {}, timeout_seconds=1)
+                )
+                with cloud_auth._db(cfg) as db:
+                    db.execute("DELETE FROM grants WHERE value=?", (principal.email,))
+                with self.assertRaisesRegex(ProjectError, "Account access revoked"):
+                    await model_dispatch.private_response_if_selected({}, {}, timeout_seconds=1)
+            finally:
+                cloud_auth._CURRENT_PRINCIPAL.reset(binding)
+
+        asyncio.run(exercise())
 
     def test_session_expiration_is_enforced(self):
         signed_in = self.finish()

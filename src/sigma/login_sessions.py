@@ -73,9 +73,7 @@ def set_short_idle(db: sqlite3.Connection, subject: str, enabled: bool, now: int
         # Unconverted eight-hour cookies have no trustworthy idle history.
         # The current authenticated action is migrated separately; other
         # legacy cookies must sign in again rather than bypass the short limit.
-        db.execute(
-            "DELETE FROM sessions WHERE subject=? AND created_at IS NULL", (subject,)
-        )
+        db.execute("DELETE FROM sessions WHERE subject=? AND created_at IS NULL", (subject,))
 
 
 def prune_subject(db: sqlite3.Connection, subject: str, now: int) -> None:
@@ -199,9 +197,8 @@ def renewal_due(db: sqlite3.Connection, raw: str, now: int) -> bool:
     row = lookup(db, raw, now)
     if row is None or row["created_at"] is None:
         return False
-    return (
-        now >= row["rotated_at"] + ROTATION_SECONDS
-        or not hmac.compare_digest(row["proof_hash"], digest(parts(raw)[1]))
+    return now >= row["rotated_at"] + ROTATION_SECONDS or not hmac.compare_digest(
+        row["proof_hash"], digest(parts(raw)[1])
     )
 
 
@@ -255,10 +252,15 @@ def touch_subject(db: sqlite3.Connection, subject: str, now: int) -> None:
     )
 
 
+def revoke_admitted(db: sqlite3.Connection, admission: tuple[str, str]) -> None:
+    """Revoke the exact selector/subject already verified at request admission."""
+    db.execute("DELETE FROM sessions WHERE token_hash=? AND subject=?", admission)
+
+
 def revoke(db: sqlite3.Connection, raw: str, now: int) -> None:
     row = lookup(db, raw, now)
     if row is not None:
-        db.execute("DELETE FROM sessions WHERE token_hash=?", (row["token_hash"],))
+        revoke_admitted(db, (row["token_hash"], row["subject"]))
 
 
 def is_fresh(db: sqlite3.Connection, raw: str, now: int) -> bool:

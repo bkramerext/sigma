@@ -120,9 +120,32 @@ def _raw_session(request: Request, cfg: Config) -> str | None:
 
 def _clear_session_proof(response: Response, cfg: Config, raw: str | None) -> None:
     if raw:
-        response.delete_cookie(
-            _proof_cookie_name(cfg, raw), **_cookie_options(cfg, SESSION_COOKIE)
-        )
+        response.delete_cookie(_proof_cookie_name(cfg, raw), **_cookie_options(cfg, SESSION_COOKIE))
+
+
+def _clear_orphaned_proofs(request: Request, response: Response, cfg: Config) -> None:
+    """Clear only proofs without a selector in this cookie snapshot.
+
+    A delayed response cannot delete another account's freshly issued proof:
+    selectors are independently random and never reused. Limit cleanup per
+    response; remaining orphan cookies expire at their original absolute limit.
+    """
+    name = _cookie_name(SESSION_COOKIE, cfg)
+    prefix = name + "_proof_"
+    selectors = {
+        login_sessions.selector_hash(value)
+        for key, value in request.cookies.items()
+        if key == name or re.fullmatch(re.escape(name) + r"_[a-f0-9]{32}", key)
+    }
+    orphaned = [
+        key
+        for key in request.cookies
+        if key.startswith(prefix)
+        and re.fullmatch(r"[a-f0-9]{64}", key[len(prefix) :])
+        and key[len(prefix) :] not in selectors
+    ]
+    for key in orphaned[:16]:
+        response.delete_cookie(key, **_cookie_options(cfg, SESSION_COOKIE))
 
 
 def _clear_window_session(response: Response, cfg: Config, window_id: str | None) -> None:
@@ -1050,6 +1073,28 @@ def revalidate_admitted_session(raw: str | None) -> Principal | None:
     return _resolve_session(raw, verify_proof=False)
 
 
+def _session_role_in_db(
+    db: sqlite3.Connection, cfg: Config, subject: str, email: str
+) -> str | None:
+    role = _authorization_in_db(db, cfg, subject, email)
+    protected = email in {_bootstrap_admin_email(db, cfg), cfg.admin_contact_email}
+    if role == "member" or (role is None and not protected):
+        _materialize_domain_member(db, subject, email)
+        role = _authorization_in_db(db, cfg, subject, email)
+    if role is None and cfg.local and not protected:
+        from sigma import project_collaboration
+
+        if project_collaboration.has_invited_collaborator(email):
+            role = "member"
+    return role
+
+
+def _admitted_selector(raw: str | None, principal: Principal | None) -> tuple[str, str] | None:
+    if raw is None or principal is None:
+        return None
+    return login_sessions.selector_hash(raw), principal.subject
+
+
 def _resolve_session(raw: str | None, *, verify_proof: bool = True) -> Principal | None:
     cfg = config()
     if (
@@ -1072,27 +1117,7 @@ def _resolve_session(raw: str | None, *, verify_proof: bool = True) -> Principal
         row = login_sessions.lookup(db, raw, _now(), verify_proof=verify_proof)
         if row is None:
             return None
-        role = _authorization_in_db(db, cfg, row["subject"], row["email"])
-        if role == "member" or (
-            role is None
-            and row["email"] not in {_bootstrap_admin_email(db, cfg), cfg.admin_contact_email}
-        ):
-            # A newer domain grant can supersede an older revocation, but
-            # never bypass a subject-bound administrator identity.
-            _materialize_domain_member(db, row["subject"], row["email"])
-            role = _authorization_in_db(db, cfg, row["subject"], row["email"])
-        if (
-            role is None
-            and cfg.local
-            and row["email"] not in {_bootstrap_admin_email(db, cfg), cfg.admin_contact_email}
-        ):
-            # Adding a collaborator is an invitation to the project, even if
-            # the recipient has not received a separate global member grant.
-            # ACL checks still fence every cross-workspace project operation.
-            from sigma import project_collaboration
-
-            if project_collaboration.has_invited_collaborator(row["email"]):
-                role = "member"
+        role = _session_role_in_db(db, cfg, row["subject"], row["email"])
         # A verified Google identity remains signed in locally while awaiting
         # an invitation. This is identity only: middleware keeps guest access
         # on the public sample and invitation paths below.
@@ -1280,7 +1305,7 @@ def _guest_secure_response(response: Response) -> Response:
     return response
 
 
-# Explicit authenticated human actions, not periodic presence/diagnostic POSTs,
+# Explicit successful human actions, not periodic presence/diagnostic POSTs,
 # read-only previews, initial page hydration, or token refresh.
 _ACTIVITY_PATH = re.compile(
     r"^/api/(?:user-preferences/[\w-]+(?:/recover)?|project-types(?:/[^/]+)?|"
@@ -1292,7 +1317,7 @@ _ACTIVITY_PATH = re.compile(
     r"papers(?:/(?:cancel|discard|restart|[^/]+(?:/(?:rewind|score|eli5))?))?|"
     r"evidence(?:/(?:link|[^/]+(?:/(?:enabled|link))?))?|"
     r"proposals(?:/(?:cancel|agentic))?|collaboration(?:/leave)?)|"
-    r"projects|chat/(?:session|message|turn|supervisor)|"
+    r"projects|chat/(?:message|turn|supervisor)|"
     r"cloud-auth/admin/grants(?:/.*)?)$"
 )
 
@@ -1301,7 +1326,10 @@ def meaningful_request(method: str, path: str) -> bool:
     return (
         method in {"POST", "PUT", "PATCH", "DELETE"}
         and bool(_ACTIVITY_PATH.fullmatch(path))
-        and path != "/api/projects/papers/unfinished-checkpoints"
+        and path not in {
+            "/api/projects/papers/unfinished-checkpoints",
+            "/api/projects/evidence/link/alternatives",
+        }
     )
 
 
@@ -1313,16 +1341,12 @@ def account_role(principal: Principal) -> str | None:
     if cfg.local and principal.subject.startswith("local-admin:"):
         return "admin" if resolve_session(None) == principal else None
     with _db(cfg) as db:
-        role = _authorization_in_db(db, cfg, principal.subject, principal.email)
-    if role is None and cfg.local:
-        from sigma import project_collaboration
-
-        if project_collaboration.has_invited_collaborator(principal.email):
-            return "member"
-    return role
+        return _session_role_in_db(db, cfg, principal.subject, principal.email)
 
 
-def record_login_activity(principal: Principal, raw: str | None = None) -> None:
+def record_login_activity(
+    principal: Principal, admission: tuple[str, str] | None = None, path: str | None = None
+) -> None:
     """Only a verified account and current authorization may extend idle time."""
     if principal.role not in {"member", "admin"}:
         return
@@ -1330,25 +1354,29 @@ def record_login_activity(principal: Principal, raw: str | None = None) -> None:
     if not cfg.enabled or cfg.error:
         return
     try:
+        if path is not None:
+            from sigma.projects import project_path
+
+            project_path(path)
         with _db(cfg) as db:
             db.execute("BEGIN IMMEDIATE")
-            if raw is not None:
-                row = login_sessions.lookup(db, raw, _now())
+            now = _now()
+            row = None
+            if admission is not None:
+                row = db.execute(
+                    "SELECT * FROM sessions WHERE token_hash=? AND subject=?", admission
+                ).fetchone()
                 if row is None or row["subject"] != principal.subject:
                     return
-            role = _authorization_in_db(db, cfg, principal.subject, principal.email)
-            if role is None and cfg.local:
-                from sigma import project_collaboration
-
-                if project_collaboration.has_invited_collaborator(principal.email):
-                    role = "member"
+                if login_sessions.expiry(db, row) <= now:
+                    return
+            role = _session_role_in_db(db, cfg, principal.subject, principal.email)
             if role not in {"member", "admin"}:
                 return
-            now = _now()
-            if raw is not None and row is not None:
+            if row is not None:
                 login_sessions.activate_legacy_member(db, row, now)
             login_sessions.touch_subject(db, principal.subject, now)
-    except (OSError, RuntimeError, sqlite3.Error) as exc:
+    except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
         # An advisory idle-clock update must not invalidate paid work/results.
         logging.getLogger("sigma.auth").warning(
             "login.activity_update_unavailable error_type=%s", type(exc).__name__
@@ -1421,8 +1449,9 @@ async def middleware(request: Request, call_next):
         return JSONResponse({"error": "Request origin is not authorized."}, status_code=403)
     if public or demo_public:
         return await call_next(request)
+    raw = _raw_session(request, cfg)
     try:
-        principal = await run_in_threadpool(resolve_session, _raw_session(request, cfg))
+        principal = await run_in_threadpool(resolve_session, raw)
     except (sqlite3.Error, OSError, RuntimeError):
         return JSONResponse(
             {"error": "Cloud authentication is temporarily unavailable."}, status_code=503
@@ -1628,13 +1657,18 @@ async def middleware(request: Request, call_next):
             )
             return JSONResponse({"error": message, "simulated": True}, status_code=403)
     request.state.cloud_principal = principal
-    if principal.role in {"member", "admin"} and meaningful_request(request.method, path):
-        raw = _raw_session(request, cfg)
-        if raw:
-            await run_in_threadpool(record_login_activity, principal, raw)
+    admission = _admitted_selector(raw, principal)
+    request.state.login_admission = admission
     principal_token = _CURRENT_PRINCIPAL.set(principal)
     try:
         response = await call_next(request)
+        if (
+            admission is not None
+            and principal.role in {"member", "admin"}
+            and 200 <= response.status_code < 300
+            and meaningful_request(request.method, path)
+        ):
+            await run_in_threadpool(record_login_activity, principal, admission)
     finally:
         _CURRENT_PRINCIPAL.reset(principal_token)
     response.headers["Cache-Control"] = "no-store"
@@ -1866,6 +1900,7 @@ def mock_select(request: Request, identity: str):
     old = _raw_session(request, cfg)
     previous_denied = request.cookies.get(_cookie_name(DENIED_COOKIE, cfg))
     with _db(cfg) as db:
+        db.execute("BEGIN IMMEDIATE")
         if old:
             login_sessions.revoke(db, old, _now())
         if previous_denied:
@@ -1970,7 +2005,7 @@ def adopt_window_session(request: Request):
         source = login_sessions.lookup(db, latest, now)
         if source is None:
             return response
-        role = _authorization_in_db(db, cfg, source["subject"], source["email"])
+        role = _session_role_in_db(db, cfg, source["subject"], source["email"])
         if role is None and not (cfg.local and source["created_at"] is None):
             return response
         raw = secrets.token_urlsafe(32)
@@ -1997,6 +2032,7 @@ def adopt_window_session(request: Request):
 @router.get("/status")
 def status(request: Request, response: Response):
     cfg = config()
+    _clear_orphaned_proofs(request, response, cfg)
     # --prod previews this notice on localhost without changing any hosted
     # authentication, server origin, provider routing, or spending behavior.
     personal_chatgpt_notice_preview = cfg.local and os.environ.get(
@@ -2057,7 +2093,7 @@ def status(request: Request, response: Response):
                     if due:
                         db.execute("BEGIN IMMEDIATE")
                         row = login_sessions.lookup(db, raw, _now())
-                        if row is not None and _authorization_in_db(
+                        if row is not None and _session_role_in_db(
                             db, cfg, row["subject"], row["email"]
                         ) in {"member", "admin"}:
                             renewed = login_sessions.renew(db, raw, _now())
@@ -2351,6 +2387,7 @@ async def callback(
     if not flow or flow["expires_at"] <= _now():
         raise HTTPException(400, "Sign-in has expired. Please try again.")
     session_cookie = _window_session(request, cfg, flow["window_id"])
+    old_admission = _admitted_selector(session_cookie, resolve_session(session_cookie))
     try:
         async with httpx.AsyncClient(timeout=8, trust_env=False, follow_redirects=False) as client:
             # Discovery and JWKS are safe to retry. Load them before consuming
@@ -2418,14 +2455,16 @@ async def callback(
             auto_domain_member = _materialize_domain_member(db, subject, email)
             if auto_domain_member:
                 role = _authorization_in_db(db, cfg, subject, email)
+        if role is None:
+            role = _session_role_in_db(db, cfg, subject, email)
     if not role:
         if cfg.local:
             # Local Google identity is independent of invitation membership.
             # role=guest keeps all member and research routes denied below.
             raw = secrets.token_urlsafe(32)
             with _db(cfg) as db:
-                if session_cookie:
-                    login_sessions.revoke(db, session_cookie, _now())
+                if old_admission is not None:
+                    login_sessions.revoke_admitted(db, old_admission)
                 db.execute(
                     "INSERT INTO identities(subject,email,updated_at) VALUES(?,?,?) "
                     "ON CONFLICT(subject) DO UPDATE SET email=excluded.email,updated_at=excluded.updated_at",
@@ -2453,8 +2492,8 @@ async def callback(
             return response
         denied_token = secrets.token_urlsafe(32)
         with _db(cfg) as db:
-            if session_cookie:
-                login_sessions.revoke(db, session_cookie, _now())
+            if old_admission is not None:
+                login_sessions.revoke_admitted(db, old_admission)
             db.execute("DELETE FROM denied_access WHERE expires_at<=?", (_now(),))
             if denied_cookie:
                 db.execute("DELETE FROM denied_access WHERE token_hash=?", (_hash(denied_cookie),))
@@ -2470,6 +2509,7 @@ async def callback(
         # A denied Google attempt in this window must not erase the last
         # successful sign-in from another window in the same browser profile.
         _clear_window_session(response, cfg, flow["window_id"])
+        _clear_session_proof(response, cfg, session_cookie)
         response.set_cookie(
             _cookie_name(DENIED_COOKIE, cfg),
             denied_token,
@@ -2529,8 +2569,8 @@ async def callback(
                 return_to = "/?project_resume=unavailable"
     raw = secrets.token_urlsafe(32)
     with _db(cfg) as db:
-        if session_cookie:
-            login_sessions.revoke(db, session_cookie, _now())
+        if old_admission is not None:
+            login_sessions.revoke_admitted(db, old_admission)
         if role == "member" and _materialize_domain_member(db, subject, email):
             auto_domain_member = True
         existing_account = db.execute(
@@ -3308,9 +3348,10 @@ def logout(request: Request):
     cfg = config()
     window_id = _window_id(request)
     raw = _raw_session(request, cfg)
-    if raw and cfg.database:
+    admission = getattr(request.state, "login_admission", None)
+    if admission is not None and cfg.database:
         with _db(cfg) as db:
-            login_sessions.revoke(db, raw, _now())
+            login_sessions.revoke_admitted(db, admission)
     response = Response(status_code=204)
     _clear_window_session(response, cfg, window_id)
     _clear_session_proof(response, cfg, raw)
@@ -3420,9 +3461,7 @@ def list_grants():
                 "SELECT kind,value,role,active,updated_at,allowance_usd FROM grants ORDER BY kind,value"
             )
         ]
-        sessions = db.execute(
-            "SELECT * FROM sessions ORDER BY email,expires_at DESC"
-        ).fetchall()
+        sessions = db.execute("SELECT * FROM sessions ORDER BY email,expires_at DESC").fetchall()
         active: dict[str, dict[str, object]] = {}
         for session in sessions:
             role = _authorization_in_db(db, cfg, session["subject"], session["email"])

@@ -118,8 +118,10 @@ def exercise(ui: str, workspaces: Path) -> None:
             if page is owner:
                 inactivity.check()
                 with page.expect_response(
-                    lambda response: "/api/user-preferences/login-inactivity" in response.url
-                    and response.request.method == "PUT"
+                    lambda response: (
+                        "/api/user-preferences/login-inactivity" in response.url
+                        and response.request.method == "PUT"
+                    )
                 ) as saved:
                     settings.get_by_role("button", name="Close Settings").click()
                 assert saved.value.ok, saved.value.text()
@@ -136,9 +138,9 @@ def exercise(ui: str, workspaces: Path) -> None:
         ).to_be_checked()
         settings.get_by_role("button", name="Close Settings").click()
         expect(settings).not_to_be_visible()
-        assert get_json(
-            owner_context.request.get(ui + "/api/user-preferences/login-inactivity")
-        )["enabled"]
+        assert get_json(owner_context.request.get(ui + "/api/user-preferences/login-inactivity"))[
+            "enabled"
+        ]
         assert not get_json(
             member_context.request.get(ui + "/api/user-preferences/login-inactivity")
         )["enabled"]

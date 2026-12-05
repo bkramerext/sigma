@@ -30,6 +30,9 @@ async def private_response_if_selected(
     A None result means *only* that a different, explicitly selected transport
     must run. Worker errors propagate and never silently fall back to sponsored.
     """
+    from sigma.login_activity import require_execution_access
+
+    require_execution_access()
     if not uses_personal_worker(binding):
         return None
     if (
