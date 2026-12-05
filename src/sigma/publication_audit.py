@@ -14,16 +14,6 @@ from copy import deepcopy
 from typing import Any
 
 
-def _lines(markdown: str) -> list[str]:
-    """Keep every nonblank clause, including those after the tenth kilobyte."""
-    result: list[str] = []
-    for line in markdown.splitlines():
-        cleaned = re.sub(r"^\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)", "", line).strip()
-        if cleaned:
-            result.append(cleaned)
-    return result or ([markdown.strip()] if markdown.strip() else [])
-
-
 # This is a deliberately narrow recognizer, not a natural-language evaluator.
 # Uncertain applicability and alternatives remain visible for independent review.
 _ARTIFACT = (
@@ -58,7 +48,38 @@ _CLAUSE_BOUNDARY = re.compile(
     rf"{_ARTIFACT}\s+(?:is|are)\s+optional\b)"
 )
 _NEXT_OBJECT = re.compile(r"\s*(?:,\s*(?:and\s+)?|\s+and\s+)")
-_ALTERNATIVE = re.compile(r"\s+(?:or|and/or)\s+")
+_ALTERNATIVE = re.compile(r"\b(?:or|either)\b")
+
+
+def _lines(markdown: str) -> list[tuple[str, bool]]:
+    """Retain legacy line text and carry recognizable conditional heading scope."""
+    result: list[tuple[str, bool]] = []
+    heading_level: int | None = None
+    continuation = False
+    pending = False
+    for line in markdown.splitlines():
+        cleaned = re.sub(r"^\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)", "", line).strip()
+        if not cleaned:
+            if not pending:
+                continuation = False
+            continue
+        heading = re.match(r"^\s*(#{1,6})\s+", line)
+        uncertain = _NONMANDATORY.search(cleaned.casefold()) is not None
+        if heading:
+            level = len(heading[1])
+            if heading_level is not None and level <= heading_level:
+                heading_level = None
+            continuation = pending = False
+            if uncertain and heading_level is None:
+                heading_level = level
+        elif cleaned.endswith(":"):
+            continuation = pending = uncertain
+        elif uncertain and cleaned.endswith(","):
+            continuation = pending = True
+        else:
+            pending = False
+        result.append((cleaned, heading_level is not None or continuation))
+    return result or ([(markdown.strip(), False)] if markdown.strip() else [])
 
 
 def _required_artifacts(requirement: str) -> list[str]:
@@ -66,7 +87,7 @@ def _required_artifacts(requirement: str) -> list[str]:
     artifacts: list[str] = []
     for clause in _CLAUSE_BOUNDARY.split(requirement.casefold()):
         clause = clause.strip()
-        if _NONMANDATORY.search(clause):
+        if _NONMANDATORY.search(clause) or _ALTERNATIVE.search(clause):
             continue
         subject = _REQUIRED_SUBJECT.match(clause)
         if subject:
@@ -79,11 +100,6 @@ def _required_artifacts(requirement: str) -> list[str]:
         obj = _OBJECT.match(clause, directive.end())
         while obj:
             found.append(obj["artifact"])
-            alternative = _ALTERNATIVE.match(clause, obj.end())
-            if alternative:
-                # An either/or requirement cannot be tested as two obligations.
-                found = []
-                break
             separator = _NEXT_OBJECT.match(clause, obj.end())
             if separator:
                 next_directive = _DIRECTIVE.match(clause[separator.end() :])
@@ -108,6 +124,7 @@ def reconcile(requirements: str, paper: Mapping[str, Any]) -> list[dict[str, str
         if isinstance(table, dict)
     ]
     diagrams = [item for item in paper.get("diagrams", []) if isinstance(item, dict)]
+    maps = [item for item in paper.get("maps", []) if isinstance(item, dict)]
     examples = [
         item
         for section in sections
@@ -116,8 +133,8 @@ def reconcile(requirements: str, paper: Mapping[str, Any]) -> list[dict[str, str
         if isinstance(item, dict)
     ]
     result: list[dict[str, str]] = []
-    for requirement in _lines(requirements):
-        artifacts = _required_artifacts(requirement)
+    for requirement, conditional in _lines(requirements):
+        artifacts = [] if conditional else _required_artifacts(requirement)
         status = "needs_review"
         notes: list[str] = []
         if any(re.fullmatch(r"tables?|tabulations?", artifact) for artifact in artifacts):
@@ -139,13 +156,25 @@ def reconcile(requirements: str, paper: Mapping[str, Any]) -> list[dict[str, str
                     )
             else:
                 notes.append("A table exists; verify its content meets the requirement.")
-        if any(re.fullmatch(r"diagrams?|figures?|charts?|plots?", item) for item in artifacts):
+        if any(re.fullmatch(r"diagrams?|charts?|plots?", item) for item in artifacts):
             if not diagrams:
                 status = "missing"
                 notes.append("A diagram or figure was requested, but none was included.")
             else:
                 notes.append("A diagram exists; verify its content meets the requirement.")
-        if any(re.fullmatch(r"worked examples?|illustrations?", item) for item in artifacts):
+        if any(re.fullmatch(r"figures?", item) for item in artifacts):
+            if not (diagrams or maps):
+                status = "missing"
+                notes.append("A figure was requested, but no diagram or map was included.")
+            else:
+                notes.append("A candidate figure exists; verify its content meets the requirement.")
+        if any(re.fullmatch(r"illustrations?", item) for item in artifacts):
+            if not (diagrams or maps or examples):
+                status = "missing"
+                notes.append("An illustration was requested, but no candidate was included.")
+            else:
+                notes.append("A candidate illustration exists; verify it meets the requirement.")
+        if any(re.fullmatch(r"worked examples?", item) for item in artifacts):
             if not examples:
                 status = "missing"
                 notes.append("A worked example was requested, but none was included.")

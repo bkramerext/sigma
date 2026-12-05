@@ -195,6 +195,7 @@ def check_failures() -> None:
                 "tests/model_connection.py",
                 "tests/research_batch.py",
                 "tests/test_paper_preview_markdown.py",
+                "tests/test_publication_audit.py",
                 "tests/test_provider_schema_contract.py",
             )
         ):
@@ -262,6 +263,7 @@ def check_failures() -> None:
         ("1", "tests/model_connection.py"),
         ("1", "tests/research_batch.py"),
         ("1", "tests/test_paper_preview_markdown.py"),
+        ("1", "tests/test_publication_audit.py"),
         ("1", "tests/test_provider_schema_contract.py"),
         ("3", "tests/provider_replay.py"),
         ("4", "tests/cloud_auth_part1.py"),

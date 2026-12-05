@@ -168,6 +168,18 @@ def check_ci_rebalance_inventory() -> None:
     assert _blob_digest(_read(".github/workflows/ruff.yml")) == inventory["baseline"]["ruff"]
     # #1100: reverse the two normal owner changes before earlier rounds.
     tooling = _read("src/sigma/tooling.py")
+    # #1246: reverse exactly the new audit test and its shard-1 ownership.
+    # Keep the original command inventory digest and historical moves intact.
+    tooling = _replace_once(
+        tooling,
+        '            [*python, "python", "tests/test_publication_audit.py"],\n',
+        "",
+    )
+    tooling = _replace_once(
+        tooling,
+        '                    "tests/test_publication_audit.py",\n',
+        "",
+    )
     # #1109: reverse only the exact approved local codec provisioning block.
     # Keep the original baseline digest and all other command guards unchanged.
     compression_setup = (
