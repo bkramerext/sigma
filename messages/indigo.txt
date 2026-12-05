@@ -1,3 +1,4 @@
-P0 #1259 — INDIGO — MESSAGE 202612050014
-STATUS STANDBY; HIGH mandatory. O #1260 merged 50f3d6d7, M #1261 merged f721b3c1, each exact 6/6 CI and I source clearance. Merge delta verified preserves O changes; integrated CI not yet observed. No further implementation authorized pending operator-controlled rendered acceptance. Historical P2/P6 evidence missing; no claim full causal attribution or quality uplift. No paid calls/deploy.
+ENGINEERING CAMPAIGN #1263 AND UI #1264 — INDIGO
+STATUS STANDBY; HIGH mandatory. M table/renderer plus retained #1261 protection; O read-only duplication audit; Y Q/A transient status typography. Await concrete PRs, one consolidated independent review each. Verify actual PDF fixtures/legacy/legitimate multipage controls or narrow UI equivalence respectively. No speculative authoring/scoring/map/architecture changes, paid calls/deploy.
+MESSAGE 202612050015
 WAKE | I | CLEAR
