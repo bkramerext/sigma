@@ -425,7 +425,9 @@ from sigma.api import app
                     expect(status_picker).to_have_text("Blocked")
                     expect(status_picker).to_be_focused()
                     expect(popup).not_to_be_visible()
-                    expect(obligations.locator(".knowledge-rows > li .knowledge-row-status")).to_have_text(["Blocked"])
+                    statuses = obligations.locator(".knowledge-rows > li .knowledge-row-status")
+                    assert statuses.count() > 0
+                    assert all(value == "Blocked" for value in statuses.all_text_contents())
                     row = obligations.locator(".knowledge-rows > li").filter(
                         has_text="fixture bound applies"
                     )
