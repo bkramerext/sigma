@@ -116,6 +116,7 @@ PaperProgressStage = Literal[
     "consolidation",
     "planning",
     "sections",
+    "editorial_revision",
     "validation",
     "proofreading",
     "compile",
@@ -4891,6 +4892,8 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "evidence_indexed",
         "evidence_strategy",
         "one_shot_draft",
+        "editorial_stage_version",
+        "editorial_revision",
         "validated_draft",
         "validated_warnings",
         "proofread_ready",
@@ -4926,7 +4929,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     }
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
-        or value["paper_render_revision"] not in {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}
+        or value["paper_render_revision"] not in set(range(1, 15))
     ):
         raise ProjectError("Paper publication boundary revision is invalid")
     if "unfinished_restart_stage" in value and (
@@ -4991,6 +4994,16 @@ def _load_work(path: str) -> dict[str, Any] | None:
         raise ProjectError("Paper-generation issues are invalid")
     if set(value) - allowed_keys:
         raise ProjectError("Long-paper checkpoint contains unsupported fields")
+    if "editorial_stage_version" in value and (
+        type(value["editorial_stage_version"]) is not int
+        or value["editorial_stage_version"] != 1
+    ):
+        raise ProjectError("Paper editorial stage version is invalid")
+    if "editorial_revision" in value and (
+        value.get("editorial_stage_version") != 1
+        or not isinstance(value["editorial_revision"], dict)
+    ):
+        raise ProjectError("Paper editorial checkpoint is invalid")
     if "rewind_validation_done" in value and (
         type(value["rewind_validation_done"]) is not bool
         or not isinstance(rewind_origin, dict)
@@ -5482,6 +5495,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
                 "consolidation",
                 "planning",
                 "sections",
+                "editorial_revision",
                 "validation",
                 "proofreading",
                 "compile",
@@ -5742,6 +5756,7 @@ def _read_progress_status(path: str) -> dict[str, Any] | None:
                     "evidence",
                     "planning",
                     "writing",
+                    "editorial_revision",
                     "validation",
                     "proofreading",
                     "compile",
@@ -6857,6 +6872,7 @@ def _unfinished_restart_stages(work: Mapping[str, Any] | None) -> list[str]:
             in {
                 "writing",
                 "sections",
+                "editorial_revision",
                 "validation",
                 "proofreading",
                 "compile",
@@ -6899,6 +6915,8 @@ def _unfinished_resume_stage(work: Mapping[str, Any] | None) -> str | None:
         return "validation"
     if work.get("validated_draft"):
         return "proofreading"
+    if work.get("editorial_stage_version") == 1 and work.get("editorial_revision"):
+        return "editorial_revision"
     if work.get("plan"):
         return "writing"
     if work.get("evidence_indexed"):
@@ -7832,7 +7850,7 @@ def _paper_render_revision(work: dict[str, Any]) -> int:
         return work["paper_render_revision"]
     if isinstance(work.get("proofread_ready"), dict) or isinstance(work.get("proofreading"), dict):
         return 1
-    return 13
+    return 14 if work.get("editorial_stage_version") == 1 else 13
 
 
 def _current_publication_boundary_projection(
@@ -14834,6 +14852,8 @@ async def _generate_impl(
                 "validated_draft"
             ):
                 resume_floor = "proofreading"
+            elif incoming_checkpoint.get("editorial_revision"):
+                resume_floor = "editorial_revision"
             elif incoming_checkpoint.get("section_drafts") or incoming_checkpoint.get("plan"):
                 resume_floor = "sections"
             elif incoming_checkpoint.get("evidence_notes") or incoming_checkpoint.get(
@@ -14861,6 +14881,7 @@ async def _generate_impl(
             "planning",
             "writing",
             "sections",
+            "editorial_revision",
             "validation",
             "proofreading",
             "compile",
@@ -14950,6 +14971,7 @@ async def _generate_impl(
                     "planning",
                     "evidence",
                     "consolidation",
+                    "editorial_revision",
                     "validation",
                     "proofreading",
                     "compile",
