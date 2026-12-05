@@ -641,6 +641,11 @@
   display: inline-flex; gap: 12px; align-items: baseline;
 }
 .project-settings-dialog.research-qa-dialog .research-qa-question-heading label { margin: 0; }
+/* Match the compact copper transient labels used for project opening and paper actions. */
+.project-settings-dialog.research-qa-dialog .research-qa-question-heading .sigma-inert-progress {
+  color: var(--sigma-copper-foreground);
+  font: 12px/1.2 Inter, ui-sans-serif, system-ui, sans-serif;
+}
 
 /* Paper confirmation is a sibling of the scrolling settings-body. Match the
    session Remove popover without clipping it inside the saved-paper card. */
