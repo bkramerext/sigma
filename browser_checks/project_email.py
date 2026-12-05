@@ -69,6 +69,7 @@ def main() -> None:
         path = created["body"]["path"]
         project_id = created["body"]["project"]["id"]
         stars = [paper("new", 3, 20), paper("star", 2, 70), paper("old", 1, 52)]
+        stars[0]["title"] = "Saved " + "Long mathematical paper title and supporting evidence " * 4
         # A high numerical v4 score without material coverage is not starred.
         stars[0]["score"] = {
             "total": 99,
@@ -123,7 +124,19 @@ def main() -> None:
         popup = page.get_by_role("listbox", name="Generated paper")
         assert "★" in popup.locator('[role="option"][data-value="star"]').inner_text()
         assert "★" not in popup.locator('[role="option"][data-value="new"]').inner_text()
-        popup.locator('[role="option"][data-value="new"]').click()
+        page.set_viewport_size({"width": 390, "height": 844})
+        long_option = popup.locator('[role="option"][data-value="new"]')
+        expect(long_option).to_be_visible()
+        assert popup.evaluate(
+            "el => el.getBoundingClientRect().right <= innerWidth && el.getBoundingClientRect().left >= 0"
+        )
+        assert long_option.locator("span").evaluate(
+            """el => el.scrollWidth <= el.clientWidth + 1 &&
+                el.getBoundingClientRect().height > parseFloat(getComputedStyle(el).lineHeight)"""
+        )
+        long_option.click()
+        expect(select).to_have_attribute("data-value", "new")
+        page.set_viewport_size({"width": 1440, "height": 1000})
         dialog.get_by_role("button", name="Cancel").click()
         page.get_by_role("button", name="Email project").click()
         expect(dialog.locator("#email-project-recipients")).to_have_value(

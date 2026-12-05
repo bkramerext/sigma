@@ -406,6 +406,12 @@ from sigma.api import app
                     expect(obligations).to_contain_text("Currently supported addressed:")
                     status_picker = obligations.get_by_role("combobox", name="Status", exact=True)
                     expect(status_picker).to_have_text("All")
+                    status_picker.click()
+                    popup = page.get_by_role("listbox", name="Status", exact=True)
+                    expect(popup).to_be_visible()
+                    page.keyboard.press("Tab")
+                    expect(popup).to_have_count(0)
+                    assert not status_picker.evaluate("el => el.contains(document.activeElement)")
                     assert status_picker.evaluate(
                         "el => el.getBoundingClientRect().width < el.closest('.knowledge-filter').clientWidth"
                     )

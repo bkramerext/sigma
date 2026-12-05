@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import './sigma-select.css';
+import { useProjectDisclosureReset } from './project-disclosure-reset';
 
 type Option = { value: string; label: string };
 type Props = { id?: string; ariaLabel: string; value: string; options: Option[]; onChange: (value: string) => void; disabled?: boolean; className?: string };
@@ -9,6 +10,7 @@ export default function SigmaSelect({ id, ariaLabel, value, options, onChange, d
   const listId = 'sigma-pick-options-' + useId().replace(/:/g, '');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  useProjectDisclosureReset(() => setOpen(false));
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
@@ -60,7 +62,8 @@ export default function SigmaSelect({ id, ariaLabel, value, options, onChange, d
     requestAnimationFrame(() => trigger.current?.focus());
   };
   const move = (next: number) => { if (options.length) setActive((next + options.length) % options.length); };
-  return <div ref={root} className={'sigma-select ' + className}>
+  return <div ref={root} className={'sigma-select ' + className}
+    onBlur={event => { if (open && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
     {className.split(' ').includes('sigma-select-compact') && <span className="sigma-select-size" aria-hidden="true">{options.map(item => <span key={item.value}>{item.label}</span>)}</span>}
     <button id={id} ref={trigger} type="button" className="sigma-select-trigger" role="combobox"
       data-value={value} aria-label={ariaLabel} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}

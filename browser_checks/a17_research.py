@@ -342,7 +342,9 @@ with sync_playwright() as playwright:
     expect(settings.get_by_label("Research rounds")).to_have_value("2")
     expect(settings.get_by_label("Maximum agent turns")).to_have_value("12")
     expect(settings.get_by_label("Maximum session duration", exact=True)).to_have_value("30")
-    expect(settings.get_by_label("Maximum session duration unit")).to_have_attribute("data-value", "minutes")
+    expect(settings.get_by_label("Maximum session duration unit")).to_have_attribute(
+        "data-value", "minutes"
+    )
     expect(settings.get_by_label("Maximum output tokens per call")).to_have_value("4000")
     page.screenshot(path="/tmp/sigma-a177-after-settings-short-desktop.png")
     locked_scroll = page.evaluate("window.scrollY")
@@ -436,7 +438,9 @@ with sync_playwright() as playwright:
     settings = page.get_by_role("dialog", name="Settings")
     settings.get_by_role("tab", name="Limits").click()
     expect(settings.get_by_label("Maximum session duration", exact=True)).to_have_value("7")
-    expect(settings.get_by_label("Maximum session duration unit")).to_have_attribute("data-value", "days")
+    expect(settings.get_by_label("Maximum session duration unit")).to_have_attribute(
+        "data-value", "days"
+    )
     settings.get_by_label("Maximum session duration", exact=True).fill("2")
     settings.get_by_label("Maximum session duration unit").click()
     page.get_by_role("listbox", name="Maximum session duration unit").get_by_role(
@@ -456,7 +460,9 @@ with sync_playwright() as playwright:
     settings = page.get_by_role("dialog", name="Settings")
     settings.get_by_role("tab", name="Limits").click()
     expect(settings.get_by_label("Maximum session duration", exact=True)).to_have_value("2")
-    expect(settings.get_by_label("Maximum session duration unit")).to_have_attribute("data-value", "hours")
+    expect(settings.get_by_label("Maximum session duration unit")).to_have_attribute(
+        "data-value", "hours"
+    )
     expect(settings.get_by_label("Maximum estimated session cost (USD)")).to_have_value("2")
     settings.get_by_role("button", name="Cancel", exact=True).click()
     assert page.evaluate("getComputedStyle(document.documentElement).overflow") != "hidden"

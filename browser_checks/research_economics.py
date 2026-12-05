@@ -56,6 +56,7 @@ def fixture_economics():
         "roles": [{"role": "investigator", **complete}, {"role": "skeptic", **partial}],
         "strategies": [{"strategy_id": "alpha", **partial}],
         "turns": [{"role": "skeptic", "strategy_id": "alpha", "cycle": 2, **partial}],
+        "unattributed_usage": {"strategy": partial},
         "supervisor_timeline": timeline,
         "advisory": {
             "state": "review_possible_diminishing_returns",
@@ -161,6 +162,10 @@ def check_economics(page: Page, session_id: str) -> None:
         expect(role.get_by_text("0", exact=True).first).to_be_visible()
         expect(panel.get_by_text("By strategy and turn", exact=True)).to_be_visible()
         expect(panel.get_by_text("Strategy · alpha", exact=True)).to_be_visible()
+        expect(panel.get_by_text("Unattributed usage", exact=True)).to_be_visible()
+        unknown = panel.locator(".economics-usage-row").filter(has_text="Unknown strategy")
+        expect(unknown).to_be_visible()
+        expect(unknown).to_contain_text("At least 5 recorded (1 of 2 identified attempts)")
         turn = panel.locator("summary").filter(has_text="Turn · alpha · cycle 2 · skeptic")
         turn.click()
         expect(turn.locator("..")).to_contain_text("Unavailable")
