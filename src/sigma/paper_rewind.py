@@ -149,6 +149,17 @@ async def create(
             kind="long_form" if long_form else "one_shot",
         )
         work["frozen_package"] = frozen
+        if stage in {"started", "writing"}:
+            work["editorial_stage_version"] = 1
+        else:
+            revision = source["generation"].get("paper_render_revision")
+            if type(revision) is int:
+                work["paper_render_revision"] = revision
+            if source["generation"].get("editorial_stage_version") == 1:
+                work["editorial_stage_version"] = 1
+                work["editorial_revision"] = paper.get("editorial_revision")
+                if papers._editorial_accepted_draft(work) != source["draft"]:
+                    raise ProjectError("Archived manuscript differs from editorial acceptance.")
         work["include_diagrams"] = bool(source["generation"].get("include_diagrams", True))
         work["automatically_score_paper"] = source["generation"].get(
             "automatically_score_paper", True
