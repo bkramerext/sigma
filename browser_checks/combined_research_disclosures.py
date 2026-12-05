@@ -363,7 +363,8 @@ def main():
                     )
                 ).to_be_visible()
                 expect(metrics.locator(".research-economics")).to_be_visible()
-                usage = metrics.get_by_role("region", name="Token usage and API-rate equivalent")
+                metrics.get_by_text("Token usage", exact=True).click()
+                usage = metrics.get_by_role("region", name="Token usage")
                 totals = usage.locator(":scope > dl.economics-values")
                 for key, label in (
                     ("input_tokens", "Input tokens"),
@@ -383,25 +384,24 @@ def main():
                             expect(displayed).to_contain_text(
                                 f"At least {metric['known_subtotal']:,} recorded"
                             )
-                usage.get_by_text("By role", exact=True).click()
-                usage.get_by_text("By strategy and turn", exact=True).click()
-                for group, prefix in (
-                    ("roles", "Role"),
-                    ("strategies", "Strategy"),
-                    ("turns", "Turn"),
-                ):
+                usage.get_by_text("Usage breakdown", exact=True).click()
+                for group, prefix in (("roles", "Role"), ("strategies", "Strategy")):
                     if economics[group]:
                         scope = (
-                            usage.locator("details.economics-scope")
-                            .filter(
-                                has=page.locator("summary").filter(
-                                    has_text=re.compile(r"^" + prefix + " ·")
-                                )
-                            )
+                            usage.locator(".economics-usage-row")
+                            .filter(has_text=re.compile(r"^" + prefix + " ·"))
                             .first
                         )
                         expect(scope).to_be_visible()
-                        open_disclosure(scope)
+                        expect(scope.locator("dl")).to_be_visible()
+                if economics["turns"]:
+                    turn = (
+                        usage.locator("details.economics-scope")
+                        .filter(has=page.locator("summary").filter(has_text=re.compile(r"^Turn ·")))
+                        .first
+                    )
+                    open_disclosure(turn)
+                    expect(turn.locator("dl")).to_be_visible()
                 metrics.get_by_text("Supervisor dimensions over time", exact=True).click()
                 timeline = metrics.get_by_role("region", name="Supervisor longitudinal dimensions")
                 if economics["supervisor_timeline"]:
@@ -410,6 +410,7 @@ def main():
                     expect(scope.locator("figure.economics-chart")).to_have_count(5)
                 else:
                     expect(timeline).to_contain_text("No recorded Supervisor assessments.")
+                metrics.get_by_text("Research advisory", exact=True).click()
                 expect(metrics.get_by_role("region", name="Research advisory")).to_contain_text(
                     "Advisory only — no automatic stop"
                 )
