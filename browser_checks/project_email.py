@@ -117,11 +117,13 @@ def main() -> None:
         select = dialog.locator("#email-project-paper")
         expect(select).to_be_visible()
         # Newest starred paper is preferred to a newer unstarred version.
-        expect(select).to_have_value("star")
-        assert "★" in select.locator("option[value=star]").inner_text()
-        assert "★" not in select.locator("option[value=new]").inner_text()
+        expect(select).to_have_attribute("data-value", "star")
         dialog.get_by_label("Also attach paper as PDF and its source LaTeX").check()
-        select.select_option("new")
+        select.click()
+        popup = page.get_by_role("listbox", name="Generated paper")
+        assert "★" in popup.locator('[role="option"][data-value="star"]').inner_text()
+        assert "★" not in popup.locator('[role="option"][data-value="new"]').inner_text()
+        popup.locator('[role="option"][data-value="new"]').click()
         dialog.get_by_role("button", name="Cancel").click()
         page.get_by_role("button", name="Email project").click()
         expect(dialog.locator("#email-project-recipients")).to_have_value(
@@ -129,7 +131,7 @@ def main() -> None:
         )
         expect(dialog.locator("#email-project-body")).to_have_value("Here is the research.")
         expect(dialog.get_by_label("Also attach paper as PDF and its source LaTeX")).to_be_checked()
-        expect(dialog.locator("#email-project-paper")).to_have_value("new")
+        expect(dialog.locator("#email-project-paper")).to_have_attribute("data-value", "new")
         # A temporary list failure must not reset the sticky attachment mode.
         dialog.get_by_role("button", name="Cancel").click()
         state["fail"] = True
@@ -139,7 +141,7 @@ def main() -> None:
         expect(dialog.get_by_role("button", name="Send")).to_be_disabled()
         state["fail"] = False
         dialog.get_by_role("button", name="Retry").click()
-        expect(dialog.locator("#email-project-paper")).to_have_value("new")
+        expect(dialog.locator("#email-project-paper")).to_have_attribute("data-value", "new")
         expect(dialog.get_by_role("button", name="Send")).to_be_enabled()
         dialog.get_by_role("button", name="Send").click()
         expect(dialog).to_contain_text("SMTP was unavailable; nothing sent.")
@@ -163,7 +165,7 @@ def main() -> None:
         # A removed paper falls back to the first starred available version.
         state["papers"] = stars[1:]
         page.get_by_role("button", name="Email project").click()
-        expect(dialog.locator("#email-project-paper")).to_have_value("star")
+        expect(dialog.locator("#email-project-paper")).to_have_attribute("data-value", "star")
         dialog.get_by_role("button", name="Cancel").click()
         state["papers"] = []
         page.get_by_role("button", name="Email project").click()
