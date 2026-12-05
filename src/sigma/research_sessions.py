@@ -20205,8 +20205,10 @@ def _protocol_completion_recovery_plan(
             if valid_pending_pair:
                 try:
                     pair = accepted_pair(record, branch, record["id"], pending_cycle)
-                    saved_proposal = branch.get("pending_iteration_proposal")
-                    if saved_proposal is not None:
+                    if "pending_iteration_proposal" in branch:
+                        saved_proposal = branch["pending_iteration_proposal"]
+                        if not isinstance(saved_proposal, dict):
+                            raise ValueError("Invalid saved iteration proposal")
                         restore_proposal(pair, saved_proposal)
                         if record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION:
                             adaptive_selected_question(pair, saved_proposal["adaptive"])

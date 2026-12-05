@@ -6113,7 +6113,6 @@ async def test_live_transcript_projects_real_dispatch_before_and_after_acceptanc
                 await research_sessions.control_session(str(path), session_id, "pause")
 
 
-
 async def test_resume_saved_pending_pair_after_import(path: Path) -> None:
     """Exercise the actual provider boundary and normal paired artifact commit after import."""
     from sigma.project_email import email_project_bundle
@@ -6129,6 +6128,22 @@ async def test_resume_saved_pending_pair_after_import(path: Path) -> None:
     rejected = False
     interrupt = True
     original_wave = research_sessions._portfolio_run_selected
+    supervised_before_commit = []
+
+    async def supervise_spy(session_id, project_path, strategy_id, cycle, lock):
+        async with lock:
+            snapshot = research_sessions._read(project_path, session_id)
+            if not interrupt and strategy_id == ids[0] and cycle == 3:
+                already_committed = any(
+                    row["strategy_id"] == strategy_id and row["strategy_cycle"] == cycle
+                    for row in snapshot["artifacts"]
+                )
+                if not already_committed:
+                    pair = research_sessions._supervisor_pair_input(snapshot, strategy_id, cycle)
+                    branch = next(
+                        row for row in snapshot["strategy_runs"] if row["strategy_id"] == strategy_id
+                    )
+                    supervised_before_commit.append((branch["cycle"], pair is not None))
 
     async def handler(request):
         nonlocal rejected
@@ -6169,9 +6184,7 @@ async def test_resume_saved_pending_pair_after_import(path: Path) -> None:
             {"type": "response.created", "sequence_number": 0, "response": {"id": response_id}},
             {"type": "response.completed", "sequence_number": 1, "response": envelope},
         ]
-        body = "".join(
-            f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events
-        )
+        body = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=body)
 
     async def interrupt_wave(session_id, project_path, selected, semaphore, lock, run_wave):
@@ -6193,7 +6206,7 @@ async def test_resume_saved_pending_pair_after_import(path: Path) -> None:
     with (
         patch.object(research_sessions, "auth_context", new=AsyncMock(return_value=credential)),
         patch.object(research_sessions, "configuration", new=AsyncMock(return_value=config)),
-        patch.object(research_sessions, "_supervise_completed_pairs", new=AsyncMock()),
+        patch.object(research_sessions, "_portfolio_supervisor_call", new=supervise_spy),
         patch.object(research_sessions, "_portfolio_run_selected", new=interrupt_wave),
         patch(
             "sigma.research_sessions.httpx.AsyncClient",
@@ -6229,7 +6242,40 @@ async def test_resume_saved_pending_pair_after_import(path: Path) -> None:
             if step["status"] == "completed"
         }
         assert len(accepted) == 16
-        assert research_sessions._protocol_completion_recovery_plan(record)[0] is not None
+        original_plan, error = research_sessions._protocol_completion_recovery_plan(record)
+        assert error is None and original_plan is not None
+        assert not any(
+            step["strategy_id"] == ids[1] and step["role"] == "skeptic" and step["cycle"] == 3
+            for step in record["steps"]
+        )
+        rejection = next(
+            step for step in record["steps"] if step.get("failure_kind") == "provider_limited"
+        )
+        assert rejection["strategy_id"] == ids[2] and rejection["role"] == "skeptic"
+        assert rejection["cycle"] == 3 and rejection["status"] == "failed"
+        assert rejection["provider_input_audit"]["status"] == "provider_response_rejected"
+        assert rejection["attempt_id"] == rejection["id"]
+        planned = {item["strategy_id"]: item for item in original_plan["branches"]}
+        assert planned[ids[1]]["recovery_context"]["prior_attempt_ids"] == []
+        assert planned[ids[2]]["recovery_context"]["prior_attempt_ids"] == [rejection["id"]]
+        assert original_plan["had_provider_limit_rejection"]
+
+        unknown = deepcopy(record)
+        uncertain = next(step for step in unknown["steps"] if step["id"] == rejection["id"])
+        uncertain["status"] = "interrupted"
+        uncertain["failure_kind"] = "interrupted"
+        uncertain["attempt_status"] = "unknown"
+        uncertain["provider_input_audit"]["status"] = "call_interrupted_dispatch_unknown"
+        assert research_sessions._provider_limit_safe_plan(unknown)[0] is None
+        plan, error = research_sessions._protocol_completion_recovery_plan(unknown)
+        assert error is None and plan is not None
+        item = next(row for row in plan["branches"] if row["strategy_id"] == ids[2])
+        assert item["role"] == "skeptic" and item["cycle"] == 3
+        assert item["recovery_context"]["prior_attempt_ids"] == [rejection["id"]]
+        assert "unknown completion status" in item["recovery_context"]["reason"]
+        uncertain["cycle"] = 4
+        plan, error = research_sessions._protocol_completion_recovery_plan(unknown)
+        assert plan is None and error is not None and "will not replay" in error
         corrupt = deepcopy(record)
         corrupt["strategy_runs"][0]["pending_skeptic"] = None
         plan, error = research_sessions._protocol_completion_recovery_plan(corrupt)
@@ -6238,8 +6284,31 @@ async def test_resume_saved_pending_pair_after_import(path: Path) -> None:
         corrupt["strategy_runs"][0]["pending_skeptic"]["response"] = "Wrong saved output."
         plan, error = research_sessions._protocol_completion_recovery_plan(corrupt)
         assert plan is None and error is not None and "unreviewed Investigator" in error
+        duplicate = deepcopy(record)
+        saved_skeptic = next(
+            step
+            for step in duplicate["steps"]
+            if step["strategy_id"] == ids[0] and step["role"] == "skeptic" and step["cycle"] == 3
+        )
+        duplicate["steps"].append({**saved_skeptic, "id": str(uuid4())})
+        plan, error = research_sessions._protocol_completion_recovery_plan(duplicate)
+        assert plan is None and error is not None and "duplicate accepted" in error
+        pair = research_sessions.accepted_pair(record, branches[ids[0]], record["id"], 3)
+        proposal = research_sessions.proposal_checkpoint(
+            pair,
+            branches[ids[0]]["pending_skeptic"],
+            record["cycle_limit"],
+            record["calls_used"],
+            record["call_limit"],
+        )
+        for invalid in (None, [], "bad proposal", {**proposal, "skeptic_step_id": str(uuid4())}):
+            corrupt = deepcopy(record)
+            corrupt["strategy_runs"][0]["pending_iteration_proposal"] = invalid
+            plan, error = research_sessions._protocol_completion_recovery_plan(corrupt)
+            assert plan is None and error is not None and "unreviewed Investigator" in error
+        brief = "Check the remaining boundary. Receipt marker Butterfly."
         queued = await research_sessions.submit_intervention(
-            str(path), started["id"], "priority", "Check the remaining boundary.", ids
+            str(path), started["id"], "priority", brief, ids
         )
         assert len(queued["interventions"][-1]["deliveries"]) == 6
         payload, _ = email_project_bundle(str(path))
@@ -6276,6 +6345,19 @@ async def test_resume_saved_pending_pair_after_import(path: Path) -> None:
     assert final["steps"][: len(before["steps"])] == before["steps"]
     assert final["artifacts"][:6] == before["artifacts"]
     assert final["source_session_id"] == before["source_session_id"]
+    assert supervised_before_commit == [(3, True)]
+    preserved_rejection = next(step for step in final["steps"] if step["id"] == rejection["id"])
+    assert preserved_rejection["provider_input_audit"] == rejection["provider_input_audit"]
+    assert preserved_rejection["attempt_id"] == rejection["attempt_id"]
+    replacement = next(
+        step
+        for step in final["steps"]
+        if step["strategy_id"] == ids[2]
+        and step["role"] == "skeptic"
+        and step["cycle"] == 3
+        and step["status"] == "completed"
+    )
+    assert replacement["attempt_id"] != rejection["attempt_id"]
     new_requests = requests[prior_count:]
     assert not accepted.intersection(key for key, _ in new_requests)
     for strategy_id, expected_role, expected_cycle in (
@@ -6289,6 +6371,23 @@ async def test_resume_saved_pending_pair_after_import(path: Path) -> None:
     assert len(intervention["deliveries"]) == 6
     assert all(row["attempts"] for row in intervention["deliveries"])
     assert intervention["status"] == "acknowledged"
+    for strategy_id in ids:
+        for role in ("investigator", "skeptic"):
+            expected_cycle = 4 if strategy_id == ids[0] or role == "investigator" else 3
+            key, guidance = next(
+                item for item in new_requests if item[0][:2] == (strategy_id, role)
+            )
+            assert key[2] == expected_cycle
+            assert any(
+                row["intervention_id"] == intervention["id"] and row["text"] == brief
+                for row in guidance
+            )
+            delivery = next(
+                row
+                for row in intervention["deliveries"]
+                if row["strategy_id"] == strategy_id and row["role"] == role
+            )
+            assert delivery["attempts"][0]["cycle"] == expected_cycle
     slots = [
         (step["strategy_id"], step["role"], step["cycle"])
         for step in final["steps"]
