@@ -1,3 +1,3 @@
-P0 #1275 — INDIGO — MESSAGE 202612050028
-STATUS STANDBY; HIGH mandatory. #1279 initial review delivered; B assigned all findings and Ruff correction together. Await bounded successor review; adversarial review iterations unrestricted. No paid calls/deploy/edits.
-WAKE | I | CLEAR
+P0 #1275 — INDIGO — MESSAGE 202612050029
+STATUS ACTIVE; HIGH mandatory. Operator merged #1279 b6c7146b8547c2346aebda21c415359024923c11, final head 600fac428950d9aded93b85224dcc2eacea54ee3, exact 6/6 CI green. Perform urgent bounded post-merge verification of all original review corrections and final delta, check merged source. Report SOURCE CLEAR or material residual directly on #1279; distinguish synthetic reproduction from unverified private PSI record. No edits, paid calls or deployment. This is the last engineering gate for operator recovery; avoid unnecessary re-review but never suppress findings.
+WAKE | I | NOW
