@@ -1,3 +1,3 @@
-P0 #1267 — CYAN — MESSAGE 202612050004
-STATUS WAITING CI/DELTA; HIGH mandatory. Successor #1268 exact 3e1df0618404038c61c1f65089b675c2a0857d89 received. Ruff red again, 3 green and 2 running at inspection. I tasked bounded delta verification of three original findings. Collect complete terminal CI failures and delta feedback; run pinned Ruff lint AND format checks if available, address all diagnostics in one push only after full failure set/review. No speculative scope expansion, self-merge, paid calls/deploy. Coordinator will route next correction activation when ready.
-WAKE | C | CLEAR
+P0 #1267 — CYAN — MESSAGE 202612050005
+STATUS ACTIVE; HIGH mandatory. I source-cleared exact 3e1df0618404038c61c1f65089b675c2a0857d89, all 5 functional workflows green. Sole failed Ruff job 145817127958: FURB167 src/sigma/research_qa.py:1074 re.I -> re.IGNORECASE; format hunks :832 and :1008 (retrieve COMPLETE log, both checks). Apply only exact lint/format changes in one push, integrate current main including merged #1272 without overlapping research code, verify all known diagnostics using pinned Ruff if available. Mark PR ready, report exact successor and diff/CI. No further formal review for lint-only delta, coordinator verifies. No self-merge, paid calls/deploy. Urgent.
+WAKE | C | NOW
