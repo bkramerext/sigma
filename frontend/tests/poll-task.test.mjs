@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createPollTask } from '../src/poll-task.ts';
+import { createPollTask, finishRead } from '../src/poll-task.ts';
 
 function deferred() {
   let resolve;
@@ -67,4 +67,39 @@ test('rejection releases the gate for a later retry', async () => {
     await task.tick();
     assert.equal(count, 2);
   } finally { task.dispose(); }
+});
+
+test('early parallel read rejection preserves the original error and aborts a held sibling', async () => {
+  const controller = new AbortController();
+  const failure = new Error('library read failed');
+  let outstanding = 1;
+  let finalized = false;
+  const held = new Promise((resolve, reject) => {
+    controller.signal.addEventListener('abort', () => {
+      outstanding--;
+      reject(controller.signal.reason);
+    }, { once: true });
+  });
+  async function refresh() {
+    try {
+      await Promise.all([Promise.reject(failure), held]);
+    } finally {
+      finishRead(controller, () => {
+        assert.equal(controller.signal.aborted, false);
+        assert.equal(outstanding, 1);
+        finalized = true;
+      });
+    }
+  }
+  await assert.rejects(refresh(), error => error === failure);
+  assert.equal(finalized, true);
+  assert.equal(controller.signal.aborted, true);
+  assert.equal(outstanding, 0);
+});
+
+test('read finalization also aborts siblings if finalization throws', () => {
+  const controller = new AbortController();
+  const failure = new Error('finalization failed');
+  assert.throws(() => finishRead(controller, () => { throw failure; }), error => error === failure);
+  assert.equal(controller.signal.aborted, true);
 });

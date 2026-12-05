@@ -27,7 +27,7 @@ import { activatePaperScoreStep, preferredPaperScore } from './paper-score-actio
 import { activeScoringPaperIds, automaticScorePhase, completedScoringPaperIds, savedPaperScoreDisplay } from './paper-score-handoff';
 import { PaperElapsedProjection, scoringActivityLabel } from './paper-elapsed';
 import { paperGenerationFailureNotice } from './paper-generation-error';
-import { createPollTask } from './poll-task';
+import { createPollTask, finishRead } from './poll-task';
 import { createRoot } from 'react-dom/client';
 import { AlpogePublicationPage, PublicNotFoundPage } from './PublicationPage';
 import './style.css';
@@ -4228,12 +4228,16 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       if (!obsolete()) setError(errorMessage(cause));
     } finally {
       window.clearTimeout(deadline);
-      if (currentRead() && (!controller.signal.aborted || timedOut)) {
-        if (timedOut) setError('Paper library read timed out.');
-        if (!initialPaperActivityReported.current) { initialPaperActivityReported.current = true; onInitialActivity(null); }
-        setLoading(false);
-      }
-      if (paperRefreshRead.current === controller) paperRefreshRead.current = null;
+      // Promise.all can reject before its other fetches settle. Release the
+      // whole read scope after reporting the original failure, not just its timer.
+      finishRead(controller, () => {
+        if (currentRead() && (!controller.signal.aborted || timedOut)) {
+          if (timedOut) setError('Paper library read timed out.');
+          if (!initialPaperActivityReported.current) { initialPaperActivityReported.current = true; onInitialActivity(null); }
+          setLoading(false);
+        }
+        if (paperRefreshRead.current === controller) paperRefreshRead.current = null;
+      });
     }
   }
   useEffect(() => {

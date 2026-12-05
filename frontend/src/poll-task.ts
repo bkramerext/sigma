@@ -30,3 +30,12 @@ export function createPollTask(
   }
   return { tick, dispose };
 }
+
+/** Finalize visible read state before aborting any unfinished sibling fetches. */
+export function finishRead(controller: AbortController, finalize: () => void): void {
+  try {
+    finalize();
+  } finally {
+    controller.abort();
+  }
+}
