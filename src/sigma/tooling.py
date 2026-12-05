@@ -268,6 +268,7 @@ def run_tooling(command: str) -> int:
             [*python, "python", "tests/test_paper_stop_preflight.py"],
             [*python, "python", "tests/test_paper_recovery_actions.py"],
             [*python, "python", "tests/test_responsiveness_controls.py"],
+            [*python, "python", "tests/test_publication_audit.py"],
         ]
     # CI has a separate fast Ruff job; preserve lint/format for local ./sigma test.
     if command == "test" and os.environ.get("SIGMA_CI_SEPARATE_RUFF") == "1":
@@ -310,6 +311,7 @@ def run_tooling(command: str) -> int:
                     "tests/model_connection.py",
                     "tests/research_batch.py",
                     "tests/test_paper_preview_markdown.py",
+                    "tests/test_publication_audit.py",
                     "tests/test_provider_schema_contract.py",
                 )
             ):
