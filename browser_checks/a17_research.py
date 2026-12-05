@@ -920,6 +920,32 @@ with sync_playwright() as playwright:
         """async ({path, id}) => await (await fetch('/api/projects/research-sessions/' + id + '?' + new URLSearchParams({path}))).json()""",
         {"path": path, "id": pause_row.get_attribute("data-session-id")},
     )
+    def expect_workspace_activity(active):
+        # Use the real activity endpoint, not a mocked global projection.
+        page.wait_for_function(
+            """async ({id, active}) => {
+                const response = await fetch('/api/projects/recent/activity', {cache: 'no-store'});
+                if (!response.ok) return false;
+                const row = (await response.json()).projects.find(item => item.id === id);
+                return row?.research_running === active;
+            }""",
+            arg={"id": running_record["project_id"], "active": active},
+            polling=500,
+            timeout=10000,
+        )
+        page.wait_for_function(
+            """active => {
+                const href = document.querySelector('link[rel="icon"]')?.getAttribute('href');
+                return active
+                    ? href?.startsWith('data:image/svg+xml,') &&
+                        decodeURIComponent(href).includes('fill="#55bd70"')
+                    : href === '/favicon.svg';
+            }""",
+            arg=active,
+            timeout=10000,
+        )
+
+    expect_workspace_activity(True)
     has_live_text = bool(
         running_record.get("current_action") or running_record.get("current_question")
     )
@@ -978,6 +1004,7 @@ with sync_playwright() as playwright:
     expect(dot).to_have_css("animation-name", "none")
     page.get_by_role("button", name="Stop research session", exact=True).click()
     expect(pause_row.locator(".session-status")).to_contain_text("stopped", timeout=5000)
+    expect_workspace_activity(False)
     expect(pause_row.locator(".outcome-provider-attempts")).to_be_visible()
     expect(pause_row.get_by_role("button", name="Remove", exact=True)).to_be_visible()
     pause_row.get_by_role("button", name="Resume", exact=True).click()
@@ -987,8 +1014,11 @@ with sync_playwright() as playwright:
     expect(pause_row.locator(".session-remove-link")).to_have_count(0)
     expect(pause_row.locator(".session-remove-actions")).to_have_count(0)
     expect(page.get_by_role("group", name="Confirm resume Session 2")).to_have_count(0)
+    expect(pause_row.locator(".session-status")).to_contain_text("running", timeout=10000)
+    expect_workspace_activity(True)
     pause_row.get_by_role("button", name="Stop", exact=True).click()
     expect(pause_row.locator(".session-status")).to_contain_text("stopped", timeout=5000)
+    expect_workspace_activity(False)
     expect(pause_row.get_by_role("button", name="Remove", exact=True)).to_be_visible()
     page.set_viewport_size({"width": 390, "height": 844})
     actions_box = pause_row.locator(".session-heading-actions")
