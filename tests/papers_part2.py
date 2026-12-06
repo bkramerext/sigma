@@ -4814,6 +4814,22 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
     from sigma import editorial_guide
 
     guide = editorial_guide.frozen_snapshot()
+    from pathlib import Path
+
+    legacy_markdown = (Path(__file__).parent / "fixtures" / "editorial_guide_v1.2.md").read_text(
+        encoding="utf-8"
+    )
+    legacy_guide = editorial_guide.validate(
+        {
+            "markdown": legacy_markdown,
+            "version": "1.2",
+            "sha256": "c15116ff87a9cb2d2f32fa99373eed998c1344f04db12f328a4593694e4dd465",
+        }
+    )
+    assert editorial_guide.instructions({"editorial_guide": legacy_guide}).endswith(legacy_markdown)
+    assert "The author should make an argument" not in legacy_markdown
+    assert "The author should make an argument" in guide["markdown"]
+    assert legacy_guide["version"] == "1.2" and guide["version"] == "1.3"
     package, plan = fast_package()
     project = package["sources"][0]["data"]
     question = "Study the candidate argument. " * 300 + "Late commissioning question."
@@ -5278,6 +5294,12 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             seen.append(stage)
             assert payload["instructions"].count(guide["markdown"]) == 1
             instructions = " ".join(payload["instructions"].split())
+            assert "The author should make an argument" in instructions
+            assert "Internal planning roles are not automatically suitable headings" in instructions
+            assert (
+                "individually defensible sentences can become cumulatively burdensome"
+                in instructions
+            )
             assert "first-pass comprehension with economy and precision" in instructions
             assert (
                 "There is no minimum length; write only as much as the distinct reasoning"
@@ -5610,7 +5632,8 @@ def test_editorial_guide_legacy_extraction_reduction_native_wire() -> None:
         data = json.loads(payload["input"])
         stage = payload["text"]["format"]["name"]
         calls.append(stage)
-        assert guide in payload["instructions"]
+        assert payload["instructions"].count(guide) == 1
+        assert "The author should make an argument" in payload["instructions"]
         result: papers.EvidenceBatchResult | papers.LongPaperPlan | papers.LongSectionDraft
         if stage == "sigma_paper_evidence_batch":
             result = papers.EvidenceBatchResult(
@@ -8837,7 +8860,7 @@ def test_publication_boundary_projection_keeps_reader_article_and_audit_distinct
     assert paper.model_dump() == original
     assert boundaries == [boundary, adverse]
     guide = editorial_guide.frozen_snapshot()
-    assert guide["version"] == "1.2"
+    assert guide["version"] == "1.3"
     assert "An explicit request for a tutorial" in guide["markdown"]
     assert "Demonstrate or prove" in guide["markdown"]
     assert "staff-facing brief" in guide["markdown"]
