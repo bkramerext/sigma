@@ -2393,6 +2393,7 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
         render_attempt = 0
         compilation_stage = ""
         diagnostic_sources: list[str] = []
+        compile_stage_events: list[tuple[str, int]] = []
         from editorial_fixture import EditorialFixture
 
         editorial_fixture = EditorialFixture()
@@ -2415,6 +2416,7 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
             return [(0, middle), (middle, len(tex))]
 
         def intermittent_compile(tex: str, **_kwargs) -> bytes:
+            compile_stage_events.append((compilation_stage, render_attempt))
             if compilation_stage == "proofreading":
                 diagnostic_sources.append(tex)
                 return b"%PDF-diagnostics-fixture"
@@ -2470,7 +2472,13 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
                 assert checkpoint is not None
                 assert checkpoint["proofreading"]["provider_calls_attempted"] == 2
                 expected_prior = 0 if options["details"] is False else 2
-                assert checkpoint["proofreading_calls_prior"] == expected_prior
+                assert checkpoint["proofreading_calls_prior"] == expected_prior, (
+                    options,
+                    checkpoint["proofreading_calls_prior"],
+                    expected_prior,
+                    compile_stage_events,
+                    len(editorial_fixture.calls),
+                )
             preflight = papers.preflight(
                 str(path),
                 expected_project_id=view.project.id,
