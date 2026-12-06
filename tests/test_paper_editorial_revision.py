@@ -58,6 +58,7 @@ class Provider:
         self.rows: dict[str, dict] = {}
         self.covered: list[str] = []
         self.interrupt = False
+        self.block_cross_section = False
 
     async def __call__(self, name, payload, prompt, model, usage):
         self.calls.append(name)
@@ -110,7 +111,11 @@ class Provider:
                 if self.edit
                 else [],
                 rationale="Revise redundant prose." if self.edit else "Existing prose suffices.",
-                blocking_problems=[],
+                blocking_problems=(
+                    [e.Finding(ids=targets, explanation="A material cross-section paragraph move is required.")]
+                    if self.block_cross_section
+                    else []
+                ),
                 editable_ids=[key for node in payload["children"] for key in node["editable_ids"]],
                 section_order=[
                     key
@@ -258,6 +263,15 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         await self.run_stage("diagnosis-1")
         assert self.saved is not None
         self.assertEqual(len(self.saved["units"]["diagnosis-1"]["attempts"]), 2)
+
+    async def test_unsupported_cross_section_move_blocks_acceptance(self):
+        self.provider.block_cross_section = True
+        with self.assertRaises(e.EditorialError):
+            await self.run_stage()
+        assert self.saved is not None
+        self.assertEqual(self.saved["status"], "failed")
+        self.assertEqual(self.saved["original"], self.original)
+        self.assertNotIn("acceptance", self.saved)
 
     async def test_rejection_is_bounded(self):
         self.provider.reject = True
