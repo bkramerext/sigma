@@ -80,6 +80,7 @@ class Plan(Strict):
     rationale: str = Field(min_length=1, max_length=1000)
     blocking_problems: list[Finding] = Field(max_length=24)
     editable_ids: list[str] = Field(max_length=1536)
+    section_order: list[str] = Field(max_length=48)
 
 
 class Patch(Strict):
@@ -261,7 +262,12 @@ def _tokens(text: str) -> list[str]:
     return [match.group() for match in _PROTECTED.finditer(text)]
 
 
-def apply_edits(original: dict, rows: list[dict], edits: list[Patch]) -> tuple[dict, list[dict]]:
+def apply_edits(
+    original: dict,
+    rows: list[dict],
+    edits: list[Patch],
+    section_order: list[str] | None = None,
+) -> tuple[dict, list[dict]]:
     """Atomic exact patches; section order and visual inventory are immutable."""
     indexed = {row["id"]: row for row in rows}
     by_id = {edit.id: edit for edit in edits}
@@ -344,12 +350,51 @@ def apply_edits(original: dict, rows: list[dict], edits: list[Patch]) -> tuple[d
             if placement in heading_changes:
                 visual["placement_after_section"] = heading_changes[placement]
 
+    section_index_map = {index: index for index in range(len(new_sections))}
+    if section_order is not None:
+        heading_rows = {
+            row["id"]: row["path"][1]
+            for row in rows
+            if row["path"][:1] == ["sections"]
+            and len(row["path"]) == 3
+            and row["path"][2] == "heading"
+        }
+        original_ids = [
+            key for key, index in sorted(heading_rows.items(), key=lambda item: item[1])
+        ]
+        _require(
+            len(section_order) == len(original_ids)
+            and len(set(section_order)) == len(section_order)
+            and set(section_order) == set(original_ids),
+            "Section reorder must name every stable section identity exactly once.",
+        )
+        headings = [section["heading"] for section in new_sections]
+        _require(
+            len(set(headings)) == len(headings),
+            "Section reorder requires unique headings for reference reconciliation.",
+        )
+        ordered_old_indexes = [heading_rows[key] for key in section_order]
+        section_index_map = {
+            old_index: new_index for new_index, old_index in enumerate(ordered_old_indexes)
+        }
+        candidate["sections"] = [new_sections[index] for index in ordered_old_indexes]
+        for kind in ("diagrams", "maps"):
+            for visual in candidate.get(kind, []):
+                placement = visual.get("placement_after_section")
+                if placement is not None:
+                    _require(
+                        headings.count(placement) == 1,
+                        "Section reorder cannot reconcile an ambiguous visual reference.",
+                    )
+
     paired = []
     for row in rows:
         path = list(row["path"])
         value = projected[row["id"]]
         final_path = None
         if row["id"] not in destinations:
+            if len(path) >= 2 and path[0] == "sections":
+                path[1] = section_index_map[path[1]]
             if len(path) >= 4 and path[0] == "sections" and path[2] == "paragraphs":
                 mapping = removed.get(tuple(path[:3]), {})
                 path[3] -= sum(index < path[3] for index in mapping)
@@ -670,6 +715,18 @@ async def revise(
                 [key for node in plan_nodes for key in node.get("editable_ids", [])],
                 "plan editable IDs",
             )
+            expected_section_order = [
+                row["id"]
+                for row in rows
+                if row["path"][:1] == ["sections"]
+                and len(row["path"]) == 3
+                and row["path"][2] == "heading"
+            ]
+            _require(
+                len(plan.section_order) == len(expected_section_order)
+                and set(plan.section_order) == set(expected_section_order),
+                "Editorial plan omitted or duplicated a stable section identity.",
+            )
             _require(
                 not plan.blocking_problems, "Editorial plan requires unsupported material edits."
             )
@@ -704,7 +761,9 @@ async def revise(
                 )
                 _exact([patch.id for patch in result.edits], issue.targets, "patch targets")
                 edits.extend(result.edits)
-            candidate, paired = apply_edits(original, rows, edits)
+            candidate, paired = apply_edits(
+                original, rows, edits, section_order=plan.section_order
+            )
             _require(validate(deepcopy(candidate)) == candidate, "Candidate is not canonical.")
             state["candidate"] = candidate
             state["candidate_sha256"] = digest(candidate)
