@@ -162,6 +162,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["diagrams"][0]["placement_after_section"], "Consent and response")
         self.assertEqual(result["claims"], before["claims"])
         self.assertCountEqual(self.provider.covered, [row["id"] for row in e.manifest(before)])
+        assert self.saved is not None
         self.assertEqual(e.accepted_candidate(self.saved), result)
         calls = len(self.provider.calls)
         self.assertEqual(await self.run_stage(), result)
@@ -173,6 +174,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
             ["A substantive detail of the response. " * 35 for _ in range(65)]
         )
         result = await self.run_stage()
+        assert self.saved is not None
         self.assertEqual(result, self.original)
         self.assertGreater(self.provider.calls.count("sigma_editorial_diagnosis"), 1)
         self.assertCountEqual(self.provider.covered, [row["id"] for row in e.manifest(result)])
@@ -182,6 +184,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         self.provider.interrupt = True
         with self.assertRaises(asyncio.CancelledError):
             await self.run_stage()
+        assert self.saved is not None
         self.assertEqual(self.saved["units"]["diagnosis-1"]["attempts"][-1]["status"], "dispatched")
         with self.assertRaises(e.EditorialError):
             await self.run_stage()
@@ -189,12 +192,14 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
             await self.run_stage("wrong-unit")
         self.assertEqual(len(self.provider.calls), 1)
         await self.run_stage("diagnosis-1")
+        assert self.saved is not None
         self.assertEqual(len(self.saved["units"]["diagnosis-1"]["attempts"]), 2)
 
     async def test_rejection_is_bounded(self):
         self.provider.reject = True
         with self.assertRaises(e.EditorialError):
             await self.run_stage()
+        assert self.saved is not None
         self.assertEqual(self.saved["status"], "failed")
         self.assertEqual(len(self.saved["rejections"]), 2)
         self.assertEqual(self.saved["original"], self.original)
@@ -208,10 +213,19 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows, e.manifest(reordered))
         protected = next(row for row in rows if row["path"] == ["claims", 0, "status"])
         with self.assertRaises(e.EditorialError):
-            e.apply_edits(self.original, rows, [e.Patch(
-                id=protected["id"], expected_sha256=protected["sha256"],
-                replacement="established", consolidated_into=None, rationale="Invalid strengthening"
-            )])
+            e.apply_edits(
+                self.original,
+                rows,
+                [
+                    e.Patch(
+                        id=protected["id"],
+                        expected_sha256=protected["sha256"],
+                        replacement="established",
+                        consolidated_into=None,
+                        rationale="Invalid strengthening",
+                    )
+                ],
+            )
 
 
 if __name__ == "__main__":
