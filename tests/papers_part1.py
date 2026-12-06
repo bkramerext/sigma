@@ -276,7 +276,7 @@ def test_paper_evidence_projections_exclude_request_and_acquisition_provenance()
 def test_canonical_document_index_reaches_fallback_section_inputs() -> None:
     package, _ = fast_package()
     package["editorial_guide"] = papers.editorial_guide.frozen_snapshot()
-    assert package["editorial_guide"]["version"] == "1.2"
+    assert package["editorial_guide"]["version"] == "1.3"
     project = package["sources"][0]["data"]
     project.update(
         {
@@ -2924,7 +2924,7 @@ def test_editorial_revision_local_numbering_and_claim_status() -> None:
     legacy = papers._tex(paper, [], "a" * 64, math_style=True)
     assert "Lemma 1.1." in legacy
     assert r"\section{Open obligations}" in legacy
-    assert editorial_guide.frozen_snapshot()["version"] == "1.2"
+    assert editorial_guide.frozen_snapshot()["version"] == "1.3"
 
     # Status distinctions survive native schema validation and reference
     # repair; missing evidence still downgrades supported status, never promotes.
@@ -5084,6 +5084,7 @@ def _run_publication_checkpoint_recovery_scenario(
         async def author(package, *_args):
             nonlocal author_calls
             author_calls += 1
+            assert package["editorial_guide"] == papers.editorial_guide.frozen_snapshot()
             source = next(item["id"] for item in package["sources"] if item["kind"] == "project")
             authored = draft(source)
             if interrupt_at == "pdf":
