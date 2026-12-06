@@ -6365,7 +6365,11 @@ def test_one_shot_publishes_with_repaired_claim_links() -> None:
         assert saved["draft"]["abstract_claim_ids"] == ["C1"]
         assert saved["draft"]["claims"][0]["status"] == "unresolved"
         assert saved["draft"]["claims"][0]["evidence_refs"] == []
-        assert saved["generation"]["provider_calls_attempted"] == 2
+        assert saved["generation"]["provider_calls_attempted"] == (
+            1
+            + saved["generation"]["editorial_provider_calls"]
+            + saved["generation"]["proofreading"]["provider_calls_attempted"]
+        )
         assert saved["generation"]["proofreading"]["attempted"] is True
         assert any("not established" in x for x in saved["draft"]["limitations"])
         assert saved["pdf_available"] is True

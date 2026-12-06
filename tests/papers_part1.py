@@ -2538,7 +2538,14 @@ def _exercise_diagram_compile_fallback(*, mixed: bool) -> None:
             provider_calls += 1
             return authored, config["model"]
 
-        async def fake_proofreader(_context, *_args, **_kwargs):
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def fake_proofreader(_context, *_args, **kwargs):
+            editorial = editorial_fixture.respond(_context, **kwargs)
+            if editorial is not None:
+                return editorial
             if r"\\alpha" not in _context["exact_tex_chunk"]:
                 return papers.TeXProofreadResult(corrections=[]), config["model"]
             return (
@@ -2624,7 +2631,9 @@ def _exercise_diagram_compile_fallback(*, mixed: bool) -> None:
         assert r"\begin{longtable}" in successful_tex[0]
         assert saved["snapshot_sha256"] == snapshot_hash
         assert saved["generation"]["provider_calls_attempted"] == (
-            3 + saved["generation"]["publication_compiler_calls"]
+            3
+            + saved["generation"]["editorial_provider_calls"]
+            + saved["generation"]["publication_compiler_calls"]
         )
         assert saved["generation"]["proofreading"]["provider_calls_attempted"] == 2
         assert saved["generation"]["proofreading"]["correction_categories"] == ["math_notation"]
