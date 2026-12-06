@@ -2393,15 +2393,18 @@ def _snapshot(
     # source material and must never be cited as research evidence.
     from sigma import project_types
 
-    type_record = project_types.get_type(str(project_data.get("investigation_type", "default")))
-    if type_record is not None:
-        publication_references = list(type_record.publication_standards_references)
+    type_id = str(project_data.get("investigation_type", "default"))
+    saved_type = project_data.get("project_type_snapshot")
+    if saved_type is not None:
+        normalized_snapshot = project_types.normalize_project_snapshot(saved_type, type_id)
+        if normalized_snapshot is None:
+            raise ProjectError("Saved project publication standards snapshot is invalid.")
+        publication_references = list(normalized_snapshot["publication_standards_references"])
     else:
-        saved_type = project_data.get("project_type_snapshot")
+        # Legacy projects without a frozen snapshot may use the current member's catalog.
+        type_record = project_types.get_type(type_id)
         publication_references = (
-            saved_type.get("publication_standards_references", [])
-            if isinstance(saved_type, dict)
-            else []
+            list(type_record.publication_standards_references) if type_record is not None else []
         )
     # Preserve the URL-only contract for older authoring paths and snapshots,
     # alongside the named records used by current agents and the UI.
@@ -6455,6 +6458,11 @@ def progress_status(path: str) -> dict[str, Any] | None:
     return {
         "status": status,
         "stage": state["stage"],
+        **(
+            {"editorial_stage_version": 1}
+            if state.get("editorial_stage_version") == 1
+            else {}
+        ),
         **(
             {"automatically_score_paper": state["automatically_score_paper"]}
             if "automatically_score_paper" in state
@@ -15306,6 +15314,11 @@ async def _generate_impl(
             elapsed = whole_elapsed()
             saved_progress: dict[str, Any] = {
                 "run_id": run_id,
+                **(
+                    {"editorial_stage_version": 1}
+                    if work.get("editorial_stage_version") == 1
+                    else {}
+                ),
                 "status": "complete" if state == "complete" else "running",
                 "stage": stage,
                 "current": current,
@@ -16532,6 +16545,11 @@ async def _generate_impl(
                     _frozen_research_diagnostics(package) if include_validation_notes else None
                 ),
                 "source_reference_map": source_reference_map,
+                "reader_reference_map": (
+                    paper_source_citations.reader_reference_labels(package)
+                    if work["paper_render_revision"] >= 14
+                    else None
+                ),
                 "scholarly_audit": scholarly_audit,
                 "scholarly_bibliography": scholarly_bibliography,
                 "reader_citations": reader_citations,
