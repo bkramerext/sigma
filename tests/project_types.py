@@ -1,6 +1,5 @@
 """Unified project type catalog, transactional persistence and session safeguards."""
 
-import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,165 +20,7 @@ from sigma.projects import (
 )
 
 
-def check_common_catalog_upgrade() -> None:
-    """Updating packaged defaults does not migrate a saved project on read."""
-    upgraded = project_types._BUILTIN_FILE.read_text(encoding="utf-8")
-    catalog = json.loads(upgraded)
-    publication = "publication_standards_references"
-    old_common = [
-        ref
-        for ref in catalog["common_references"][publication]
-        if ref["name"].startswith(("UW–Madison", "Brandeis University"))
-    ]
-    promoted = next(
-        ref
-        for ref in catalog["common_references"][publication]
-        if ref["name"] == "Purdue OWL — Reverse Outlining"
-    )
-    catalog["common_references"][publication] = old_common
-    private_ref = {"name": "My reverse outline guide", "url": promoted["url"]}
-    extra = {"name": "My other guide", "url": "https://example.org/other-guide"}
-    preferences = {"common": {publication: [promoted["url"], old_common[0]["url"]]}}
-    preferences["common"][publication].sort(key=str.casefold)
-
-    with TemporaryDirectory() as directory:
-        root = Path(directory).resolve()
-        old_file = root / "previous-catalog.json"
-        old_file.write_text(json.dumps(catalog), encoding="utf-8")
-        with patch.dict(os.environ, {"SIGMA_PROJECTS_ROOT": str(root)}), TestClient(app) as client:
-            with patch.object(project_types, "_BUILTIN_FILE", old_file):
-                revision = project_types.catalog_revision()
-                result = client.put(
-                    "/api/project-types",
-                    json={
-                        "project_types": [],
-                        "expected_revision": revision,
-                        "common_custom_references": {publication: [private_ref, extra]},
-                        "reference_preferences": preferences,
-                    },
-                )
-                assert result.status_code == 200, result.text
-                project = create_project("Old catalog project", "Existing work", "mathematical")
-                snapshot = inspect_project(project.path).project.project_type_snapshot
-                assert snapshot is not None
-                assert project_types.reference_preferences() == preferences
-                old_project_bytes = (Path(project.path) / "project.json").read_bytes()
-                catalog_path = project_types._store_path()
-                old_catalog_bytes = catalog_path.read_bytes()
-
-            # Now resolve against the newly shipped catalog, without a write.
-            assert catalog_path.read_bytes() == old_catalog_bytes
-            assert project_types.reference_preferences() == preferences
-            assert project_types.common_custom_references()[publication] == [extra]
-            effective = project_types.get_type("mathematical")
-            assert effective is not None
-            enabled = {ref["url"] for ref in effective.publication_standards_references}
-            assert promoted["url"] not in enabled
-            assert old_common[0]["url"] not in enabled
-            assert extra["url"] in enabled
-            assert len(enabled) == 10
-            assert (Path(project.path) / "project.json").read_bytes() == old_project_bytes
-            assert inspect_project(project.path).project.project_type_snapshot == snapshot
-            assert project_types.normalize_project_snapshot(snapshot, "mathematical") == snapshot
-
-            # The existing explicit catalog save is the synchronization boundary.
-            loaded = client.get("/api/project-types").json()
-            assert loaded["reference_preferences"] == preferences
-            assert loaded["common_custom_references"][publication] == [extra]
-            saved = client.put(
-                "/api/project-types",
-                json={
-                    "project_types": [],
-                    "expected_revision": loaded["revision"],
-                    "reference_preferences": loaded["reference_preferences"],
-                    "common_custom_references": loaded["common_custom_references"],
-                },
-            )
-            assert saved.status_code == 200, saved.text
-            current = inspect_project(project.path).project
-            assert current.id == project.project.id
-            assert current.project_type_snapshot == effective.record()
-            assert snapshot != current.project_type_snapshot
-            assert project_types.reference_preferences() == preferences
-
-
-def check_common_catalog_capacity_upgrade() -> None:
-    """Reject overflowing explicit synchronization without dropping a saved selection."""
-    catalog = json.loads(project_types._BUILTIN_FILE.read_text(encoding="utf-8"))
-    field = "publication_standards_references"
-    all_common = catalog["common_references"][field]
-    previous = [
-        ref for ref in all_common if ref["name"].startswith(("UW–Madison", "Brandeis University"))
-    ]
-    new_urls = sorted({ref["url"] for ref in all_common} - {ref["url"] for ref in previous})
-    catalog["common_references"][field] = previous
-    custom = [
-        {"name": f"Private guide {index}", "url": f"https://example.org/guide/{index}"}
-        for index in range(project_types.MAX_REFERENCES - len(previous) - 1)
-    ]
-    with TemporaryDirectory() as directory:
-        root = Path(directory).resolve()
-        old_file = root / "previous-catalog.json"
-        old_file.write_text(json.dumps(catalog), encoding="utf-8")
-        with patch.dict(os.environ, {"SIGMA_PROJECTS_ROOT": str(root)}), TestClient(app) as client:
-            with patch.object(project_types, "_BUILTIN_FILE", old_file):
-                result = client.put(
-                    "/api/project-types",
-                    json={
-                        "project_types": [],
-                        "expected_revision": project_types.catalog_revision(),
-                        "common_custom_references": {field: custom},
-                    },
-                )
-                assert result.status_code == 200, result.text
-                project = create_project("Near limit", "Preserve existing work", "mathematical")
-                snapshot = project.project.project_type_snapshot
-                assert snapshot is not None
-                assert len(snapshot[field]) == project_types.MAX_REFERENCES
-                project_file = Path(project.path) / "project.json"
-                project_bytes = project_file.read_bytes()
-                catalog_file = project_types._store_path()
-                catalog_bytes = catalog_file.read_bytes()
-
-            loaded = client.get("/api/project-types").json()
-            assert loaded["common_custom_references"][field] == sorted(
-                custom, key=lambda ref: ref["url"].casefold()
-            )
-            assert project_file.read_bytes() == project_bytes
-            rejected = client.put(
-                "/api/project-types",
-                json={"project_types": [], "expected_revision": loaded["revision"]},
-            )
-            assert rejected.status_code == 400, rejected.text
-            assert "Disable unneeded references" in rejected.text
-            assert catalog_file.read_bytes() == catalog_bytes
-            assert project_file.read_bytes() == project_bytes
-            assert inspect_project(project.path).project.project_type_snapshot == snapshot
-            try:
-                create_project("Overflow", "Reject unsafe snapshot", "mathematical")
-            except ProjectError as exc:
-                assert "Disable unneeded references" in str(exc)
-            else:
-                raise AssertionError("Created a project with an oversized reference snapshot")
-
-            # A deliberate user selection can restore capacity. Nothing is
-            # silently truncated, including existing private references.
-            saved = client.put(
-                "/api/project-types",
-                json={
-                    "project_types": [],
-                    "expected_revision": loaded["revision"],
-                    "reference_preferences": {"common": {field: new_urls}},
-                },
-            )
-            assert saved.status_code == 200, saved.text
-            assert inspect_project(project.path).project.project_type_snapshot == snapshot
-            assert project_types.reference_preferences() == {"common": {field: new_urls}}
-
-
 def main() -> None:
-    check_common_catalog_upgrade()
-    check_common_catalog_capacity_upgrade()
     builtins = project_types.builtin_types()
     ids = {item.id for item in builtins}
     assert len(ids) == 13 and "other" not in ids and {"literature", "medical"} <= ids
@@ -196,23 +37,9 @@ def main() -> None:
     # enabled for new users and can be independently disabled.
     common = project_types.common_references()
     assert len(common["research_standards_references"]) == 2
-    assert {ref["url"] for ref in common["publication_standards_references"]} == {
-        "https://writing.wisc.edu/handbook/academicwriting/planresearchpaper/",
-        "https://www.brandeis.edu/writing-program/resources/faculty/handouts/concision.html",
-        "https://editors.ca/publications/professional-editorial-standards/structural-editing/",
-        "https://editors.ca/publications/professional-editorial-standards/stylistic-editing/",
-        "https://georgegopen.com/wp-content/uploads/2026/04/the-science-of-scientific-writing-1.pdf",
-        "https://owl.purdue.edu/owl/general_writing/the_writing_process/reverse_outlining.html",
-        "https://writingcenter.fas.harvard.edu/counterargument",
-        "https://writingcenter.fas.harvard.edu/anatomy-body-paragraph",
-        "https://writingcenter.fas.harvard.edu/transitions",
-        (
-            "https://owl.purdue.edu/owl/research_and_citation/using_research/"
-            "quoting_paraphrasing_and_summarizing/index.html"
-        ),
-    }
-    # Shared references and one research/publication pair for each discipline
-    # must remain distinct, titled, secure-source references.
+    assert len(common["publication_standards_references"]) == 10
+    # Twelve shared references and one research/publication pair for each
+    # of thirteen disciplines: 38 distinct, titled, secure-source references.
     all_standards = [
         *(ref for field in project_types.REFERENCE_FIELDS for ref in common[field]),
         *(

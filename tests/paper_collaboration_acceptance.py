@@ -91,6 +91,22 @@ async def exercise(app, api, papers, cloud_auth, cloud_workspaces, project_colla
         real_compilations += 1
         return output
 
+    from editorial_fixture import EditorialFixture
+
+    from sigma import login_activity
+
+    editorial_fixture = EditorialFixture()
+    real_structured = papers._provider_structured
+
+    async def structured_fixture(value, binding, settings, **kwargs):
+        # Preserve the production authorization gate before the test substitutes
+        # only the remote structured model response.
+        login_activity.require_execution_access(kwargs.get("project_path_value"))
+        editorial = editorial_fixture.respond(value, **kwargs)
+        if editorial is not None:
+            return editorial
+        return await real_structured(value, binding, settings, **kwargs)
+
     binding = "fixture:two-creator-pdf"
     config = {
         "available": True,
@@ -161,6 +177,7 @@ async def exercise(app, api, papers, cloud_auth, cloud_workspaces, project_colla
         patch.object(papers, "auth_context", new=credential),
         patch.object(papers, "configuration", new=configuration),
         patch.object(papers, "_provider", new=provider),
+        patch.object(papers, "_provider_structured", new=structured_fixture),
         patch.object(papers, "_proofread_tex", new=proofread),
         patch.object(papers, "_compile_pdf", new=compile_fixture),
         patch("sigma.paper_scores.score_paper", new=scoring),
@@ -573,6 +590,18 @@ def main() -> None:
             from cloud_workspace_test_app import app
 
             from sigma import api, cloud_auth, cloud_workspaces, papers, project_collaboration
+
+            # The isolated ASGI app supplies deterministic test principals.
+            # Provision matching explicit member grants so the real dispatch-time
+            # authorization check remains exercised by the editorial calls.
+            with cloud_auth._db(cloud_auth.config()) as auth_db:
+                for email in ("n@example.test", "z@example.test"):
+                    auth_db.execute(
+                        "INSERT INTO grants(kind,value,role,active,updated_at) "
+                        "VALUES('email',?,'member',1,?) "
+                        "ON CONFLICT(kind,value) DO UPDATE SET role='member',active=1,updated_at=excluded.updated_at",
+                        (email, cloud_auth._now()),
+                    )
 
             asyncio.run(
                 exercise(app, api, papers, cloud_auth, cloud_workspaces, project_collaboration)

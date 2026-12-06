@@ -336,6 +336,25 @@ def rebase_copy(
                 staged[name] = raw
                 continue
             original_data = data
+            if (
+                not preserve_project_identity
+                and name.startswith("artifacts/papers/")
+                and name.endswith(".json")
+                and "/" not in name[len("artifacts/papers/") :]
+                and isinstance(data, dict)
+                and isinstance(data.get("editorial_revision"), dict)
+            ):
+                # Editorial acceptance is bound to the source project, frozen
+                # evidence snapshot, candidate and required disclosures. Save As
+                # rebases those identities; rewriting hashes cannot constitute a
+                # new independent assessment. Same-identity backup restore remains
+                # supported and preserves the exact receipt.
+                raise ProjectError(
+                    "Cannot Save As a paper with an editorial revision receipt: "
+                    "the assessment is bound to the original project and evidence. "
+                    "Restore with the original project identity or create a new paper "
+                    "in the copied project."
+                )
             if name.startswith("artifacts/source_material/snapshots/") and "/optional/" not in name:
                 # Snapshot URL, timestamps and hashes describe original immutable bytes.
                 staged[name] = raw

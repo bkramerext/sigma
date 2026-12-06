@@ -754,9 +754,7 @@ def _write_custom(
             common_override=effective_common,
             builtin_override=saved_builtin_custom,
         )
-        # The expanded common defaults can exceed the existing snapshot limit
-        # when combined with near-capacity private or inherited guides. Reject
-        # the proposed save before either catalog or project bytes change.
+        # Reject an overflowing effective selection before catalog or project bytes change.
         definitions = _definitions(items, saved_builtin_custom)
         for identifier in definitions:
             effective = _effective_type(identifier, definitions, effective_common, preferences)

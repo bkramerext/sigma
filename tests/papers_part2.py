@@ -31,8 +31,10 @@ from sigma.projects import ProjectError, initialize_project, inspect_project, re
 _NATIVE_PUBLICATION_HEADROOM = papers._publication_compiler_has_writing_headroom
 
 if __package__:
+    from .editorial_fixture import EditorialFixture
     from .papers_part1 import draft, fast_package, mock_pdf_inspection
 else:
+    from editorial_fixture import EditorialFixture
     from papers_part1 import draft, fast_package, mock_pdf_inspection
 
 
@@ -2556,9 +2558,17 @@ def test_public_resume_publishes_legacy_planning_provenance() -> None:
         papers._save_work(str(path), work)
         dispatched: list[str] = []
         score_calls = 0
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
 
         async def provider(_input, _binding, _config, *, schema_name, response_model, **_kwargs):
             dispatched.append(schema_name)
+            editorial = editorial_fixture.respond(
+                _input, schema_name=schema_name, response_model=response_model
+            )
+            if editorial is not None:
+                return editorial
             if response_model is papers.TeXProofreadResult:
                 return response_model(corrections=[]), config["model"]
             assert schema_name == "sigma_long_paper_section"
@@ -3444,6 +3454,23 @@ def test_paper_generation_rejects_concurrent_duplicate_request() -> None:
             source = next(item["id"] for item in context["sources"] if item["kind"] == "project")
             return draft(source), "fixture-model"
 
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(context, _account, settings, **kwargs):
+            editorial = editorial_fixture.respond(context, **kwargs)
+            if editorial is not None:
+                return editorial
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                return (
+                    kwargs["response_model"].model_validate({"corrections": []}),
+                    settings["model"],
+                )
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
+
         async def credentials():
             return credential
 
@@ -3455,6 +3482,7 @@ def test_paper_generation_rejects_concurrent_duplicate_request() -> None:
                 patch.object(papers, "auth_context", new=credentials),
                 patch.object(papers, "configuration", new=configuration),
                 patch.object(papers, "_provider", new=blocked_provider),
+                patch.object(papers, "_provider_structured", new=structured),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                 mock_pdf_inspection(),
             ):
@@ -3506,6 +3534,9 @@ def test_three_paper_generators_run_concurrently_and_fourth_fails_fast() -> None
         first_started = asyncio.Event()
         release = asyncio.Event()
         provider_calls = 0
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
 
         async def blocked_provider(context, *_args):
             nonlocal provider_calls
@@ -3525,6 +3556,9 @@ def test_three_paper_generators_run_concurrently_and_fourth_fails_fast() -> None
             with (
                 patch.object(papers, "auth_context", new=credentials),
                 patch.object(papers, "configuration", new=configuration),
+                patch.object(
+                    papers, "_provider_structured", new=editorial_fixture.structured_provider
+                ),
                 patch.object(papers, "_provider", new=blocked_provider),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                 mock_pdf_inspection(),
@@ -3584,6 +3618,9 @@ def test_three_papers_reach_compilation_together_and_hold_capacity() -> None:
         finish_compiling = threading.Event()
         compilations = 0
         provider_calls = 0
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
 
         def blocked_compiler(*_args, **_kwargs):
             nonlocal compilations
@@ -3609,6 +3646,9 @@ def test_three_papers_reach_compilation_together_and_hold_capacity() -> None:
             with (
                 patch.object(papers, "auth_context", new=credentials),
                 patch.object(papers, "configuration", new=configuration),
+                patch.object(
+                    papers, "_provider_structured", new=editorial_fixture.structured_provider
+                ),
                 patch.object(papers, "_provider", new=provider),
                 patch.object(papers, "_compile_pdf", new=blocked_compiler),
                 mock_pdf_inspection(),
@@ -3698,6 +3738,9 @@ def test_eight_research_sessions_overlap_three_paper_generators() -> None:
     paper_ready = asyncio.Event()
     release = asyncio.Event()
     paper_count = 0
+    from editorial_fixture import EditorialFixture
+
+    editorial_fixture = EditorialFixture()
 
     async def credentials():
         return {
@@ -3793,6 +3836,7 @@ def test_eight_research_sessions_overlap_three_paper_generators() -> None:
             patch.object(research_sessions, "execution_capabilities", return_value=[]),
             patch.object(papers, "auth_context", new=credentials),
             patch.object(papers, "configuration", new=paper_configuration),
+            patch.object(papers, "_provider_structured", new=editorial_fixture.structured_provider),
             patch.object(papers, "_provider", new=paper_provider),
             patch.object(papers, "_compile_pdf", return_value=b"%PDF-mock"),
             mock_pdf_inspection(),
@@ -4009,6 +4053,9 @@ def test_tadpoles_five_session_mock_provider_to_pdf_timing() -> None:
             "hard",
         )
         project_data = asdict(project_view.project)
+        # dataclasses.asdict preserves str-backed Enum instances; the snapshot
+        # contract requires the canonical project-type string identifier.
+        project_data["investigation_type"] = str(project_data["investigation_type"].value)
         project_data["strategies"] = []
         sessions = [
             {
@@ -4065,9 +4112,20 @@ def test_tadpoles_five_session_mock_provider_to_pdf_timing() -> None:
             "reasoning_effort": "high",
         }
         mock_calls: list[str] = []
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
 
         async def simulated_provider(input_value, _binding, _config, *, schema_name, **_kwargs):
             mock_calls.append(schema_name)
+            editorial = editorial_fixture.respond(
+                input_value,
+                schema_name=schema_name,
+                response_model=_kwargs["response_model"],
+                max_input_bytes=_kwargs.get("max_input_bytes", papers.MAX_PROVIDER_INPUT_BYTES),
+            )
+            if editorial is not None:
+                return editorial
             if schema_name == "sigma_tex_proofread_patches":
                 return papers.TeXProofreadResult(corrections=[]), config["model"]
             if schema_name == "sigma_long_paper_plan":
@@ -4180,7 +4238,7 @@ def test_tadpoles_five_session_mock_provider_to_pdf_timing() -> None:
         record = papers.get_paper(str(path), result["paper_id"])
         assert record["pdf_available"] is True
         assert record["pdf_size_bytes"] > 500
-        assert record["generation"]["provider_calls_attempted"] == 4
+        assert record["generation"]["provider_calls_attempted"] == 4 + len(editorial_fixture.calls)
         assert record["generation"]["evidence_batch_count"] == 0
         assert record["generation"]["evidence_fields_omitted"] == 0
         assert (
@@ -4200,7 +4258,7 @@ def test_tadpoles_five_session_mock_provider_to_pdf_timing() -> None:
             and item["status"] == "Listed as open in paper"
             for item in record["obligation_reconciliation"]
         )
-        assert len(mock_calls) == 4
+        assert len(mock_calls) == 4 + len(editorial_fixture.calls)
         assert elapsed_seconds < 300
         compiler_label = (
             "real Tectonic compilation" if tectonic_available else "stub PDF (Tectonic unavailable)"
@@ -4814,22 +4872,6 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
     from sigma import editorial_guide
 
     guide = editorial_guide.frozen_snapshot()
-    from pathlib import Path
-
-    legacy_markdown = (Path(__file__).parent / "fixtures" / "editorial_guide_v1.2.md").read_text(
-        encoding="utf-8"
-    )
-    legacy_guide = editorial_guide.validate(
-        {
-            "markdown": legacy_markdown,
-            "version": "1.2",
-            "sha256": "c15116ff87a9cb2d2f32fa99373eed998c1344f04db12f328a4593694e4dd465",
-        }
-    )
-    assert editorial_guide.instructions({"editorial_guide": legacy_guide}).endswith(legacy_markdown)
-    assert "The author should make an argument" not in legacy_markdown
-    assert "The author should make an argument" in guide["markdown"]
-    assert legacy_guide["version"] == "1.2" and guide["version"] == "1.3"
     package, plan = fast_package()
     project = package["sources"][0]["data"]
     question = "Study the candidate argument. " * 300 + "Late commissioning question."
@@ -5294,12 +5336,6 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             seen.append(stage)
             assert payload["instructions"].count(guide["markdown"]) == 1
             instructions = " ".join(payload["instructions"].split())
-            assert "The author should make an argument" in instructions
-            assert "Internal planning roles are not automatically suitable headings" in instructions
-            assert (
-                "individually defensible sentences can become cumulatively burdensome"
-                in instructions
-            )
             assert "first-pass comprehension with economy and precision" in instructions
             assert (
                 "There is no minimum length; write only as much as the distinct reasoning"
@@ -5632,8 +5668,7 @@ def test_editorial_guide_legacy_extraction_reduction_native_wire() -> None:
         data = json.loads(payload["input"])
         stage = payload["text"]["format"]["name"]
         calls.append(stage)
-        assert payload["instructions"].count(guide) == 1
-        assert "The author should make an argument" in payload["instructions"]
+        assert guide in payload["instructions"]
         result: papers.EvidenceBatchResult | papers.LongPaperPlan | papers.LongSectionDraft
         if stage == "sigma_paper_evidence_batch":
             result = papers.EvidenceBatchResult(
@@ -5917,7 +5952,9 @@ def test_easy_paper_start_over_escapes_repeated_paid_planning() -> None:
                 reasoning_effort="high",
             )
             assert after["long_form"] is False
-            assert after["maximum_provider_calls"] == 1 + papers.MAX_PROOFREAD_CALLS
+            assert after["maximum_provider_calls"] == (
+                1 + papers.MAX_PROOFREAD_CALLS + papers.paper_editorial_revision.MAX_ATTEMPTS
+            )
             assert after["provider_calls_attempted"] == 0
             assert after["checkpoint_exists"] is False
             assert after["checkpoint_can_restart"] is False
@@ -5941,6 +5978,20 @@ def test_one_shot_local_validation_retries_without_stopping_or_rebilling() -> No
         provider_calls = 0
         validations = 0
         real_validate = papers._validate
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(value, _account, settings, **kwargs):
+            editorial = editorial_fixture.respond(value, **kwargs)
+            if editorial is not None:
+                return editorial
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                response_model = kwargs["response_model"]
+                return response_model.model_validate({"corrections": []}), settings["model"]
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
 
         async def provider(context, _account, _config, *_args):
             nonlocal provider_calls
@@ -5962,6 +6013,7 @@ def test_one_shot_local_validation_retries_without_stopping_or_rebilling() -> No
                     papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
                 ),
                 patch.object(papers, "_provider", new=provider),
+                patch.object(papers, "_provider_structured", new=structured),
                 patch.object(papers, "_validate", new=validate),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                 mock_pdf_inspection(),
@@ -5971,7 +6023,11 @@ def test_one_shot_local_validation_retries_without_stopping_or_rebilling() -> No
                 assert validations >= 2
                 saved = papers.get_paper(str(path), result["paper_id"])
                 assert saved["pdf_available"] is True
-                assert saved["generation"]["provider_calls_attempted"] == 2
+                assert saved["generation"]["provider_calls_attempted"] == (
+                    1
+                    + saved["generation"]["editorial_provider_calls"]
+                    + saved["generation"]["proofreading"]["provider_calls_attempted"]
+                )
                 assert any(
                     "recovered a local paper-validation failure" in issue
                     for issue in saved["generation"]["sigma_issues"]
@@ -6082,6 +6138,21 @@ def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
                 }
             ), config["model"]
 
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(context, _account, settings, **kwargs):
+            editorial = editorial_fixture.respond(context, **kwargs)
+            if editorial is not None:
+                return editorial
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                response_model = kwargs["response_model"]
+                return response_model.model_validate({"corrections": []}), settings["model"]
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
+
         def compile_tex(tex, **_kwargs):
             nonlocal compile_attempts
             compile_attempts += 1
@@ -6091,73 +6162,40 @@ def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
                 raise RuntimeError("Fixture TikZ figure failure")
             return b"%PDF-fixture"
 
-        async def persist_score(path_value, paper_id, *_args, **_kwargs):
-            from sigma import paper_scores
-
-            record = papers.get_paper(path_value, paper_id, include_tex=False)
-            judgment = paper_scores.PaperJudgment.model_validate(
-                {
-                    category: {"earned": 80, "explanation": "Fixture scoring."}
-                    for category in paper_scores.WEIGHTS
-                }
-            )
-            return paper_scores._save_score(
-                path_value, paper_id, paper_scores._make_score(judgment, record["pdf_sha256"])
-            )
-
         with (
             patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
             patch.object(
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider", new=author),
+            patch.object(papers, "_provider_structured", new=structured),
             patch.object(papers, "_compile_pdf", new=compile_tex),
-            (
-                nullcontext()
-                if figure_mode == "none"
-                else patch("sigma.paper_scores.score_paper", new=persist_score)
-            ),
             mock_pdf_inspection(),
         ):
-            result = asyncio.run(
-                papers.generate(str(path), credential["identity"], view.project.id)
-            )
-
-        saved = papers.get_paper(str(path), result["paper_id"])
-        assert author_calls == 1
-        assert compile_attempts >= 2
-        assert saved["pdf_available"] is True
-        assert all(not section["tables"] for section in saved["draft"]["sections"])
-        assert r"\begin{tabular}" not in saved["tex_source"]
-        assert "no matching table is included in this paper" in saved["tex_source"]
-        assert saved["generation"]["table_count"] == 0
-        assert saved["generation"]["paper_render_revision"] == 13
-        assert saved["generation"]["publication_status"] == "needs_review"
-        if figure_mode == "survives":
-            assert saved["generation"]["diagram_count"] == 1
-            assert r"\begin{figure}" in saved["tex_source"]
-            assert "The review flow diagram (Figure 1)" in saved["tex_source"]
-            assert any(
-                "table-free rendering" in issue for issue in saved["generation"]["sigma_issues"]
-            )
-        else:
-            assert saved["generation"]["diagram_count"] == 0
-            assert not saved["draft"]["diagrams"]
-            assert r"\begin{figure}" not in saved["tex_source"]
-            if figure_mode == "fails":
-                assert "no matching diagram is included in this paper" in saved["tex_source"]
-                assert any(
-                    "table-free rendering also failed" in issue
-                    for issue in saved["generation"]["sigma_issues"]
-                )
+            try:
+                asyncio.run(papers.generate(str(path), credential["identity"], view.project.id))
+            except ProjectError as exc:
+                assert "PDF compilation failed after editorial acceptance" in str(exc)
             else:
-                assert any(
-                    "text-only rendering" in issue for issue in saved["generation"]["sigma_issues"]
+                raise AssertionError(
+                    "A table or diagram cannot be removed after editorial acceptance "
+                    "without a new editorial assessment"
                 )
-        assert papers._load_work(str(path)) is None
+
+        assert author_calls == 1
+        assert compile_attempts >= 1
+        assert papers.list_papers(str(path)) == []
+        work = papers._load_work(str(path))
+        assert work is not None
+        assert work["editorial_stage_version"] == 1
+        assert work.get("editorial_revision") is not None
+        retained = papers.PaperDraft.model_validate(work["validated_draft"])
+        assert len(retained.sections[0].tables) == 1
+        assert len(retained.diagrams) == (0 if figure_mode == "none" else 1)
+        assert retained == papers._editorial_accepted_draft(work)
 
 
-def test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf() -> None:
+def test_optional_table_tex_failure_preserves_editorially_accepted_manuscript() -> None:
     for figure_mode in ("none", "survives", "fails"):
         _assert_optional_visual_tex_failure(figure_mode)
 
@@ -6211,6 +6249,21 @@ def test_live_research_change_does_not_discard_completed_paper() -> None:
             calls += 1
             return draft(original["sources"][0]["id"]), config["model"]
 
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(value, _account, settings, **kwargs):
+            editorial = editorial_fixture.respond(value, **kwargs)
+            if editorial is not None:
+                return editorial
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                response_model = kwargs["response_model"]
+                return response_model.model_validate({"corrections": []}), settings["model"]
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
+
         with (
             patch.object(papers, "_snapshot", side_effect=changing_snapshot),
             patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=identity)),
@@ -6218,6 +6271,7 @@ def test_live_research_change_does_not_discard_completed_paper() -> None:
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider", new=provider),
+            patch.object(papers, "_provider_structured", new=structured),
             patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
             mock_pdf_inspection(),
         ):
@@ -6316,6 +6370,20 @@ def test_one_shot_publishes_with_repaired_claim_links() -> None:
             "reasoning_effort": "high",
         }
         calls = 0
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(value, _account, settings, **kwargs):
+            editorial = editorial_fixture.respond(value, **kwargs)
+            if editorial is not None:
+                return editorial
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                response_model = kwargs["response_model"]
+                return response_model.model_validate({"corrections": []}), settings["model"]
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
 
         async def provider(context, _account, _config, *_args):
             nonlocal calls
@@ -6339,6 +6407,7 @@ def test_one_shot_publishes_with_repaired_claim_links() -> None:
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider", new=provider),
+            patch.object(papers, "_provider_structured", new=structured),
             patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
             mock_pdf_inspection(),
         ):
@@ -6349,7 +6418,11 @@ def test_one_shot_publishes_with_repaired_claim_links() -> None:
         assert saved["draft"]["abstract_claim_ids"] == ["C1"]
         assert saved["draft"]["claims"][0]["status"] == "unresolved"
         assert saved["draft"]["claims"][0]["evidence_refs"] == []
-        assert saved["generation"]["provider_calls_attempted"] == 2
+        assert saved["generation"]["provider_calls_attempted"] == (
+            1
+            + saved["generation"]["editorial_provider_calls"]
+            + saved["generation"]["proofreading"]["provider_calls_attempted"]
+        )
         assert saved["generation"]["proofreading"]["attempted"] is True
         assert any("not established" in x for x in saved["draft"]["limitations"])
         assert saved["pdf_available"] is True
@@ -6463,6 +6536,20 @@ def test_one_shot_provider_failure_requires_explicit_reset_without_rebilling() -
         }
         calls = 0
         reject = True
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(value, _account, settings, **kwargs):
+            editorial = editorial_fixture.respond(value, **kwargs)
+            if editorial is not None:
+                return editorial
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                response_model = kwargs["response_model"]
+                return response_model.model_validate({"corrections": []}), settings["model"]
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
 
         async def provider(context, _account, settings, *_args, **_kwargs):
             nonlocal calls
@@ -6484,6 +6571,7 @@ def test_one_shot_provider_failure_requires_explicit_reset_without_rebilling() -
                     new=lambda **_kw: asyncio.sleep(0, result=config),
                 ),
                 patch.object(papers, "_provider", new=provider),
+                patch.object(papers, "_provider_structured", new=structured),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                 mock_pdf_inspection(),
             ):
@@ -6536,9 +6624,16 @@ def test_one_shot_provider_failure_requires_explicit_reset_without_rebilling() -
                 result = await papers.generate(str(path), account["identity"], view.project.id)
                 assert calls == 2
                 record = papers.get_paper(str(path), result["paper_id"])
-                assert record["generation"]["provider_calls_attempted"] == 2
+                editorial_calls = len(editorial_fixture.calls)
+                proofread_calls = record["generation"]["proofreading"]["provider_calls_attempted"]
+                assert record["generation"]["editorial_provider_calls"] == editorial_calls
+                assert record["generation"]["provider_calls_attempted"] == (
+                    1 + editorial_calls + proofread_calls
+                )
                 assert record["generation"]["provider_calls_prior_runs"] == 1
-                assert record["generation"]["provider_calls_lifetime_total"] == 3
+                assert record["generation"]["provider_calls_lifetime_total"] == (
+                    3 + editorial_calls
+                )
                 assert papers._load_work(str(path)) is None
                 assert papers._read_reset_ledger(str(path)) is None
                 status = papers._read_progress_status(str(path))

@@ -282,6 +282,13 @@ def check_ci_rebalance_inventory() -> None:
                 f'            elif "{filename}" in step:\n                owner = {owner}\n',
                 "",
             )
+    # The mandatory editorial core suite is part of the local full-test
+    # inventory; reverse that addition for the historical baseline digest.
+    tooling = _replace_once(
+        tooling,
+        '            [*python, "python", "tests/test_paper_editorial_revision.py"],\n',
+        "",
+    )
     assert _blob_digest(tooling) == inventory["baseline"]["tooling"]
 
     # The wrapper must not mask failing scripts or change shell/trap semantics.

@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import importlib.util
 import json
 import shutil
 import threading
 import unicodedata
+import unittest
 from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
@@ -27,7 +29,95 @@ from sigma.plan_stream import completed, failure
 from sigma.projects import ProjectError, initialize_project, inspect_project, read_project_artifact
 
 
+def test_mandatory_editorial_revision_core_suite() -> None:
+    """Run the dedicated provider-free checkpoint/revision suite in this paper shard."""
+    path = Path(__file__).with_name("test_paper_editorial_revision.py")
+    spec = importlib.util.spec_from_file_location("sigma_test_paper_editorial_revision", path)
+    if spec is None or spec.loader is None:
+        raise AssertionError("Could not load editorial revision regression suite.")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(module.EditorialCoreTests)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if not result.wasSuccessful():
+        raise AssertionError("Mandatory editorial revision core regression failed.")
+
+
+def test_editorial_disclosures_are_valid_before_first_provider_dispatch() -> None:
+    """A frozen disclosure inventory is valid before the first call checkpoint exists."""
+    disclosures = [
+        {
+            "id": "required-limitation-1",
+            "fact": "A material evidence limitation remains.",
+            "source_refs": ["source:1"],
+        }
+    ]
+    work = {
+        "editorial_stage_version": 1,
+        "editorial_disclosures": disclosures,
+        "editorial_provider_calls": 0,
+    }
+    papers._validate_editorial_work(work)
+    work["editorial_provider_calls"] = 1
+    try:
+        papers._validate_editorial_work(work)
+    except ProjectError as exc:
+        assert "checkpoint is missing after provider dispatch" in str(exc)
+    else:
+        raise AssertionError("A dispatched editorial attempt without a checkpoint was accepted.")
+
+
+def test_paper_snapshot_uses_persisted_project_standards_for_collaborators() -> None:
+    """Shared Paper snapshots must not depend on each member's private catalog."""
+    from types import SimpleNamespace
+
+    from sigma import project_types
+
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "shared-paper.sigma"
+        initialize_project(
+            path,
+            "Shared publication project",
+            "Assess the evidence without changing the commissioned question.",
+            research_mode="mathematical",
+        )
+        project = inspect_project(path).project
+        frozen = project.project_type_snapshot
+        assert isinstance(frozen, dict)
+        assert project_types.safe_project_snapshot(frozen)
+        refs = frozen["publication_standards_references"]
+        expected = [
+            {"name": item.get("name") or item["url"], "url": item["url"]}
+            if isinstance(item, dict)
+            else {"name": item, "url": item}
+            for item in refs[:20]
+        ]
+        assert expected
+        private_catalogs = (
+            [{"name": "Owner-only", "url": "https://owner.invalid/guide"}],
+            [{"name": "Collaborator-only", "url": "https://collaborator.invalid/guide"}],
+        )
+        for private_refs in private_catalogs:
+            private_type = SimpleNamespace(publication_standards_references=private_refs)
+            with patch.object(project_types, "get_type", return_value=private_type) as lookup:
+                package, _ = papers._snapshot(str(path), saved_sessions=[])
+            lookup.assert_not_called()
+            source = next(item for item in package["sources"] if item["kind"] == "project")
+            assert source["data"]["publication_references"] == expected
+            assert source["data"]["publication_reference_urls"] == [
+                item["url"] for item in expected
+            ]
+
+
 def main_part1() -> None:
+    test_mandatory_editorial_revision_core_suite()
+    test_editorial_disclosures_are_valid_before_first_provider_dispatch()
+    test_paper_snapshot_uses_persisted_project_standards_for_collaborators()
+    test_editorial_receipt_export_import_and_rewind_roundtrip()
+    test_reader_exact_document_attribution_and_mechanical_guard()
+    test_reader_disclosure_projection_requires_assessed_exact_fact()
+    test_reader_exact_document_attribution_and_mechanical_guard()
+    test_reader_disclosure_projection_requires_assessed_exact_fact()
     test_paper_live_model_selection_changes_future_calls_only()
     test_editorial_guide_frozen_intent_and_reader_layout()
     test_editorial_guide_legacy_extraction_reduction_native_wire()
@@ -86,7 +176,7 @@ def main_part1() -> None:
     test_frozen_evidence_checkpoint_survives_live_research_drift()
     test_one_shot_local_validation_retries_without_stopping_or_rebilling()
     test_table_cross_section_claim_is_omitted_without_losing_authored_prose()
-    test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf()
+    test_optional_table_tex_failure_preserves_editorially_accepted_manuscript()
     test_persistent_invalid_paper_validation_still_blocks_publication()
     test_long_paper_planning_timeout_is_stage_specific()
     test_paper_section_count_tracks_scientific_complexity()
@@ -117,6 +207,8 @@ def main_part1() -> None:
     test_paper_progress_endpoint_recovers_interrupted_checkpoint()
     test_restart_uses_current_evidence_and_is_idempotent()
     test_explicit_restart_checkpoint_migrates_and_rebinds_safely()
+    test_frozen_v12_checkpoint_resume_and_explicit_authoring_restart()
+    test_editorial_revision_dispatches_for_all_generation_modes()
     test_evidence_envelope_budget_resumes_without_repacking()
     test_long_paper_outline_does_not_duplicate_large_evidence_reference_catalog()
     test_long_index_reduction_resumes_and_preserves_session_conflicts()
@@ -666,6 +758,10 @@ def main_part2() -> None:
             "reasoning_effort": "high",
         }
 
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
         async def fake_provider(context, *_args):
             project_source = next(
                 item["id"] for item in context["sources"] if item["kind"] == "project"
@@ -678,6 +774,7 @@ def main_part2() -> None:
                 papers, "configuration", new=lambda **kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider", new=fake_provider),
+            patch.object(papers, "_provider_structured", new=editorial_fixture.structured_provider),
             patch.object(papers, "_compile_pdf", new=lambda *_args, **_kwargs: b"%PDF-fixture"),
             mock_pdf_inspection(),
         ):
@@ -707,7 +804,9 @@ def main_part2() -> None:
         assert r"\section*{About this paper}" not in record["tex_source"]
         assert "AI-generated research synthesis" not in record["tex_source"]
         assert "SIGMA AI-assisted research synthesis" in record["tex_source"]
-        assert record["generation"]["call_limit"] == 1 + papers.MAX_PROOFREAD_CALLS
+        assert record["generation"]["call_limit"] == (
+            1 + papers.MAX_PROOFREAD_CALLS + papers.paper_editorial_revision.MAX_ATTEMPTS
+        )
         assert papers.get_pdf(str(path), first["paper_id"]).startswith(b"%PDF-")
         saved_text = papers.paper_text(str(path), first["paper_id"])
         assert saved_text.startswith("An evidence-bound exploratory note\n")
@@ -795,6 +894,7 @@ def main_part2() -> None:
                 papers, "configuration", new=lambda **kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider", new=exploratory_provider),
+            patch.object(papers, "_provider_structured", new=editorial_fixture.structured_provider),
             patch.object(papers, "_compile_pdf", new=lambda *_args, **_kwargs: b"%PDF-fixture"),
             mock_pdf_inspection(),
         ):

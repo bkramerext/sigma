@@ -193,6 +193,9 @@ class Provider:
 
 class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        # These CPU-bound in-memory fixtures intentionally exercise large manuscripts.
+        # Keep asyncio debug slow-callback diagnostics from being mistaken for app warnings.
+        asyncio.get_running_loop().slow_callback_duration = 2.0
         self.original = manuscript()
         self.provider = Provider()
         self.saved = None
@@ -294,11 +297,25 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         original = {
             "title": "Order matters",
             "sections": [
-                {"heading": "Evidence", "paragraphs": ["The observed result."]},
+                {
+                    "heading": "Evidence",
+                    "paragraphs": ["The observed result."],
+                    "claim_ids": ["claim-evidence"],
+                    "tables": [{"caption": "Evidence table", "claim_ids": ["claim-evidence"]}],
+                    "examples": [
+                        {
+                            "title": "Evidence example",
+                            "text": "An illustration.",
+                            "claim_ids": ["claim-evidence"],
+                            "after_paragraph": 1,
+                        }
+                    ],
+                },
                 {"heading": "Analysis", "paragraphs": ["The interpretation."]},
             ],
             "claims": [],
             "diagrams": [{"caption": "Figure", "placement_after_section": "Evidence"}],
+            "maps": [{"caption": "Map", "placement_after_section": "Evidence"}],
         }
         rows = e.manifest(original)
         heading_ids = [
@@ -316,6 +333,12 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
             ["Analysis", "Evidence"],
         )
         self.assertEqual(candidate["diagrams"][0]["placement_after_section"], "Evidence")
+        self.assertEqual(candidate["maps"][0]["placement_after_section"], "Evidence")
+        evidence = candidate["sections"][1]
+        self.assertEqual(evidence["claim_ids"], ["claim-evidence"])
+        self.assertEqual(evidence["tables"][0]["claim_ids"], ["claim-evidence"])
+        self.assertEqual(evidence["examples"][0]["claim_ids"], ["claim-evidence"])
+        self.assertEqual(evidence["examples"][0]["after_paragraph"], 1)
         evidence_row = next(row for row in paired if row["path"] == ["sections", 0, "heading"])
         self.assertEqual(evidence_row["candidate_path"], ["sections", 1, "heading"])
 

@@ -267,6 +267,7 @@ def run_tooling(command: str) -> int:
             [*python, "python", "tests/test_paper_admission_fast_path.py"],
             [*python, "python", "tests/test_paper_stop_preflight.py"],
             [*python, "python", "tests/test_paper_recovery_actions.py"],
+            [*python, "python", "tests/test_paper_editorial_revision.py"],
             [*python, "python", "tests/test_responsiveness_controls.py"],
             [*python, "python", "tests/test_publication_audit.py"],
         ]
