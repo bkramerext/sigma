@@ -448,6 +448,36 @@ def main() -> None:
                         )
                     if provider_status != 200:
                         return httpx.Response(provider_status, json={"error": "fixture failure"})
+                    if request.url.path == "/v1/responses":
+                        common_payload = json.loads(request.content)
+                        common_schema = common_payload["text"]["format"]["name"]
+                        if common_schema.startswith("sigma_editorial_"):
+                            packet = json.loads(common_payload["input"])
+                            model_name = common_schema.removeprefix("sigma_editorial_")
+                            response_model = getattr(paper_editorial_revision, model_name.title())
+                            editorial, _model_name = editorial_fixture.respond_packet(
+                                common_schema, packet, response_model
+                            )
+                            return httpx.Response(
+                                200,
+                                json={
+                                    "status": "completed",
+                                    "model": common_payload["model"],
+                                    "usage": {
+                                        "input_tokens": 180,
+                                        "output_tokens": 120,
+                                        "input_tokens_details": {"cached_tokens": 0},
+                                    },
+                                    "output": [
+                                        {
+                                            "type": "message",
+                                            "content": [
+                                                {"type": "output_text", "text": json.dumps(editorial.model_dump())}
+                                            ],
+                                        }
+                                    ],
+                                },
+                            )
                     if paper_long_mode:
                         payload = json.loads(request.content)
                         schema_name = payload["text"]["format"]["name"]

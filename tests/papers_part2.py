@@ -6440,6 +6440,15 @@ def test_one_shot_provider_failure_requires_explicit_reset_without_rebilling() -
         }
         calls = 0
         reject = True
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(value, _account, _settings, **kwargs):
+            editorial = editorial_fixture.respond(value, **kwargs)
+            if editorial is not None:
+                return editorial
+            raise AssertionError(f"Unexpected structured provider schema: {kwargs.get('schema_name')}")
 
         async def provider(context, _account, settings, *_args, **_kwargs):
             nonlocal calls
@@ -6461,6 +6470,7 @@ def test_one_shot_provider_failure_requires_explicit_reset_without_rebilling() -
                     new=lambda **_kw: asyncio.sleep(0, result=config),
                 ),
                 patch.object(papers, "_provider", new=provider),
+                patch.object(papers, "_provider_structured", new=structured),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                 mock_pdf_inspection(),
             ):

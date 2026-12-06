@@ -1298,7 +1298,14 @@ def _assert_proofreading_resume_after_revised_pass(legacy_revision: int) -> None
             source = next(item["id"] for item in package["sources"] if item["kind"] == "project")
             return draft(source), config["model"]
 
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
         async def provider(payload, *_args, **_kwargs):
+            editorial = editorial_fixture.respond(payload, **_kwargs)
+            if editorial is not None:
+                return editorial
             chunk = payload["exact_tex_chunk"]
             received_chunks.append(chunk)
             corrections = (
