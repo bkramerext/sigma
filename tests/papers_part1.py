@@ -2464,7 +2464,7 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
 
 
 def test_diagram_compile_fallback_preserves_evidence_tables_and_provider_accounting() -> None:
-    """TikZ fallback preserves accepted proofreading patches and exact PDF source."""
+    """A post-acceptance TikZ failure preserves the accepted manuscript for recovery."""
     _exercise_diagram_compile_fallback(mixed=False)
     _exercise_diagram_compile_fallback(mixed=True)
 
@@ -2635,8 +2635,8 @@ def _exercise_diagram_compile_fallback(*, mixed: bool) -> None:
         assert retained.sections[0].tables
         assert len(compile_tex) == 3
         assert not successful_tex
-        assert r"\\begin{tikzpicture}" in compile_tex[2]
-        assert r"\\usepackage{tikz}" in compile_tex[2]
+        assert r"\begin{tikzpicture}" in compile_tex[2]
+        assert r"\usepackage{tikz}" in compile_tex[2]
         assert work.get("visual_selection", {}).get("compile_fallback") is None
 
 
