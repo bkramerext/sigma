@@ -161,59 +161,71 @@ def check_ci_rebalance_inventory() -> None:
             production = _replace_once(
                 production, previous + discovery + following, previous + following
             )
-            # Remove the temporary Parts 3-5 stabilization overlay before checking
-            # the reviewed canonical CI workflow digest.
             stabilization_matrix = (
                 "      # PR stabilization for this branch is scoped to Parts 3-5; "
-                "normal runs retain the full matrix.\\n"
-                "      matrix:\\n"
+                "normal runs retain the full matrix.\n"
+                "      matrix:\n"
                 "        shard: ${{ github.event_name == 'pull_request' && "
-                "github.event.pull_request.head.ref == 'fix/blue-1286-editorial-lifecycle' && "
-                "fromJSON('[\\\"3\\\",\\\"4\\\",\\\"5\\\"]') || "
-                "fromJSON('[\\\"1\\\",\\\"2\\\",\\\"3\\\",\\\"4\\\",\\\"5\\\",\\\"6\\\",\\\"7\\\",\\\"8\\\"]') }}\\n"
+                "github.event.pull_request.head.ref == "
+                "'fix/blue-1286-editorial-lifecycle' && fromJSON('[\"3\",\"4\",\"5\"]') "
+                "|| fromJSON('[\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\"]') }}\n"
             )
             production = _replace_once(
                 production,
                 stabilization_matrix,
-                '      matrix:\\\\n        shard: ["1", "2", "3", "4", "5", "6", "7", "8"]\\n',
+                                "      matrix:\n"
+                "        shard: [\"1\", \"2\", \"3\", \"4\", \"5\", \"6\", \"7\", \"8\"]\n",
+            )
+            real_pdf_overlay = (
+
             )
             production = _replace_once(
-                production,
-                "  real-paper-pdf:\\n"
-                "    if: ${{ github.event_name != 'pull_request' || "
-                "github.event.pull_request.head.ref != 'fix/blue-1286-editorial-lifecycle' }}\\n"
-                "    name: Two-creator real PDF acceptance",
-                "  real-paper-pdf:\\n    name: Two-creator real PDF acceptance",
+                production, real_pdf_overlay,
+                                "  real-paper-pdf:\n"
+                "    name: Two-creator real PDF acceptance\n"
             )
         else:
-            # Browser checks are temporarily skipped only on the stabilization PR.
-            production = _replace_once(
-                production,
-                "  browser:\\n"
+            browser_overlay = (
+                "  browser:\n"
                 "    if: ${{ github.event_name != 'pull_request' || "
-                "github.event.pull_request.head.ref != 'fix/blue-1286-editorial-lifecycle' }}\\n"
-                "    name: Browser acceptance",
-                "  browser:\\n    name: Browser acceptance",
+                "github.event.pull_request.head.ref != "
+                "'fix/blue-1286-editorial-lifecycle' }}\n"
+                "    name: Browser acceptance (${{ matrix.group }}/4)\n"
             )
             production = _replace_once(
-                production,
-                "  browser-gate:\\n"
-                "    name: Browser acceptance\\n"
+                production, browser_overlay,
+                                "  browser:\n"
+                "    name: Browser acceptance (${{ matrix.group }}/4)\n"
+            )
+            browser_gate_overlay = (
+                "  browser-gate:\n"
+                "    name: Browser acceptance\n"
                 "    if: ${{ always() && (github.event_name != 'pull_request' || "
-                "github.event.pull_request.head.ref != 'fix/blue-1286-editorial-lifecycle') }}",
-                "  browser-gate:\\n    name: Browser acceptance\\n    if: ${{ always() }}",
+                "github.event.pull_request.head.ref != "
+                "'fix/blue-1286-editorial-lifecycle') }}\n"
+            )
+            production = _replace_once(
+                production, browser_gate_overlay,
+                                "  browser-gate:\n"
+                "    name: Browser acceptance\n"
+                "    if: ${{ always() }}\n"
             )
         assert _blob_digest(production) == inventory["parallel_activation_1108"][kind], kind
         serial_path = f"tests/ci_{kind}_serial_workflow.yml"
         original = _restore_workflow(_read(serial_path), kind, inventory)
         assert _blob_digest(original) == inventory["baseline"][kind], kind
+    ruff_overlay = (
+        "  ruff:\n"
+        "    if: ${{ github.event_name != 'pull_request' || "
+        "github.event.pull_request.head.ref != "
+        "'fix/blue-1286-editorial-lifecycle' }}\n"
+        "    name: Ruff check and format\n"
+    )
     ruff = _replace_once(
         _read(".github/workflows/ruff.yml"),
-        "  ruff:\\n"
-        "    if: ${{ github.event_name != 'pull_request' || "
-        "github.event.pull_request.head.ref != 'fix/blue-1286-editorial-lifecycle' }}\\n"
-        "    name: Ruff check and format",
-        "  ruff:\\n    name: Ruff check and format",
+        ruff_overlay,
+                "  ruff:\n"
+        "    name: Ruff check and format\n"
     )
     assert _blob_digest(ruff) == inventory["baseline"]["ruff"]
     # #1100: reverse the two normal owner changes before earlier rounds.
