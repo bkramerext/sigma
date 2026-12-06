@@ -238,6 +238,31 @@ def _exact(actual: list, expected: list, label: str) -> None:
     )
 
 
+def can_repair_diagnosis(checkpoint: dict | None) -> bool:
+    """Only a completed, coverage-invalid diagnosis may resume with smaller inputs."""
+    if not isinstance(checkpoint, dict) or (
+        checkpoint.get("status") != "failed"
+        or checkpoint.get("phase") != "diagnosis"
+        or checkpoint.get("failure") != "Editorial diagnosis coverage is incomplete or duplicated."
+    ):
+        return False
+    units = checkpoint.get("units")
+    return (
+        isinstance(units, dict)
+        and bool(units)
+        and all(
+            key.startswith("diagnosis-")
+            and isinstance(unit, dict)
+            and isinstance(unit.get("result"), dict)
+            and isinstance(unit.get("attempts"), list)
+            and unit["attempts"]
+            and isinstance(unit["attempts"][-1], dict)
+            and unit["attempts"][-1].get("status") == "complete"
+            for key, unit in units.items()
+        )
+    )
+
+
 def _located(items: list[Finding], allowed: set[str]) -> None:
     for item in items:
         _require(set(item.ids) <= allowed, "Editorial finding cites an unknown passage.")
@@ -548,7 +573,11 @@ async def revise(
     if state.get("status") == "accepted":
         _require(recovery_unit is None, "Editorial recovery authorization is stale.")
         return accepted_candidate(state)
-    _require(state.get("status") == "running", "Editorial Revision failed; original preserved.")
+    repair_diagnosis = can_repair_diagnosis(state)
+    _require(
+        state.get("status") == "running" or repair_diagnosis,
+        "Editorial Revision failed; original preserved.",
+    )
     units = state["units"]
     unknown = [key for key, unit in units.items() if unit["attempts"][-1]["status"] == "dispatched"]
     _require(
@@ -582,6 +611,10 @@ async def revise(
         <= MAX_ATTEMPTS,
         "Complete editorial work exceeds the bounded attempt budget.",
     )
+    if repair_diagnosis:
+        _require(recovery_unit is None, "Editorial recovery authorization is stale.")
+        state["status"] = "running"
+        state.pop("failure", None)
     save(deepcopy(state))
 
     async def run(key: str, payload: dict, prompt: str, model: type[BaseModel]) -> Any:
@@ -619,6 +652,25 @@ async def revise(
         await progress(attempted + 1, None, key)
         return result
 
+    async def run_checked(
+        key: str,
+        payload: dict,
+        prompt: str,
+        model: type[BaseModel],
+        check: Callable[[Any], None],
+    ) -> Any:
+        """Repair a completed coverage mistake without replaying its paid unit."""
+        result = await run(key, payload, prompt, model)
+        try:
+            check(result)
+        except EditorialError:
+            retry_prompt = prompt + "\nReturn every requested identity exactly once; omit no IDs."
+            if not _fits(payload, retry_prompt, model):
+                retry_prompt = prompt
+            result = await run(key + "-coverage-retry", payload, retry_prompt, model)
+            check(result)
+        return result
+
     async def reduce_nodes(
         nodes: list[dict], prefix: str, prompt: str, root_model: Any, extra: dict
     ) -> list[dict]:
@@ -654,8 +706,21 @@ async def revise(
                 reductions += 1
                 _require(reductions <= MAX_REDUCTIONS, "Editorial synthesis budget exhausted.")
                 key = f"{prefix}-reduce-{reductions}"
-                result = await run(key, {**base, "children": chunk}, reduction_prompt, Summary)
-                _exact(result.children, [node["id"] for node in chunk], "synthesis children")
+                expected_children = [node["id"] for node in chunk]
+                editable = [item for node in chunk for item in node.get("editable_ids", [])]
+
+                def check_summary(
+                    result: Summary,
+                    *,
+                    children: list[str] = expected_children,
+                    editable_ids: list[str] = editable,
+                ) -> None:
+                    _exact(result.children, children, "synthesis children")
+                    _exact(result.editable_ids, editable_ids, "synthesis editable IDs")
+
+                result = await run_checked(
+                    key, {**base, "children": chunk}, reduction_prompt, Summary, check_summary
+                )
                 _located(result.patterns + result.qualifications + result.dependencies, ids)
                 child_disclosures = {
                     (item["id"], passage)
@@ -677,28 +742,52 @@ async def revise(
                     ],
                     ids,
                 )
-                editable = [item for node in chunk for item in node.get("editable_ids", [])]
-                _exact(result.editable_ids, editable, "synthesis editable IDs")
                 reduced.append({"id": key, "result": result.model_dump(), "editable_ids": editable})
             nodes = reduced
         return nodes
 
     try:
-        nodes = []
-        for number, group in enumerate(diagnosis_groups, 1):
-            key = f"diagnosis-{number}"
-            result = await run(key, {**base, "rows": group}, diag_prompt, Diagnosis)
-            _exact([row.id for row in result.passages], [row["id"] for row in group], "diagnosis")
+
+        async def diagnose(group: list[dict], key: str) -> list[dict]:
+            prompt = (
+                diag_prompt
+                if key.startswith("diagnosis-") and key.count("-") == 1
+                else diag_prompt
+                + "\nReturn exactly one passage for each supplied row ID, in input order, "
+                "with no omitted, repeated or extra IDs."
+            )
+            result = await run(key, {**base, "rows": group}, prompt, Diagnosis)
+            actual = [row.id for row in result.passages]
+            expected = [row["id"] for row in group]
+            if len(actual) != len(expected) or set(actual) != set(expected):
+                # A completed, schema-valid provider response can omit or repeat
+                # IDs. Reassess smaller exact inputs under the existing attempt
+                # budget; never manufacture missing editorial judgments.
+                if len(group) == 1:
+                    _require(
+                        not key.endswith("-retry"),
+                        "Editorial diagnosis coverage is incomplete or duplicated.",
+                    )
+                    return await diagnose(group, key + "-retry")
+                midpoint = len(group) // 2
+                return [
+                    *await diagnose(group[:midpoint], key + "-left"),
+                    *await diagnose(group[midpoint:], key + "-right"),
+                ]
             for judgment in result.passages:
                 _require(set(judgment.dependencies) <= ids, "Unknown argument dependency.")
             _located(result.patterns, {row["id"] for row in group})
-            nodes.append(
+            return [
                 {
                     "id": key,
                     "result": result.model_dump(),
                     "editable_ids": [row["id"] for row in group if row["editable"]],
                 }
-            )
+            ]
+
+        nodes = []
+        for number, group in enumerate(diagnosis_groups, 1):
+            nodes.extend(await diagnose(group, f"diagnosis-{number}"))
         plan_prompt = common + (
             "\nSynthesize the whole argument from all child maps; locate paraphrased repetition, "
             "cumulative rhetorical burden and material qualifications across groups. "
@@ -711,37 +800,43 @@ async def revise(
             "justification. If a necessary edit cannot be represented safely, identify it "
             "as a material blocking problem."
         )
+
+        def plan_checker(
+            children: list[str], editable: list[str], sections: list[str]
+        ) -> Callable[[Plan], None]:
+            def check(value: Plan) -> None:
+                _exact(value.children, children, "plan children")
+                _exact(value.editable_ids, editable, "plan editable IDs")
+                _exact(value.section_order, sections, "plan section identities")
+
+            return check
+
         rejected = []
         for cycle in (1, 2):
             state["phase"] = "planning"
             plan_nodes = await reduce_nodes(
                 nodes, f"diagnosis-{cycle}", plan_prompt, Plan, {"prior_rejection": rejected}
             )
-            plan = await run(
-                f"plan-{cycle}",
-                {**base, "children": plan_nodes, "prior_rejection": rejected},
-                plan_prompt,
-                Plan,
-            )
-            _exact(plan.children, [node["id"] for node in plan_nodes], "plan children")
-            _located(plan.patterns + plan.qualifications + plan.blocking_problems, ids)
-            _exact(
-                plan.editable_ids,
-                [key for node in plan_nodes for key in node.get("editable_ids", [])],
-                "plan editable IDs",
-            )
-            expected_section_order = [
+            expected_section_order: list[str] = [
                 row["id"]
                 for row in rows
                 if row["path"][:1] == ["sections"]
                 and len(row["path"]) == 3
                 and row["path"][2] == "heading"
             ]
-            _require(
-                len(plan.section_order) == len(expected_section_order)
-                and set(plan.section_order) == set(expected_section_order),
-                "Editorial plan omitted or duplicated a stable section identity.",
+            expected_children: list[str] = [node["id"] for node in plan_nodes]
+            expected_editable: list[str] = [
+                key for node in plan_nodes for key in node.get("editable_ids", [])
+            ]
+
+            plan: Plan = await run_checked(
+                f"plan-{cycle}",
+                {**base, "children": plan_nodes, "prior_rejection": rejected},
+                plan_prompt,
+                Plan,
+                plan_checker(expected_children, expected_editable, expected_section_order),
             )
+            _located(plan.patterns + plan.qualifications + plan.blocking_problems, ids)
             _require(
                 not plan.blocking_problems, "Editorial plan requires unsupported material edits."
             )
@@ -760,7 +855,11 @@ async def revise(
                     "Editorial plan has overlapping, unknown or protected targets.",
                 )
                 used.update(targets)
-                result = await run(
+
+                def check_patch(value: Revision, *, expected: list[str] = issue.targets) -> None:
+                    _exact([patch.id for patch in value.edits], expected, "patch targets")
+
+                result = await run_checked(
                     f"patch-{cycle}-{number}",
                     {
                         **base,
@@ -773,8 +872,8 @@ async def revise(
                     common
                     + "\nReturn exact coordinated edits for every target, preserving dependencies.",
                     Revision,
+                    check_patch,
                 )
-                _exact([patch.id for patch in result.edits], issue.targets, "patch targets")
                 edits.extend(result.edits)
             candidate, paired = apply_edits(original, rows, edits, section_order=plan.section_order)
             _require(validate(deepcopy(candidate)) == candidate, "Candidate is not canonical.")
@@ -788,9 +887,14 @@ async def revise(
             coverage: dict[str, set[str]] = {}
             for number, group in enumerate(assessment_groups, 1):
                 key = f"assessment-{cycle}-{number}"
-                result = await run(key, {**base, "rows": group}, assess_prompt, Assessment)
                 group_ids = {row["id"] for row in group}
-                _exact(result.reviewed, list(group_ids), "independent assessment")
+
+                def check_assessment(value: Assessment, *, expected: set[str] = group_ids) -> None:
+                    _exact(value.reviewed, list(expected), "independent assessment")
+
+                result = await run_checked(
+                    key, {**base, "rows": group}, assess_prompt, Assessment, check_assessment
+                )
                 _located(result.problems + result.editorial_findings, group_ids)
                 if not result.fidelity or result.problems:
                     problems.append({"unit": key, "result": result.model_dump()})
@@ -823,7 +927,14 @@ async def revise(
             review_nodes = await reduce_nodes(
                 review_nodes, f"assessment-{cycle}", verdict_prompt, Verdict, verdict_extra
             )
-            verdict = await run(
+            expected_review_children = [node["id"] for node in review_nodes]
+
+            def check_verdict(
+                value: Verdict, *, expected: list[str] = expected_review_children
+            ) -> None:
+                _exact(value.children, expected, "verdict children")
+
+            verdict = await run_checked(
                 f"verdict-{cycle}",
                 {
                     **base,
@@ -832,8 +943,8 @@ async def revise(
                 },
                 verdict_prompt,
                 Verdict,
+                check_verdict,
             )
-            _exact(verdict.children, [node["id"] for node in review_nodes], "verdict children")
             _located(verdict.problems, ids)
             expected_outcome = "improved" if candidate != original else "justified_no_edit"
             if (

@@ -3889,7 +3889,10 @@ def test_eight_research_sessions_overlap_three_paper_generators() -> None:
             finally:
                 phase = "after_release"
                 release.set()
-            await asyncio.wait_for(asyncio.gather(*paper_tasks), 15)
+            # Three FIFO paper pipelines now include mandatory editorial passes.
+            # This is a liveness watchdog, not a paper latency benchmark; the
+            # barrier and queue assertions above still enforce actual overlap.
+            await asyncio.wait_for(asyncio.gather(*paper_tasks), 45)
             assert paper_count == len(paper_projects)
             try:
                 # Await real worker completion, then inspect the same public

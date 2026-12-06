@@ -209,6 +209,7 @@ def main_part1() -> None:
     test_explicit_restart_checkpoint_migrates_and_rebinds_safely()
     test_frozen_v12_checkpoint_resume_and_explicit_authoring_restart()
     test_editorial_revision_dispatches_for_all_generation_modes()
+    test_failed_diagnosis_checkpoint_resumes_without_rewriting()
     test_evidence_envelope_budget_resumes_without_repacking()
     test_long_paper_outline_does_not_duplicate_large_evidence_reference_catalog()
     test_long_index_reduction_resumes_and_preserves_session_conflicts()
