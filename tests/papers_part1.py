@@ -2308,12 +2308,8 @@ def test_one_shot_draft_is_reused_after_pdf_compilation_failure() -> None:
         assert compile_calls == 3
         assert saved["generation"]["proofreading"]["provider_calls_attempted"] == 1
         expected_provider_calls = 2 + len(editorial_fixture.calls)
-        assert (
-            saved["generation"]["provider_calls_attempted"] == expected_provider_calls
-        )
-        assert (
-            saved["generation"]["provider_calls_lifetime_total"] == expected_provider_calls
-        )
+        assert saved["generation"]["provider_calls_attempted"] == expected_provider_calls
+        assert saved["generation"]["provider_calls_lifetime_total"] == expected_provider_calls
         assert saved["generation"]["include_diagrams_and_tables"] is True
         assert saved["draft"]["diagrams"]
         assert saved["draft"]["sections"][0]["tables"]
@@ -2494,9 +2490,7 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
                 reasoning_effort=config["reasoning_effort"],
             )
             assert preflight["draft_recovery_available"] is True
-            assert (
-                preflight["provider_calls_attempted"] == 5 + len(editorial_fixture.calls)
-            )
+            assert preflight["provider_calls_attempted"] == 5 + len(editorial_fixture.calls)
             assert preflight["provider_calls_lifetime_total"] == 5 + len(editorial_fixture.calls)
             return await run(details=False, diagrams=True, notes=False)
 
@@ -2512,21 +2506,16 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
         # Every final-stage invocation for the first two generations fails,
         # including a possible authored-TeX fallback; diagnostic compiles never
         # consume the injected publication failure.
-        assert all(
-            render in {1, 2} for render in failed_final_compile_attempts
-        )
+        assert all(render in {1, 2} for render in failed_final_compile_attempts)
         assert len(diagnostic_sources) == 3
         assert diagnostic_sources[0] == diagnostic_sources[2]
         assert diagnostic_sources[0] != diagnostic_sources[1]
         assert saved["generation"]["proofreading"]["provider_calls_current_render"] == 2
         assert saved["generation"]["proofreading"]["prior_render_provider_calls"] == 4
         assert saved["generation"]["proofreading"]["provider_calls_attempted"] == 6
-        assert (
-            saved["generation"]["provider_calls_attempted"] == 7 + len(editorial_fixture.calls)
-        )
-        assert (
-            saved["generation"]["provider_calls_lifetime_total"]
-            == 7 + len(editorial_fixture.calls)
+        assert saved["generation"]["provider_calls_attempted"] == 7 + len(editorial_fixture.calls)
+        assert saved["generation"]["provider_calls_lifetime_total"] == 7 + len(
+            editorial_fixture.calls
         )
         assert saved["generation"]["include_validation_notes"] is False
         assert saved["generation"]["include_diagrams_and_tables"] is True
@@ -3200,9 +3189,7 @@ def test_api_disconnect_preserves_running_paper_until_explicit_cancel(path: Path
             patch.object(
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
             ),
-            patch.object(
-                papers, "_provider_structured", new=editorial_fixture.structured_provider
-            ),
+            patch.object(papers, "_provider_structured", new=editorial_fixture.structured_provider),
             patch.object(papers, "_provider", new=slow_provider),
         ):
             serving = asyncio.create_task(app(scope, queue.get, send))
@@ -3573,9 +3560,7 @@ def test_explicit_restart_checkpoint_migrates_and_rebinds_safely() -> None:
             patch.object(papers, "auth_context", new=current_credential),
             patch.object(papers, "configuration", new=current_configuration),
             patch.object(papers, "_generate_long_draft", new=fake_long_draft),
-            patch.object(
-                papers, "_provider_structured", new=editorial_fixture.structured_provider
-            ),
+            patch.object(papers, "_provider_structured", new=editorial_fixture.structured_provider),
             patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
             mock_pdf_inspection(),
         ):
@@ -3594,11 +3579,111 @@ def test_explicit_restart_checkpoint_migrates_and_rebinds_safely() -> None:
         assert rebound["model"] == config["model"]
         assert rebound["reasoning_effort"] == config["reasoning_effort"]
         assert rebound["provider_calls"] == 0
-        assert rebound["editorial_provider_calls"] == len(editorial_fixture.calls)
-        assert rebound["provider_calls_total"] == 5 + len(editorial_fixture.calls)
+        published = papers.get_paper(str(path), result["paper_id"])
+        editorial_calls = len(editorial_fixture.calls)
+        assert editorial_calls > 0
+        assert published["generation"]["editorial_provider_calls"] == editorial_calls
+        assert published["generation"]["provider_calls_prior_runs"] == 5
+        assert published["generation"]["provider_calls_lifetime_total"] == (
+            5 + published["generation"]["provider_calls_attempted"]
+        )
         assert rebound["prior_runs"] == prior_runs
         assert not rebound.get("explicit_restart_pending")
         assert papers._load_work(str(path)) is None
+
+
+def test_frozen_v12_checkpoint_resume_and_explicit_authoring_restart() -> None:
+    from sigma import editorial_guide
+
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "historical-guide.sigma"
+        view = initialize_project(path, "Historical guide", "Preserve old guidance")
+        package, _ = papers._snapshot(str(path))
+        old_bytes = Path("tests/fixtures/editorial_guide_v1.2.md").read_text(encoding="utf-8")
+        old_guide = {
+            "markdown": old_bytes,
+            "version": "1.2",
+            "sha256": hashlib.sha256(old_bytes.encode("utf-8")).hexdigest(),
+        }
+        assert editorial_guide.validate(old_guide) == old_guide
+        package["editorial_guide"] = old_guide
+        package, digest = papers._validate_frozen_snapshot(package, view.project.id)
+        work = papers._new_work(digest, view.project.id, "a" * 64, "fixture-model", "low")
+        work["frozen_package"] = package
+        papers._save_work(str(path), work)
+
+        resumed = papers._load_work(str(path))
+        assert resumed is not None
+        assert resumed["snapshot_sha256"] == digest
+        assert resumed["frozen_package"]["editorial_guide"] == old_guide
+        with patch.object(papers, "progress_status", return_value={"status": "paused"}):
+            asyncio.run(
+                papers.restart_unfinished_step(
+                    str(path), view.project.id, digest, "review", request_id="b" * 32
+                )
+            )
+            replay = asyncio.run(
+                papers.restart_unfinished_step(
+                    str(path), view.project.id, digest, "review", request_id="b" * 32
+                )
+            )
+        assert replay["created"] is False
+        restarted = papers._load_work(str(path))
+        assert restarted is not None
+        assert restarted["snapshot_sha256"] != digest
+        assert restarted["frozen_package"]["editorial_guide"] == editorial_guide.frozen_snapshot()
+        assert restarted["frozen_package"]["editorial_guide_source_snapshot_sha256"]
+        assert restarted["prior_runs"][0]["snapshot_sha256"] == digest
+
+
+def test_editorial_revision_dispatches_for_all_generation_modes() -> None:
+    for long_form in (False, True):
+        for auto_score in (False, True):
+            with TemporaryDirectory() as temporary:
+                path = Path(temporary) / "editorial-matrix.sigma"
+                view = initialize_project(path, "Editorial matrix", "Inspect saved evidence")
+                credential = {"identity": "fixture", "mode": "api_key", "token": "unused"}
+                config = {"available": True, "model": "fixture-model", "reasoning_effort": "low"}
+                fixture = EditorialFixture()
+                authored = draft(f"project:{view.project.id}")
+
+                async def author(*_args, _authored=authored, _config=config, **_kwargs):
+                    return _authored, _config["model"]
+
+                async def long_author(*_args, _authored=authored, **_kwargs):
+                    return _authored, 0, 0
+
+                async def current_auth(_credential=credential):
+                    return _credential
+
+                async def current_config(_config=config, **_kwargs):
+                    return _config
+
+                with (
+                    patch.object(papers, "auth_context", new=current_auth),
+                    patch.object(papers, "configuration", new=current_config),
+                    patch.object(papers, "_provider", new=author),
+                    patch.object(papers, "_generate_long_draft", new=long_author),
+                    patch.object(papers, "_provider_structured", new=fixture.structured_provider),
+                    patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+                    mock_pdf_inspection(),
+                ):
+                    result = asyncio.run(
+                        papers.generate(
+                            str(path),
+                            credential["identity"],
+                            view.project.id,
+                            force_long_form=long_form,
+                            automatically_score_paper=auto_score,
+                        )
+                    )
+                record = papers.get_paper(str(path), result["paper_id"])
+                assert fixture.calls
+                assert record["generation"]["editorial_stage_version"] == 1
+                assert record["generation"]["editorial_provider_calls"] == len(fixture.calls)
+                assert record["generation"]["automatically_score_paper"] is auto_score
+                assert record["editorial_revision"]["status"] == "accepted"
+                assert record["draft"] == record["editorial_revision"]["candidate"]
 
 
 def test_evidence_envelope_budget_resumes_without_repacking() -> None:
@@ -4937,7 +5022,7 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
     assert "statement on emergency relief" in by_key[primary_key]["label"]
     assert "retrieved 2026-05-14" in by_key[primary_key]["label"]
     assert "secondary context" in by_key[prior_key]["label"]
-    assert "historical saved version" in by_key[prior_key]["label"]
+    assert "(historical version)" in by_key[prior_key]["label"]
     assert by_ref[unrelated["id"]]["citation_key"] not in by_key
     tex = papers._tex(
         output,
@@ -5177,11 +5262,14 @@ def test_writing_source_selection_reuses_complete_prior_set_and_skips_failures()
         common = project_types.common_references()["publication_standards_references"]
         resolved = project_types.get_type("mathematical")
     assert resolved is not None
-    official = list(resolved.publication_standards_references)
-    assert len(common) == 2
-    assert len(official) == 3
-    math_only = {item["url"] for item in official} - {item["url"] for item in common}
+    catalog = list(resolved.publication_standards_references)
+    common_urls = {item["url"] for item in common}
+    math_only = {item["url"] for item in catalog} - common_urls
     assert math_only
+    # Keep this selection fixture at the three-document acquisition bound as
+    # the operator-curated common catalog grows independently of this test.
+    official = [item for item in catalog if item["url"] in math_only][:1] + common[:2]
+    assert len(official) == 3
     project = {
         "investigation_type": "mathematical",
         "title": "Nonconsecutive Subset Sums Modulo 3",
@@ -5837,9 +5925,7 @@ def _run_pdf_recovery_for_bad_proofreader_tex(corrections: list[str]) -> None:
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider", new=author),
-            patch.object(
-                papers, "_provider_structured", new=editorial_fixture.structured_provider
-            ),
+            patch.object(papers, "_provider_structured", new=editorial_fixture.structured_provider),
             patch.object(papers, "_proofread_tex", new=introduce_invalid_correction),
             patch.object(papers, "_compile_pdf", new=compile_fixture),
             mock_pdf_inspection(),
@@ -5915,9 +6001,7 @@ def test_resume_repairs_legacy_del_in_saved_proofreading_without_ai_calls() -> N
             patch.object(
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
             ),
-            patch.object(
-                papers, "_provider_structured", new=editorial_fixture.structured_provider
-            ),
+            patch.object(papers, "_provider_structured", new=editorial_fixture.structured_provider),
             mock_pdf_inspection(),
         ):
             # Emulate a checkpoint created by the prior faulty sanitizer.

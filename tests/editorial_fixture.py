@@ -33,9 +33,7 @@ class EditorialFixture:
             return editorial
         if schema_name == "sigma_tex_proofread_patches":
             return response_model.model_validate({"corrections": []}), settings["model"]
-        raise AssertionError(
-            f"Unexpected structured provider schema: {schema_name}"
-        )
+        raise AssertionError(f"Unexpected structured provider schema: {schema_name}")
 
     def respond(self, value: Any, **kwargs: Any):
         schema_name = kwargs.get("schema_name", "")

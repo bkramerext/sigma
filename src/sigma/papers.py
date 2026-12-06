@@ -7185,17 +7185,23 @@ async def restart_unfinished_step(
         if view.project.id != expected_project_id:
             raise ProjectError("Project changed; reopen the Paper before restarting.")
         work = _load_work(path)
-        if work is None or work.get("snapshot_sha256") != expected_snapshot_sha256:
-            raise ProjectError("Paper checkpoint changed; reopen before restarting.")
-        if work.get("unfinished_restart_request_id") == request_id:
+        if work is not None and work.get("unfinished_restart_request_id") == request_id:
             if work.get("unfinished_restart_stage") not in {None, stage}:
                 raise ProjectError("Paper restart request was reused for a different step.")
+            prior = work.get("prior_runs") or []
+            if expected_snapshot_sha256 not in {
+                work.get("snapshot_sha256"),
+                prior[-1].get("snapshot_sha256") if prior else None,
+            }:
+                raise ProjectError("Paper checkpoint changed; reopen before restarting.")
             return {
                 "stage": stage,
                 "snapshot_sha256": work["snapshot_sha256"],
                 "progress": progress_status(path),
                 "created": False,
             }
+        if work is None or work.get("snapshot_sha256") != expected_snapshot_sha256:
+            raise ProjectError("Paper checkpoint changed; reopen before restarting.")
         if stage not in _unfinished_restart_stages(work):
             raise ProjectError("The selected Paper step has no verified checkpoint.")
         progress = progress_status(path)
@@ -7224,7 +7230,15 @@ async def restart_unfinished_step(
         frozen = work["frozen_package"]
         digest = work["snapshot_sha256"]
         if _PAPER_RESTART_ORDER.index(stage) < _PAPER_RESTART_ORDER.index("validation"):
-            frozen, digest = _freeze_guide_for_new_authorship(frozen, view.project.id)
+            # Restarting authorship creates a new attempt. Keep historical
+            # guide bytes on ordinary resume, but pin the new attempt to the
+            # currently packaged guide after an explicit pre-validation rewind.
+            source = {
+                key: value
+                for key, value in frozen.items()
+                if key not in {"editorial_guide", "editorial_guide_source_snapshot_sha256"}
+            }
+            frozen, digest = _freeze_guide_for_new_authorship(source, view.project.id)
         next_work = _new_work(
             digest,
             work["project_id"],

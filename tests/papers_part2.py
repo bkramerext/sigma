@@ -3836,9 +3836,7 @@ def test_eight_research_sessions_overlap_three_paper_generators() -> None:
             patch.object(research_sessions, "execution_capabilities", return_value=[]),
             patch.object(papers, "auth_context", new=credentials),
             patch.object(papers, "configuration", new=paper_configuration),
-            patch.object(
-                papers, "_provider_structured", new=editorial_fixture.structured_provider
-            ),
+            patch.object(papers, "_provider_structured", new=editorial_fixture.structured_provider),
             patch.object(papers, "_provider", new=paper_provider),
             patch.object(papers, "_compile_pdf", return_value=b"%PDF-mock"),
             mock_pdf_inspection(),
@@ -4124,9 +4122,7 @@ def test_tadpoles_five_session_mock_provider_to_pdf_timing() -> None:
                 input_value,
                 schema_name=schema_name,
                 response_model=_kwargs["response_model"],
-                max_input_bytes=_kwargs.get(
-                    "max_input_bytes", papers.MAX_PROVIDER_INPUT_BYTES
-                ),
+                max_input_bytes=_kwargs.get("max_input_bytes", papers.MAX_PROVIDER_INPUT_BYTES),
             )
             if editorial is not None:
                 return editorial
@@ -4242,9 +4238,7 @@ def test_tadpoles_five_session_mock_provider_to_pdf_timing() -> None:
         record = papers.get_paper(str(path), result["paper_id"])
         assert record["pdf_available"] is True
         assert record["pdf_size_bytes"] > 500
-        assert (
-            record["generation"]["provider_calls_attempted"] == 4 + len(editorial_fixture.calls)
-        )
+        assert record["generation"]["provider_calls_attempted"] == 4 + len(editorial_fixture.calls)
         assert record["generation"]["evidence_batch_count"] == 0
         assert record["generation"]["evidence_fields_omitted"] == 0
         assert (
