@@ -18067,7 +18067,15 @@ def preflight(
         and (
             work_state.get("editorial_stage_version") != 1
             or completed_authoring
-            or (work_state.get("editorial_revision") or {}).get("status") in {"accepted", "failed"}
+            or (
+                (work_state.get("editorial_revision") or {}).get("status") == "accepted"
+                or (
+                    (work_state.get("editorial_revision") or {}).get("status") == "failed"
+                    and not paper_editorial_revision.can_repair_diagnosis(
+                        work_state.get("editorial_revision")
+                    )
+                )
+            )
         )
         else max(
             0,

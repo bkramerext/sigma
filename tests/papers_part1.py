@@ -3659,12 +3659,40 @@ def test_editorial_revision_dispatches_for_all_generation_modes() -> None:
                 async def current_config(_config=config, **_kwargs):
                     return _config
 
+                injection = {"pending": long_form and not auto_score}
+
+                async def structured(
+                    value,
+                    account,
+                    settings,
+                    *,
+                    schema_name,
+                    response_model,
+                    _fixture=fixture,
+                    _injection=injection,
+                    **kwargs,
+                ):
+                    response, model = await _fixture.structured_provider(
+                        value,
+                        account,
+                        settings,
+                        schema_name=schema_name,
+                        response_model=response_model,
+                        **kwargs,
+                    )
+                    if schema_name == "sigma_editorial_diagnosis" and _injection["pending"]:
+                        _injection["pending"] = False
+                        return response.model_copy(
+                            update={"passages": response.passages[:-1]}
+                        ), model
+                    return response, model
+
                 with (
                     patch.object(papers, "auth_context", new=current_auth),
                     patch.object(papers, "configuration", new=current_config),
                     patch.object(papers, "_provider", new=author),
                     patch.object(papers, "_generate_long_draft", new=long_author),
-                    patch.object(papers, "_provider_structured", new=fixture.structured_provider),
+                    patch.object(papers, "_provider_structured", new=structured),
                     patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                     mock_pdf_inspection(),
                 ):
@@ -3684,6 +3712,109 @@ def test_editorial_revision_dispatches_for_all_generation_modes() -> None:
                 assert record["generation"]["automatically_score_paper"] is auto_score
                 assert record["editorial_revision"]["status"] == "accepted"
                 assert record["draft"] == record["editorial_revision"]["candidate"]
+                if long_form and not auto_score:
+                    assert "diagnosis-1-left" in record["editorial_revision"]["units"]
+                    assert "diagnosis-1-right" in record["editorial_revision"]["units"]
+
+
+def test_failed_diagnosis_checkpoint_resumes_without_rewriting() -> None:
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary) / "diagnosis-resume.sigma"
+        view = initialize_project(path, "Editorial recovery", "Preserve the original draft")
+        credential = {"identity": "fixture", "mode": "api_key", "token": "unused"}
+        config = {"available": True, "model": "fixture-model", "reasoning_effort": "low"}
+        fixture = EditorialFixture()
+        authored = draft(f"project:{view.project.id}")
+        author_calls = 0
+        first_diagnosis = True
+        stopped = False
+        ordinary_save = papers._save_work
+
+        async def author(*_args, **_kwargs):
+            nonlocal author_calls
+            author_calls += 1
+            return authored, config["model"]
+
+        async def structured(value, account, settings, *, schema_name, response_model, **kwargs):
+            nonlocal first_diagnosis
+            response, model = await fixture.structured_provider(
+                value,
+                account,
+                settings,
+                schema_name=schema_name,
+                response_model=response_model,
+                **kwargs,
+            )
+            if schema_name == "sigma_editorial_diagnosis" and first_diagnosis:
+                first_diagnosis = False
+                return response.model_copy(update={"passages": response.passages[:-1]}), model
+            return response, model
+
+        def save_then_interrupt(path_value, work):
+            nonlocal stopped
+            ordinary_save(path_value, work)
+            checkpoint = work.get("editorial_revision") or {}
+            root = checkpoint.get("units", {}).get("diagnosis-1", {})
+            if not stopped and root.get("result") is not None:
+                stopped = True
+                raise asyncio.CancelledError
+
+        with (
+            patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
+            patch.object(
+                papers, "configuration", new=lambda **_kw: asyncio.sleep(0, result=config)
+            ),
+            patch.object(papers, "_provider", new=author),
+            patch.object(papers, "_provider_structured", new=structured),
+            patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+            mock_pdf_inspection(),
+        ):
+            with patch.object(papers, "_save_work", new=save_then_interrupt):
+                try:
+                    asyncio.run(
+                        papers.generate(
+                            str(path),
+                            credential["identity"],
+                            view.project.id,
+                            automatically_score_paper=False,
+                        )
+                    )
+                except asyncio.CancelledError:
+                    pass
+                else:
+                    raise AssertionError("The completed bad diagnosis was not checkpointed")
+            work = papers._load_work(str(path))
+            assert work is not None
+            assert author_calls == 1
+            work["editorial_revision"]["status"] = "failed"
+            work["editorial_revision"]["failure"] = (
+                "Editorial diagnosis coverage is incomplete or duplicated."
+            )
+            ordinary_save(str(path), work)
+            preview = papers.preflight(
+                str(path),
+                expected_project_id=view.project.id,
+                expected_binding=credential["identity"],
+                mode=credential["mode"],
+                model=config["model"],
+                reasoning_effort=config["reasoning_effort"],
+            )
+            assert preview["resume_available"] is True
+            assert preview["editorial_recovery_unit"] is None
+            assert preview["maximum_provider_calls"] > 0
+            result = asyncio.run(
+                papers.generate(
+                    str(path),
+                    credential["identity"],
+                    view.project.id,
+                    automatically_score_paper=False,
+                )
+            )
+        record = papers.get_paper(str(path), result["paper_id"])
+        assert author_calls == 1
+        assert record["editorial_revision"]["status"] == "accepted"
+        assert record["draft"] == record["editorial_revision"]["candidate"]
+        assert record["generation"]["editorial_provider_calls"] == len(fixture.calls)
 
 
 def test_evidence_envelope_budget_resumes_without_repacking() -> None:

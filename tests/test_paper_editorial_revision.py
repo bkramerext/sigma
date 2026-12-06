@@ -59,6 +59,8 @@ class Provider:
         self.covered: list[str] = []
         self.interrupt = False
         self.block_cross_section = False
+        self.diagnosis_fault: str | None = None
+        self.plan_duplicate_once = False
 
     async def __call__(self, name, payload, prompt, model, usage):
         self.calls.append(name)
@@ -70,7 +72,7 @@ class Provider:
         rows = payload.get("rows", [])
         if model is e.Diagnosis:
             self.rows.update({row["id"]: row for row in rows})
-            return model(
+            result = model(
                 passages=[
                     e.Passage(
                         id=row["id"],
@@ -84,6 +86,15 @@ class Provider:
                 patterns=[],
                 outline="Consent conditions the response.",
             )
+            fault = self.diagnosis_fault
+            self.diagnosis_fault = None
+            if fault == "missing":
+                return result.model_copy(update={"passages": result.passages[:-1]})
+            if fault == "duplicate":
+                return result.model_copy(
+                    update={"passages": [*result.passages, result.passages[0]]}
+                )
+            return result
         if model is e.Plan:
             targets = [
                 key
@@ -95,7 +106,7 @@ class Provider:
                     ["sections", 0, "paragraphs", 1],
                 ]
             ]
-            return model(
+            result = model(
                 children=[node["id"] for node in payload["children"]],
                 argument="Consent is a necessary condition.",
                 patterns=[],
@@ -130,6 +141,12 @@ class Provider:
                     and row["path"][2] == "heading"
                 ],
             )
+            if self.plan_duplicate_once:
+                self.plan_duplicate_once = False
+                return result.model_copy(
+                    update={"children": [*result.children, result.children[0]]}
+                )
+            return result
         if model is e.Revision:
             by_path = {tuple(row["path"]): row for row in rows}
             target = by_path[("sections", 0, "paragraphs", 0)]["id"]
@@ -256,6 +273,89 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(self.provider.calls.count("sigma_editorial_diagnosis"), 1)
         self.assertCountEqual(self.provider.covered, [row["id"] for row in e.manifest(result)])
         self.assertEqual(self.saved["acceptance"]["outcome"], "justified_no_edit")
+
+    async def test_incomplete_diagnosis_repairs_with_exact_smaller_units(self):
+        self.provider.edit = False
+        original_call = self.provider.__call__
+        first = True
+
+        async def imperfect(name, payload, prompt, model, usage):
+            nonlocal first
+            result = await original_call(name, payload, prompt, model, usage)
+            if model is e.Diagnosis and first:
+                first = False
+                return result.model_copy(update={"passages": result.passages[:-1]})
+            return result
+
+        self.provider = imperfect
+        ordinary_progress = self.progress
+
+        async def stop_after_saved_result(current, total, detail):
+            await ordinary_progress(current, total, detail)
+            if detail == "diagnosis-1":
+                raise asyncio.CancelledError
+
+        self.progress = stop_after_saved_result
+        with self.assertRaises(asyncio.CancelledError):
+            await self.run_stage()
+        assert self.saved is not None
+        self.saved["status"] = "failed"
+        self.saved["failure"] = "Editorial diagnosis coverage is incomplete or duplicated."
+        self.assertTrue(e.can_repair_diagnosis(self.saved))
+        self.progress = ordinary_progress
+        result = await self.run_stage()
+        self.assertEqual(result, self.original)
+        assert self.saved is not None
+        self.assertEqual(self.saved["status"], "accepted")
+        self.assertIn("diagnosis-1-left", self.saved["units"])
+        self.assertIn("diagnosis-1-right", self.saved["units"])
+        self.assertEqual(len(self.saved["units"]["diagnosis-1"]["attempts"]), 1)
+        self.assertLessEqual(len(self.saved["units"]), e.MAX_ATTEMPTS)
+
+    async def test_duplicate_diagnosis_repairs_without_accepting_duplicate(self):
+        self.provider.edit = False
+        ordinary = self.provider.__call__
+        first = True
+
+        async def duplicate(name, payload, prompt, model, usage):
+            nonlocal first
+            result = await ordinary(name, payload, prompt, model, usage)
+            if model is e.Diagnosis and first:
+                first = False
+                return result.model_copy(
+                    update={"passages": [*result.passages, result.passages[0]]}
+                )
+            return result
+
+        self.provider = duplicate
+        result = await self.run_stage()
+        self.assertEqual(result, self.original)
+        assert self.saved is not None
+        self.assertEqual(self.saved["status"], "accepted")
+        self.assertIn("diagnosis-1-left", self.saved["units"])
+        self.assertIn("diagnosis-1-right", self.saved["units"])
+
+    async def test_plan_identity_error_uses_bounded_new_receipt(self):
+        self.provider.edit = False
+        ordinary = self.provider.__call__
+        first = True
+
+        async def duplicate_plan(name, payload, prompt, model, usage):
+            nonlocal first
+            result = await ordinary(name, payload, prompt, model, usage)
+            if model is e.Plan and first:
+                first = False
+                return result.model_copy(
+                    update={"children": [*result.children, result.children[0]]}
+                )
+            return result
+
+        self.provider = duplicate_plan
+        self.assertEqual(await self.run_stage(), self.original)
+        assert self.saved is not None
+        self.assertEqual(self.saved["status"], "accepted")
+        self.assertIn("plan-1-coverage-retry", self.saved["units"])
+        self.assertEqual(len(self.saved["units"]["plan-1"]["attempts"]), 1)
 
     async def test_ambiguous_dispatch_recovery(self):
         self.provider.interrupt = True
