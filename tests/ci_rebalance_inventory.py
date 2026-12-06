@@ -161,63 +161,11 @@ def check_ci_rebalance_inventory() -> None:
             production = _replace_once(
                 production, previous + discovery + following, previous + following
             )
-            stabilization_matrix = (
-                "      # PR stabilization for this branch is scoped to Parts 3-5; "
-                "normal runs retain the full matrix.\n"
-                "      matrix:\n"
-                "        shard: ${{ github.event_name == 'pull_request' && "
-                "github.event.pull_request.head.ref == "
-                "'fix/blue-1286-editorial-lifecycle' && fromJSON('[\"5\"]') "
-                '|| fromJSON(\'["1","2","3","4","5","6","7","8"]\') }}\n'
-            )
-            canonical_matrix = (
-                '      matrix:\n        shard: ["1", "2", "3", "4", "5", "6", "7", "8"]\n'
-            )
-            production = _replace_once(production, stabilization_matrix, canonical_matrix)
-            real_pdf_overlay = (
-                "  real-paper-pdf:\n"
-                "    if: ${{ github.event_name != 'pull_request' || "
-                "github.event.pull_request.head.ref != "
-                "'fix/blue-1286-editorial-lifecycle' }}\n"
-                "    name: Two-creator real PDF acceptance\n"
-            )
-            real_pdf_canonical = "  real-paper-pdf:\n    name: Two-creator real PDF acceptance\n"
-            production = _replace_once(production, real_pdf_overlay, real_pdf_canonical)
-        else:
-            browser_overlay = (
-                "  browser:\n"
-                "    if: ${{ github.event_name != 'pull_request' || "
-                "github.event.pull_request.head.ref != "
-                "'fix/blue-1286-editorial-lifecycle' }}\n"
-                "    name: Browser acceptance (${{ matrix.group }}/4)\n"
-            )
-            browser_canonical = "  browser:\n    name: Browser acceptance (${{ matrix.group }}/4)\n"
-            production = _replace_once(production, browser_overlay, browser_canonical)
-            browser_gate_overlay = (
-                "  browser-gate:\n"
-                "    name: Browser acceptance\n"
-                "    if: ${{ always() && (github.event_name != 'pull_request' || "
-                "github.event.pull_request.head.ref != "
-                "'fix/blue-1286-editorial-lifecycle') }}\n"
-            )
-            browser_gate_canonical = (
-                "  browser-gate:\n    name: Browser acceptance\n    if: ${{ always() }}\n"
-            )
-            production = _replace_once(production, browser_gate_overlay, browser_gate_canonical)
         assert _blob_digest(production) == inventory["parallel_activation_1108"][kind], kind
         serial_path = f"tests/ci_{kind}_serial_workflow.yml"
         original = _restore_workflow(_read(serial_path), kind, inventory)
         assert _blob_digest(original) == inventory["baseline"][kind], kind
-    ruff_overlay = (
-        "  ruff:\n"
-        "    if: ${{ github.event_name != 'pull_request' || "
-        "github.event.pull_request.head.ref != "
-        "'fix/blue-1286-editorial-lifecycle' }}\n"
-        "    name: Ruff check and format\n"
-    )
-    ruff_canonical = "  ruff:\n    name: Ruff check and format\n"
-    ruff = _replace_once(_read(".github/workflows/ruff.yml"), ruff_overlay, ruff_canonical)
-    assert _blob_digest(ruff) == inventory["baseline"]["ruff"]
+    assert _blob_digest(_read(".github/workflows/ruff.yml")) == inventory["baseline"]["ruff"]
     # #1100: reverse the two normal owner changes before earlier rounds.
     tooling = _read("src/sigma/tooling.py")
     # #1246: reverse exactly the new audit test and its shard-1 ownership.
@@ -334,9 +282,8 @@ def check_ci_rebalance_inventory() -> None:
                 f'            elif "{filename}" in step:\n                owner = {owner}\n',
                 "",
             )
-    # #1289: the mandatory provider-free editorial suite is now part of
-    # the local full-test command inventory. Remove only this reviewed addition
-    # before checking the unchanged CI-rebalance baseline.
+    # The mandatory editorial core suite is part of the local full-test
+    # inventory; reverse that addition for the historical baseline digest.
     tooling = _replace_once(
         tooling,
         '            [*python, "python", "tests/test_paper_editorial_revision.py"],\n',
