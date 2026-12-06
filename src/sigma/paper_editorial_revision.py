@@ -129,7 +129,12 @@ def _require(condition: bool, message: str) -> None:
 
 def _mutable(path: list[Any]) -> bool:
     if path[0] in {
-        "title", "abstract", "problem_framing", "methods", "conclusions", "reader_guide"
+        "title",
+        "abstract",
+        "problem_framing",
+        "methods",
+        "conclusions",
+        "reader_guide",
     }:
         return True
     if path[0] == "publication_layout":
@@ -150,8 +155,16 @@ def manifest(draft: dict[str, Any]) -> list[dict[str, Any]]:
     def visit(value: Any, path: list[Any]) -> None:
         if isinstance(value, dict) and value:
             order = (
-                "title", "abstract", "reader_guide", "problem_framing", "methods",
-                "sections", "heading", "paragraphs", "conclusions", "limitations",
+                "title",
+                "abstract",
+                "reader_guide",
+                "problem_framing",
+                "methods",
+                "sections",
+                "heading",
+                "paragraphs",
+                "conclusions",
+                "limitations",
             )
             keys = sorted(
                 value, key=lambda key: (order.index(key) if key in order else len(order), key)
@@ -386,7 +399,10 @@ def accepted_candidate(
     stored = checkpoint.get("candidate")
     _require(
         (snapshot_sha256 is None or checkpoint.get("snapshot_sha256") == snapshot_sha256)
-        and (disclosures is None or checkpoint.get("required_disclosures_sha256") == digest(disclosures))
+        and (
+            disclosures is None
+            or checkpoint.get("required_disclosures_sha256") == digest(disclosures)
+        )
         and (candidate is None or candidate == stored),
         "Editorial acceptance does not match final publication identity.",
     )
@@ -448,7 +464,10 @@ async def revise(
             "disclosures": disclosures,
         }
     )
-    state = deepcopy(checkpoint) if checkpoint is not None else {
+    state = (
+        deepcopy(checkpoint)
+        if checkpoint is not None
+        else {
         "version": VERSION,
         "identity": identity,
         "snapshot_sha256": snapshot_sha256,
@@ -460,7 +479,8 @@ async def revise(
         "units": {},
         "status": "running",
         "phase": "diagnosis",
-    }
+        }
+    )
     _require(
         state.get("version") == VERSION
         and state.get("identity") == identity
@@ -475,9 +495,7 @@ async def revise(
         return accepted_candidate(state)
     _require(state.get("status") == "running", "Editorial Revision failed; original preserved.")
     units = state["units"]
-    unknown = [
-        key for key, unit in units.items() if unit["attempts"][-1]["status"] == "dispatched"
-    ]
+    unknown = [key for key, unit in units.items() if unit["attempts"][-1]["status"] == "dispatched"]
     _require(
         (not unknown and recovery_unit is None) or unknown == [recovery_unit],
         "Unknown editorial dispatch; explicit matching unit recovery is required.",
@@ -581,9 +599,7 @@ async def revise(
                 reductions += 1
                 _require(reductions <= MAX_REDUCTIONS, "Editorial synthesis budget exhausted.")
                 key = f"{prefix}-reduce-{reductions}"
-                result = await run(
-                    key, {**base, "children": chunk}, reduction_prompt, Summary
-                )
+                result = await run(key, {**base, "children": chunk}, reduction_prompt, Summary)
                 _exact(result.children, [node["id"] for node in chunk], "synthesis children")
                 _located(result.patterns + result.qualifications + result.dependencies, ids)
                 child_disclosures = {
@@ -593,9 +609,7 @@ async def revise(
                     for passage in item["passages"]
                 }
                 summary_disclosures = {
-                    (item.id, passage)
-                    for item in result.disclosures
-                    for passage in item.passages
+                    (item.id, passage) for item in result.disclosures for passage in item.passages
                 }
                 _require(
                     child_disclosures <= summary_disclosures,
@@ -607,9 +621,7 @@ async def revise(
                 )
                 editable = [item for node in chunk for item in node.get("editable_ids", [])]
                 _exact(result.editable_ids, editable, "synthesis editable IDs")
-                reduced.append(
-                    {"id": key, "result": result.model_dump(), "editable_ids": editable}
-                )
+                reduced.append({"id": key, "result": result.model_dump(), "editable_ids": editable})
             nodes = reduced
         return nodes
 
@@ -655,7 +667,9 @@ async def revise(
                 [key for node in plan_nodes for key in node.get("editable_ids", [])],
                 "plan editable IDs",
             )
-            _require(not plan.blocking_problems, "Editorial plan requires unsupported material edits.")
+            _require(
+                not plan.blocking_problems, "Editorial plan requires unsupported material edits."
+            )
             state["plan"] = plan.model_dump()
             state["phase"] = "revision"
             edits = []
@@ -677,7 +691,11 @@ async def revise(
                         **base,
                         "argument": plan.argument,
                         "issue": issue.model_dump(),
-                        "rows": [row for row in rows if row["id"] in targets | set(issue.dependencies)],
+                        "rows": [
+                            row
+                            for row in rows
+                            if row["id"] in targets | set(issue.dependencies)
+                        ],
                     },
                     common + "\nReturn exact coordinated edits for every target, preserving dependencies.",
                     Revision,
@@ -751,7 +769,9 @@ async def revise(
                 and set(coverage) == set(disclosure_ids)
                 and sorted(verdict.resolved_issues) == list(range(1, len(plan.issues) + 1))
             ):
-                _require(recovery_unit is None, "Editorial recovery authorization was not consumed.")
+                _require(
+                    recovery_unit is None, "Editorial recovery authorization was not consumed."
+                )
                 state["acceptance"] = {
                     **verdict.model_dump(),
                     "candidate_sha256": digest(candidate),
@@ -773,8 +793,10 @@ async def revise(
                 }
             ]
             rejection = {
-                "cycle": cycle, "candidate_sha256": digest(candidate),
-                "candidate": candidate, "findings": rejected,
+                "cycle": cycle,
+                "candidate_sha256": digest(candidate),
+                "candidate": candidate,
+                "findings": rejected,
             }
             history = state.setdefault("rejections", [])
             if len(history) < cycle:
