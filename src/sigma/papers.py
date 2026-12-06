@@ -16228,7 +16228,10 @@ async def _generate_impl(
                     await report("score_failed", None, None, "active", detail=score_failure_detail)
             if work.get("optional_stages", {}).get("scoring") == "skipped":
                 stages = dict(work["optional_stages"])
-                _persist_generation_elapsed(path, paper_id, run_id, 0, optional_stages=stages)
+                publication_run_id = durable_record["generation"].get("progress_run_id") or run_id
+                _persist_generation_elapsed(
+                    path, paper_id, publication_run_id, 0, optional_stages=stages
+                )
                 saved_record["generation"]["optional_stages"] = stages
             # The final SSE response and the saved-paper metadata must agree
             # about whether automatic scoring has already succeeded.

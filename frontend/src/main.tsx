@@ -4111,8 +4111,12 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       if (!response.ok) throw new Error(result.detail ?? 'Could not change the paper step.');
       if (runId === selectedRunId) {
         setPaperProgress(current => current && ({ ...current, optional_stages: result.optional_stages }));
+      } else {
+        setPaperRuns(current => current.map(run =>
+          run.run_id === runId && run.progress
+            ? { ...run, progress: { ...run.progress, optional_stages: result.optional_stages } }
+            : run));
       }
-      await refresh(undefined, true);
     } catch (cause) {
       setError(errorMessage(cause));
     }

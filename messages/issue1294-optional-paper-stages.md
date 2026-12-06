@@ -21,4 +21,5 @@ Some **Extract evidence** paths have fixed batches and **Proofread** has fixed c
 - Focused generation fixture exercised ancestry and provider failure, mandatory validation and PDF publication, durable Score skip/undo, and cancellation of a proofreading provider that returned after cancellation.
 - Editorial core fixture demonstrated successful singleton reduction with complete coverage.
 - Real Chrome combined disclosure fixture verified saved skipped labels, absence of the scoring toggle, and the historical scoring opt-out display.
+- The local `TMPDIR=/private/tmp ./sigma test` run passed. The first PR CI run passed all eight SIGMA shards. The Project Types browser scenario still asserted that every future stage lacked controls. The correction keeps that assertion for mandatory stages and adds Skip and undo checks for the eligible ones.
 - The PR runs the existing full verification matrix. Smoke testing and explicit approval remain the release gate.

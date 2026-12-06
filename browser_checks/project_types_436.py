@@ -1353,6 +1353,11 @@ with sync_playwright() as playwright:
         for label in ("Write sections", "Validate", "Proofread", "Generate PDF", "Score", "Finish"):
             future = timeline.locator(f"[data-paper-step='{label}']")
             expect(future).to_be_visible()
+            if progress_case["status"] == "active" and label in {"Proofread", "Score"}:
+                action = future.get_by_role("button", name=f"Skip {label}", exact=True)
+                expect(action).to_have_attribute("data-tooltip", "Skip")
+                expect(future.get_by_role("button")).to_have_count(1)
+                continue
             expect(future.locator("button, [tabindex], [data-tooltip]")).to_have_count(0)
             assert future.get_attribute("data-tooltip") is None
             assert (
@@ -1409,6 +1414,25 @@ with sync_playwright() as playwright:
     assert_paper_heartbeat("Starting", queued=True)
     progress_case.update(status="active", stage="planning")
     timeline = assert_unreached_paper_steps()
+    skip_requests = []
+
+    def skip_stage(route):
+        body = route.request.post_data_json
+        skip_requests.append((body["stage"], body["skip"]))
+        status = {"proofreading": "pending"} if body["skip"] else {}
+        progress_case["optional_stages"] = status
+        route.fulfill(json={"optional_stages": status})
+
+    page.route("**/api/projects/papers/skip-stage", skip_stage)
+    proofread = timeline.locator("[data-paper-step='Proofread']")
+    proofread.get_by_role("button", name="Skip Proofread", exact=True).click()
+    undo = proofread.get_by_role("button", name="Don't skip Proofread", exact=True)
+    expect(undo).to_have_attribute("data-tooltip", "Don't skip")
+    expect(proofread.get_by_text("Will skip", exact=True)).to_be_visible()
+    undo.click()
+    expect(proofread.get_by_role("button", name="Skip Proofread", exact=True)).to_be_visible()
+    assert skip_requests == [("proofreading", True), ("proofreading", False)]
+    page.unroute("**/api/projects/papers/skip-stage", skip_stage)
     assert_paper_heartbeat("Planning")
     assert_project_heartbeat()
     expect(timeline.locator("[data-paper-step='Starting'].is-past")).to_be_visible()
