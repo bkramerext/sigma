@@ -6194,6 +6194,8 @@ def test_live_research_change_does_not_discard_completed_paper() -> None:
             calls += 1
             return draft(original["sources"][0]["id"]), config["model"]
 
+        from editorial_fixture import EditorialFixture
+
         editorial_fixture = EditorialFixture()
 
         async def structured(value, _account, settings, **kwargs):
