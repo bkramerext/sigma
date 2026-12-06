@@ -2613,70 +2613,31 @@ def _exercise_diagram_compile_fallback(*, mixed: bool) -> None:
             ):
                 return await papers.generate(str(path), credential["identity"], view.project.id)
 
-        result = asyncio.run(run())
-        saved = papers.get_paper(str(path), result["paper_id"])
-        assert provider_calls == 1
-        assert len(compile_tex) == 4
-        assert len(successful_tex) == 1
-        assert r"$\\alpha=3$" in compile_tex[0]
-        assert r"$\alpha=3$" in compile_tex[1]
-        assert r"$\alpha=3$" in compile_tex[2]
-        if not mixed:
-            assert r"$\alpha=3$" in successful_tex[0]
-        assert r"\usepackage{tikz}" in compile_tex[0]
-        assert r"\usepackage{tikz}" in compile_tex[1]
-        assert r"\usepackage{tikz}" in compile_tex[2]
-        assert r"\usepackage{tikz}" not in successful_tex[0]
-        assert all(r"\begin{longtable}" in source for source in compile_tex)
-        assert r"\begin{longtable}" in successful_tex[0]
-        assert saved["snapshot_sha256"] == snapshot_hash
-        assert saved["generation"]["provider_calls_attempted"] == (
-            3
-            + saved["generation"]["editorial_provider_calls"]
-            + saved["generation"]["publication_compiler_calls"]
-        )
-        assert saved["generation"]["proofreading"]["provider_calls_attempted"] == 2
-        assert saved["generation"]["proofreading"]["correction_categories"] == ["math_notation"]
-        if mixed:
-            assert saved["draft"]["diagrams"] == [text_figure.model_dump()]
-            assert saved["generation"]["publication_status"] == "needs_review"
+        try:
+            asyncio.run(run())
+        except ProjectError as exc:
+            assert "PDF compilation failed after editorial acceptance" in str(exc)
         else:
-            assert saved["draft"]["diagrams"] == []
-        assert saved["draft"]["sections"][0]["tables"]
-        assert saved["tex_source"] == successful_tex[0]
-        assert saved["generation"]["proofreading"]["corrected_tex_sha256"] == (
-            papers.hashlib.sha256(compile_tex[2].encode()).hexdigest()
-        )
-        assert saved["generation"]["proofreading"]["final_tex_sha256"] == (
-            papers.hashlib.sha256(saved["tex_source"].encode()).hexdigest()
-        )
-        assert saved["generation"]["diagram_fallback"]["applied"] is True
-        assert saved["generation"]["diagram_fallback"]["removed_diagram_count"] == 1
-        visual = saved["generation"]["visual_selection"]
-        assert visual["enabled"] is True
-        assert visual["planner_candidates"] is None
-        assert visual["authored_candidates"] == {
-            "maps": 0,
-            "diagrams": 2 if mixed else 1,
-            "tables": 1,
-        }
-        assert visual["validation_net_removals"] == {"maps": 0, "diagrams": 0, "tables": 0}
-        assert visual["compile_net_draft_removals"] == {"maps": 0, "diagrams": 1, "tables": 0}
-        assert visual["compile_reason"] == "optional_visual_compile_fallback"
-        assert visual["final_draft"] == {
-            "maps": 0,
-            "diagrams": int(mixed),
-            "tables": 1,
-        }
-        assert visual["final_tex_map_signature_count"] == 0
-        archived_pdf = read_project_artifact(
-            str(path), f"artifacts/papers/{result['paper_id']}.pdf"
-        )
-        assert archived_pdf.startswith(b"%PDF-")
-        assert archived_pdf == successful_pdf[0]
-        if shutil.which("tectonic"):
-            assert not any("Overfull" in diagnostic for diagnostic in fallback_diagnostics)
-        assert any("text-only PDF fallback" in warning for warning in saved["validation_warnings"])
+            raise AssertionError(
+                "A diagnosed TikZ failure must not silently remove an editorially accepted diagram"
+            )
+
+        # The accepted manuscript remains the recovery checkpoint. A text-only
+        # version would be a different manuscript and cannot be published without
+        # another editorial assessment and validation.
+        work = papers._load_work(str(path))
+        assert work is not None
+        assert work["editorial_stage_version"] == 1
+        assert work.get("editorial_revision") is not None
+        retained = papers.PaperDraft.model_validate(work["validated_draft"])
+        expected_diagrams = [figure, text_figure] if mixed else [figure]
+        assert retained.diagrams == expected_diagrams
+        assert retained.sections[0].tables
+        assert len(compile_tex) == 3
+        assert not successful_tex
+        assert r"\\begin{tikzpicture}" in compile_tex[2]
+        assert r"\\usepackage{tikz}" in compile_tex[2]
+        assert work.get("visual_selection", {}).get("compile_fallback") is None
 
 
 def test_unrelated_compile_failure_does_not_remove_valid_diagrams() -> None:
