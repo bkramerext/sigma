@@ -806,15 +806,17 @@ async def revise(
             plan_nodes = await reduce_nodes(
                 nodes, f"diagnosis-{cycle}", plan_prompt, Plan, {"prior_rejection": rejected}
             )
-            expected_section_order = [
+            expected_section_order: list[str] = [
                 row["id"]
                 for row in rows
                 if row["path"][:1] == ["sections"]
                 and len(row["path"]) == 3
                 and row["path"][2] == "heading"
             ]
-            expected_children = [node["id"] for node in plan_nodes]
-            expected_editable = [key for node in plan_nodes for key in node.get("editable_ids", [])]
+            expected_children: list[str] = [node["id"] for node in plan_nodes]
+            expected_editable: list[str] = [
+                key for node in plan_nodes for key in node.get("editable_ids", [])
+            ]
 
             def check_plan(
                 value: Plan,
@@ -827,7 +829,7 @@ async def revise(
                 _exact(value.editable_ids, editable, "plan editable IDs")
                 _exact(value.section_order, sections, "plan section identities")
 
-            plan = await run_checked(
+            plan: Plan = await run_checked(
                 f"plan-{cycle}",
                 {**base, "children": plan_nodes, "prior_rejection": rejected},
                 plan_prompt,

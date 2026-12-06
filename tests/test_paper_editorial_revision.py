@@ -215,6 +215,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         asyncio.get_running_loop().slow_callback_duration = 2.0
         self.original = manuscript()
         self.provider = Provider()
+        self.provider_call: e.Call = self.provider
         self.saved = None
 
     def save(self, value):
@@ -240,7 +241,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
                 }
             ],
             validate=lambda value: value,
-            call=self.provider,
+            call=self.provider_call,
             save=self.save,
             progress=self.progress,
             recovery_unit=recovery,
@@ -287,7 +288,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
                 return result.model_copy(update={"passages": result.passages[:-1]})
             return result
 
-        self.provider = imperfect
+        self.provider_call = imperfect
         ordinary_progress = self.progress
 
         async def stop_after_saved_result(current, total, detail):
@@ -327,7 +328,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
                 )
             return result
 
-        self.provider = duplicate
+        self.provider_call = duplicate
         result = await self.run_stage()
         self.assertEqual(result, self.original)
         assert self.saved is not None
@@ -350,7 +351,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
                 )
             return result
 
-        self.provider = duplicate_plan
+        self.provider_call = duplicate_plan
         self.assertEqual(await self.run_stage(), self.original)
         assert self.saved is not None
         self.assertEqual(self.saved["status"], "accepted")
