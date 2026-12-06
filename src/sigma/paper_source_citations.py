@@ -408,8 +408,13 @@ def resolve(
     scholarly_audit: list[dict[str, Any]],
     *,
     passage_aware: bool = False,
+    conventional: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Resolve direct claim/source associations without changing scientific status."""
+    """Resolve direct claim/source associations without changing scientific status.
+
+    Conventional rendering preserves the same citation identity and immutable
+    source attribution as passage-aware reader rendering.
+    """
     metadata = scholarly_references.catalog(package)
     linked = {
         row["source_ref"]: row["citation_key"]

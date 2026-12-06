@@ -407,6 +407,7 @@ def main() -> None:
                 provider_cancel_started = threading.Event()
 
                 from editorial_fixture import EditorialFixture
+
                 from sigma import paper_editorial_revision
 
                 editorial_fixture = EditorialFixture()

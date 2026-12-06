@@ -92,6 +92,7 @@ async def exercise(app, api, papers, cloud_auth, cloud_workspaces, project_colla
         return output
 
     from editorial_fixture import EditorialFixture
+
     from sigma import login_activity
 
     editorial_fixture = EditorialFixture()
