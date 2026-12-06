@@ -800,6 +800,16 @@ async def revise(
             "justification. If a necessary edit cannot be represented safely, identify it "
             "as a material blocking problem."
         )
+        def plan_checker(
+            children: list[str], editable: list[str], sections: list[str]
+        ) -> Callable[[Plan], None]:
+            def check(value: Plan) -> None:
+                _exact(value.children, children, "plan children")
+                _exact(value.editable_ids, editable, "plan editable IDs")
+                _exact(value.section_order, sections, "plan section identities")
+
+            return check
+
         rejected = []
         for cycle in (1, 2):
             state["phase"] = "planning"
@@ -818,23 +828,12 @@ async def revise(
                 key for node in plan_nodes for key in node.get("editable_ids", [])
             ]
 
-            def check_plan(
-                value: Plan,
-                *,
-                children: list[str] = expected_children,
-                editable: list[str] = expected_editable,
-                sections: list[str] = expected_section_order,
-            ) -> None:
-                _exact(value.children, children, "plan children")
-                _exact(value.editable_ids, editable, "plan editable IDs")
-                _exact(value.section_order, sections, "plan section identities")
-
             plan: Plan = await run_checked(
                 f"plan-{cycle}",
                 {**base, "children": plan_nodes, "prior_rejection": rejected},
                 plan_prompt,
                 Plan,
-                check_plan,
+                plan_checker(expected_children, expected_editable, expected_section_order),
             )
             _located(plan.patterns + plan.qualifications + plan.blocking_problems, ids)
             _require(

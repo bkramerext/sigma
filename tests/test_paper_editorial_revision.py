@@ -284,6 +284,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
             nonlocal first
             result = await original_call(name, payload, prompt, model, usage)
             if model is e.Diagnosis and first:
+                assert isinstance(result, e.Diagnosis)
                 first = False
                 return result.model_copy(update={"passages": result.passages[:-1]})
             return result
@@ -322,6 +323,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
             nonlocal first
             result = await ordinary(name, payload, prompt, model, usage)
             if model is e.Diagnosis and first:
+                assert isinstance(result, e.Diagnosis)
                 first = False
                 return result.model_copy(
                     update={"passages": [*result.passages, result.passages[0]]}
@@ -345,6 +347,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
             nonlocal first
             result = await ordinary(name, payload, prompt, model, usage)
             if model is e.Plan and first:
+                assert isinstance(result, e.Plan)
                 first = False
                 return result.model_copy(
                     update={"children": [*result.children, result.children[0]]}
