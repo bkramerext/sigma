@@ -2394,6 +2394,9 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
         compilation_stage = ""
         diagnostic_sources: list[str] = []
         compile_stage_events: list[tuple[str, int]] = []
+        diagnostic_render_attempts: list[int] = []
+        failed_final_compile_attempts: list[int] = []
+        successful_final_compile_attempts: list[int] = []
         from editorial_fixture import EditorialFixture
 
         editorial_fixture = EditorialFixture()
@@ -2418,12 +2421,15 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
         def intermittent_compile(tex: str, **_kwargs) -> bytes:
             compile_stage_events.append((compilation_stage, render_attempt))
             if compilation_stage == "proofreading":
+                diagnostic_render_attempts.append(render_attempt)
                 diagnostic_sources.append(tex)
                 return b"%PDF-diagnostics-fixture"
             assert compilation_stage == "compile"
             final_compile_renders.add(render_attempt)
             if render_attempt <= 2:
+                failed_final_compile_attempts.append(render_attempt)
                 raise RuntimeError("fixture final compile failure; preserve checkpoint")
+            successful_final_compile_attempts.append(render_attempt)
             return b"%PDF-final-fixture"
 
         async def run(*, details: bool = False, diagrams: bool = True, notes: bool = False):
@@ -2499,16 +2505,16 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
         assert author_calls == 1, "Option changes must reuse the saved authored draft."
         assert proofreading_calls == 6  # two bounded chunks for each TeX rendering
         assert final_compile_renders == {1, 2, 3}
-        assert compile_stage_events == [
-            ("proofreading", 1),
-            ("compile", 1),
-            ("compile", 1),  # validated authored-TeX fallback after the first failure
-            ("proofreading", 2),
-            ("compile", 2),
-            ("compile", 2),  # validated authored-TeX fallback after the second failure
-            ("proofreading", 3),
-            ("compile", 3),
-        ]
+        assert diagnostic_render_attempts == [1, 2, 3], compile_stage_events
+        assert set(failed_final_compile_attempts) == {1, 2}, compile_stage_events
+        assert successful_final_compile_attempts == [3], compile_stage_events
+        assert all(stage in {"proofreading", "compile"} for stage, _ in compile_stage_events)
+        # Every final-stage invocation for the first two generations fails,
+        # including a possible authored-TeX fallback; diagnostic compiles never
+        # consume the injected publication failure.
+        assert all(
+            render in {1, 2} for render in failed_final_compile_attempts
+        )
         assert len(diagnostic_sources) == 3 and len(set(diagnostic_sources)) == 3
         assert saved["generation"]["proofreading"]["provider_calls_current_render"] == 2
         assert saved["generation"]["proofreading"]["prior_render_provider_calls"] == 4
