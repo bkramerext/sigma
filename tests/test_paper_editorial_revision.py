@@ -112,7 +112,12 @@ class Provider:
                 else [],
                 rationale="Revise redundant prose." if self.edit else "Existing prose suffices.",
                 blocking_problems=(
-                    [e.Finding(ids=targets, explanation="A material cross-section paragraph move is required.")]
+                    [
+                        e.Finding(
+                            ids=targets,
+                            explanation="A material cross-section paragraph move is required.",
+                        )
+                    ]
                     if self.block_cross_section
                     else []
                 ),
@@ -354,9 +359,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         ]
         unchanged, _ = e.apply_edits(original, rows, [], section_order=heading_ids)
         self.assertEqual(unchanged, original)
-        reordered, _ = e.apply_edits(
-            original, rows, [], section_order=list(reversed(heading_ids))
-        )
+        reordered, _ = e.apply_edits(original, rows, [], section_order=list(reversed(heading_ids)))
         self.assertEqual(
             [section["paragraphs"][0] for section in reordered["sections"]],
             ["Second result.", "First result."],
@@ -379,8 +382,8 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "heading": "Strategic implications",
                     "paragraphs": [
-                        "The preferred course trades speed against reversibility; "
-                        "the decision depends on the operator's tolerance for risk."
+                        ("The preferred course trades speed against reversibility; "
+                         "the decision depends on the operator's tolerance for risk.")
                     ],
                 },
             ]
@@ -390,10 +393,14 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, before)
         self.assertEqual(self.saved["acceptance"]["outcome"], "justified_no_edit")
         self.assertTrue(
-            any("$x^2+y^2=z^2$" in row["candidate"] for row in [
-                item for item in e.apply_edits(before, e.manifest(before), [])[1]
-                if item["path"] == ["abstract"]
-            ])
+            any(
+                "$x^2+y^2=z^2$" in row["candidate"]
+                for row in [
+                    item
+                    for item in e.apply_edits(before, e.manifest(before), [])[1]
+                    if item["path"] == ["abstract"]
+                ]
+            )
         )
 
     def test_protected_token_order_cannot_change(self):
