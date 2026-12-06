@@ -388,11 +388,12 @@ def _type_snapshot(identifier: str) -> dict[str, Any] | None:
         identifier = identifier.value
     if identifier == "default":
         return None
-    from sigma.project_types import get_type
+    from sigma.project_types import get_type, require_snapshot_capacity
 
     item = get_type(identifier)
     if item is None:
         raise ProjectError("Choose an available project type")
+    require_snapshot_capacity(item)
     return item.record()
 
 

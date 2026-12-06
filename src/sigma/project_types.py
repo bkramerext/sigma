@@ -302,7 +302,9 @@ def curated_common_references() -> dict[str, list[dict[str, str]]]:
     return {field: list(_validate_references(raw[field], field)) for field in REFERENCE_FIELDS}
 
 
-def _validate_common_custom_references(value: Any) -> dict[str, list[dict[str, str]]]:
+def _validate_common_custom_references(
+    value: Any, *, allow_curated_overlap: bool = False
+) -> dict[str, list[dict[str, str]]]:
     if not isinstance(value, dict) or set(value) - set(REFERENCE_FIELDS):
         raise ProjectError("Common custom references must have research or publication categories")
     curated = curated_common_references()
@@ -310,15 +312,20 @@ def _validate_common_custom_references(value: Any) -> dict[str, list[dict[str, s
     for field in REFERENCE_FIELDS:
         refs = list(_validate_references(value.get(field, []), field))
         forbidden = {ref["url"] for ref in curated[field]}
-        if any(ref["url"] in forbidden for ref in refs):
+        if any(ref["url"] in forbidden for ref in refs) and not allow_curated_overlap:
             raise ProjectError("Built-in common references cannot be replaced")
-        result[field] = refs
+        # A formerly private URL may become a curated default in a later release.
+        # Keep its URL-based preference, expose just the canonical curated record,
+        # and never rewrite stored catalogs merely because they were read.
+        result[field] = [ref for ref in refs if ref["url"] not in forbidden]
     return result
 
 
 def common_custom_references() -> dict[str, list[dict[str, str]]]:
     """Private user-created common guides, separate from built-in definitions."""
-    return _validate_common_custom_references(_read_catalog().get("common_custom_references", {}))
+    return _validate_common_custom_references(
+        _read_catalog().get("common_custom_references", {}), allow_curated_overlap=True
+    )
 
 
 def _validate_builtin_custom_references(value: Any) -> dict[str, dict[str, list[dict[str, str]]]]:
@@ -543,15 +550,16 @@ def project_usage(identifier: str) -> int:
     return count
 
 
-def get_type(identifier: str) -> ProjectType | None:
-    """Snapshots carry effective shared and discipline-specific guidance."""
-    item = next((row for row in all_types() if row.id == identifier), None)
+def _effective_type(
+    identifier: str,
+    definitions: dict[str, ProjectType],
+    common: dict[str, list[dict[str, str]]],
+    preferences: dict[str, dict[str, list[str]]],
+) -> ProjectType | None:
+    item = resolve_type_metadata(identifier, definitions)
     if item is None:
         return None
-    common = common_references()
-    preferences = reference_preferences()
     # Disabling a reference on a parent also applies to derived types.
-    definitions = _definitions()
     ancestry = {identifier}
     ancestor = definitions[identifier].based_on
     while ancestor and ancestor not in ancestry and ancestor in definitions:
@@ -569,6 +577,20 @@ def get_type(identifier: str) -> ProjectType | None:
         }
         combined[field] = tuple(sorted(by_url.values(), key=lambda ref: ref["url"].casefold()))
     return replace(item, **combined)
+
+
+def get_type(identifier: str) -> ProjectType | None:
+    """Snapshots carry effective shared and discipline-specific guidance."""
+    definitions = _definitions()
+    return _effective_type(identifier, definitions, common_references(), reference_preferences())
+
+
+def require_snapshot_capacity(item: ProjectType) -> None:
+    if any(len(getattr(item, field)) > MAX_REFERENCES for field in REFERENCE_FIELDS):
+        raise ProjectError(
+            f"Project type {item.name!r} exceeds the {MAX_REFERENCES}-reference "
+            "limit after inheritance. Disable unneeded references before saving."
+        )
 
 
 def safe_project_snapshot(value: Any) -> bool:
@@ -669,6 +691,7 @@ def _propagate_project_standards() -> None:
             current = get_type(identifier)
             if current is None:
                 return project  # A deleted type retains its valid snapshot.
+            require_snapshot_capacity(current)
             snapshot = current.record()
             if project.project_type_snapshot == snapshot:
                 return project
@@ -706,7 +729,8 @@ def _write_custom(
         saved_custom_common = _validate_common_custom_references(
             existing_catalog.get("common_custom_references", {})
             if common_custom_references_update is None
-            else common_custom_references_update
+            else common_custom_references_update,
+            allow_curated_overlap=common_custom_references_update is None,
         )
         saved_builtin_custom = _validate_builtin_custom_references(
             existing_catalog.get("builtin_custom_references", {})
@@ -730,6 +754,14 @@ def _write_custom(
             common_override=effective_common,
             builtin_override=saved_builtin_custom,
         )
+        # The expanded common defaults can exceed the existing snapshot limit
+        # when combined with near-capacity private or inherited guides. Reject
+        # the proposed save before either catalog or project bytes change.
+        definitions = _definitions(items, saved_builtin_custom)
+        for identifier in definitions:
+            effective = _effective_type(identifier, definitions, effective_common, preferences)
+            if effective is not None:
+                require_snapshot_capacity(effective)
         document = {
             "schema_version": 1,
             "project_types": [item.record() for item in items],
