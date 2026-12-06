@@ -18,7 +18,9 @@ class EditorialFixture:
         from sigma import papers
 
         packet = __import__("json").loads(
-            papers._provider_input_text(value, schema_name, kwargs["max_input_bytes"])
+            papers._provider_input_text(
+                value, schema_name, kwargs.get("max_input_bytes", papers.MAX_PROVIDER_INPUT_BYTES)
+            )
         )
         model = kwargs["response_model"]
         return self.respond_packet(schema_name, packet, model)
@@ -54,9 +56,7 @@ class EditorialFixture:
             }
         elif name == "plan":
             children = packet["children"]
-            editable_ids = [
-                item for child in children for item in child.get("editable_ids", [])
-            ]
+            editable_ids = [item for child in children for item in child.get("editable_ids", [])]
             result = {
                 "children": [child["id"] for child in children],
                 "argument": "Preserve the existing commissioned argument and its evidence.",

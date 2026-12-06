@@ -396,7 +396,9 @@ def project_exact_refs(text: str, labels: Mapping[str, str]) -> str:
     if not labels:
         return text
     keys = sorted(labels, key=len, reverse=True)
-    pattern = re.compile(r"(?<![\\w-])(" + "|".join(re.escape(key) for key in keys) + r")(?![\\w:-])")
+    pattern = re.compile(
+        r"(?<![\\w-])(" + "|".join(re.escape(key) for key in keys) + r")(?![\\w:-])"
+    )
     return pattern.sub(lambda match: labels[match.group(1)], text)
 
 

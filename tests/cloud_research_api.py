@@ -406,8 +406,8 @@ def main() -> None:
                 provider_cancel_mode = False
                 provider_cancel_started = threading.Event()
 
-                from sigma import paper_editorial_revision
                 from editorial_fixture import EditorialFixture
+                from sigma import paper_editorial_revision
 
                 editorial_fixture = EditorialFixture()
 
@@ -454,7 +454,7 @@ def main() -> None:
                             packet = json.loads(payload["input"])
                             model_name = schema_name.removeprefix("sigma_editorial_")
                             response_model = getattr(paper_editorial_revision, model_name.title())
-                            editorial = editorial_fixture.respond_packet(
+                            editorial, _model_name = editorial_fixture.respond_packet(
                                 schema_name, packet, response_model
                             )
                             output = editorial.model_dump()

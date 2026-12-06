@@ -91,8 +91,8 @@ async def exercise(app, api, papers, cloud_auth, cloud_workspaces, project_colla
         real_compilations += 1
         return output
 
-    from sigma import login_activity
     from editorial_fixture import EditorialFixture
+    from sigma import login_activity
 
     editorial_fixture = EditorialFixture()
     real_structured = papers._provider_structured
