@@ -47,7 +47,7 @@
 .workspace-page .papers-pane .paper-stage-list li.is-past { color: #a9b9c6; }
 .workspace-page .papers-pane .paper-stage-list li.is-skipped { color: #dce7f0; }
 .workspace-page .papers-pane .paper-stage-list li.is-skipped::before {
-  content: '×'; padding-right: 1px; color: var(--sigma-copper-foreground);
+  content: '✗'; padding-right: 1px; color: #efa89a;
 }
 .workspace-page .papers-pane .paper-stage-list li span { color: #d4e0eb; }
 .workspace-page .papers-pane .paper-progress-error { color: #efa89a; }
@@ -209,6 +209,9 @@
 }
 .workspace-page .paper-includes-dialog .ai-paper-includes { min-width: 0; margin: 0; padding: 0; border: 0; }
 .workspace-page .paper-includes-dialog .ai-paper-options { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+.workspace-page .paper-includes-dialog .settings-hint {
+  margin: 5px 0 0; color: #aab9c7; font-size: 11px; line-height: 1.6;
+}
 .workspace-page .paper-includes-dialog .ai-paper-details {
   display: flex; align-items: flex-start; gap: 10px;
   min-width: 0; margin: 0; color: #dce7f0;

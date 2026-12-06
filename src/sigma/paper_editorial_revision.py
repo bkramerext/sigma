@@ -18,7 +18,15 @@ MAX_ROWS = 48
 MAX_PATCH_GROUPS = 16
 MAX_REDUCTIONS = 12
 MAX_ATTEMPTS = 160
+MAX_LOCAL_ATTEMPTS = 24
 MAX_PROVIDER_CALLS = MAX_ATTEMPTS
+EditorialAttention = Literal["none", "local", "document"]
+
+
+def attempt_limit(attention: EditorialAttention) -> int:
+    return {"none": 0, "local": MAX_LOCAL_ATTEMPTS, "document": MAX_ATTEMPTS}[attention]
+
+
 MAX_LEAF_CHARS = 4_000
 
 
@@ -95,6 +103,10 @@ class Revision(Strict):
     edits: list[Patch] = Field(min_length=1, max_length=16)
 
 
+class LocalRevision(Strict):
+    edits: list[Patch] = Field(max_length=16)
+
+
 class Assessment(Strict):
     reviewed: list[str] = Field(min_length=1, max_length=MAX_ROWS)
     fidelity: bool
@@ -102,6 +114,10 @@ class Assessment(Strict):
     editorial_findings: list[Finding] = Field(max_length=24)
     disclosures: list[Disclosure] = Field(max_length=32)
     summary: str = Field(min_length=1, max_length=1600)
+
+
+class LocalAssessment(Assessment):
+    editorial_gain: bool
 
 
 class Verdict(Strict):
@@ -540,6 +556,7 @@ async def revise(
     save: Callable[[dict], None],
     progress: Progress,
     recovery_unit: str | None = None,
+    local: bool = False,
 ) -> dict:
     """Run complete diagnosis, coordinated patches, and independent assessment.
 
@@ -563,6 +580,7 @@ async def revise(
             "policy": policy,
             "commission": commission,
             "disclosures": disclosures,
+            **({"scope": "local"} if local else {}),
         }
     )
     state = (
@@ -622,16 +640,19 @@ async def revise(
         "intellectual fidelity, including unchanged text and relocated/deleted passages. "
         "Identify every material problem; cite only present passages for disclosure coverage."
     )
-    diagnosis_groups = _groups(rows, base, diag_prompt, Diagnosis)
+    diagnosis_groups = [] if local else _groups(rows, base, diag_prompt, Diagnosis)
     reduction_prompt = common + (
         "\nSynthesize all child evidence without losing argument dependencies, "
         "material qualifications, cross-group editorial findings or editable IDs. "
         "Retain exact child IDs. Do not invent passage IDs."
     )
     _, unchanged_pairs = apply_edits(original, rows, [])
-    initial_assessment_groups = _groups(unchanged_pairs, base, assess_prompt, Assessment)
+    initial_assessment_groups = (
+        [] if local else _groups(unchanged_pairs, base, assess_prompt, Assessment)
+    )
     _require(
-        len(diagnosis_groups)
+        local
+        or len(diagnosis_groups)
         + 2 * len(initial_assessment_groups)
         + 2 * MAX_PATCH_GROUPS
         + 4 * (MAX_REDUCTIONS + 1)
@@ -650,7 +671,7 @@ async def revise(
         nonlocal recovery_unit
         _require(_fits(payload, prompt, model), "Editorial request exceeds the 48 KB bound.")
         request_hash = digest([key, payload, prompt, model.model_json_schema()])
-        unit = units.setdefault(key, {"input_sha256": request_hash, "attempts": []})
+        unit = units.get(key, {"input_sha256": request_hash, "attempts": []})
         _require(unit["input_sha256"] == request_hash, "Editorial unit input changed.")
         if "result" in unit:
             _require(
@@ -666,9 +687,11 @@ async def revise(
             )
             recovery_unit = None
         attempted = sum(len(item["attempts"]) for item in units.values())
-        _require(attempted < MAX_ATTEMPTS, "Editorial attempt budget exhausted.")
+        limit = MAX_LOCAL_ATTEMPTS if local else MAX_ATTEMPTS
+        _require(attempted < limit, "Editorial attempt budget exhausted.")
         attempt: dict = {"status": "dispatched", "usage": {}}
         unit["attempts"].append(attempt)
+        units[key] = unit
         save(deepcopy(state))
         response = await call(
             "sigma_editorial_" + model.__name__.lower(), payload, prompt, model, attempt["usage"]
@@ -802,6 +825,111 @@ async def revise(
         return nodes
 
     try:
+        if local:
+            local_prompt = common + (
+                "\nMake only high-value edits within individual paragraphs. "
+                "Keep headings, structure, citations and evidence intact. "
+                "Return only changed passages with exact supplied IDs and hashes. "
+                "Do not delete, move or consolidate paragraphs. Use an empty list when no edit helps."
+            )
+            paragraphs = [
+                row
+                for row in rows
+                if row["path"][0] == "sections"
+                and len(row["path"]) == 4
+                and row["path"][2] == "paragraphs"
+                and row["whole"]
+            ]
+            local_assess_prompt = assess_prompt + (
+                "\nSet editorial_gain to true only when the changes improve the prose "
+                "without weakening a claim or material qualification."
+            )
+            groups = _groups(paragraphs, base, local_prompt, LocalRevision)
+            _require(
+                len(groups)
+                + len(_groups(unchanged_pairs, base, local_assess_prompt, LocalAssessment))
+                <= MAX_LOCAL_ATTEMPTS,
+                "Complete local editorial work exceeds the bounded attempt budget.",
+            )
+            edits = []
+            state["phase"] = "local revision"
+            for number, group in enumerate(groups, 1):
+                allowed = {row["id"] for row in group}
+                result = await run(
+                    f"local-patch-{number}", {**base, "rows": group}, local_prompt, LocalRevision
+                )
+                _require(
+                    all(
+                        edit.id in allowed and edit.consolidated_into is None
+                        for edit in result.edits
+                    ),
+                    "Local editorial edits must stay within their original paragraph.",
+                )
+                edits.extend(result.edits)
+            candidate, paired = apply_edits(original, rows, edits)
+            _require(validate(deepcopy(candidate)) == candidate, "Candidate is not canonical.")
+            state["candidate"] = candidate
+            state["candidate_sha256"] = digest(candidate)
+            state["phase"] = "local assessment"
+            coverage: dict[str, set[str]] = {}
+            review_units = []
+            for number, group in enumerate(
+                _groups(paired, base, local_assess_prompt, LocalAssessment), 1
+            ):
+                key = f"local-assessment-{number}"
+                review_units.append(key)
+                reviewed = await run(
+                    key, {**base, "rows": group}, local_assess_prompt, LocalAssessment
+                )
+                group_ids = {row["id"] for row in group}
+                _exact(reviewed.reviewed, list(group_ids), "independent assessment")
+                _located(reviewed.problems + reviewed.editorial_findings, group_ids)
+                _require(
+                    reviewed.fidelity
+                    and not reviewed.problems
+                    and (
+                        reviewed.editorial_gain
+                        or all(row["value"] == row["candidate"] for row in group)
+                    ),
+                    "Independent assessment rejected local editorial edits.",
+                )
+                present = {
+                    row["id"]
+                    for row in group
+                    if isinstance(row["candidate"], str)
+                    and row["candidate"].strip()
+                    and row["path"][0]
+                    not in {"claims", "validation_warnings", "intent_coverage", "open_obligations"}
+                }
+                for item in reviewed.disclosures:
+                    _require(
+                        item.id in disclosure_ids and set(item.passages) <= present,
+                        "Disclosure assessment cites missing or unknown candidate text.",
+                    )
+                    coverage.setdefault(item.id, set()).update(item.passages)
+            _require(
+                set(coverage) == set(disclosure_ids),
+                "Local assessment missed required disclosures.",
+            )
+            _require(recovery_unit is None, "Editorial recovery authorization was not consumed.")
+            state["acceptance"] = {
+                "children": review_units,
+                "fidelity": True,
+                "outcome": "improved" if candidate != original else "justified_no_edit",
+                "resolved_issues": [],
+                "problems": [],
+                "rationale": "All local groups passed independent assessment.",
+                "candidate_sha256": digest(candidate),
+                "required_disclosures_sha256": digest(disclosures),
+                "disclosure_coverage": [
+                    {"id": key, "passages": sorted(value)}
+                    for key, value in sorted(coverage.items())
+                ],
+            }
+            state["status"] = "accepted"
+            state["phase"] = "complete"
+            save(deepcopy(state))
+            return accepted_candidate(state)
 
         async def diagnose(group: list[dict], key: str) -> list[dict]:
             prompt = (

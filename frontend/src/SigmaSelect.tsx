@@ -3,10 +3,10 @@ import './sigma-select.css';
 import { useProjectDisclosureReset } from './project-disclosure-reset';
 
 type Option = { value: string; label: string };
-type Props = { id?: string; ariaLabel: string; value: string; options: Option[]; onChange: (value: string) => void; disabled?: boolean; className?: string };
+type Props = { id?: string; ariaLabel: string; describedBy?: string; value: string; options: Option[]; onChange: (value: string) => void; disabled?: boolean; className?: string };
 
 /** Dark copper dropdown shared across SIGMA, including clipped dialogs. */
-export default function SigmaSelect({ id, ariaLabel, value, options, onChange, disabled = false, className = '' }: Props) {
+export default function SigmaSelect({ id, ariaLabel, describedBy, value, options, onChange, disabled = false, className = '' }: Props) {
   const listId = 'sigma-pick-options-' + useId().replace(/:/g, '');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -66,7 +66,7 @@ export default function SigmaSelect({ id, ariaLabel, value, options, onChange, d
     onBlur={event => { if (open && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
     {className.split(' ').includes('sigma-select-compact') && <span className="sigma-select-size" aria-hidden="true">{options.map(item => <span key={item.value}>{item.label}</span>)}</span>}
     <button id={id} ref={trigger} type="button" className="sigma-select-trigger" role="combobox"
-      data-value={value} aria-label={ariaLabel} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}
+      data-value={value} aria-label={ariaLabel} aria-describedby={describedBy} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}
       disabled={disabled} onClick={() => { setActive(selectedIndex); setOpen(current => !current); }}
       onKeyDown={event => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {

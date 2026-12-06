@@ -754,6 +754,7 @@ class PaperGenerateRequest(OpenRequest):
     # Keep the request name for compatibility; this selects both visual types.
     include_diagrams: bool = True
     automatically_score_paper: bool = True
+    editorial_attention: Literal["none", "local", "document"] = "document"
     # Only an affirmative, section-specific user action may replay a paid
     # request that was dispatched but not saved. This is never a default.
     authorized_recovery_section: int | None = Field(default=None, ge=1, le=48)
@@ -821,6 +822,7 @@ class PaperRewindRequest(OpenRequest):
     stage: Literal["started", "writing", "editorial_revision", "validation", "typesetting"]
     confirm_restart: Literal[True]
     run_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    editorial_attention: Literal["none", "local", "document"] | None = None
 
 
 class ResearchQARequest(OpenRequest):
@@ -1078,6 +1080,7 @@ def papers_preflight_view(
     model: str | None = None,
     reasoning_effort: str | None = None,
     run_id: str | None = None,
+    editorial_attention: Literal["none", "local", "document"] = "document",
 ):
     if run_id is not None:
         project_collaboration.execution_run(path, "paper", run_id, missing_ok=True)
@@ -1090,6 +1093,7 @@ def papers_preflight_view(
             mode=mode,
             model=model,
             reasoning_effort=reasoning_effort,
+            editorial_attention=editorial_attention,
         )
 
 
@@ -1345,6 +1349,7 @@ async def paper_rewind_view(paper_id: str, body: PaperRewindRequest):
                 expected_snapshot_sha256=body.expected_snapshot_sha256,
                 auth=account,
                 config=config,
+                editorial_attention=body.editorial_attention,
             )
         except Exception:
             # Failed rewind admissions must not leave a phantom interrupted
@@ -1605,6 +1610,11 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
                 **(
                     {"automatically_score_paper": False}
                     if not body.automatically_score_paper
+                    else {}
+                ),
+                **(
+                    {"editorial_attention": body.editorial_attention}
+                    if body.editorial_attention != "document"
                     else {}
                 ),
                 authorized_recovery_section=body.authorized_recovery_section,

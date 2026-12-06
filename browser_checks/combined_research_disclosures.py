@@ -606,7 +606,7 @@ def main():
                 paper_settings = page.get_by_role("button", name="Include in paper", exact=True)
                 paper_settings.click()
                 settings = page.get_by_role("dialog", name="Paper settings")
-                expect(settings.get_by_role("heading")).to_have_text(["Include"])
+                expect(settings.get_by_role("heading")).to_have_text(["Include", "Generation"])
                 include_group = settings.get_by_role("group", name="Include", exact=True)
                 expect(include_group.locator("label")).to_have_text(
                     [
@@ -618,7 +618,7 @@ def main():
                 )
                 expect(
                     settings.get_by_role("checkbox", name="Automatically score paper")
-                ).to_have_count(0)
+                ).to_be_checked()
                 for heading in settings.locator(".paper-includes-dialog-heading").all():
                     expect(heading).to_have_css("border-bottom-style", "solid")
                 page.get_by_role("button", name="Close paper inclusion options").click()

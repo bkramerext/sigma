@@ -5033,6 +5033,11 @@ def _validate_editorial_work(work: Mapping[str, Any]) -> None:
     checkpoint = work.get("editorial_revision")
     disclosures = work.get("editorial_disclosures")
     calls = work.get("editorial_provider_calls", 0)
+    attention = work.get("editorial_attention", "document")
+    if attention not in ("none", "local", "document") or (
+        attention == "none" and (checkpoint is not None or calls)
+    ):
+        raise ProjectError("Paper editorial attention is invalid.")
     if version is None:
         if checkpoint is not None or disclosures is not None or calls:
             raise ProjectError("Historical Paper checkpoint contains unversioned editorial work.")
@@ -5264,6 +5269,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "checkpoint_revalidate_pending",
         "optional_stages",
         "editorial_skip_diagnostic",
+        "editorial_attention",
         "unfinished_restart_request_id",
         "unfinished_restart_stage",
     }
@@ -7481,6 +7487,7 @@ async def restart_unfinished_step(
         next_work["unfinished_restart_stage"] = stage
         next_work["include_diagrams"] = bool(work.get("include_diagrams", True))
         next_work["automatically_score_paper"] = work.get("automatically_score_paper", True)
+        next_work["editorial_attention"] = work.get("editorial_attention", "document")
 
         # Restore only earlier completed stages, never a later result or
         # an ambiguous dispatch marker from the previous authoring attempt.
@@ -7491,6 +7498,8 @@ async def restart_unfinished_step(
                 next_work.setdefault("optional_stages", {})[optional] = status
         if work.get("optional_stages", {}).get("scoring") == "pending":
             next_work.setdefault("optional_stages", {})["scoring"] = "pending"
+        if next_work["editorial_attention"] == "none":
+            next_work.setdefault("optional_stages", {})["editorial_revision"] = "skipped"
         if (
             next_work.get("optional_stages", {}).get("editorial_revision") == "skipped"
             and "editorial_skip_diagnostic" in work
@@ -15505,6 +15514,7 @@ async def _revise_paper_manuscript(
             save=save,
             progress=progress,
             recovery_unit=recovery_unit,
+            local=work.get("editorial_attention") == "local",
         )
     except paper_editorial_revision.EditorialError as exc:
         raise ProjectError(f"Editorial Revision did not complete: {exc}") from exc
@@ -15535,6 +15545,7 @@ async def _generate_impl(
     authorized_recovery_sections: list[int] | None = None,
     automatically_score_paper: bool = True,
     authorized_editorial_recovery_unit: str | None = None,
+    editorial_attention: paper_editorial_revision.EditorialAttention = "document",
 ) -> dict[str, Any]:
     automatically_score_paper = _frozen_auto_score(path, automatically_score_paper)
     async with (
@@ -16116,10 +16127,13 @@ async def _generate_impl(
             )
             work["frozen_package"] = package
             work["editorial_stage_version"] = 1
+            work["editorial_attention"] = editorial_attention
             work["include_diagrams"] = include_diagrams
             work["automatically_score_paper"] = automatically_score_paper
             if admitted_skips:
                 work["optional_stages"] = admitted_skips
+            if editorial_attention == "none":
+                work.setdefault("optional_stages", {})["editorial_revision"] = "skipped"
             _save_work(path, work)
             # New work is durable before consuming reset accounting; a crash
             # here can be retried without losing prior attempted-call totals.
@@ -16923,7 +16937,9 @@ async def _generate_impl(
                     (MAX_LONG_PAPER_CALLS if long_form else 1)
                     + MAX_PROOFREAD_CALLS
                     + (
-                        paper_editorial_revision.MAX_ATTEMPTS
+                        paper_editorial_revision.attempt_limit(
+                            work.get("editorial_attention", "document")
+                        )
                         if work.get("editorial_stage_version") == 1
                         else 0
                     )
@@ -17353,7 +17369,9 @@ async def _generate_impl(
                 (MAX_LONG_PAPER_CALLS if long_form else 1)
                 + MAX_PROOFREAD_CALLS
                 + (
-                    paper_editorial_revision.MAX_ATTEMPTS
+                    paper_editorial_revision.attempt_limit(
+                        work.get("editorial_attention", "document")
+                    )
                     if work.get("editorial_stage_version") == 1
                     else 0
                 )
@@ -17925,6 +17943,9 @@ async def _generate_impl(
             )
         if work.get("editorial_stage_version") == 1:
             record["generation"]["editorial_stage_version"] = 1
+            record["generation"]["editorial_attention"] = work.get(
+                "editorial_attention", "document"
+            )
             record["generation"]["editorial_provider_calls"] = int(
                 work.get("editorial_provider_calls", 0)
             )
@@ -18038,6 +18059,7 @@ async def generate(
     authorized_recovery_sections: list[int] | None = None,
     automatically_score_paper: bool = True,
     authorized_editorial_recovery_unit: str | None = None,
+    editorial_attention: paper_editorial_revision.EditorialAttention = "document",
 ) -> dict[str, Any]:
     """Run independently of a browser stream, with explicit cancellation only."""
     from sigma.memory_guard import require_capacity
@@ -18068,6 +18090,7 @@ async def generate(
             authorized_recovery_sections,
             automatically_score_paper,
             authorized_editorial_recovery_unit,
+            editorial_attention,
         )
     )
     _generation_tasks[key] = task
@@ -18196,6 +18219,7 @@ def preflight(
     mode: str | None = None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    editorial_attention: paper_editorial_revision.EditorialAttention = "document",
 ) -> dict[str, Any]:
     """Estimate bounded long-paper calls without contacting an inference provider."""
     view = inspect_project(path)
@@ -18358,7 +18382,7 @@ def preflight(
     maximum_restart_calls = (
         maximum_restart_author_calls
         + MAX_PROOFREAD_CALLS
-        + paper_editorial_revision.MAX_ATTEMPTS
+        + paper_editorial_revision.attempt_limit(editorial_attention)
         + int(has_publication_refs)
     )
     saved_proofreading = work_state.get("proofreading") if resume_available else None
@@ -18438,7 +18462,11 @@ def preflight(
         )
         else max(
             0,
-            paper_editorial_revision.MAX_ATTEMPTS
+            paper_editorial_revision.attempt_limit(
+                work_state.get("editorial_attention", "document")
+                if resume_available
+                else editorial_attention
+            )
             - int(work_state.get("editorial_provider_calls", 0)),
         )
     )
@@ -18498,7 +18526,7 @@ def preflight(
         "maximum_fresh_run_requested_output_tokens": (
             maximum_restart_author_calls * 12_000
             + MAX_PROOFREAD_CALLS * 12_000
-            + paper_editorial_revision.MAX_ATTEMPTS * 12_000
+            + paper_editorial_revision.attempt_limit(editorial_attention) * 12_000
             + int(has_publication_refs) * 4_000
             if mode == "api_key"
             else None

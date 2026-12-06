@@ -97,3 +97,30 @@ of editorial calls in the published paper record. Its partial editorial
 checkpoint is only available while that run's work is retained. Publication
 keeps the manuscript when revision was skipped, and an explicit restart from
 Editorial Revision reuses that manuscript with a fresh editorial checkpoint.
+
+## Paper Settings and Skip Score follow-up
+
+Paper Settings now offers None, Local and experimental Document editorial
+attention. Local defaults for new browser attempts. Existing checkpoints and
+API callers that omit the setting retain the Document policy. Local sends
+paragraphs in bounded batches, applies only edits to the same paragraph and
+independently compares original and revised passages. Protected notation,
+stable references, disclosure coverage and draft validation still gate
+acceptance. Local skips the document synthesis and restructuring loop and
+permits up to 24 editorial calls. None makes zero editorial calls. Restored
+automatic scoring is a project browser preference and the accepted run retains
+its own setting.
+
+The publication handoff keeps the just-finished paper open and prevents idle
+collaboration polling from selecting an older interrupted run. The red ✗
+marker sits alongside each skipped label. Skipping active Score leaves the
+existing PDF available and proceeds through Finish.
+
+Provider-free verification covered Local and None publication with two and
+zero editorial calls respectively, a running score cancelled after PDF
+publication, 19 editorial tests and 22 saved-paper restart tests. The frontend
+suite, production build, type checking and both Ruff checks passed.
+Project Types and combined disclosures passed in local Chrome. Project Types
+covered keyboard selection, the scoring preference on submission, Skip Score
+through Finish with an older restart receipt present, and both skipped marker
+positions. The full local suite was still running at publication.

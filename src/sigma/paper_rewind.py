@@ -14,6 +14,7 @@ from typing import Any
 from uuid import uuid4
 
 from sigma import papers
+from sigma.paper_editorial_revision import EditorialAttention
 from sigma.projects import ProjectError, inspect_project
 
 
@@ -109,6 +110,7 @@ async def create(
     auth: Mapping[str, Any],
     config: dict[str, Any],
     expected_snapshot_sha256: str | None = None,
+    editorial_attention: EditorialAttention | None = None,
 ) -> dict[str, Any]:
     """Seed the current (newly reserved) run; source publication stays immutable."""
     if stage not in {"started", "writing", "editorial_revision", "validation", "typesetting"}:
@@ -197,6 +199,18 @@ async def create(
         if stage == "editorial_revision":
             work["editorial_stage_version"] = 1
             work["editorial_restart_draft"] = source["draft"].model_dump()
+        if work.get("editorial_stage_version") == 1:
+            saved_attention = source["generation"].get("editorial_attention", "document")
+            attention = (
+                editorial_attention or saved_attention
+                if stage in {"started", "writing", "editorial_revision"}
+                else saved_attention
+            )
+            if stage == "editorial_revision" and attention == "none":
+                attention = "local"
+            work["editorial_attention"] = attention
+            if attention == "none":
+                work.setdefault("optional_stages", {})["editorial_revision"] = "skipped"
         work["include_diagrams"] = bool(source["generation"].get("include_diagrams", True))
         work["automatically_score_paper"] = source["generation"].get(
             "automatically_score_paper", True

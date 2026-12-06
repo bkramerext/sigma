@@ -3730,6 +3730,9 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
             config = {"available": True, "model": "fixture-model", "reasoning_effort": "low"}
             proof_started = asyncio.Event()
             cancelled = asyncio.Event()
+            score_started = asyncio.Event()
+            score_cancelled = asyncio.Event()
+            skip_active_score = editorial_failure == "provider"
             seen: list[str] = []
             author_calls: list[str] = []
             fixture = EditorialFixture()
@@ -3771,9 +3774,13 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
                         _cancelled.set()
                 return await _fixture.structured_provider(value, binding, settings, **kwargs)
 
-            async def observe(event, _seen=seen, _path=path):
+            async def observe(event, _seen=seen, _path=path, _active_score=skip_active_score):
                 _seen.append(event["stage"])
-                if event["stage"] == "validation" and event["state"] == "active":
+                if (
+                    not _active_score
+                    and event["stage"] == "validation"
+                    and event["state"] == "active"
+                ):
 
                     def toggle(skip):
                         return papers.set_optional_stage_skip(
@@ -3790,12 +3797,31 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
                     assert "scoring" not in undone["optional_stages"]
                     assert toggle(True)["scoring"] == "pending"
 
+            async def score(
+                score_path,
+                paper_id,
+                *_args,
+                _enabled=skip_active_score,
+                _started=score_started,
+                _cancelled=score_cancelled,
+                **_kwargs,
+            ):
+                assert _enabled, "Score was skipped before dispatch"
+                assert papers.get_pdf(score_path, paper_id) == b"%PDF-fixture"
+                _started.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    _cancelled.set()
+
             async def run(
                 _path=path,
                 _view=view,
                 _started=proof_started,
                 _notice=observe,
                 _identity=identity,
+                _active_score=skip_active_score,
+                _score_started=score_started,
             ):
                 generation = asyncio.create_task(
                     papers.generate(_path, _identity, _view.project.id, progress=_notice)
@@ -3811,6 +3837,11 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
                     papers.set_optional_stage_skip(
                         _path, "proofreading", skip=True, expected_run_id=None
                     )
+                    if _active_score:
+                        await asyncio.wait_for(_score_started.wait(), timeout=10)
+                        papers.set_optional_stage_skip(
+                            _path, "scoring", skip=True, expected_run_id=None
+                        )
                     return await generation
                 finally:
                     proof_wait.cancel()
@@ -3831,9 +3862,7 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
                 patch.object(paper_editorial_revision, "_fits", new=fits),
                 patch.object(papers, "_provider_structured", new=provider),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
-                patch.object(
-                    paper_scores, "score_paper", side_effect=AssertionError("Score was skipped")
-                ),
+                patch.object(paper_scores, "score_paper", new=score),
                 mock_pdf_inspection(),
             ):
                 if editorial_failure == "saved ancestry":
@@ -3874,6 +3903,8 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
             else:
                 assert "temporarily unavailable" in diagnostic
             assert record["score"] is None
+            assert "finishing" in seen and "complete" in seen
+            assert score_cancelled.is_set() is skip_active_score
             assert record["generation"]["proofreading"]["provider_calls_attempted"] == 1
 
 

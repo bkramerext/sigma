@@ -227,7 +227,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         assert self.saved is not None
         assert self.saved["units"][detail]["attempts"][-1]["status"] == "complete"
 
-    async def run_stage(self, recovery=None):
+    async def run_stage(self, recovery=None, *, local=False):
         return await e.revise(
             self.original,
             checkpoint=self.saved,
@@ -246,7 +246,37 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
             save=self.save,
             progress=self.progress,
             recovery_unit=recovery,
+            local=local,
         )
+
+    async def test_local_revises_paragraphs_without_document_synthesis(self):
+        async def local_provider(schema, payload, prompt, model, usage):
+            if model is e.LocalRevision:
+                first, *_ = payload["rows"]
+                self.assertTrue(all(row["path"][2] == "paragraphs" for row in payload["rows"]))
+                return model(
+                    edits=[
+                        e.Patch(
+                            id=first["id"],
+                            expected_sha256=first["sha256"],
+                            replacement="The response requires consent.",
+                            consolidated_into=None,
+                            rationale="Use a shorter, direct sentence.",
+                        )
+                    ]
+                )
+            self.assertIs(model, e.LocalAssessment)
+            review = await self.provider(schema, payload, prompt, e.Assessment, usage)
+            return model(**review.model_dump(), editorial_gain=True)
+
+        self.provider_call = local_provider
+        original = deepcopy(self.original)
+        result = await self.run_stage(local=True)
+        original["sections"][0]["paragraphs"][0] = "The response requires consent."
+        self.assertEqual(result, original)
+        assert self.saved is not None
+        self.assertEqual(set(self.saved["units"]), {"local-patch-1", "local-assessment-1"})
+        self.assertEqual(await self.run_stage(local=True), result)
 
     async def test_revision_and_full_assessment(self):
         before = deepcopy(self.original)

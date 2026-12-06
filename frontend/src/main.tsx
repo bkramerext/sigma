@@ -3318,6 +3318,12 @@ function latestPaperModel(generation: PaperSummary['generation']): { model: stri
 type OptionalPaperStage = 'editorial_revision' | 'proofreading' | 'scoring';
 type OptionalPaperStages = Partial<Record<OptionalPaperStage, 'pending' | 'skipped' | 'complete'>>;
 type PaperSkipAction = (stage: OptionalPaperStage, skip: boolean) => void;
+type EditorialAttention = 'none' | 'local' | 'document';
+const editorialAttentionHelp: Record<EditorialAttention, string> = {
+  none: 'Skip editorial revision. Validation and proofreading still run.',
+  local: 'Polish individual paragraphs and check that edits preserve the evidence and qualifications.',
+  document: 'Experimental. Review the whole argument for structure and repetition. This can take longer.',
+};
 
 type PaperSummary = { score?: PaperScore | null; score_status?: 'current' | 'stale' | 'never_scored'; paper_id: string; paper_version: number; download_basename: string; title: string; created_at: string; snapshot_sha256: string; validation_warnings: string[]; author_review_warnings?: string[]; pdf_available?: boolean; pdf_sha256?: string; created_by?: string; generation: { optional_stages?: OptionalPaperStages; automatically_score_paper?: boolean; editorial_stage_version?: 1; mode: string; model: string; reasoning_effort: string; model_change_history?: { from_model: string; to_model: string; from_effort: string; to_effort: string; call_index: number }[]; call_limit: number; publication_status?: 'needs_review' | 'proofreading_complete'; layout_status?: 'needs_review' | 'no_severe_box_warnings_reported'; proofreading?: { status?: string; verification_status?: string; review_reason?: string }; provider_calls_attempted?: number; provider_calls_prior_runs?: number; provider_calls_lifetime_total?: number; generation_elapsed_seconds?: number; progress_run_id?: string; long_form?: boolean; evidence_batch_count?: number; evidence_fields_omitted?: number; omitted_evidence?: { field_ref: string; source_ref: string; field: string; reason: string }[]; evidence_note_compaction_events?: number; reduction_source_refs_omitted?: string[]; evidence_conflict_note_count?: number; evidence_conflicts?: { statement: string; evidence_refs: string[] }[]; writing_source_selection?: string; writing_sources?: { title: string; url: string; tier: string; type: string; branch: string; sha256: string }[]; sigma_issues?: string[]; sigma_issues_included?: boolean } };
 function paperModelThinkingLabel(generation: PaperSummary['generation']): string {
@@ -3843,6 +3849,11 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
   const [includeResearchExcerpts, setIncludeResearchExcerpts] = useState(() => window.localStorage.getItem('sigma.paper.excerpts:' + projectId) === 'true');
   const [includeSigmaIssues, setIncludeSigmaIssues] = useState(() => window.localStorage.getItem('sigma.paper.issues:' + projectId) === 'true');
   const [includeDiagramsAndTables, setIncludeDiagramsAndTables] = useState(() => window.localStorage.getItem('sigma.paper.diagrams:' + projectId) !== 'false');
+  const [automaticallyScorePaper, setAutomaticallyScorePaper] = useState(() => window.localStorage.getItem('sigma.paper.autoScore:' + projectId) !== 'false');
+  const [editorialAttention, setEditorialAttention] = useState<EditorialAttention>(() => {
+    const saved = window.localStorage.getItem('sigma.paper.editorialAttention:' + projectId);
+    return saved === 'none' || saved === 'local' || saved === 'document' ? saved : 'local';
+  });
   const [checkpointMismatch, setCheckpointMismatch] = useState<any>(null);
   const [restartableCheckpoint, setRestartableCheckpoint] = useState<any>(null);
   const [restartReady, setRestartReady] = useState(false);
@@ -4116,7 +4127,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail ?? 'Could not change the paper step.');
-      if (runId === selectedRunId) {
+      if (runId === selectedRunIdRef.current) {
         setPaperProgress(current => current && ({ ...current, optional_stages: result.optional_stages }));
       } else {
         setPaperRuns(current => current.map(run =>
@@ -4127,6 +4138,14 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     } catch (cause) {
       setError(errorMessage(cause));
     }
+  }
+
+  function finishPaperHandoff(paperId: string) {
+    if (draftPaperExpanded && !expandedPaperIdRef.current) setExpandedPaperId(paperId);
+    setPublishedFinished(true);
+    selectPaperRun(null);
+    setNewPaperRequested(false);
+    paperPublishedHandoff.current = null;
   }
 
   async function refresh(keepId?: string, silent = false) {
@@ -4160,10 +4179,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           // without waiting for slower configuration or progress requests.
           if (handoff && selectedRunIdRef.current === handoff.runId &&
               listedPapers.some(paper => paper.paper_id === handoff.paperId)) {
-            setPublishedFinished(true);
-            selectPaperRun(null);
-            setNewPaperRequested(false);
-            paperPublishedHandoff.current = null;
+            finishPaperHandoff(handoff.paperId);
           }
           setNextPaperNumber(typeof list.next_paper_number === 'number' ? list.next_paper_number : null);
           if (!silent) setLoading(false);
@@ -4192,17 +4208,14 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         selectPaperRun(currentId);
       }
       const own = runs.find(run => run.run_id === currentId);
-      if (publishedRunReadyForHandoff(
+      if (own?.paper_id && publishedRunReadyForHandoff(
         own, list.papers as PaperSummary[],
         own?.paper_id && terminalGenerationPaperIds.current.has(own.paper_id) ? own.paper_id : null,
       )) {
         // A saved PDF is not a finished paper: Score and Finish must complete
         // before replacing the generating card. Otherwise the same in-flight
         // evaluation appears to run twice, once in each card.
-        setPublishedFinished(true);
-        selectPaperRun(null);
-        setNewPaperRequested(false);
-        paperPublishedHandoff.current = null;
+        finishPaperHandoff(own.paper_id);
       }
       const ownedProgress = own?.progress ?? (runs.length ? null : savedProgress?.progress);
       const generationRunning = ['active', 'queued'].includes(ownedProgress?.status);
@@ -4360,16 +4373,21 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           if (!(hasPaperStopIntent(runId) && ['active', 'queued'].includes(next?.status ?? '')))
             setPaperProgress(next);
           if (paperCollapseGeneration.current === 0 && !hasPaperStopIntent(runId) && (next?.status === 'active' || next?.status === 'queued')) setDraftPaperExpanded(true);
-        } else if (!runId && !newPaperRequested) {
+        } else if (!runId) {
           const own = runs.filter(run => run.can_control && run.status !== 'complete');
-          if (own.length) { selectPaperRun(own[own.length - 1].run_id); void refresh(undefined, true); }
+          if (shouldAutoSelectUnfinishedPaper(
+            runId, newPaperRequested, own.length, publishedFinished || paperPublishedHandoff.current !== null,
+          )) {
+            selectPaperRun(own[own.length - 1].run_id);
+            void refresh(undefined, true);
+          }
         }
       } catch { /* Preserve the last known state during transient connectivity loss. */ }
     });
     void poll.tick();
     const timer = window.setInterval(() => void poll.tick(), 2000);
     return () => { poll.dispose(); window.clearInterval(timer); };
-  }, [guest, collaborationRevision, path, paperProgress?.status, selectedRunId, newPaperRequested, paperStopReconciliation]);
+  }, [guest, collaborationRevision, path, paperProgress?.status, selectedRunId, newPaperRequested, paperStopReconciliation, publishedFinished]);
   // Notification links and Home star jumps select the exact saved paper
   // after listing hydration. Star jumps additionally isolate that paper and
   // defer scrolling until its full expanded contents have rendered.
@@ -4559,7 +4577,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       onSectionOpened();
       setPaperProgress({
         ...sourceProgress, status: 'interrupted', stage: nextStage, resume_stage: nextStage,
-        ...(proposed.startFresh ? { editorial_stage_version: 1 as const } : {}),
+        ...(proposed.startFresh ? { editorial_stage_version: 1 as const, automatically_score_paper: automaticallyScorePaper } : {}),
         current: null, total: null,
         started_at: sourceProgress?.started_at ?? new Date().toISOString(),
         elapsed_seconds: sourceProgress?.elapsed_seconds ?? 0, detail: '',
@@ -4723,7 +4741,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           path, expected_project_id: projectId, expected_binding: binding,
           source_pdf_sha256: proposed.options.source_pdf_sha256,
           expected_snapshot_sha256: proposed.options.snapshot_sha256,
-          stage: proposed.stage, confirm_restart: true, run_id: runId,
+          stage: proposed.stage, confirm_restart: true, run_id: runId, editorial_attention: editorialAttention,
         }),
       });
       const restored = await readPaperResponse(response, 'Preparing paper restart');
@@ -5215,7 +5233,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     setDraftPaperExpanded(true);
     setPaperProgress({
       status: 'interrupted', stage: 'queued', resume_stage: 'queued',
-      editorial_stage_version: 1,
+      editorial_stage_version: 1, automatically_score_paper: automaticallyScorePaper,
       current: null, total: null, started_at: new Date().toISOString(),
       elapsed_seconds: 0, detail: '',
     });
@@ -5249,7 +5267,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       setResumeDetails(null);
       setPaperProgress({
         status: 'interrupted', stage: 'queued', resume_stage: 'queued',
-        editorial_stage_version: 1,
+        editorial_stage_version: 1, automatically_score_paper: automaticallyScorePaper,
         current: null, total: null, started_at: new Date().toISOString(),
         elapsed_seconds: 0,
       });
@@ -5263,7 +5281,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       setNewPaperRequested(true);
       setPaperProgress({
         status: 'interrupted', stage: 'queued',
-        editorial_stage_version: 1,
+        editorial_stage_version: 1, automatically_score_paper: automaticallyScorePaper,
         current: null, total: null, started_at: new Date().toISOString(),
         elapsed_seconds: 0,
       });
@@ -5333,14 +5351,14 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         setResumeDetails(null);
         setPaperProgress({
           status: 'interrupted', stage: 'queued', resume_stage: 'queued',
-          editorial_stage_version: 1,
+          editorial_stage_version: 1, automatically_score_paper: automaticallyScorePaper,
           current: null, total: null, started_at: new Date().toISOString(),
           elapsed_seconds: 0,
         });
       }
       const preflightParams = new URLSearchParams({
         path, long_form: 'false', expected_project_id: projectId, expected_binding: binding,
-        mode, model, reasoning_effort: effort, run_id: runId,
+        mode, model, reasoning_effort: effort, run_id: runId, editorial_attention: editorialAttention,
       });
       const preflightResponse = await fetch(`/api/projects/papers/preflight?${preflightParams}`, { cache: 'no-store', signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
       const preflight = await preflightResponse.json();
@@ -5366,6 +5384,8 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       paperSubmissionDispatched.current = true;
       const response = await fetch('/api/projects/papers', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Sigma-Error-Handled': 'true' }, signal: controller.signal,
         body: JSON.stringify({ path, run_id: runId, expected_project_id: projectId, expected_binding: binding, expected_snapshot_sha256: preflight.snapshot_sha256, browser_presence_required: true, long_form: false, include_claim_details: includeClaimDetails, include_validation_notes: includeValidationNotes, include_research_excerpts: includeResearchExcerpts, include_sigma_issues: includeSigmaIssues, include_diagrams: includeDiagramsOverride ?? includeDiagramsAndTables,
+          automatically_score_paper: automaticallyScorePaper,
+          editorial_attention: editorialAttention,
           ...(pendingRecovery.length ? { authorized_recovery_sections: pendingRecovery } : {}),
           ...(authorizeEditorialRecovery && editorialRecoveryUnit ? { authorized_editorial_recovery_unit: editorialRecoveryUnit } : {}),
           authorized_provider_change: false }) });
@@ -5714,10 +5734,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           const handoff = paperPublishedHandoff.current;
           if (handoff && selectedRunIdRef.current === handoff.runId &&
               listing.papers.some((paper: PaperSummary) => paper.paper_id === handoff.paperId)) {
-            setPublishedFinished(true);
-            selectPaperRun(null);
-            setNewPaperRequested(false);
-            paperPublishedHandoff.current = null;
+            finishPaperHandoff(handoff.paperId);
           }
           if (typeof listing.next_paper_number === 'number') setNextPaperNumber(listing.next_paper_number);
         }
@@ -5851,7 +5868,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           <button type="button" className="text-view-link session-start-link" disabled={loading || busy} onClick={() => {
             if (guest) { setConfirmNewPaper(false); setGuestPaperPreview(true); return; }
             setConfirmNewPaper(false); selectPaperRun(crypto.randomUUID().replaceAll('-', ''));
-            setPaperProgress({ status: 'interrupted', stage: 'queued', editorial_stage_version: 1, current: null, total: null, started_at: new Date().toISOString(), elapsed_seconds: 0 }); setNewPaperRequested(true); setDraftPaperExpanded(true);
+            setPaperProgress({ status: 'interrupted', stage: 'queued', editorial_stage_version: 1, automatically_score_paper: automaticallyScorePaper, current: null, total: null, started_at: new Date().toISOString(), elapsed_seconds: 0 }); setNewPaperRequested(true); setDraftPaperExpanded(true);
             setCheckpointMismatch(null); setRestartableCheckpoint(null); setRestartReady(false);
             setContinuationAvailable(false); setResumeDetails(null); void generatePaper();
           }}>Start Paper</button>
@@ -5876,6 +5893,30 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           <label className="ai-paper-details"><input type="checkbox" checked={includeResearchExcerpts} disabled={generating} onChange={event => (window.localStorage.setItem('sigma.paper.excerpts:' + projectId, String(event.target.checked)), setIncludeResearchExcerpts(event.target.checked))}/>Research excerpts</label>
         </div>
       </fieldset>
+      <div className="paper-includes-dialog-heading paper-options-heading"><h3>Generation</h3></div>
+      <div className="ai-paper-options">
+        <div>
+          <label htmlFor="paper-editorial-attention">Editorial attention</label>
+          <SigmaSelect id="paper-editorial-attention" ariaLabel="Editorial attention"
+            describedBy="paper-editorial-attention-help" className="sigma-select-compact"
+            value={editorialAttention} disabled={generating}
+            options={[{ value: 'none', label: 'None' }, { value: 'local', label: 'Local' }, { value: 'document', label: 'Document' }]}
+            onChange={value => {
+              const attention = value as EditorialAttention;
+              window.localStorage.setItem('sigma.paper.editorialAttention:' + projectId, attention);
+              setEditorialAttention(attention);
+            }}/>
+          <p id="paper-editorial-attention-help" className="settings-hint">{editorialAttentionHelp[editorialAttention]}</p>
+        </div>
+        <label className="ai-paper-details">
+          <input type="checkbox" checked={automaticallyScorePaper} disabled={generating}
+            onChange={event => {
+              window.localStorage.setItem('sigma.paper.autoScore:' + projectId, String(event.target.checked));
+              setAutomaticallyScorePaper(event.target.checked);
+            }}/>
+          Automatically score paper
+        </label>
+      </div>
           </div>}
         </span>
       </div>
