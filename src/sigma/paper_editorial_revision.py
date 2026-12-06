@@ -468,17 +468,17 @@ async def revise(
         deepcopy(checkpoint)
         if checkpoint is not None
         else {
-        "version": VERSION,
-        "identity": identity,
-        "snapshot_sha256": snapshot_sha256,
-        "policy_sha256": digest(policy),
-        "required_disclosures_sha256": digest(disclosures),
-        "required_disclosure_ids": disclosure_ids,
-        "original": original,
-        "original_sha256": digest(original),
-        "units": {},
-        "status": "running",
-        "phase": "diagnosis",
+            "version": VERSION,
+            "identity": identity,
+            "snapshot_sha256": snapshot_sha256,
+            "policy_sha256": digest(policy),
+            "required_disclosures_sha256": digest(disclosures),
+            "required_disclosure_ids": disclosure_ids,
+            "original": original,
+            "original_sha256": digest(original),
+            "units": {},
+            "status": "running",
+            "phase": "diagnosis",
         }
     )
     _require(
@@ -616,7 +616,10 @@ async def revise(
                     "Editorial synthesis dropped required disclosure coverage.",
                 )
                 _located(
-                    [Finding(ids=item.passages, explanation=item.id) for item in result.disclosures],
+                    [
+                        Finding(ids=item.passages, explanation=item.id)
+                        for item in result.disclosures
+                    ],
                     ids,
                 )
                 editable = [item for node in chunk for item in node.get("editable_ids", [])]
@@ -697,7 +700,8 @@ async def revise(
                             if row["id"] in targets | set(issue.dependencies)
                         ],
                     },
-                    common + "\nReturn exact coordinated edits for every target, preserving dependencies.",
+                    common
+                    + "\nReturn exact coordinated edits for every target, preserving dependencies.",
                     Revision,
                 )
                 _exact([patch.id for patch in result.edits], issue.targets, "patch targets")
@@ -721,12 +725,13 @@ async def revise(
                 if not result.fidelity or result.problems:
                     problems.append({"unit": key, "result": result.model_dump()})
                 present = {
-                    row["id"] for row in group
-                    if row["candidate_path"] is not None and isinstance(row["candidate"], str)
+                    row["id"]
+                    for row in group
+                    if row["candidate_path"] is not None
+                    and isinstance(row["candidate"], str)
                     and row["candidate"].strip()
-                    and row["path"][0] not in {
-                        "claims", "validation_warnings", "intent_coverage", "open_obligations"
-                    }
+                    and row["path"][0]
+                    not in {"claims", "validation_warnings", "intent_coverage", "open_obligations"}
                 }
                 for item in result.disclosures:
                     _require(
