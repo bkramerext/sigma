@@ -4903,6 +4903,165 @@ def test_passage_aware_citations_preserve_paraphrases_and_scope() -> None:
     assert any(entry["label"] == "Saved external document" for entry in old_bibliography)
 
 
+def test_reader_exact_document_attribution_and_mechanical_guard() -> None:
+    from sigma import paper_source_citations as citations
+
+    logical = "uploaded-pdf:12345678-1234-1234-1234-123456789abc"
+    ref = logical + ":v:" + "a" * 64
+    other = logical + ":v:" + "b" * 64
+    excerpt = "[PDF page 7]\nA measured comparison yielded a conditional result."
+    digest = hashlib.sha256(excerpt.encode()).hexdigest()
+    data = {
+        "filename": "Comparison report.pdf",
+        "status": "retrieved",
+        "excerpt": excerpt,
+        "content_sha256": digest,
+        "excerpt_sha256": digest,
+        "incomplete_extract": True,
+    }
+    source = {
+        "id": ref,
+        "kind": "uploaded_pdf",
+        "data": data,
+        "source_material_scope": {"disposition": "prior_read_matches_selection"},
+    }
+    historical = {
+        **source,
+        "id": other,
+        "data": {**data, "filename": "Previous report.pdf"},
+        "source_material_scope": {"disposition": "historical_only"},
+    }
+    unread = {
+        **source,
+        "id": logical,
+        "source_material_scope": {"disposition": "current_unread"},
+    }
+    package = {"sources": [source, historical, unread]}
+    original = papers._json(package)
+    labels = citations.reader_reference_labels(package)
+    assert labels == {
+        ref: "Comparison report.pdf (partial extract)",
+        other: "Previous report.pdf (historical version) (partial extract)",
+    }
+    assert citations.project_exact_refs(f"[{ref}]", labels) == "[" + labels[ref] + "]"
+    assert citations.project_exact_refs(ref + ":wrong", labels) == ref + ":wrong"
+    assert citations.project_exact_refs(logical, labels) == logical
+    assert citations.project_exact_refs("prefix-" + ref, labels) == "prefix-" + ref
+    output = draft(ref)
+    statement = "A measured comparison yielded a conditional result."
+    output.claims[0].statement = statement
+    output.claims[0].reasoning = 'The report states "' + statement + '"'
+    output.sections[0].paragraphs = [statement + f" [{ref}]"]
+    rows, legacy = citations.resolve(output.model_dump(), package, [], passage_aware=True)
+    revised_rows, bibliography = citations.resolve(
+        output.model_dump(), package, [], passage_aware=True, conventional=True
+    )
+    assert revised_rows == rows
+    assert rows[0]["quoted_pdf_pages"] == [7]
+    assert bibliography[0]["key"] == legacy[0]["key"]
+    assert bibliography[0]["label"] == "Comparison report.pdf"
+    audit_labels = {
+        item["source_ref"]: item["label"] for item in papers._source_reference_records(package)
+    }
+    old = papers._tex(
+        output,
+        [],
+        "a" * 64,
+        source_reference_map=audit_labels,
+        reader_citations=rows,
+        reader_bibliography=legacy,
+        paper_render_revision=13,
+    )
+    current = papers._tex(
+        output,
+        [],
+        "a" * 64,
+        source_reference_map=audit_labels,
+        reader_reference_map=labels,
+        reader_citations=rows,
+        reader_bibliography=bibliography,
+        paper_render_revision=14,
+    )
+    assert "prior read matching selection" in old
+    assert "prior read matching selection" not in current
+    assert "[Comparison report.pdf (partial extract)]" in current
+    assert "[[Comparison report.pdf (partial extract)]]" not in current
+    assert "Document version" not in current
+    assert "Cited extract is partial." in current
+    assert papers._json(package) == original
+    if shutil.which("tectonic"):
+        pdf = pypdfium2.PdfDocument(papers._compile_pdf(current, timeout_seconds=90))
+        try:
+            extracted = " ".join(
+                " ".join(page.get_textpage().get_text_range().split()) for page in pdf
+            )
+            assert "Comparison report.pdf" in extracted
+            assert "prior read matching selection" not in extracted
+        finally:
+            pdf.close()
+
+    grouped = r"$x^{a+b}$"
+    changed = r"$x^a+b$"
+    assert papers._tex_semantic_signature(grouped) == papers._tex_semantic_signature(changed)
+    strict = papers._tex_semantic_signature(grouped, strict_grouping=True)
+    assert strict != papers._tex_semantic_signature(changed, strict_grouping=True)
+    assert strict == papers._tex_semantic_signature(r"\[x^{a+b}\]", strict_grouping=True)
+    cite = papers._tex_semantic_signature(r"\cite[p. 7]{report}", strict_grouping=True)
+    assert cite != papers._tex_semantic_signature(r"\cite[p. 8]{report}", strict_grouping=True)
+    layout = papers._tex_semantic_signature(
+        r"\emergencystretch=2em " + grouped, strict_grouping=True
+    )
+    assert layout == papers._tex_semantic_signature(
+        r"\emergencystretch=3em " + grouped, strict_grouping=True
+    )
+
+
+def test_reader_disclosure_projection_requires_assessed_exact_fact() -> None:
+    output = draft()
+    fact = papers._MATERIAL_OMISSION_DISCLOSURE
+    disclosures = [{"id": papers._editorial_disclosure_id(fact), "fact": fact, "source_refs": []}]
+    boundary = "The comparison remains conditional on independent measurements."
+    boundary_id = papers._editorial_disclosure_id(boundary)
+    disclosures.append({"id": boundary_id, "fact": boundary, "source_refs": []})
+    output.limitations = ["Independent measurements are still required for this comparison."]
+
+    def render(revision: int, covered: set[str]) -> str:
+        return papers._tex(
+            output,
+            [],
+            "a" * 64,
+            editorial_revision=True,
+            material_omissions=[{"source_ref": "fixture", "reason": "bounded selection"}],
+            publication_boundaries=[boundary],
+            editorial_disclosures=disclosures,
+            editorial_covered_ids=covered,
+            paper_render_revision=revision,
+        )
+
+    all_ids = {row["id"] for row in disclosures}
+    legacy = render(13, all_ids)
+    missing = render(14, set())
+    assessed = render(14, all_ids)
+    assert fact in legacy and fact in missing and fact not in assessed
+    assert boundary in legacy and boundary in missing and boundary not in assessed
+    assert output.limitations[0] in assessed
+    assert boundary in render(14, {disclosures[0]["id"]})
+    assert fact in render(14, {boundary_id})
+
+    omissions = [{"source_ref": "fixture", "reason": "bounded selection"}]
+    with (
+        patch.object(papers, "_research_boundary_candidates", return_value=([], [], 0)),
+        patch.object(papers, "_publication_boundaries_for_render", return_value=[boundary]),
+    ):
+        derived = papers._editorial_disclosure_facts(output, {}, omissions, math_style=False)
+    assert derived == [
+        disclosures[1],
+        {**disclosures[0], "source_refs": ["fixture"]},
+    ]
+
+
+
+
 def test_research_type_specific_tex_sections_and_authoring_guidance() -> None:
     expected = {
         "biology": ("Introduction and biological context", "cross-species limits"),
