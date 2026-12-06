@@ -692,9 +692,11 @@ async def revise(
         plan_prompt = common + (
             "\nSynthesize the whole argument from all child maps; locate paraphrased repetition, "
             "cumulative rhetorical burden and material qualifications across groups. "
-            "Plan coordinated exact passage edits; only editable targets, no visual removal "
-            "or section reorder. No-edit requires substantive justification. If a necessary "
-            "edit cannot be represented, identify it as a material problem for assessment."
+            "Plan coordinated exact passage edits and an explicit order of every stable section "
+            "identity. Reorder whole sections only; section identities, claims, evidence, "
+            "internal anchors and visual placement references must remain reconcilable. "
+            "No visual removal. No-edit requires substantive justification. If a necessary "
+            "edit cannot be represented safely, identify it as a material blocking problem."
         )
         rejected = []
         for cycle in (1, 2):
