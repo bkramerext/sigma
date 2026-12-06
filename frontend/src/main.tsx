@@ -26,6 +26,7 @@ import { displayedPaperNumber, hasActualDraftIdentity, shouldShowPaperLoading, c
 import { activatePaperScoreStep, preferredPaperScore } from './paper-score-action';
 import { activeScoringPaperIds, automaticScorePhase, completedScoringPaperIds, savedPaperScoreDisplay } from './paper-score-handoff';
 import { PaperElapsedProjection, scoringActivityLabel } from './paper-elapsed';
+import { paperScoreStep, paperStagesForProgress, paperStepIsEditorialRevision, paperUnfinishedStagesForProgress, paperUsesEditorialRevision } from './paper-stage-projection';
 import { paperGenerationFailureNotice } from './paper-generation-error';
 import { createPollTask, finishRead } from './poll-task';
 import { createRoot } from 'react-dom/client';
@@ -3314,55 +3315,45 @@ function latestPaperModel(generation: PaperSummary['generation']): { model: stri
   return last ? { model: last.to_model, thinking: last.to_effort } : { model: generation.model, thinking: generation.reasoning_effort };
 }
 
-type PaperSummary = { score?: PaperScore | null; score_status?: 'current' | 'stale' | 'never_scored'; paper_id: string; paper_version: number; download_basename: string; title: string; created_at: string; snapshot_sha256: string; validation_warnings: string[]; author_review_warnings?: string[]; pdf_available?: boolean; pdf_sha256?: string; created_by?: string; generation: { automatically_score_paper?: boolean; mode: string; model: string; reasoning_effort: string; model_change_history?: { from_model: string; to_model: string; from_effort: string; to_effort: string; call_index: number }[]; call_limit: number; publication_status?: 'needs_review' | 'proofreading_complete'; layout_status?: 'needs_review' | 'no_severe_box_warnings_reported'; proofreading?: { status?: string; verification_status?: string; review_reason?: string }; provider_calls_attempted?: number; provider_calls_prior_runs?: number; provider_calls_lifetime_total?: number; generation_elapsed_seconds?: number; progress_run_id?: string; long_form?: boolean; evidence_batch_count?: number; evidence_fields_omitted?: number; omitted_evidence?: { field_ref: string; source_ref: string; field: string; reason: string }[]; evidence_note_compaction_events?: number; reduction_source_refs_omitted?: string[]; evidence_conflict_note_count?: number; evidence_conflicts?: { statement: string; evidence_refs: string[] }[]; writing_source_selection?: string; writing_sources?: { title: string; url: string; tier: string; type: string; branch: string; sha256: string }[]; sigma_issues?: string[]; sigma_issues_included?: boolean } };
+type PaperSummary = { score?: PaperScore | null; score_status?: 'current' | 'stale' | 'never_scored'; paper_id: string; paper_version: number; download_basename: string; title: string; created_at: string; snapshot_sha256: string; validation_warnings: string[]; author_review_warnings?: string[]; pdf_available?: boolean; pdf_sha256?: string; created_by?: string; generation: { automatically_score_paper?: boolean; editorial_stage_version?: 1; mode: string; model: string; reasoning_effort: string; model_change_history?: { from_model: string; to_model: string; from_effort: string; to_effort: string; call_index: number }[]; call_limit: number; publication_status?: 'needs_review' | 'proofreading_complete'; layout_status?: 'needs_review' | 'no_severe_box_warnings_reported'; proofreading?: { status?: string; verification_status?: string; review_reason?: string }; provider_calls_attempted?: number; provider_calls_prior_runs?: number; provider_calls_lifetime_total?: number; generation_elapsed_seconds?: number; progress_run_id?: string; long_form?: boolean; evidence_batch_count?: number; evidence_fields_omitted?: number; omitted_evidence?: { field_ref: string; source_ref: string; field: string; reason: string }[]; evidence_note_compaction_events?: number; reduction_source_refs_omitted?: string[]; evidence_conflict_note_count?: number; evidence_conflicts?: { statement: string; evidence_refs: string[] }[]; writing_source_selection?: string; writing_sources?: { title: string; url: string; tier: string; type: string; branch: string; sha256: string }[]; sigma_issues?: string[]; sigma_issues_included?: boolean } };
 function paperModelThinkingLabel(generation: PaperSummary['generation']): string {
   const latest = latestPaperModel(generation);
   return modelThinkingLabel(latest.model, latest.thinking);
 }
 
-type PaperProgress = { automatically_score_paper?: boolean; run_id?: string; status: 'queued' | 'active' | 'interrupted' | 'failed' | 'cancelled' | 'complete'; resume_stage?: PaperProgress['stage'] | null; stage: 'queued' | 'snapshot' | 'source_material' | 'publication_compilation' | 'writing' | 'evidence' | 'consolidation' | 'planning' | 'sections' | 'retry' | 'validation' | 'proofreading' | 'compile' | 'pdf_check' | 'scoring' | 'score_failed' | 'finishing' | 'complete'; current: number | null; total: number | null; started_at: string; elapsed_seconds: number; sections_total?: number; last_progress_at?: string | null; output_delta_count?: number; substep_started_at?: string | null; detail?: string; failure_reason?: string; activity_state?: 'active' | 'milestone' | 'complete'; model?: string; reasoning_effort?: string };
+type PaperProgress = { automatically_score_paper?: boolean; editorial_stage_version?: 1; run_id?: string; status: 'queued' | 'active' | 'interrupted' | 'failed' | 'cancelled' | 'complete'; resume_stage?: PaperProgress['stage'] | null; stage: 'queued' | 'snapshot' | 'source_material' | 'publication_compilation' | 'writing' | 'evidence' | 'consolidation' | 'planning' | 'sections' | 'editorial_revision' | 'retry' | 'validation' | 'proofreading' | 'compile' | 'pdf_check' | 'scoring' | 'score_failed' | 'finishing' | 'complete'; current: number | null; total: number | null; started_at: string; elapsed_seconds: number; sections_total?: number; last_progress_at?: string | null; output_delta_count?: number; substep_started_at?: string | null; detail?: string; failure_reason?: string; activity_state?: 'active' | 'milestone' | 'complete'; model?: string; reasoning_effort?: string };
 type PaperRun = { run_id: string; number: number; creator_email: string; model: string; thinking: string; created_at: number; status: PaperProgress['status']; progress: Partial<PaperProgress> | null; paper_id?: string | null; can_control: boolean; stop_pending?: boolean; can_resume?: boolean; can_remove?: boolean; preflight_needed?: boolean };
 
 type PaperRecord = PaperSummary & { eli5?: { version?: number; source_sha256: string; markdown: string }; pdf_sha256?: string; draft: { title: string; abstract: string; abstract_claim_ids: string[]; problem_framing: string[]; problem_framing_claim_ids: string[]; methods: string[]; methods_claim_ids: string[]; claims: { id: string; statement: string; status: string; evidence_refs: string[]; reasoning: string }[]; sections: { heading: string; paragraphs: string[]; claim_ids: string[] }[]; limitations: string[]; open_obligations: string[]; conclusions: string[]; conclusion_claim_ids: string[] }; obligation_reconciliation?: { text: string; source_refs: string[]; status: string }[]; publication_requirement_reconciliation?: { text: string; status: 'missing' | 'needs_review'; note: string }[]; editorial_overlap_warnings?: string[]; snapshot: { sources: { id: string; kind: string }[] } };
 
-const PAPER_STAGES = [
-  { label: 'Starting', stages: ['queued'] },
-  { label: 'Review publication standards', stages: ['snapshot', 'source_material', 'publication_compilation'] },
-  { label: 'Extract evidence', stages: ['evidence', 'consolidation'] },
-  { label: 'Planning', stages: ['planning'] },
-  { label: 'Write sections', stages: ['writing', 'sections'] },
-  { label: 'Validate', stages: ['validation'] },
-  { label: 'Proofread', stages: ['proofreading'] },
-  { label: 'Generate PDF', stages: ['compile', 'pdf_check'] },
-  { label: 'Score', stages: ['scoring', 'score_failed'] },
-  { label: 'Finish', stages: ['finishing', 'complete'] },
-] as const;
-
 function paperStageLabel(step: number, active: number, progress: PaperProgress): string {
+  const label = paperStagesForProgress(progress)[step]?.label;
   const completed = step < active || (step === active && progress.status === 'complete' && progress.stage !== 'score_failed');
   const current = step === active && (progress.status === 'active' || progress.status === 'queued');
   const sectionsTotal = progress.sections_total ?? (progress.stage === 'sections' ? progress.total : null);
-  if (step === 0) return completed ? 'Started' : 'Starting';
-  if (step === 1) return completed ? 'Reviewed publication standards' : current ? 'Reviewing publication standards' : 'Review publication standards';
-  if (step === 2) return completed ? 'Extracted evidence' : current ? 'Extracting evidence' : 'Extract evidence';
-  if (step === 3) return completed ? 'Planned' : 'Planning';
-  if (step === 4) {
+  if (label === 'Starting') return completed ? 'Started' : 'Starting';
+  if (label === 'Review publication standards') return completed ? 'Reviewed publication standards' : current ? 'Reviewing publication standards' : label;
+  if (label === 'Extract evidence') return completed ? 'Extracted evidence' : current ? 'Extracting evidence' : label;
+  if (label === 'Planning') return completed ? 'Planned' : 'Planning';
+  if (label === 'Write sections') {
     if (completed) return 'Wrote sections' + (sectionsTotal !== null && sectionsTotal > 0 ? ` (${sectionsTotal})` : '');
     if (current) {
       const count = progress.stage === 'sections' && progress.current !== null && sectionsTotal !== null && sectionsTotal > 0
         ? ` (${progress.current}/${sectionsTotal})` : '';
       return 'Writing sections' + count;
     }
-    return 'Write sections';
+    return label;
   }
-  if (step === 5) return completed ? 'Validated' : current ? 'Validating' : 'Validate';
-  if (step === 6) return completed ? 'Proofread' : current ? 'Proofreading' : 'Proofread';
-  if (step === 7) return completed ? 'Generated PDF' : current ? 'Generating PDF' : 'Generate PDF';
-  if (step === 8) {
+  if (label === 'Editorial Revision') return completed ? 'Revised manuscript' : current ? 'Revising manuscript' : label;
+  if (label === 'Validate') return completed ? 'Validated' : current ? 'Validating' : label;
+  if (label === 'Proofread') return completed ? 'Proofread' : current ? 'Proofreading' : label;
+  if (label === 'Generate PDF') return completed ? 'Generated PDF' : current ? 'Generating PDF' : label;
+  if (label === 'Score') {
     if (progress.detail?.includes('scoring did not finish')) return 'Score unavailable';
-    return completed ? 'Scored' : current ? 'Scoring' : 'Score';
+    return completed ? 'Scored' : current ? 'Scoring' : label;
   }
-  return completed ? 'Finished' : current ? 'Finishing' : 'Finish';
+  if (label === 'Finish') return completed ? 'Finished' : current ? 'Finishing' : label;
+  return label ?? 'Paper generation';
 }
 
 // Previously persisted checkpoints sometimes used retry as a synthetic stage.
@@ -3375,7 +3366,7 @@ function paperDisplayProgress(progress: PaperProgress): PaperProgress {
 
 function paperProgressOperation(progress: PaperProgress): string {
   const display = paperDisplayProgress(progress);
-  const index = PAPER_STAGES.findIndex(group => (group.stages as readonly string[]).includes(display.stage));
+  const index = paperStagesForProgress(display).findIndex(group => group.stages.includes(display.stage));
   return index < 0 ? 'Paper generation' : paperStageLabel(index, index, display);
 }
 
@@ -3421,6 +3412,7 @@ function paperActivityLabel(progress: PaperProgress, now: number): string {
     const fallback = progress.stage === 'compile' ? 'Compiling TeX' + pass : 'Checking PDF' + pass;
     return (progress.detail || fallback) + duration;
   }
+  if (progress.stage === 'editorial_revision') return 'Reviewing manuscript';
   if (progress.stage === 'planning') {
     const start = Date.parse(progress.substep_started_at ?? progress.last_progress_at ?? progress.started_at);
     const elapsed = Number.isFinite(start) ? Math.max(0, Math.floor((now - start) / 1000)) : 0;
@@ -3465,16 +3457,14 @@ function PaperActivityLine({ progress }: { progress: PaperProgress }) {
     const clock = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(clock);
   }, [progress.status]);
-  if (progress.status !== 'active' || !['planning', 'writing', 'sections', 'proofreading', 'retry', 'compile', 'pdf_check', 'scoring'].includes(progress.stage)) return null;
+  if (progress.status !== 'active' || !['planning', 'writing', 'sections', 'editorial_revision', 'proofreading', 'retry', 'compile', 'pdf_check', 'scoring'].includes(progress.stage)) return null;
   return <span className="paper-activity-line">{paperActivityLabel(progress, now)}</span>;
 }
 
 type SavedPaperRestartStage = 'started' | 'writing' | 'validation' | 'typesetting';
 type UnfinishedPaperRestartStage = 'started' | 'review' | 'evidence' | 'planning' | 'writing' | 'validation' | 'typesetting' | 'pdf';
 type UnfinishedPaperRestartOptions = { snapshot_sha256: string; stages: UnfinishedPaperRestartStage[]; resume_stage: PaperProgress['stage']; reached_stage?: PaperProgress['stage'] | null; published_paper_id?: string };
-const PAPER_UNFINISHED_STAGES: readonly (UnfinishedPaperRestartStage | null)[] = [
-  'started', 'review', 'evidence', 'planning', 'writing', 'validation', 'typesetting', 'pdf', null, null,
-];
+
 const paperUnfinishedStageLabel = (stage: UnfinishedPaperRestartStage): string =>
   stage === 'started' ? 'Started' : stage === 'review' ? 'Review publication standards'
     : stage === 'evidence' ? 'Extract evidence' : stage === 'planning' ? 'Planning'
@@ -3498,26 +3488,31 @@ function paperRestartStepName(stage: SavedPaperRestartStage): string {
     : 'Proofread';
 }
 const paperUnfinishedCheckpointForStep = (
-  step: number, available: readonly UnfinishedPaperRestartStage[],
+  step: number,
+  available: readonly UnfinishedPaperRestartStage[],
+  progress?: Partial<PaperProgress> | null,
 ): UnfinishedPaperRestartStage => {
-  // Visible steps are navigation targets. Select the latest durable boundary
-  // at or before the requested step; never invent intermediate checkpoints.
-  for (let candidate = Math.min(step, 7); candidate >= 0; candidate--) {
-    const stage = PAPER_UNFINISHED_STAGES[candidate];
+  const stages = paperUnfinishedStagesForProgress(progress);
+  const lastRestartStep = paperUsesEditorialRevision(progress) ? 8 : 7;
+  for (let candidate = Math.min(step, lastRestartStep); candidate >= 0; candidate--) {
+    const stage = stages[candidate] as UnfinishedPaperRestartStage | null;
     if (stage && available.includes(stage)) return stage;
   }
   return 'started';
 };
 
-function paperStageIndex(stage: PaperProgress['stage'] | null | undefined): number {
-  // Retry is a writing activity, not a separate restart boundary.
-  return PAPER_STAGES.findIndex(group => (group.stages as readonly string[]).includes(stage === 'retry' ? 'writing' : stage ?? ''));
+function paperStageIndex(stage: PaperProgress['stage'] | null | undefined, progress?: Partial<PaperProgress> | null): number {
+  const stageName = stage === 'retry' ? 'writing' : stage ?? '';
+  const editorial = progress?.editorial_stage_version === 1 ||
+    progress?.stage === 'editorial_revision' || progress?.resume_stage === 'editorial_revision';
+  return paperStagesForProgress({ ...progress, stage: stageName, editorial_stage_version: editorial ? 1 : progress?.editorial_stage_version })
+    .findIndex(group => group.stages.includes(stageName));
 }
 
 function paperReachedStep(progress: Partial<PaperProgress> | null | undefined): number {
   if (!progress) return 0; // New paper: only Starting is available.
   const stopped = ['interrupted', 'cancelled', 'failed'].includes(progress.status ?? '');
-  return paperStageIndex(stopped ? progress.resume_stage ?? progress.stage : progress.stage);
+  return paperStageIndex(stopped ? progress.resume_stage ?? progress.stage : progress.stage, progress);
 }
 
 function PaperStageSteps({ progress, published, onSelectStep }: {
@@ -3526,14 +3521,15 @@ function PaperStageSteps({ progress, published, onSelectStep }: {
   onSelectStep?: (step: number, anchor: HTMLButtonElement) => void;
 }) {
   const display = paperDisplayProgress(progress);
-  const index = PAPER_STAGES.findIndex(group => (group.stages as readonly string[]).includes(display.stage));
+  const stages = paperStagesForProgress(display);
+  const index = stages.findIndex(group => group.stages.includes(display.stage));
+  const scoreStep = paperScoreStep(progress);
   return <ol className="session-strategy-live-status paper-stage-list" aria-label="Paper generation steps">
-    {PAPER_STAGES.map((group, step) => {
-      if (step === 8 && progress.automatically_score_paper === false) return null;
+    {stages.map((group, step) => {
+      if (step === scoreStep && progress.automatically_score_paper === false) return null;
       const next = step === index && ['interrupted', 'cancelled', 'failed'].includes(progress.status);
-      // A saved PDF has reached its authoring stages. For unfinished work,
-      // only reached/current execution boundaries may advertise a restart.
-      const interactive = step < PAPER_STAGES.length - 1 && !!onSelectStep &&
+      const interactive = step < stages.length - 1 && !!onSelectStep &&
+        !paperStepIsEditorialRevision(step, progress) &&
         (published || step <= paperReachedStep(progress));
       return <li key={group.label} data-paper-step={group.label}
         className={next ? 'is-next' : step === index
@@ -3543,7 +3539,7 @@ function PaperStageSteps({ progress, published, onSelectStep }: {
           : step < index ? 'is-past' : 'is-upcoming'}>
         {interactive
           ? <button type="button" className="paper-step-restart"
-              aria-label={step === 8 && progress.status === 'complete'
+              aria-label={step === scoreStep && progress.status === 'complete'
                 ? 'View paper score'
                 : `Restart paper at step ${step === 0 ? 'Started' : group.label}`}
               onClick={event => onSelectStep?.(step, event.currentTarget)}>
@@ -3604,13 +3600,17 @@ function PaperStepFeedback({ message, onDismiss }: { message: string; onDismiss:
   </div>;
 }
 
-function unfinishedPaperTarget(step: number): UnfinishedPaperRestartStage {
-  return PAPER_UNFINISHED_STAGES[Math.min(step, 7)] ?? 'started';
+function unfinishedPaperTarget(step: number, progress?: Partial<PaperProgress> | null): UnfinishedPaperRestartStage {
+  const stages = paperUnfinishedStagesForProgress(progress);
+  const lastRestartStep = paperUsesEditorialRevision(progress) ? 8 : 7;
+  return (stages[Math.min(step, lastRestartStep)] as UnfinishedPaperRestartStage | null) ?? 'started';
 }
 
-function publishedPaperTarget(step: number): SavedPaperRestartStage {
-  return step < 4 ? 'started' : step === 4 ? 'writing'
-    : step === 5 ? 'validation' : 'typesetting';
+function publishedPaperTarget(step: number, progress?: Partial<PaperProgress> | null): SavedPaperRestartStage {
+  if (paperStepIsEditorialRevision(step, progress)) return 'writing';
+  const legacyStep = paperUsesEditorialRevision(progress) && step > 5 ? step - 1 : step;
+  return legacyStep < 4 ? 'started' : legacyStep === 4 ? 'writing'
+    : legacyStep === 5 ? 'validation' : 'typesetting';
 }
 
 function paperReviewLabel(generation: PaperSummary['generation']): string {
@@ -4400,9 +4400,9 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     runId: string | null, number: number | null, stage: UnfinishedPaperRestartStage, anchor: HTMLButtonElement,
   ) {
     if (guest || unfinishedRestartBusy || unfinishedStepChecking || paperStepChecking) return;
-    const requestedStep = PAPER_UNFINISHED_STAGES.indexOf(stage);
     const sourceProgress = selectedRunIdRef.current === runId ? paperProgress ?? paperRuns.find(run => run.run_id === runId)?.progress
       : paperRuns.find(run => run.run_id === runId)?.progress;
+    const requestedStep = paperUnfinishedStagesForProgress(sourceProgress).indexOf(stage);
     if (requestedStep < 0 || requestedStep > paperReachedStep(sourceProgress)) return;
     const key = paperUnfinishedOptionsKey(runId);
     if (!binding) {
@@ -4440,20 +4440,20 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         if (!published) throw new Error('Saved paper is unavailable; refresh this project.');
         setUnfinishedStepRestart(null);
         setUnfinishedStepChecking(null);
-        if (requestedStep === 8 && published.pdf_available) {
+        if (requestedStep === paperScoreStep(sourceProgress) && published.pdf_available) {
           activatePaperScoreStep(!!published.score,
             () => void scorePaper(published),
             () => void scorePaper(published));
         }
-        else void proposePaperStepRestart(published, publishedPaperTarget(requestedStep), anchor);
+        else void proposePaperStepRestart(published, publishedPaperTarget(requestedStep, sourceProgress), anchor);
         void refresh(undefined, true);
         return;
       }
       // The capability lookup rechecks the authoritative stage even if the
       // timeline was rendered from an earlier poll or another attempt.
-      if (options.reached_stage !== undefined && requestedStep > paperStageIndex(options.reached_stage))
+      if (options.reached_stage !== undefined && requestedStep > paperStageIndex(options.reached_stage, sourceProgress))
         throw new Error('This paper has not reached the selected step.');
-      const target = paperUnfinishedCheckpointForStep(requestedStep, options.stages);
+      const target = paperUnfinishedCheckpointForStep(requestedStep, options.stages, sourceProgress);
       if (!options.stages.includes(target)) throw new Error('This paper has no verified restart checkpoint.');
       setUnfinishedStepRestart(current => current?.runId === runId && current.stage === stage
         ? { ...current, stage: target, snapshot_sha256: options.snapshot_sha256, checking: false } : current);
@@ -4477,7 +4477,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     if (!proposed || proposed.checking || proposed.error || unfinishedRestartBusy || !binding) return;
     const latestProgress = selectedRunIdRef.current === proposed.runId ? paperProgress ?? paperRuns.find(run => run.run_id === proposed.runId)?.progress
       : paperRuns.find(run => run.run_id === proposed.runId)?.progress;
-    if (PAPER_UNFINISHED_STAGES.indexOf(proposed.stage) > paperReachedStep(latestProgress)) {
+    if (paperUnfinishedStagesForProgress(latestProgress).indexOf(proposed.stage) > paperReachedStep(latestProgress)) {
       setUnfinishedStepRestart({ ...proposed, error: 'This paper has not reached the selected step.' });
       return;
     }
@@ -5220,7 +5220,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       setBusy(false);
     }
   }
-  async function generatePaper(restartBeforePlay = false, recoverSection: number | null = null, resumeSelectedRun = false, explicitRunId?: string, includeDiagramsOverride?: boolean) {
+  async function generatePaper(restartBeforePlay = false, recoverSection: number | null = null, resumeSelectedRun = false, explicitRunId?: string, includeDiagramsOverride?: boolean, authorizeEditorialRecovery = false) {
     if (busy || !binding) {
       setUnfinishedStepCheckError({
         key: paperUnfinishedOptionsKey(explicitRunId ?? selectedRunIdRef.current),
@@ -5244,6 +5244,8 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     // Keep the same acknowledgment until live generation progress takes over.
     if (restartBeforePlay) setRestartingCheckpoint(true);
     let finishProvider = () => {};
+    let editorialStageVersion: 1 | undefined = paperProgress?.editorial_stage_version ??
+      paperRuns.find(run => run.run_id === runId)?.progress?.editorial_stage_version;
     let requestDispatched = false;
     let providerCallsAttempted: number | undefined;
     try {
@@ -5285,6 +5287,10 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         throw new Error('Unfinished paper work belongs to different project evidence or paper type. Review the message below before starting over.');
       }
       const pendingRecovery: number[] = preflight.recovery_sections ?? [];
+      const editorialRecoveryUnit = preflight.editorial_recovery_unit;
+      if (preflight.editorial_stage_version === 1 || editorialRecoveryUnit != null) editorialStageVersion = 1;
+      if (editorialRecoveryUnit != null && (typeof editorialRecoveryUnit !== 'string' || !editorialRecoveryUnit || editorialRecoveryUnit.length > 100))
+        throw new Error('The saved Editorial Revision recovery unit is invalid. Refresh the paper before continuing.');
       if (recoverSection !== null &&
           (pendingRecovery.length !== 1 || pendingRecovery[0] !== recoverSection))
         throw new Error('The saved paper changed. Resume using its latest checkpoint.');
@@ -5297,6 +5303,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       const response = await fetch('/api/projects/papers', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Sigma-Error-Handled': 'true' }, signal: controller.signal,
         body: JSON.stringify({ path, run_id: runId, expected_project_id: projectId, expected_binding: binding, expected_snapshot_sha256: preflight.snapshot_sha256, browser_presence_required: true, long_form: false, include_claim_details: includeClaimDetails, include_validation_notes: includeValidationNotes, include_research_excerpts: includeResearchExcerpts, include_sigma_issues: includeSigmaIssues, include_diagrams: includeDiagramsOverride ?? includeDiagramsAndTables, automatically_score_paper: automaticallyScorePaper,
           ...(pendingRecovery.length ? { authorized_recovery_sections: pendingRecovery } : {}),
+          ...(authorizeEditorialRecovery && editorialRecoveryUnit ? { authorized_editorial_recovery_unit: editorialRecoveryUnit } : {}),
           authorized_provider_change: false }) });
       if (!response.ok) {
         const failure = await response.json().catch(() => null);
@@ -5337,7 +5344,13 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
             }
           }
           if (event.type === 'progress') {
-            const nextProgress = { ...event, status: event.state === 'complete' ? 'complete' : 'active', activity_state: event.state } as PaperProgress;
+            if (event.stage === 'editorial_revision' || event.editorial_stage_version === 1) editorialStageVersion = 1;
+            const nextProgress = {
+              ...event,
+              ...(editorialStageVersion ? { editorial_stage_version: editorialStageVersion } : {}),
+              status: event.state === 'complete' ? 'complete' : 'active',
+              activity_state: event.state,
+            } as PaperProgress;
             if (!paperRewindAdmissionPending.current) {
               if (restartBeforePlay) setRestartingCheckpoint(false);
               setPaperProgress(nextProgress);
@@ -5346,8 +5359,14 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           }
           if (event.type === 'heartbeat') {
             if (event.progress && !paperRewindAdmissionPending.current) {
+              const heartbeatProgress = event.progress as PaperProgress;
+              if (heartbeatProgress.stage === 'editorial_revision' || heartbeatProgress.editorial_stage_version === 1)
+                editorialStageVersion = 1;
               if (restartBeforePlay) setRestartingCheckpoint(false);
-              setPaperProgress(event.progress as PaperProgress);
+              setPaperProgress({
+                ...heartbeatProgress,
+                ...(editorialStageVersion ? { editorial_stage_version: editorialStageVersion } : {}),
+              });
             }
           }
         }
@@ -5711,7 +5730,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     if (checkpointMismatch) {
       positionPaperPopup(anchor, 280, 180);
       setConfirmRestartDraft(false); setConfirmDiscardDraft(false); setConfirmPlayRestartDraft(true);
-    } else void generatePaper();
+    } else void generatePaper(false, null, true, undefined, undefined, true);
   };
   const startOverPaperFromControl = (anchor: HTMLButtonElement) => {
     paperStepRestartAnchor.current = anchor;
@@ -5750,7 +5769,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     setNewPaperRequested(true);
     setDraftPaperExpanded(true);
     // Use the explicit run ID; the state setter above is asynchronous.
-    void generatePaper(false, null, true, run.run_id);
+    void generatePaper(false, null, true, run.run_id, undefined, true);
   };
   useEffect(() => {
     onRunningChange(allPapersRunning, activePaperRunIds);
@@ -5893,7 +5912,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
               ? (step, anchor) => {
                 if (!paperProgress && !selectedRunId) beginPaperFromControl(anchor);
                 else void proposeUnfinishedPaperStepRestart(
-                  selectedRunId, assignedPaperNumber, unfinishedPaperTarget(step), anchor,
+                  selectedRunId, assignedPaperNumber, unfinishedPaperTarget(step, paperProgress ?? selectedRun?.progress), anchor,
                 );
               } : undefined}
           />
@@ -5974,7 +5993,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
               progress={run.progress}
               onSelectStep={!guest && !run.paper_id && (run.can_resume || run.can_control)
                 ? (step, anchor) => void proposeUnfinishedPaperStepRestart(
-                    run.run_id, run.number, unfinishedPaperTarget(step), anchor,
+                    run.run_id, run.number, unfinishedPaperTarget(step, run.progress), anchor,
                   ) : undefined}
             />
             {showPaperNotice && paperNoticeOnOtherRunCard && noticeRunId === run.run_id && paperNoticeElement}
@@ -6032,15 +6051,18 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
                 status: autoScoreEnabled ? scoreState.status : scoreState.busy && scoringId !== paper.paper_id ? 'active' : 'complete',
                 stage: autoScoreEnabled ? scoreState.stage : scoreState.busy && scoringId !== paper.paper_id ? 'finishing' : 'complete',
                 automatically_score_paper: autoScoreEnabled,
+                editorial_stage_version: paper.generation.editorial_stage_version,
                 current: null, total: null, started_at: paper.created_at,
                 elapsed_seconds: paper.generation.generation_elapsed_seconds ?? 0,
               }}
               onSelectStep={!guest && !scoringId && !scoreState.busy
                 ? (step, anchor) => {
-                  if (step === 8 && paper.pdf_available) activatePaperScoreStep(!!paper.score,
+                  const publishedProgress = { editorial_stage_version: paper.generation.editorial_stage_version, stage: 'complete' };
+                  if (step === paperScoreStep(publishedProgress) && paper.pdf_available) activatePaperScoreStep(!!paper.score,
                     () => void scorePaper(paper),
                     () => void scorePaper(paper));
-                  else void proposePaperStepRestart(paper, publishedPaperTarget(step), anchor);
+                  else if (!paperStepIsEditorialRevision(step, publishedProgress))
+                    void proposePaperStepRestart(paper, publishedPaperTarget(step, publishedProgress), anchor);
                 } : undefined}/>
             {paperRemovalErrors[paper.paper_id] && <div role="alert" className="ai-paper-warning paper-saved-removal-error">
               <span>{paperUserMessage(paperRemovalErrors[paper.paper_id])}</span>
