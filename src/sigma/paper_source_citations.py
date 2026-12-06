@@ -336,7 +336,7 @@ def _reader_label(source: Mapping[str, Any], row: Mapping[str, Any], url: str, l
                 location = " ".join(location.replace("-", " ").replace("_", " ").split())
                 label += " — " + location[:160]
     elif source.get("kind") == "uploaded_pdf":
-        label = "Supplied PDF: " + " ".join(label.replace("_", " ").split())[:180]
+        label = " ".join(label.replace("_", " ").split())[:180]
     excerpt = str(row.get("excerpt", ""))
     if "SIGMA AI-assisted research synthesis" in excerpt[:4000]:
         label = "Prior SIGMA research synthesis (secondary context): " + label
