@@ -22,8 +22,9 @@ from unittest.mock import patch
 import httpx
 import pypdfium2
 
-from sigma import papers
 from editorial_fixture import EditorialFixture
+
+from sigma import papers
 from sigma.api import app
 from sigma.plan_stream import completed, failure
 from sigma.projects import ProjectError, initialize_project, inspect_project, read_project_artifact
