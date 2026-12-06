@@ -3555,6 +3555,9 @@ def test_explicit_restart_checkpoint_migrates_and_rebinds_safely() -> None:
         assert preview["provider_calls_previous_runs"] == 5
 
         rebound: dict[str, Any] = {}
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
 
         async def fake_long_draft(_package, _binding, _config, state, _save_state, *args, **kwargs):
             rebound.update(state)
@@ -3570,6 +3573,9 @@ def test_explicit_restart_checkpoint_migrates_and_rebinds_safely() -> None:
             patch.object(papers, "auth_context", new=current_credential),
             patch.object(papers, "configuration", new=current_configuration),
             patch.object(papers, "_generate_long_draft", new=fake_long_draft),
+            patch.object(
+                papers, "_provider_structured", new=editorial_fixture.structured_provider
+            ),
             patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
             mock_pdf_inspection(),
         ):
@@ -3588,7 +3594,8 @@ def test_explicit_restart_checkpoint_migrates_and_rebinds_safely() -> None:
         assert rebound["model"] == config["model"]
         assert rebound["reasoning_effort"] == config["reasoning_effort"]
         assert rebound["provider_calls"] == 0
-        assert rebound["provider_calls_total"] == 5
+        assert rebound["editorial_provider_calls"] == len(editorial_fixture.calls)
+        assert rebound["provider_calls_total"] == 5 + len(editorial_fixture.calls)
         assert rebound["prior_runs"] == prior_runs
         assert not rebound.get("explicit_restart_pending")
         assert papers._load_work(str(path)) is None
