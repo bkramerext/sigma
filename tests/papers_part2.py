@@ -3446,6 +3446,20 @@ def test_paper_generation_rejects_concurrent_duplicate_request() -> None:
             source = next(item["id"] for item in context["sources"] if item["kind"] == "project")
             return draft(source), "fixture-model"
 
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(context, _account, settings, **kwargs):
+            editorial = editorial_fixture.respond(context, **kwargs)
+            if editorial is not None:
+                return editorial
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                return kwargs["response_model"].model_validate({"corrections": []}), settings["model"]
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
+
         async def credentials():
             return credential
 
@@ -3457,6 +3471,7 @@ def test_paper_generation_rejects_concurrent_duplicate_request() -> None:
                 patch.object(papers, "auth_context", new=credentials),
                 patch.object(papers, "configuration", new=configuration),
                 patch.object(papers, "_provider", new=blocked_provider),
+                patch.object(papers, "_provider_structured", new=structured),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                 mock_pdf_inspection(),
             ):
