@@ -1032,6 +1032,20 @@ def check_private_diagnostic_api(
     print("PASS authenticated nonempty diagnostic transfer, private backup and Save As")
 
 
+def assert_frozen_catalog_references(client: httpx.Client, path: str) -> None:
+    """Check exact effective guidance after restart or backup restoration."""
+    catalog = request(client, "GET", "/api/project-types").json()
+    snapshot = request(client, "GET", "/api/projects/inspect", params={"path": path}).json()[
+        "project"
+    ]["project_type_snapshot"]
+    literature = next(item for item in catalog["project_types"] if item["id"] == "literature")
+    for field in ("research_standards_references", "publication_standards_references"):
+        expected = {ref["url"] for ref in catalog["common_references"][field]} | {
+            ref["url"] for ref in literature[field]
+        }
+        assert {ref["url"] for ref in snapshot[field]} == expected
+
+
 def main() -> None:
     check_proposal_cancellation_scope()
     with TemporaryDirectory(prefix="sigma-cloud-workspaces-") as temporary:
@@ -1089,22 +1103,7 @@ def main() -> None:
                     request(user_a, "GET", "/api/project-types").json()["reference_preferences"]
                     == {}
                 )
-                assert (
-                    len(
-                        reloaded_project["project"]["project_type_snapshot"][
-                            "research_standards_references"
-                        ]
-                    )
-                    == 3
-                )
-                assert (
-                    len(
-                        reloaded_project["project"]["project_type_snapshot"][
-                            "publication_standards_references"
-                        ]
-                    )
-                    == 3
-                )
+                assert_frozen_catalog_references(user_a, a_path)
         finally:
             restarted.stop()
 
@@ -1143,6 +1142,7 @@ def main() -> None:
                     params={"path": a_path},
                 )
                 assert paper.content.startswith(b"%PDF-1.4") and paper.content.endswith(b"%%EOF\n")
+                assert_frozen_catalog_references(user_a, a_path)
             with (
                 httpx.Client(base_url=restored.url, headers=identity("subject-a")) as user_a,
                 httpx.Client(base_url=restored.url, headers=identity("subject-b")) as user_b,

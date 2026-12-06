@@ -4981,9 +4981,7 @@ def test_writing_source_selection_reuses_complete_prior_set_and_skips_failures()
         assert audit["snapshot_omitted_count"] == audit["filtered_or_capped_count"] == 0
         assert paper_writing_sources.valid_selection_diagnostics(audit)
         omitted = {
-            row["url"]
-            for row in audit["references"]
-            if row["status"] == "omitted_selection_limit"
+            row["url"] for row in audit["references"] if row["status"] == "omitted_selection_limit"
         }
         assert omitted == {item["url"] for item in expanded} - {item["url"] for item in bounded}
         assert calls == [item["url"] for item in bounded]
