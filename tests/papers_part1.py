@@ -5858,6 +5858,140 @@ def test_resume_repairs_legacy_del_in_saved_proofreading_without_ai_calls() -> N
         assert papers._load_work(str(path)) is None
 
 
+def test_editorial_receipt_export_import_and_rewind_roundtrip() -> None:
+    """Export/import and validation/typesetting rewind preserve immutable editorial provenance."""
+    from uuid import uuid4
+
+    from sigma import paper_editorial_revision, paper_rewind, project_transfer
+
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        source_path = root / "source.sigma"
+        view = initialize_project(
+            source_path,
+            "Editorial receipt transfer",
+            "Preserve the project's exact commissioned question and its publication evidence.",
+            research_mode="mathematical",
+        )
+        project_id = view.project.id
+        project_snapshot = copy.deepcopy(view.project.project_type_snapshot)
+        package, snapshot_sha256 = papers._snapshot(str(source_path))
+        manuscript = draft(f"project:{project_id}").model_dump(mode="json")
+        disclosures: list[dict[str, Any]] = []
+        candidate_sha256 = paper_editorial_revision.digest(manuscript)
+        disclosures_sha256 = paper_editorial_revision.digest(disclosures)
+        receipt = {
+            "version": paper_editorial_revision.VERSION,
+            "identity": "provider-free-roundtrip-fixture",
+            "snapshot_sha256": snapshot_sha256,
+            "policy_sha256": paper_editorial_revision.digest("frozen editorial policy"),
+            "required_disclosures_sha256": disclosures_sha256,
+            "required_disclosure_ids": [],
+            "original": manuscript,
+            "original_sha256": candidate_sha256,
+            "candidate": manuscript,
+            "candidate_sha256": candidate_sha256,
+            "units": {},
+            "status": "accepted",
+            "phase": "complete",
+            "acceptance": {
+                "candidate_sha256": candidate_sha256,
+                "required_disclosures_sha256": disclosures_sha256,
+                "disclosure_coverage": [],
+                "fidelity": True,
+                "outcome": "justified_no_edit",
+            },
+        }
+        assert paper_editorial_revision.accepted_candidate(
+            receipt,
+            snapshot_sha256=snapshot_sha256,
+            disclosures=disclosures,
+            candidate=manuscript,
+        ) == manuscript
+
+        paper_id = uuid4().hex
+        record = {
+            "schema_version": 1,
+            "paper_id": paper_id,
+            "paper_version": 1,
+            "project_id": project_id,
+            "created_by": None,
+            "created_at": papers._now(),
+            "snapshot_sha256": snapshot_sha256,
+            "snapshot": package,
+            "draft": manuscript,
+            "validation_warnings": [],
+            "editorial_revision": receipt,
+            "editorial_disclosures": disclosures,
+            "generation": {
+                "provider": "openai",
+                "mode": "api_key",
+                "model": "gpt-4o",
+                "reasoning_effort": "high",
+                "long_form": False,
+                "include_diagrams": True,
+                "automatically_score_paper": False,
+                "paper_render_revision": 14,
+                "editorial_stage_version": 1,
+                "editorial_provider_calls": 0,
+                "provider_calls_attempted": 0,
+                "provider_calls_prior_runs": 0,
+                "provider_calls_lifetime_total": 0,
+                "writing_sources": [],
+            },
+        }
+        pdf = b"%PDF-editorial-transfer-fixture"
+        papers._save(str(source_path), record, pdf)
+        saved = papers.get_paper(str(source_path), paper_id, include_tex=False)
+        assert saved["pdf_sha256"] == hashlib.sha256(pdf).hexdigest()
+        assert saved["snapshot_sha256"] == snapshot_sha256
+        bundle = json.loads(project_transfer.export_project(source_path))
+
+        for stage in ("validation", "typesetting"):
+            imported_path = root / f"{stage}.sigma"
+            project_transfer.import_project(
+                bundle,
+                imported_path,
+                independent=False,
+                preserve_identity=True,
+            )
+            imported_project = inspect_project(imported_path).project
+            assert imported_project.id == project_id
+            assert imported_project.project_type_snapshot == project_snapshot
+            imported_paper = papers.get_paper(str(imported_path), paper_id, include_tex=False)
+            assert imported_paper["snapshot_sha256"] == snapshot_sha256
+            assert imported_paper["snapshot"] == package
+            assert imported_paper["editorial_revision"] == receipt
+            assert imported_paper["editorial_disclosures"] == disclosures
+            result = asyncio.run(
+                paper_rewind.create(
+                    str(imported_path),
+                    paper_id,
+                    project_id,
+                    saved["pdf_sha256"],
+                    stage,
+                    auth={"mode": "api_key", "identity": "roundtrip-fixture"},
+                    config={
+                        "available": True,
+                        "model": "gpt-4o",
+                        "reasoning_effort": "high",
+                    },
+                    expected_snapshot_sha256=snapshot_sha256,
+                )
+            )
+            assert result["created"] is True
+            work = papers._load_work(str(imported_path))
+            assert work is not None
+            assert work["snapshot_sha256"] == snapshot_sha256
+            assert work["frozen_package"] == package
+            assert work["editorial_stage_version"] == 1
+            assert work["editorial_revision"] == receipt
+            assert work["editorial_disclosures"] == disclosures
+            assert work["paper_render_revision"] == 14
+            assert papers._editorial_accepted_draft(work).model_dump(mode="json") == manuscript
+            assert work["validated_draft"] == manuscript
+
+
 def test_pdf_compilation_recovers_from_bad_proofreader_tex_without_new_authoring() -> None:
     _run_pdf_recovery_for_bad_proofreader_tex(["escaping"])
 
