@@ -4055,6 +4055,9 @@ def test_tadpoles_five_session_mock_provider_to_pdf_timing() -> None:
             "hard",
         )
         project_data = asdict(project_view.project)
+        # dataclasses.asdict preserves str-backed Enum instances; the snapshot
+        # contract requires the canonical project-type string identifier.
+        project_data["investigation_type"] = str(project_data["investigation_type"].value)
         project_data["strategies"] = []
         sessions = [
             {
