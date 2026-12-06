@@ -80,6 +80,7 @@ class Plan(Strict):
     rationale: str = Field(min_length=1, max_length=1000)
     blocking_problems: list[Finding] = Field(max_length=24)
     editable_ids: list[str] = Field(max_length=1536)
+    section_order: list[str] = Field(max_length=48)
 
 
 class Patch(Strict):
@@ -129,7 +130,12 @@ def _require(condition: bool, message: str) -> None:
 
 def _mutable(path: list[Any]) -> bool:
     if path[0] in {
-        "title", "abstract", "problem_framing", "methods", "conclusions", "reader_guide"
+        "title",
+        "abstract",
+        "problem_framing",
+        "methods",
+        "conclusions",
+        "reader_guide",
     }:
         return True
     if path[0] == "publication_layout":
@@ -150,8 +156,16 @@ def manifest(draft: dict[str, Any]) -> list[dict[str, Any]]:
     def visit(value: Any, path: list[Any]) -> None:
         if isinstance(value, dict) and value:
             order = (
-                "title", "abstract", "reader_guide", "problem_framing", "methods",
-                "sections", "heading", "paragraphs", "conclusions", "limitations",
+                "title",
+                "abstract",
+                "reader_guide",
+                "problem_framing",
+                "methods",
+                "sections",
+                "heading",
+                "paragraphs",
+                "conclusions",
+                "limitations",
             )
             keys = sorted(
                 value, key=lambda key: (order.index(key) if key in order else len(order), key)
@@ -244,11 +258,17 @@ _PROTECTED = re.compile(
 
 
 def _tokens(text: str) -> list[str]:
-    return sorted(match.group() for match in _PROTECTED.finditer(text))
+    """Preserve protected notation and references in their original occurrence order."""
+    return [match.group() for match in _PROTECTED.finditer(text)]
 
 
-def apply_edits(original: dict, rows: list[dict], edits: list[Patch]) -> tuple[dict, list[dict]]:
-    """Atomic exact patches; section order and visual inventory are immutable."""
+def apply_edits(
+    original: dict,
+    rows: list[dict],
+    edits: list[Patch],
+    section_order: list[str] | None = None,
+) -> tuple[dict, list[dict]]:
+    """Apply exact patches and identity-addressed whole-section reordering atomically."""
     indexed = {row["id"]: row for row in rows}
     by_id = {edit.id: edit for edit in edits}
     _require(len(by_id) == len(edits), "Overlapping editorial edits.")
@@ -308,8 +328,8 @@ def apply_edits(original: dict, rows: list[dict], edits: list[Patch]) -> tuple[d
         for example in section.get("examples", []):
             anchor = example["after_paragraph"] - 1
             destination = mapping.get(anchor, anchor)
-            _require(destination is not None, "Editorial consolidation loses an example anchor.")
-            _require(destination in survivors, "Editorial consolidation loses an example anchor.")
+            if not isinstance(destination, int) or destination not in survivors:
+                raise EditorialError("Editorial consolidation loses an example anchor.")
             example["after_paragraph"] = survivors.index(destination) + 1
         section["paragraphs"] = [new[index] for index in survivors]
 
@@ -319,11 +339,21 @@ def apply_edits(original: dict, rows: list[dict], edits: list[Patch]) -> tuple[d
     for index, old in enumerate(old_sections):
         before, after = old["heading"], new_sections[index]["heading"]
         if before != after:
-            _require(
-                sum(section["heading"] == before for section in old_sections) == 1
-                and sum(section["heading"] == after for section in new_sections) == 1,
-                "Ambiguous editorial heading or visual placement identity.",
-            )
+            references = [
+                visual.get("placement_after_section")
+                for kind in ("diagrams", "maps")
+                for visual in candidate.get(kind, [])
+            ]
+            if before in references:
+                _require(
+                    sum(section["heading"] == before for section in old_sections) == 1,
+                    "Ambiguous editorial heading or visual placement identity.",
+                )
+            if after in references:
+                _require(
+                    sum(section["heading"] == after for section in new_sections) == 1,
+                    "Ambiguous editorial heading or visual placement identity.",
+                )
             heading_changes[before] = after
     for kind in ("diagrams", "maps"):
         for visual in candidate.get(kind, []):
@@ -331,15 +361,53 @@ def apply_edits(original: dict, rows: list[dict], edits: list[Patch]) -> tuple[d
             if placement in heading_changes:
                 visual["placement_after_section"] = heading_changes[placement]
 
+    section_index_map = {index: index for index in range(len(new_sections))}
+    if section_order is not None:
+        heading_rows = {
+            row["id"]: row["path"][1]
+            for row in rows
+            if row["path"][:1] == ["sections"]
+            and len(row["path"]) == 3
+            and row["path"][2] == "heading"
+        }
+        original_ids = [
+            key for key, index in sorted(heading_rows.items(), key=lambda item: item[1])
+        ]
+        _require(
+            len(section_order) == len(original_ids)
+            and len(set(section_order)) == len(section_order)
+            and set(section_order) == set(original_ids),
+            "Section reorder must name every stable section identity exactly once.",
+        )
+        headings = [section["heading"] for section in new_sections]
+        ordered_old_indexes = [heading_rows[key] for key in section_order]
+        reordered = ordered_old_indexes != list(range(len(new_sections)))
+        section_index_map = {
+            old_index: new_index for new_index, old_index in enumerate(ordered_old_indexes)
+        }
+        candidate["sections"] = [new_sections[index] for index in ordered_old_indexes]
+        if reordered:
+            for kind in ("diagrams", "maps"):
+                for visual in candidate.get(kind, []):
+                    placement = visual.get("placement_after_section")
+                    if placement is not None:
+                        _require(
+                            headings.count(placement) == 1,
+                            "Section reorder cannot reconcile an ambiguous visual reference.",
+                        )
+
     paired = []
     for row in rows:
         path = list(row["path"])
         value = projected[row["id"]]
         final_path = None
         if row["id"] not in destinations:
-            if len(path) >= 4 and path[0] == "sections" and path[2] == "paragraphs":
-                mapping = removed.get(tuple(path[:3]), {})
-                path[3] -= sum(index < path[3] for index in mapping)
+            if len(path) >= 2 and path[0] == "sections":
+                original_section_index = path[1]
+                if len(path) >= 4 and path[2] == "paragraphs":
+                    mapping = removed.get(("sections", original_section_index, "paragraphs"), {})
+                    path[3] -= sum(index < path[3] for index in mapping)
+                path[1] = section_index_map[original_section_index]
             final_path = path
             if not row["editable"] and row["whole"]:
                 value = _at(candidate, path)
@@ -386,7 +454,10 @@ def accepted_candidate(
     stored = checkpoint.get("candidate")
     _require(
         (snapshot_sha256 is None or checkpoint.get("snapshot_sha256") == snapshot_sha256)
-        and (disclosures is None or checkpoint.get("required_disclosures_sha256") == digest(disclosures))
+        and (
+            disclosures is None
+            or checkpoint.get("required_disclosures_sha256") == digest(disclosures)
+        )
         and (candidate is None or candidate == stored),
         "Editorial acceptance does not match final publication identity.",
     )
@@ -448,19 +519,23 @@ async def revise(
             "disclosures": disclosures,
         }
     )
-    state = deepcopy(checkpoint) if checkpoint is not None else {
-        "version": VERSION,
-        "identity": identity,
-        "snapshot_sha256": snapshot_sha256,
-        "policy_sha256": digest(policy),
-        "required_disclosures_sha256": digest(disclosures),
-        "required_disclosure_ids": disclosure_ids,
-        "original": original,
-        "original_sha256": digest(original),
-        "units": {},
-        "status": "running",
-        "phase": "diagnosis",
-    }
+    state = (
+        deepcopy(checkpoint)
+        if checkpoint is not None
+        else {
+            "version": VERSION,
+            "identity": identity,
+            "snapshot_sha256": snapshot_sha256,
+            "policy_sha256": digest(policy),
+            "required_disclosures_sha256": digest(disclosures),
+            "required_disclosure_ids": disclosure_ids,
+            "original": original,
+            "original_sha256": digest(original),
+            "units": {},
+            "status": "running",
+            "phase": "diagnosis",
+        }
+    )
     _require(
         state.get("version") == VERSION
         and state.get("identity") == identity
@@ -475,9 +550,7 @@ async def revise(
         return accepted_candidate(state)
     _require(state.get("status") == "running", "Editorial Revision failed; original preserved.")
     units = state["units"]
-    unknown = [
-        key for key, unit in units.items() if unit["attempts"][-1]["status"] == "dispatched"
-    ]
+    unknown = [key for key, unit in units.items() if unit["attempts"][-1]["status"] == "dispatched"]
     _require(
         (not unknown and recovery_unit is None) or unknown == [recovery_unit],
         "Unknown editorial dispatch; explicit matching unit recovery is required.",
@@ -581,9 +654,7 @@ async def revise(
                 reductions += 1
                 _require(reductions <= MAX_REDUCTIONS, "Editorial synthesis budget exhausted.")
                 key = f"{prefix}-reduce-{reductions}"
-                result = await run(
-                    key, {**base, "children": chunk}, reduction_prompt, Summary
-                )
+                result = await run(key, {**base, "children": chunk}, reduction_prompt, Summary)
                 _exact(result.children, [node["id"] for node in chunk], "synthesis children")
                 _located(result.patterns + result.qualifications + result.dependencies, ids)
                 child_disclosures = {
@@ -593,23 +664,22 @@ async def revise(
                     for passage in item["passages"]
                 }
                 summary_disclosures = {
-                    (item.id, passage)
-                    for item in result.disclosures
-                    for passage in item.passages
+                    (item.id, passage) for item in result.disclosures for passage in item.passages
                 }
                 _require(
                     child_disclosures <= summary_disclosures,
                     "Editorial synthesis dropped required disclosure coverage.",
                 )
                 _located(
-                    [Finding(ids=item.passages, explanation=item.id) for item in result.disclosures],
+                    [
+                        Finding(ids=item.passages, explanation=item.id)
+                        for item in result.disclosures
+                    ],
                     ids,
                 )
                 editable = [item for node in chunk for item in node.get("editable_ids", [])]
                 _exact(result.editable_ids, editable, "synthesis editable IDs")
-                reduced.append(
-                    {"id": key, "result": result.model_dump(), "editable_ids": editable}
-                )
+                reduced.append({"id": key, "result": result.model_dump(), "editable_ids": editable})
             nodes = reduced
         return nodes
 
@@ -632,9 +702,14 @@ async def revise(
         plan_prompt = common + (
             "\nSynthesize the whole argument from all child maps; locate paraphrased repetition, "
             "cumulative rhetorical burden and material qualifications across groups. "
-            "Plan coordinated exact passage edits; only editable targets, no visual removal "
-            "or section reorder. No-edit requires substantive justification. If a necessary "
-            "edit cannot be represented, identify it as a material problem for assessment."
+            "Plan coordinated exact passage edits and an explicit order of every stable section "
+            "identity. Reorder whole sections only; section identities, claims, evidence, "
+            "internal anchors and visual placement references must remain reconcilable. "
+            "Cross-section paragraph moves are outside this revision version: if one is "
+            "materially required, return a blocking problem rather than simulating it with "
+            "unrelated replacements. No visual removal. No-edit requires substantive "
+            "justification. If a necessary edit cannot be represented safely, identify it "
+            "as a material blocking problem."
         )
         rejected = []
         for cycle in (1, 2):
@@ -655,7 +730,21 @@ async def revise(
                 [key for node in plan_nodes for key in node.get("editable_ids", [])],
                 "plan editable IDs",
             )
-            _require(not plan.blocking_problems, "Editorial plan requires unsupported material edits.")
+            expected_section_order = [
+                row["id"]
+                for row in rows
+                if row["path"][:1] == ["sections"]
+                and len(row["path"]) == 3
+                and row["path"][2] == "heading"
+            ]
+            _require(
+                len(plan.section_order) == len(expected_section_order)
+                and set(plan.section_order) == set(expected_section_order),
+                "Editorial plan omitted or duplicated a stable section identity.",
+            )
+            _require(
+                not plan.blocking_problems, "Editorial plan requires unsupported material edits."
+            )
             state["plan"] = plan.model_dump()
             state["phase"] = "revision"
             edits = []
@@ -677,14 +766,17 @@ async def revise(
                         **base,
                         "argument": plan.argument,
                         "issue": issue.model_dump(),
-                        "rows": [row for row in rows if row["id"] in targets | set(issue.dependencies)],
+                        "rows": [
+                            row for row in rows if row["id"] in targets | set(issue.dependencies)
+                        ],
                     },
-                    common + "\nReturn exact coordinated edits for every target, preserving dependencies.",
+                    common
+                    + "\nReturn exact coordinated edits for every target, preserving dependencies.",
                     Revision,
                 )
                 _exact([patch.id for patch in result.edits], issue.targets, "patch targets")
                 edits.extend(result.edits)
-            candidate, paired = apply_edits(original, rows, edits)
+            candidate, paired = apply_edits(original, rows, edits, section_order=plan.section_order)
             _require(validate(deepcopy(candidate)) == candidate, "Candidate is not canonical.")
             state["candidate"] = candidate
             state["candidate_sha256"] = digest(candidate)
@@ -703,12 +795,13 @@ async def revise(
                 if not result.fidelity or result.problems:
                     problems.append({"unit": key, "result": result.model_dump()})
                 present = {
-                    row["id"] for row in group
-                    if row["candidate_path"] is not None and isinstance(row["candidate"], str)
+                    row["id"]
+                    for row in group
+                    if row["candidate_path"] is not None
+                    and isinstance(row["candidate"], str)
                     and row["candidate"].strip()
-                    and row["path"][0] not in {
-                        "claims", "validation_warnings", "intent_coverage", "open_obligations"
-                    }
+                    and row["path"][0]
+                    not in {"claims", "validation_warnings", "intent_coverage", "open_obligations"}
                 }
                 for item in result.disclosures:
                     _require(
@@ -751,7 +844,9 @@ async def revise(
                 and set(coverage) == set(disclosure_ids)
                 and sorted(verdict.resolved_issues) == list(range(1, len(plan.issues) + 1))
             ):
-                _require(recovery_unit is None, "Editorial recovery authorization was not consumed.")
+                _require(
+                    recovery_unit is None, "Editorial recovery authorization was not consumed."
+                )
                 state["acceptance"] = {
                     **verdict.model_dump(),
                     "candidate_sha256": digest(candidate),
@@ -773,8 +868,10 @@ async def revise(
                 }
             ]
             rejection = {
-                "cycle": cycle, "candidate_sha256": digest(candidate),
-                "candidate": candidate, "findings": rejected,
+                "cycle": cycle,
+                "candidate_sha256": digest(candidate),
+                "candidate": candidate,
+                "findings": rejected,
             }
             history = state.setdefault("rejections", [])
             if len(history) < cycle:
