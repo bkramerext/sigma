@@ -2389,7 +2389,9 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
         )
         author_calls = 0
         proofreading_calls = 0
-        compile_calls = 0
+        final_compile_renders: set[int] = set()
+        render_attempt = 0
+        compilation_stage = ""
         diagnostic_sources: list[str] = []
         from editorial_fixture import EditorialFixture
 
@@ -2413,14 +2415,23 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
             return [(0, middle), (middle, len(tex))]
 
         def intermittent_compile(tex: str, **_kwargs) -> bytes:
-            nonlocal compile_calls
-            compile_calls += 1
-            diagnostic_sources.append(tex)
-            if compile_calls in {1, 2}:
+            if compilation_stage == "proofreading":
+                diagnostic_sources.append(tex)
+                return b"%PDF-diagnostics-fixture"
+            assert compilation_stage == "compile"
+            final_compile_renders.add(render_attempt)
+            if render_attempt <= 2:
                 raise RuntimeError("fixture final compile failure; preserve checkpoint")
             return b"%PDF-final-fixture"
 
         async def run(*, details: bool = False, diagrams: bool = True, notes: bool = False):
+            nonlocal render_attempt
+            render_attempt += 1
+
+            async def progress(event: papers.PaperProgressEvent) -> None:
+                nonlocal compilation_stage
+                compilation_stage = event["stage"]
+
             with (
                 patch.object(
                     papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)
@@ -2438,6 +2449,7 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
                     str(path),
                     credential["identity"],
                     view.project.id,
+                    progress=progress,
                     include_research_details=details,
                     include_diagrams=diagrams,
                     include_validation_notes=notes,
@@ -2471,14 +2483,14 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
             assert (
                 preflight["provider_calls_attempted"] == 5 + len(editorial_fixture.calls)
             )
-            assert preflight["provider_calls_lifetime_total"] == 5
+            assert preflight["provider_calls_lifetime_total"] == 5 + len(editorial_fixture.calls)
             return await run(details=False, diagrams=True, notes=True)
 
         result = asyncio.run(exercise())
         saved = papers.get_paper(str(path), result["paper_id"])
         assert author_calls == 1, "Option changes must reuse the saved authored draft."
         assert proofreading_calls == 6  # two bounded chunks for each TeX rendering
-        assert compile_calls == 3
+        assert final_compile_renders == {1, 2, 3}
         assert len(diagnostic_sources) == 3 and len(set(diagnostic_sources)) == 3
         assert saved["generation"]["proofreading"]["provider_calls_current_render"] == 2
         assert saved["generation"]["proofreading"]["prior_render_provider_calls"] == 4
