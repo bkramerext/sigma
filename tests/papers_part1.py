@@ -5863,6 +5863,7 @@ def test_editorial_receipt_export_import_and_rewind_roundtrip() -> None:
     from uuid import uuid4
 
     from sigma import paper_editorial_revision, paper_rewind, project_transfer
+    from sigma.projects import ProjectError
 
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
@@ -5877,7 +5878,13 @@ def test_editorial_receipt_export_import_and_rewind_roundtrip() -> None:
         project_snapshot = copy.deepcopy(view.project.project_type_snapshot)
         package, snapshot_sha256 = papers._snapshot(str(source_path))
         manuscript = draft(f"project:{project_id}").model_dump(mode="json")
-        disclosures: list[dict[str, Any]] = []
+        disclosures: list[dict[str, Any]] = [
+            {
+                "id": "required-limitation-1",
+                "fact": "A material limitation remains in the available evidence.",
+                "source_refs": ["source:1"],
+            }
+        ]
         candidate_sha256 = paper_editorial_revision.digest(manuscript)
         disclosures_sha256 = paper_editorial_revision.digest(disclosures)
         receipt = {
@@ -5886,7 +5893,7 @@ def test_editorial_receipt_export_import_and_rewind_roundtrip() -> None:
             "snapshot_sha256": snapshot_sha256,
             "policy_sha256": paper_editorial_revision.digest("frozen editorial policy"),
             "required_disclosures_sha256": disclosures_sha256,
-            "required_disclosure_ids": [],
+            "required_disclosure_ids": ["required-limitation-1"],
             "original": manuscript,
             "original_sha256": candidate_sha256,
             "candidate": manuscript,
@@ -5897,7 +5904,7 @@ def test_editorial_receipt_export_import_and_rewind_roundtrip() -> None:
             "acceptance": {
                 "candidate_sha256": candidate_sha256,
                 "required_disclosures_sha256": disclosures_sha256,
-                "disclosure_coverage": [],
+                "disclosure_coverage": [\n                    {"id": "required-limitation-1", "passages": ["paragraph:1"]}\n                ],
                 "fidelity": True,
                 "outcome": "justified_no_edit",
             },
@@ -5946,6 +5953,18 @@ def test_editorial_receipt_export_import_and_rewind_roundtrip() -> None:
         assert saved["pdf_sha256"] == hashlib.sha256(pdf).hexdigest()
         assert saved["snapshot_sha256"] == snapshot_sha256
         bundle = json.loads(project_transfer.export_project(source_path))
+
+        # Save As changes the project identity and therefore the evidence
+        # snapshot identity. It must not silently carry an assessment receipt
+        # whose identity is bound to the source project and disclosure set.
+        save_as_path = root / "save-as.sigma"
+        try:
+            project_transfer.import_project(bundle, save_as_path, independent=True)
+        except ProjectError as exc:
+            assert "editorial revision receipt" in str(exc)
+        else:
+            raise AssertionError("Save As silently carried an identity-bound editorial receipt.")
+        assert not save_as_path.exists()
 
         for stage in ("validation", "typesetting"):
             imported_path = root / f"{stage}.sigma"
