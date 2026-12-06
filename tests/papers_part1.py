@@ -2605,7 +2605,7 @@ def _exercise_diagram_compile_fallback(*, mixed: bool) -> None:
                     papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
                 ),
                 patch.object(papers, "_provider", new=fake_provider),
-                patch.object(papers, "_provider_structured", new=fake_proofreader),
+                patch.object(papers, "_provider_structured", new=structured),
                 patch.object(papers, "_paper_render_revision", return_value=10 if mixed else 9),
                 patch.object(papers, "_tex", new=tex_with_mechanical_defect),
                 patch.object(papers, "_compile_pdf", new=fail_diagram_then_compile),
@@ -2679,8 +2679,20 @@ def test_unrelated_compile_failure_does_not_remove_valid_diagrams() -> None:
         async def fake_provider(_context, *_args):
             return authored, config["model"]
 
-        async def fake_proofreader(_context, *_args, **_kwargs):
-            return papers.TeXProofreadResult(corrections=[]), config["model"]
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(context, _account, settings, **kwargs):
+            editorial = editorial_fixture.respond(context, **kwargs)
+            if editorial is not None:
+                return editorial
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                response_model = kwargs["response_model"]
+                return response_model.model_validate({"corrections": []}), settings["model"]
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
 
         def unrelated_failure(_tex: str, **kwargs):
             nonlocal compile_calls
