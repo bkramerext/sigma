@@ -8487,6 +8487,53 @@ def _publication_boundaries_for_render(
     return _publication_boundary_projection(candidates)
 
 
+_MATERIAL_OMISSION_DISCLOSURE = (
+    "Some research evidence could not be included in this analysis and may affect its conclusions."
+)
+
+
+def _editorial_disclosure_id(fact: str) -> str:
+    return "disclosure-" + hashlib.sha256(fact.encode()).hexdigest()
+
+
+def _editorial_disclosure_facts(
+    draft: PaperDraft,
+    package: dict[str, Any],
+    material_omissions: list[dict[str, Any]],
+    *,
+    math_style: bool,
+) -> list[dict[str, Any]]:
+    """Freeze the required reader-facing facts before manuscript revision.
+
+    Aggregate lifecycle disclosures can refer to the whole frozen ledger rather
+    than one source. Only attach exact source refs when directly established.
+    The complete ledger and omission inventory remain separately auditable.
+    """
+    candidates = _research_boundary_candidates(draft, package, preserve_scope=True)
+    facts = _publication_boundaries_for_render(
+        draft, package, candidates, 14, math_style=math_style
+    )
+    result = [
+        {"id": _editorial_disclosure_id(fact), "fact": fact, "source_refs": []}
+        for fact in dict.fromkeys(facts)
+    ]
+    if material_omissions:
+        result.append(
+            {
+                "id": _editorial_disclosure_id(_MATERIAL_OMISSION_DISCLOSURE),
+                "fact": _MATERIAL_OMISSION_DISCLOSURE,
+                "source_refs": sorted(
+                    {
+                        row["source_ref"]
+                        for row in material_omissions
+                        if isinstance(row.get("source_ref"), str)
+                    }
+                ),
+            }
+        )
+    return result
+
+
 def _publication_boundary_audit_for_render(
     draft: PaperDraft,
     package: dict[str, Any],
@@ -9323,6 +9370,9 @@ def _tex(
     include_research_excerpts: bool = False,
     research_diagnostics: list[dict[str, str]] | None = None,
     source_reference_map: Mapping[str, str] | None = None,
+    reader_reference_map: Mapping[str, str] | None = None,
+    editorial_disclosures: list[dict[str, Any]] | None = None,
+    editorial_covered_ids: set[str] | None = None,
     writing_sources: list[dict[str, Any]] | None = None,
     reference_comparison: Mapping[str, Any] | None = None,
     defer_geographic_maps: bool = False,
@@ -9351,6 +9401,13 @@ def _tex(
     esc = _latex
     wrap_identifiers = paper_render_revision >= 3
     visual_catalog: publication_visuals.ReferenceCatalog | None = None
+    covered_disclosures = {
+        row["fact"]
+        for row in editorial_disclosures or []
+        if paper_render_revision >= 14
+        and row["id"] in (editorial_covered_ids or set())
+        and row["id"] == _editorial_disclosure_id(row["fact"])
+    }
 
     def prose(text: str, *, display_long_math: bool = False) -> str:
         return _latex_prose(
@@ -9358,6 +9415,11 @@ def _tex(
         )
 
     def readable_source_text(text: str) -> str:
+        if paper_render_revision >= 14:
+            return paper_source_citations.project_exact_refs(text, reader_reference_map or {})
+        return audit_source_text(text)
+
+    def audit_source_text(text: str) -> str:
         for source_ref, label in sorted(
             (source_reference_map or {}).items(), key=lambda item: len(item[0]), reverse=True
         ):
@@ -9482,6 +9544,38 @@ def _tex(
     def reader_text(text: str) -> str:
         return prose_text(visual_catalog.project(text) if visual_catalog is not None else text)
 
+    def visual_evidence_note(visual: PaperTable | PaperDiagram | PaperMap, size: str) -> str:
+        if paper_render_revision >= 14:
+            located = {
+                row["source_ref"]
+                for row in reader_citations or []
+                if row["claim_id"] in visual.claim_ids
+                and row.get("passage_status") in {"exact_text", "related_text"}
+            }
+            labels = [
+                (reader_reference_map or {})[ref]
+                for ref in visual.evidence_refs
+                if ref in (reader_reference_map or {}) and ref not in located
+            ]
+            if not labels:
+                return ""
+            return (
+                r"\par\smallskip{"
+                + size
+                + " Other linked documents (support not verified): "
+                + esc("; ".join(labels))
+                + "}"
+            )
+        return (
+            r"\par\smallskip{"
+            + size
+            + " Evidence: "
+            + esc(readable_refs(visual.evidence_refs))
+            + "; claims: "
+            + esc(", ".join(visual.claim_ids))
+            + "}"
+        )
+
     def render_table(table: PaperTable) -> list[str]:
         columns_count = len(table.headers)
         _, caption = _visual_caption(table.caption, "Table")
@@ -9557,11 +9651,7 @@ def _tex(
                 [
                     r"\bottomrule",
                     r"\end{tabular}",
-                    r"\par\smallskip{\scriptsize Evidence: "
-                    + esc(readable_refs(table.evidence_refs))
-                    + "; claims: "
-                    + esc(", ".join(table.claim_ids))
-                    + "}",
+                    visual_evidence_note(table, r"\scriptsize"),
                     r"\end{table}",
                 ]
             )
@@ -9593,13 +9683,7 @@ def _tex(
             r"\bottomrule",
             r"\endlastfoot",
         ]
-        evidence_note = (
-            r"\par\smallskip{\footnotesize Evidence: "
-            + esc(readable_refs(table.evidence_refs))
-            + "; claims: "
-            + esc(", ".join(table.claim_ids))
-            + "}"
-        )
+        evidence_note = visual_evidence_note(table, r"\footnotesize")
         note = visual_sources(table)
         if paper_render_revision >= 8:
             # The last data row and its annotation are indivisible, not the
@@ -9812,9 +9896,13 @@ def _tex(
         if selection_warning:
             warnings.append(selection_warning)
         source_note = (
-            r"\par\smallskip{\scriptsize Source-linked claims: "
-            + esc(", ".join(diagram.claim_ids))
-            + r"; evidence links appear in the claim notes.}"
+            visual_evidence_note(diagram, r"\scriptsize")
+            if paper_render_revision >= 14
+            else (
+                r"\par\smallskip{\scriptsize Source-linked claims: "
+                + esc(", ".join(diagram.claim_ids))
+                + r"; evidence links appear in the claim notes.}"
+            )
         )
 
         if paper_render_revision >= 10:
@@ -10185,11 +10273,7 @@ def _tex(
             *geometry,
             r"\caption{" + prose_text(caption) + "}",
             r"\par\smallskip{\scriptsize " + esc(geographic_figures.ATTRIBUTION) + "}",
-            r"\par\smallskip{\scriptsize Evidence: "
-            + esc(readable_refs(map_spec.evidence_refs))
-            + "; claims: "
-            + esc(", ".join(map_spec.claim_ids))
-            + "}",
+            visual_evidence_note(map_spec, r"\scriptsize"),
             r"\end{figure}",
         ]
 
@@ -10437,10 +10521,9 @@ def _tex(
                 reader_paragraph(text, draft.methods_claim_ids) + "\n" for text in draft.methods
             ]
             parts.append(article_sources(draft.methods_claim_ids, "\n".join(draft.methods)))
-    if material_omissions:
+    if material_omissions and _MATERIAL_OMISSION_DISCLOSURE not in covered_disclosures:
         disclosure = (
-            "Some research evidence could not be included in this analysis and may affect "
-            "its conclusions."
+            _MATERIAL_OMISSION_DISCLOSURE
             if editorial_revision
             else "This synthesis uses a bounded selection of the archived research. "
             "Unreviewed records could affect its conclusions; the full omission "
@@ -10605,6 +10688,8 @@ def _tex(
                 remaining.append(item)
                 seen.add(normalized)
         for item in publication_boundaries or []:
+            if item in covered_disclosures:
+                continue
             normalized = " ".join(item.split())
             if normalized not in seen:
                 remaining.append(item)
@@ -10624,8 +10709,12 @@ def _tex(
     if conclusions:
         parts.append(article_sources(draft.conclusion_claim_ids, "\n".join(conclusions)))
     if reader_research_boundaries and publication_boundaries is None:
-        parts.append(r"\section{Additional evidence boundaries}")
-        parts += [article_paragraph(item) + "\n" for item in reader_research_boundaries]
+        remaining_boundaries = [
+            item for item in reader_research_boundaries if item not in covered_disclosures
+        ]
+        if remaining_boundaries:
+            parts.append(r"\section{Additional evidence boundaries}")
+            parts += [article_paragraph(item) + "\n" for item in remaining_boundaries]
     # Dependencies without a literal name match in a linked paragraph remain
     # visible; never silently drop a valid citation or an unresolved authority.
     outstanding_dependencies = [
@@ -10680,10 +10769,16 @@ def _tex(
             parts.append(r"\par " + esc(entry["locator"]))
         for entry in visible_reader_entries:
             details = entry["label"] + ". "
-            details += (
-                "Saved extract (partial). " if entry["incomplete_extract"] else "Saved extract. "
-            )
-            details += "Document version " + entry["content_sha256"][:12] + "."
+            if paper_render_revision >= 14:
+                if entry["incomplete_extract"]:
+                    details += "Cited extract is partial."
+            else:
+                details += (
+                    "Saved extract (partial). "
+                    if entry["incomplete_extract"]
+                    else "Saved extract. "
+                )
+                details += "Document version " + entry["content_sha256"][:12] + "."
             parts.append(r"\bibitem{" + entry["key"] + "} " + esc(details))
             if entry["locator"]:
                 parts.append(r"\par " + esc(entry["locator"]))
@@ -10771,7 +10866,7 @@ def _tex(
             parts.append(r"\subsection{" + esc(f"Research excerpt {index}") + "}")
             parts.append(
                 r"\textit{Source and field: }"
-                + esc(readable_source_text(str(item["source_ref"]) + ": " + str(item["field"])))
+                + esc(audit_source_text(str(item["source_ref"]) + ": " + str(item["field"])))
                 + r"\par"
             )
             content = item["content"]
@@ -13523,8 +13618,14 @@ def _tex_chunks(tex: str) -> list[tuple[int, int]]:
     return chunks
 
 
-def _tex_semantic_signature(tex: str) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
-    """Conservatively fingerprint authored words, math tokens, values, and references."""
+def _tex_semantic_signature(
+    tex: str, *, strict_grouping: bool = False
+) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
+    """Fingerprint authored content; strict mode also protects grouping.
+
+    The strict mode may decline an ambiguous brace-changing mechanical repair.
+    Known normalized geometry and delimiter repairs remain eligible.
+    """
     source = re.sub(r"(?<!\\)%[^\n]*", "", tex)
     refs = tuple(
         (match.group(1), match.group(2).strip())
@@ -13532,6 +13633,14 @@ def _tex_semantic_signature(tex: str) -> tuple[tuple[str, ...], tuple[tuple[str,
             r"\\(cite\w*|bibitem|ref|eqref|pageref|autoref|label)\s*\{([^{}]*)\}", source
         )
     )
+    if strict_grouping:
+        refs += tuple(
+            (match.group(1), match.group(2) or "")
+            for match in re.finditer(
+                r"\\(cite\w*|ref|eqref|pageref|autoref)\s*(\[[^\]]*\])?\s*\{[^{}]*\}",
+                source,
+            )
+        )
     for symbol, replacement in _UNICODE_MATH.items():
         source = source.replace(symbol, replacement)
     # These are unambiguous repairs of a command accidentally made printable.
@@ -13636,9 +13745,12 @@ def _tex_semantic_signature(tex: str) -> tuple[tuple[str, ...], tuple[tuple[str,
         "setlength",
     }
     tokens: list[str] = []
-    for token in re.findall(
-        r"\\[A-Za-z]+|\\[^A-Za-z]|[A-Za-z]+|\d+(?:[.,]\d+)*(?:%?)|[^\s{}]", source
-    ):
+    pattern = (
+        r"\\[A-Za-z]+|\\[^A-Za-z]|[A-Za-z]+|\d+(?:[.,]\d+)*(?:%?)|[^\s]"
+        if strict_grouping
+        else r"\\[A-Za-z]+|\\[^A-Za-z]|[A-Za-z]+|\d+(?:[.,]\d+)*(?:%?)|[^\s{}]"
+    )
+    for token in re.findall(pattern, source):
         if token.startswith("\\"):
             name = token[1:]
             if name in presentation:
@@ -16024,6 +16136,7 @@ async def _generate_impl(
             package,
             scholarly_audit,
             passage_aware=work["paper_render_revision"] >= 6,
+            conventional=work["paper_render_revision"] >= 14,
         )
         record = {
             "schema_version": 1,
@@ -16201,6 +16314,11 @@ async def _generate_impl(
                     _frozen_research_diagnostics(package) if include_validation_notes else None
                 ),
                 "source_reference_map": source_reference_map,
+                "reader_reference_map": (
+                    paper_source_citations.reader_reference_labels(package)
+                    if work["paper_render_revision"] >= 14
+                    else None
+                ),
                 "scholarly_audit": scholarly_audit,
                 "scholarly_bibliography": scholarly_bibliography,
                 "reader_citations": reader_citations,
