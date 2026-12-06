@@ -382,8 +382,10 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "heading": "Strategic implications",
                     "paragraphs": [
-                        ("The preferred course trades speed against reversibility; "
-                         "the decision depends on the operator's tolerance for risk.")
+                        (
+                            "The preferred course trades speed against reversibility; "
+                            "the decision depends on the operator's tolerance for risk."
+                        )
                     ],
                 },
             ]
