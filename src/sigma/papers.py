@@ -4846,6 +4846,130 @@ def _note_paper_progress_recovery(work: dict[str, Any]) -> None:
     _record_paper_generation_issue(work, _PAPER_PROGRESS_RECOVERY_ISSUE)
 
 
+def _validate_editorial_work(work: Mapping[str, Any]) -> None:
+    """Fail closed on malformed editorial receipts before Resume or durable save."""
+    version = work.get("editorial_stage_version")
+    checkpoint = work.get("editorial_revision")
+    disclosures = work.get("editorial_disclosures")
+    calls = work.get("editorial_provider_calls", 0)
+    if version is None:
+        if checkpoint is not None or disclosures is not None or calls:
+            raise ProjectError("Historical Paper checkpoint contains unversioned editorial work.")
+        return
+    if version != 1 or type(version) is not int:
+        raise ProjectError("Paper editorial stage version is invalid.")
+    if type(calls) is not int or not 0 <= calls <= paper_editorial_revision.MAX_PROVIDER_CALLS:
+        raise ProjectError("Paper editorial attempt accounting is invalid.")
+    if disclosures is not None:
+        if (
+            not isinstance(disclosures, list)
+            or len(disclosures) > 32
+            or any(
+                not isinstance(item, dict)
+                or set(item) != {"id", "fact", "source_refs"}
+                or not isinstance(item["id"], str)
+                or not 1 <= len(item["id"]) <= 100
+                or not isinstance(item["fact"], str)
+                or not 1 <= len(item["fact"]) <= 4000
+                or not isinstance(item["source_refs"], list)
+                or len(item["source_refs"]) > 64
+                or any(not isinstance(ref, str) or len(ref) > 300 for ref in item["source_refs"])
+                for item in disclosures
+            )
+            or len({item["id"] for item in disclosures}) != len(disclosures)
+        ):
+            raise ProjectError("Paper editorial disclosure inventory is invalid.")
+    if checkpoint is None:
+        if calls != 0 or disclosures is not None:
+            raise ProjectError("Paper editorial checkpoint is missing after provider dispatch.")
+        return
+    allowed = {
+        "version", "identity", "snapshot_sha256", "policy_sha256",
+        "required_disclosures_sha256", "required_disclosure_ids",
+        "original", "original_sha256", "units", "status", "phase",
+        "plan", "candidate", "candidate_sha256", "acceptance",
+        "rejections", "failure",
+    }
+    if (
+        not isinstance(checkpoint, dict)
+        or set(checkpoint) - allowed
+        or checkpoint.get("version") != paper_editorial_revision.VERSION
+        or checkpoint.get("status") not in {"running", "accepted", "failed"}
+        or not isinstance(checkpoint.get("phase"), str)
+        or len(checkpoint["phase"]) > 40
+        or not all(
+            isinstance(checkpoint.get(key), str)
+            and re.fullmatch(r"[0-9a-f]{64}", checkpoint[key])
+            for key in ("identity", "snapshot_sha256", "policy_sha256", "required_disclosures_sha256", "original_sha256")
+        )
+        or checkpoint.get("snapshot_sha256") != work.get("snapshot_sha256")
+        or not isinstance(checkpoint.get("required_disclosure_ids"), list)
+        or len(checkpoint["required_disclosure_ids"]) > 32
+        or any(not isinstance(item, str) or len(item) > 100 for item in checkpoint["required_disclosure_ids"])
+        or len(set(checkpoint["required_disclosure_ids"])) != len(checkpoint["required_disclosure_ids"])
+        or not isinstance(checkpoint.get("original"), dict)
+        or not isinstance(checkpoint.get("units"), dict)
+        or len(checkpoint["units"]) > paper_editorial_revision.MAX_PROVIDER_CALLS
+        or disclosures is None
+        or paper_editorial_revision.digest(disclosures) != checkpoint["required_disclosures_sha256"]
+        or paper_editorial_revision.digest(checkpoint["original"]) != checkpoint["original_sha256"]
+    ):
+        raise ProjectError("Paper editorial checkpoint identity or bounds are invalid.")
+    try:
+        PaperDraft.model_validate(checkpoint["original"])
+    except (ValueError, TypeError) as exc:
+        raise ProjectError("Paper editorial original manuscript is invalid.") from exc
+    attempts_total = 0
+    for key, unit in checkpoint["units"].items():
+        if (
+            not isinstance(key, str)
+            or not 1 <= len(key) <= 100
+            or not isinstance(unit, dict)
+            or set(unit) - {"input_sha256", "attempts", "result", "result_sha256"}
+            or not isinstance(unit.get("input_sha256"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", unit["input_sha256"]) is None
+            or not isinstance(unit.get("attempts"), list)
+            or not 1 <= len(unit["attempts"]) <= paper_editorial_revision.MAX_PROVIDER_CALLS
+        ):
+            raise ProjectError("Paper editorial unit checkpoint is invalid.")
+        for attempt in unit["attempts"]:
+            attempts_total += 1
+            if (
+                not isinstance(attempt, dict)
+                or set(attempt) != {"status", "usage"}
+                or attempt.get("status") not in {"dispatched", "complete"}
+                or not isinstance(attempt.get("usage"), dict)
+                or len(attempt["usage"]) > 32
+                or any(not isinstance(name, str) or len(name) > 100 for name in attempt["usage"])
+            ):
+                raise ProjectError("Paper editorial provider attempt is invalid.")
+        has_result = "result" in unit or "result_sha256" in unit
+        if unit["attempts"][-1]["status"] == "complete":
+            if (
+                not has_result
+                or not isinstance(unit.get("result"), dict)
+                or unit.get("result_sha256") != paper_editorial_revision.digest(unit["result"])
+            ):
+                raise ProjectError("Paper editorial result receipt is invalid.")
+        elif has_result:
+            raise ProjectError("Uncertain editorial dispatch has an inconsistent result receipt.")
+    if attempts_total != calls or attempts_total > paper_editorial_revision.MAX_PROVIDER_CALLS:
+        raise ProjectError("Paper editorial attempt ledger does not match provider accounting.")
+    if checkpoint["status"] == "accepted":
+        try:
+            candidate = paper_editorial_revision.accepted_candidate(
+                checkpoint,
+                snapshot_sha256=str(work["snapshot_sha256"]),
+                disclosures=disclosures,
+                candidate=checkpoint.get("candidate"),
+            )
+            accepted = PaperDraft.model_validate(candidate).model_dump(mode="json")
+        except (paper_editorial_revision.EditorialError, ValueError, TypeError, KeyError) as exc:
+            raise ProjectError("Paper editorial acceptance receipt is invalid.") from exc
+        if isinstance(work.get("validated_draft"), dict) and work["validated_draft"] != accepted:
+            raise ProjectError("Validated manuscript differs from accepted editorial receipt.")
+
+
 def _load_work(path: str) -> dict[str, Any] | None:
     # The reset receipt is authoritative until another Play is accepted;
     # stale disk checkpoints must not resurrect the previous generation.
@@ -5548,11 +5672,13 @@ def _load_work(path: str) -> dict[str, Any] | None:
                 datetime.fromisoformat(timestamp)
             except ValueError as exc:
                 raise ProjectError("Paper progress timestamp is invalid") from exc
+    _validate_editorial_work(value)
     return value
 
 
 @project_collaboration.fenced_checkpoint
 def _save_work(path: str, state: dict[str, Any]) -> None:
+    _validate_editorial_work(state)
     file = _work_file(path, create=True)
     stored = dict(state)
     frozen = stored.pop("frozen_package", None)
