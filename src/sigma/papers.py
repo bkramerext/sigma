@@ -4912,8 +4912,7 @@ def _validate_editorial_work(work: Mapping[str, Any]) -> None:
         or not isinstance(checkpoint.get("phase"), str)
         or len(checkpoint["phase"]) > 40
         or not all(
-            isinstance(checkpoint.get(key), str)
-            and re.fullmatch(r"[0-9a-f]{64}", checkpoint[key])
+            isinstance(checkpoint.get(key), str) and re.fullmatch(r"[0-9a-f]{64}", checkpoint[key])
             for key in (
                 "identity",
                 "snapshot_sha256",

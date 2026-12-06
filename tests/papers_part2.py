@@ -8837,7 +8837,7 @@ def test_publication_boundary_projection_keeps_reader_article_and_audit_distinct
     assert paper.model_dump() == original
     assert boundaries == [boundary, adverse]
     guide = editorial_guide.frozen_snapshot()
-    assert guide["version"] == "1.2"
+    assert guide["version"] == "1.3"
     assert "An explicit request for a tutorial" in guide["markdown"]
     assert "Demonstrate or prove" in guide["markdown"]
     assert "staff-facing brief" in guide["markdown"]
