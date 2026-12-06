@@ -16465,7 +16465,11 @@ async def _generate_impl(
                     recovery_unit=authorized_editorial_recovery_unit,
                 )
                 await report("validation", None, None)
-                validation_warnings = _validate(draft, package)
+                # The editorially accepted draft may receive a deterministic local
+                # validation retry, but any repair that changes its contents is
+                # rejected by the acceptance-equality check below. No AI call is
+                # repeated and no accepted editorial content is silently altered.
+                draft, validation_warnings = _validate_with_local_recovery(draft, package, work)
             else:
                 draft, validation_warnings = _validate_with_local_recovery(draft, package, work)
             obligation_reconciliation = _reconcile_obligations(draft, package)
