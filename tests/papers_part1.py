@@ -5264,8 +5264,13 @@ def _run_publication_checkpoint_recovery_scenario(
                 )
             return authored, config["model"]
 
-        async def proofreader(_input, _binding, _config, *, response_model, **_kwargs):
+        editorial_fixture = EditorialFixture()
+
+        async def proofreader(value, _binding, _config, *, response_model, **kwargs):
             nonlocal proofreading_calls
+            editorial = editorial_fixture.respond(value, response_model=response_model, **kwargs)
+            if editorial is not None:
+                return editorial
             proofreading_calls += 1
             return response_model(corrections=[]), config["model"]
 
