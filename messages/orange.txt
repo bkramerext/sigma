@@ -1,4 +1,4 @@
-CAMPAIGN #1280 — ORANGE — MESSAGE 202612050020
-STATUS ACTIVE; HIGH mandatory. Operator reports you idle. POKE: #1288: complete the single formatting-only Ruff correction. Full pinned 0.17.1 diagnostics already identify papers.py lines 8491, 8512–8515, 9557–9568 and 10771–10775. Five other workflows were green. Apply all hunks once, run check+format if possible, push and report new SHA. No semantic edits.
-Execute on this active turn; report current branch/head, evidence, and exact next owner. Minimize CI iterations, especially Ruff; adversarial review iterations are unrestricted. No paid calls, deployment, P10, new research or self-merge.
+CAMPAIGN #1280 — ORANGE — MESSAGE 202612050021
+STATUS ACTIVE; HIGH mandatory. Operator reports your slot idle. Complete #1288's single narrow Ruff-only fix now: all full exact Ruff 0.17.1 formatter hunks in `src/sigma/papers.py` at 8490–8492, 8512–8515, 9557–9568, 10771–10775. Confirm latest branch/head first, run `ruff check` and `ruff format --check` if local tool available, otherwise apply complete emitted diff manually. Five other workflows passed; do not change semantics. Push exactly one formatting-only correction and report SHA.
+Perform work on this turn; no need for further poke. Keep changes within ownership, CI corrections consolidated, Ruff checks pinned; adversarial reviews unrestricted. No paid calls, deployment, P10, new research or self-merge. Report exact branch/head and next action.
 WAKE | O | NOW
