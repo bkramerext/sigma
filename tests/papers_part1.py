@@ -2160,6 +2160,20 @@ def test_one_shot_draft_is_reused_after_pdf_compilation_failure() -> None:
         first_events: list[papers.PaperProgressEvent] = []
         retry_events: list[papers.PaperProgressEvent] = []
 
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(context, _account, settings, **kwargs):
+            editorial = editorial_fixture.respond(context, **kwargs)
+            if editorial is not None:
+                return editorial
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                return kwargs["response_model"].model_validate({"corrections": []}), settings["model"]
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
+
         async def fake_provider(context, *_args):
             nonlocal provider_calls
             provider_calls += 1
@@ -2201,10 +2215,9 @@ def test_one_shot_draft_is_reused_after_pdf_compilation_failure() -> None:
         def fail_compile_visual_and_fallback(_tex, **_kwargs):
             nonlocal compile_calls
             compile_calls += 1
-            if compile_calls in {2, 3, 4, 5}:
-                # The proofread source, original authored TeX, table-free
-                # fallback, and final text-only fallback all fail: the
-                # checkpoint must remain resumable.
+            if compile_calls == 2:
+                # Fail the first final compilation after editorial acceptance.
+                # The accepted manuscript must remain unchanged for recovery.
                 raise RuntimeError("fixture compiler unavailable for an unrelated reason")
             return b"%PDF-fixture"
 
@@ -2214,6 +2227,7 @@ def test_one_shot_draft_is_reused_after_pdf_compilation_failure() -> None:
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider", new=fake_provider),
+            patch.object(papers, "_provider_structured", new=structured),
             patch.object(papers, "_compile_pdf", new=fail_compile_visual_and_fallback),
             mock_pdf_inspection(),
         ):
@@ -2243,9 +2257,8 @@ def test_one_shot_draft_is_reused_after_pdf_compilation_failure() -> None:
                 try:
                     await task
                 except ProjectError as exc:
-                    assert "safe text-only fallback could not compile" in str(exc)
-                    assert "authored TeX remains available" in str(exc)
-                    assert compile_calls == 5
+                    assert "PDF compilation failed after editorial acceptance" in str(exc)
+                    assert compile_calls == 2
                 else:
                     raise AssertionError("The unrecoverable compile failure must be surfaced")
 
@@ -2283,24 +2296,21 @@ def test_one_shot_draft_is_reused_after_pdf_compilation_failure() -> None:
                         credential["identity"],
                         view.project.id,
                         progress=collect,
-                        include_research_details=True,
-                        include_diagrams=False,
                     )
 
                 result = asyncio.run(resume())
 
         saved = papers.get_paper(str(path), result["paper_id"])
         assert provider_calls == 1
-        assert compile_calls == 7
-        assert saved["generation"]["provider_calls_attempted"] == 3
-        assert saved["generation"]["proofreading"]["provider_calls_attempted"] == 2
-        assert saved["generation"]["provider_calls_lifetime_total"] == 3
-        assert saved["generation"]["include_research_details"] is True
-        assert saved["generation"]["include_diagrams_and_tables"] is False
-        assert saved["draft"]["diagrams"] == []
-        assert all(not section["tables"] for section in saved["draft"]["sections"])
-        assert r"\usepackage{tikz}" not in saved["tex_source"]
-        assert r"\begin{longtable}" not in saved["tex_source"]
+        assert compile_calls == 4
+        assert saved["generation"]["provider_calls_attempted"] == 1
+        assert saved["generation"]["proofreading"]["provider_calls_attempted"] == 1
+        assert saved["generation"]["provider_calls_lifetime_total"] == 1
+        assert saved["generation"]["include_diagrams_and_tables"] is True
+        assert saved["draft"]["diagrams"]
+        assert saved["draft"]["sections"][0]["tables"]
+        assert r"\usepackage{tikz}" in saved["tex_source"]
+        assert r"\begin{longtable}" in saved["tex_source"]
         assert r"\begin{abstract}" in saved["tex_source"]
         assert papers._load_work(str(path)) is None
         assert len(papers.list_papers(str(path))) == 1
