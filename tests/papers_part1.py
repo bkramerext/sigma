@@ -2169,7 +2169,10 @@ def test_one_shot_draft_is_reused_after_pdf_compilation_failure() -> None:
             if editorial is not None:
                 return editorial
             if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
-                return kwargs["response_model"].model_validate({"corrections": []}), settings["model"]
+                return (
+                    kwargs["response_model"].model_validate({"corrections": []}),
+                    settings["model"],
+                )
             raise AssertionError(
                 f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
             )
