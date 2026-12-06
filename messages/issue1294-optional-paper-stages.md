@@ -12,6 +12,8 @@ Editorial synthesis can now summarize a dense child on its own and then combine 
 
 After smoke testing reported the ancestry error, oversized synthesis was updated to split the input in half recursively until each request fits, then repeat with the smaller summaries. The new request keys preserve deterministic resume. In-flight checkpoints with receipts from the earlier grouping algorithm retain their original grouping so they can still validate and reuse those receipts. The editorial core verified balanced groups and resume after the first half. The paper-generation fixture ran the real non-shrinking synthesis path, verified the diagnostic, and confirmed that a saved failed checkpoint could resume to a validated PDF without another authoring call.
 
+An unfinished checkpoint that failed with the exact ancestry error before halving can now retry that synthesis once when the user selects Resume. It reuses committed diagnosis and assessment work, retains earlier reduction receipts, and spends only within the remaining budget. A retry that cannot finish falls through to Validate. An already published PDF with Revise skipped remains a completed paper.
+
 ## Progress proposal for Brian's approval
 
 For long form **Write sections**, show completed sections divided by the fixed saved plan total, rounded down to the nearest 10%. Display the first percentage once at least 10% has been saved. Keep the exact section counts and the existing activity line. Show 100% only when the writing checkpoint has been committed. A single authoring call stays indeterminate.

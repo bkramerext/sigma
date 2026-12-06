@@ -362,6 +362,46 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.saved["original"], self.original)
         self.assertNotIn("acceptance", self.saved)
 
+    async def test_legacy_failed_synthesis_gets_one_halving_attempt_on_resume(self):
+        self.provider.edit = False
+        self.original["sections"][0]["paragraphs"].extend(["Additional context."] * 55)
+        report = self.progress
+
+        async def stop_after_diagnosis(current, total, detail):
+            await report(current, total, detail)
+            if detail == "diagnosis-2":
+                raise asyncio.CancelledError
+
+        self.progress = stop_after_diagnosis
+        with self.assertRaises(asyncio.CancelledError):
+            await self.run_stage()
+        assert self.saved is not None
+        old_units = deepcopy(self.saved["units"])
+        self.saved.update(
+            status="failed",
+            phase="planning",
+            failure="Editorial synthesis cannot fit complete ancestry.",
+        )
+        self.assertEqual(e.legacy_synthesis_retry(self.saved), "diagnosis-1")
+        self.progress = report
+        fits = e._fits
+
+        def needs_halving(payload, instructions, model):
+            if model is e.Plan and any(
+                "passages" in child["result"] for child in payload["children"]
+            ):
+                return False
+            return fits(payload, instructions, model)
+
+        with patch.object(e, "_fits", new=needs_halving):
+            self.assertEqual(await self.run_stage(), self.original)
+        assert self.saved is not None
+        self.assertEqual(self.saved["synthesis_recovery"], "diagnosis-1")
+        self.assertIn("diagnosis-1-halve-1", self.saved["units"])
+        self.assertIsNone(e.legacy_synthesis_retry(self.saved))
+        self.assertEqual(self.provider.calls.count("sigma_editorial_diagnosis"), 2)
+        self.assertEqual({key: self.saved["units"][key] for key in old_units}, old_units)
+
     async def test_no_edit_still_assessed_and_multigroup(self):
         self.provider.edit = False
         self.original["sections"][0]["paragraphs"].extend(

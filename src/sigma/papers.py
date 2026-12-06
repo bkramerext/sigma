@@ -5084,6 +5084,7 @@ def _validate_editorial_work(work: Mapping[str, Any]) -> None:
         "acceptance",
         "rejections",
         "failure",
+        "synthesis_recovery",
     }
     if (
         not isinstance(checkpoint, dict)
@@ -5092,6 +5093,8 @@ def _validate_editorial_work(work: Mapping[str, Any]) -> None:
         or checkpoint.get("status") not in {"running", "accepted", "failed"}
         or not isinstance(checkpoint.get("phase"), str)
         or len(checkpoint["phase"]) > 40
+        or checkpoint.get("synthesis_recovery")
+        not in (None, "diagnosis-1", "diagnosis-2", "assessment-1", "assessment-2")
         or not all(
             isinstance(checkpoint.get(key), str) and re.fullmatch(r"[0-9a-f]{64}", checkpoint[key])
             for key in (
@@ -18399,6 +18402,10 @@ def preflight(
                     and not paper_editorial_revision.can_repair_diagnosis(
                         work_state.get("editorial_revision")
                     )
+                    and paper_editorial_revision.legacy_synthesis_retry(
+                        work_state.get("editorial_revision")
+                    )
+                    is None
                 )
             )
         )

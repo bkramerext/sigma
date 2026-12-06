@@ -263,6 +263,27 @@ def can_repair_diagnosis(checkpoint: dict | None) -> bool:
     )
 
 
+def legacy_synthesis_retry(checkpoint: dict | None) -> str | None:
+    """Identify the one failed synthesis to retry when upgrading a checkpoint."""
+    if not isinstance(checkpoint, dict) or (
+        checkpoint.get("status") != "failed"
+        or checkpoint.get("failure") != "Editorial synthesis cannot fit complete ancestry."
+        or checkpoint.get("synthesis_recovery") is not None
+    ):
+        return None
+    phase = checkpoint.get("phase")
+    if phase not in {"planning", "assessment"}:
+        return None
+    cycle = len(checkpoint.get("rejections", [])) + 1
+    if cycle not in {1, 2}:
+        return None
+    prefix = f"{'diagnosis' if phase == 'planning' else 'assessment'}-{cycle}"
+    units = checkpoint["units"]
+    if any(key.startswith(f"{prefix}-halve-") for key in units):
+        return None
+    return prefix
+
+
 def _located(items: list[Finding], allowed: set[str]) -> None:
     for item in items:
         _require(set(item.ids) <= allowed, "Editorial finding cites an unknown passage.")
@@ -574,8 +595,9 @@ async def revise(
         _require(recovery_unit is None, "Editorial recovery authorization is stale.")
         return accepted_candidate(state)
     repair_diagnosis = can_repair_diagnosis(state)
+    retry_synthesis = legacy_synthesis_retry(state)
     _require(
-        state.get("status") == "running" or repair_diagnosis,
+        state.get("status") == "running" or repair_diagnosis or retry_synthesis is not None,
         "Editorial Revision failed; original preserved.",
     )
     units = state["units"]
@@ -616,10 +638,12 @@ async def revise(
         <= MAX_ATTEMPTS,
         "Complete editorial work exceeds the bounded attempt budget.",
     )
-    if repair_diagnosis:
+    if repair_diagnosis or retry_synthesis is not None:
         _require(recovery_unit is None, "Editorial recovery authorization is stale.")
         state["status"] = "running"
         state.pop("failure", None)
+        if retry_synthesis is not None:
+            state["synthesis_recovery"] = retry_synthesis
     save(deepcopy(state))
 
     async def run(key: str, payload: dict, prompt: str, model: type[BaseModel]) -> Any:
@@ -682,7 +706,9 @@ async def revise(
         """Reduce all children in bounded, contiguous groups; retain ancestry in receipts."""
         # Existing reduction receipts bind the original input grouping. Keep
         # that grouping for in-flight checkpoints so resumed calls reuse receipts.
-        legacy = any(key.startswith(f"{prefix}-reduce-") for key in units)
+        legacy = state.get("synthesis_recovery") != prefix and any(
+            key.startswith(f"{prefix}-reduce-") for key in units
+        )
 
         def fits_summary(group: list[dict]) -> bool:
             return len(group) <= MAX_GROUPS and _fits(
