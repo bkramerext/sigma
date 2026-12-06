@@ -2459,8 +2459,8 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
 
         async def exercise() -> dict[str, Any]:
             for options in (
-                {"details": False, "diagrams": True},
-                {"details": True, "diagrams": False},
+                {"details": False, "diagrams": True, "notes": False},
+                {"details": True, "diagrams": True, "notes": True},
             ):
                 try:
                     await run(**options)
@@ -2492,13 +2492,23 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
                 preflight["provider_calls_attempted"] == 5 + len(editorial_fixture.calls)
             )
             assert preflight["provider_calls_lifetime_total"] == 5 + len(editorial_fixture.calls)
-            return await run(details=False, diagrams=True, notes=True)
+            return await run(details=False, diagrams=True, notes=False)
 
         result = asyncio.run(exercise())
         saved = papers.get_paper(str(path), result["paper_id"])
         assert author_calls == 1, "Option changes must reuse the saved authored draft."
         assert proofreading_calls == 6  # two bounded chunks for each TeX rendering
         assert final_compile_renders == {1, 2, 3}
+        assert compile_stage_events == [
+            ("proofreading", 1),
+            ("compile", 1),
+            ("compile", 1),  # validated authored-TeX fallback after the first failure
+            ("proofreading", 2),
+            ("compile", 2),
+            ("compile", 2),  # validated authored-TeX fallback after the second failure
+            ("proofreading", 3),
+            ("compile", 3),
+        ]
         assert len(diagnostic_sources) == 3 and len(set(diagnostic_sources)) == 3
         assert saved["generation"]["proofreading"]["provider_calls_current_render"] == 2
         assert saved["generation"]["proofreading"]["prior_render_provider_calls"] == 4
@@ -2510,7 +2520,7 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
             saved["generation"]["provider_calls_lifetime_total"]
             == 7 + len(editorial_fixture.calls)
         )
-        assert saved["generation"]["include_validation_notes"] is True
+        assert saved["generation"]["include_validation_notes"] is False
         assert saved["generation"]["include_diagrams_and_tables"] is True
         assert papers._load_work(str(path)) is None
 
