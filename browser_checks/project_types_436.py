@@ -499,9 +499,11 @@ with sync_playwright() as playwright:
         dialog.get_by_role("tab", name=tab, exact=True).click()
         expect(dialog).to_be_visible()
     common = dialog.locator(".pt-common-references")
-    expect(common.locator(".pt-reference-link")).to_have_count(4)
-    expect(common.locator(".pt-reference-toggle[aria-pressed='true']")).to_have_count(4)
     original = page.request.get(f"{FIXTURE_URL}/api/project-types").json()
+    common_count = sum(len(refs) for refs in original["common_references"].values())
+    assert common_count == 12
+    expect(common.locator(".pt-reference-link")).to_have_count(common_count)
+    expect(common.locator(".pt-reference-toggle[aria-pressed='true']")).to_have_count(common_count)
     assert original["revision"]
 
     # An incomplete custom type must not strand the entire Settings dialog.
@@ -540,13 +542,13 @@ with sync_playwright() as playwright:
     expect(reference_input).to_have_value("")
     reference_input.press("Tab")
     expect(reference_input).to_have_count(0)
-    expect(common.locator(".pt-reference-link")).to_have_count(4)
+    expect(common.locator(".pt-reference-link")).to_have_count(common_count)
     common_new.click()
     reference_input = common.get_by_label("Research reference URL 3")
     with page.expect_response(project_types_put, timeout=15000):
         reference_input.fill("https://example.org/shared-research-standard")
         reference_input.press("Tab")
-    expect(common.locator(".pt-reference-link")).to_have_count(5)
+    expect(common.locator(".pt-reference-link")).to_have_count(common_count + 1)
     new_entry = common.locator(".pt-reference-entry").nth(2)
     expect(new_entry.get_by_role("button", name="Remove reference")).to_be_visible()
     with page.expect_response(project_types_put, timeout=15000):
