@@ -134,10 +134,10 @@ class EditorialFixture:
             }
         elif name == "summary":
             children = packet["children"]
-            disclosures: dict[str, list[str]] = {}
+            disclosure_passages: dict[str, list[str]] = {}
             for child in children:
                 for item in child.get("result", {}).get("disclosures", []):
-                    disclosures.setdefault(item["id"], []).extend(item["passages"])
+                    disclosure_passages.setdefault(item["id"], []).extend(item["passages"])
             result = {
                 "children": [child["id"] for child in children],
                 "outline": (
@@ -152,7 +152,7 @@ class EditorialFixture:
                 ],
                 "disclosures": [
                     {"id": identifier, "passages": list(dict.fromkeys(passages))}
-                    for identifier, passages in disclosures.items()
+                    for identifier, passages in disclosure_passages.items()
                 ],
             }
         else:

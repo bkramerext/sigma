@@ -2318,7 +2318,9 @@ def test_one_shot_draft_is_reused_after_pdf_compilation_failure() -> None:
         assert saved["draft"]["diagrams"]
         assert saved["draft"]["sections"][0]["tables"]
         assert r"\usepackage{tikz}" in saved["tex_source"]
-        assert r"\begin{longtable}" in saved["tex_source"]
+        assert r"\begin{table}" in saved["tex_source"]
+        assert r"\begin{tabular}" in saved["tex_source"]
+        assert r"\end{tabular}" in saved["tex_source"]
         assert r"\begin{abstract}" in saved["tex_source"]
         assert papers._load_work(str(path)) is None
         assert len(papers.list_papers(str(path))) == 1

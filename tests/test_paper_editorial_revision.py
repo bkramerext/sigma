@@ -193,6 +193,9 @@ class Provider:
 
 class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        # These CPU-bound in-memory fixtures intentionally exercise large manuscripts.
+        # Keep asyncio debug slow-callback diagnostics from being mistaken for app warnings.
+        asyncio.get_running_loop().slow_callback_duration = 2.0
         self.original = manuscript()
         self.provider = Provider()
         self.saved = None

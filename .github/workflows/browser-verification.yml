@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   browser:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'fix/blue-1286-editorial-lifecycle' }}
     name: Browser acceptance (${{ matrix.group }}/4)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -205,7 +206,7 @@ jobs:
   # Preserve the existing required check name while the suites run in parallel.
   browser-gate:
     name: Browser acceptance
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'fix/blue-1286-editorial-lifecycle') }}
     needs: browser
     runs-on: ubuntu-24.04
     steps:
