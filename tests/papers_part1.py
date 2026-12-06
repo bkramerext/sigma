@@ -2605,7 +2605,7 @@ def _exercise_diagram_compile_fallback(*, mixed: bool) -> None:
                     papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
                 ),
                 patch.object(papers, "_provider", new=fake_provider),
-                patch.object(papers, "_provider_structured", new=structured),
+                patch.object(papers, "_provider_structured", new=fake_proofreader),
                 patch.object(papers, "_paper_render_revision", return_value=10 if mixed else 9),
                 patch.object(papers, "_tex", new=tex_with_mechanical_defect),
                 patch.object(papers, "_compile_pdf", new=fail_diagram_then_compile),
