@@ -113,7 +113,8 @@ class Provider:
                 blocking_problems=[],
                 editable_ids=[key for node in payload["children"] for key in node["editable_ids"]],
                 section_order=[
-                    key for key, row in self.rows.items()
+                    key
+                    for key, row in self.rows.items()
                     if row["path"][:1] == ["sections"]
                     and len(row["path"]) == 3
                     and row["path"][2] == "heading"
@@ -282,7 +283,8 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         }
         rows = e.manifest(original)
         heading_ids = [
-            row["id"] for row in rows
+            row["id"]
+            for row in rows
             if row["path"][:1] == ["sections"]
             and len(row["path"]) == 3
             and row["path"][2] == "heading"
@@ -317,6 +319,67 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         ]
         with self.assertRaises(e.EditorialError):
             e.apply_edits(original, rows, [], section_order=list(reversed(heading_ids)))
+
+    def test_duplicate_conventional_headings_allow_identity_and_unanchored_reorder(self):
+        original = {
+            "title": "Repeated headings are ordinary",
+            "sections": [
+                {"heading": "Discussion", "paragraphs": ["First result."]},
+                {"heading": "Discussion", "paragraphs": ["Second result."]},
+            ],
+            "claims": [],
+        }
+        rows = e.manifest(original)
+        heading_ids = [
+            row["id"]
+            for row in rows
+            if row["path"][:1] == ["sections"]
+            and len(row["path"]) == 3
+            and row["path"][2] == "heading"
+        ]
+        unchanged, _ = e.apply_edits(original, rows, [], section_order=heading_ids)
+        self.assertEqual(unchanged, original)
+        reordered, _ = e.apply_edits(
+            original, rows, [], section_order=list(reversed(heading_ids))
+        )
+        self.assertEqual(
+            [section["paragraphs"][0] for section in reordered["sections"]],
+            ["Second result.", "First result."],
+        )
+
+    async def test_math_empirical_strategic_and_already_good_manuscript(self):
+        self.provider.edit = False
+        self.original["abstract"] = (
+            "The exact identity $x^2+y^2=z^2$ is retained; empirical effect is "
+            "associated with the intervention, not proven to be caused by it."
+        )
+        self.original["sections"].extend(
+            [
+                {
+                    "heading": "Evidence",
+                    "paragraphs": [
+                        "The observed estimate was 12.5%, subject to the stated sampling limits."
+                    ],
+                },
+                {
+                    "heading": "Strategic implications",
+                    "paragraphs": [
+                        "The preferred course trades speed against reversibility; "
+                        "the decision depends on the operator's tolerance for risk."
+                    ],
+                },
+            ]
+        )
+        before = deepcopy(self.original)
+        result = await self.run_stage()
+        self.assertEqual(result, before)
+        self.assertEqual(self.saved["acceptance"]["outcome"], "justified_no_edit")
+        self.assertTrue(
+            any("$x^2+y^2=z^2$" in row["candidate"] for row in [
+                item for item in e.apply_edits(before, e.manifest(before), [])[1]
+                if item["path"] == ["abstract"]
+            ])
+        )
 
     def test_protected_token_order_cannot_change(self):
         original = {
