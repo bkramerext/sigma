@@ -37,9 +37,9 @@ def main() -> None:
     # enabled for new users and can be independently disabled.
     common = project_types.common_references()
     assert len(common["research_standards_references"]) == 2
-    assert len(common["publication_standards_references"]) == 2
-    # Four shared references and one research/publication pair for each
-    # of thirteen disciplines: 30 distinct, titled, secure-source references.
+    assert len(common["publication_standards_references"]) == 10
+    # Twelve shared references and one research/publication pair for each
+    # of thirteen disciplines: 38 distinct, titled, secure-source references.
     all_standards = [
         *(ref for field in project_types.REFERENCE_FIELDS for ref in common[field]),
         *(
@@ -49,7 +49,7 @@ def main() -> None:
             for ref in getattr(item, field)
         ),
     ]
-    assert len(all_standards) == 4 + 2 * len(builtins)
+    assert len(all_standards) == 12 + 2 * len(builtins)
     assert len({ref["url"] for ref in all_standards}) == len(all_standards)
     assert all(ref["name"].strip() and ref["url"].startswith("https://") for ref in all_standards)
     builtins_by_id = {item.id: item for item in builtins}

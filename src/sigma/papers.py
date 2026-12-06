@@ -4879,8 +4879,11 @@ def _validate_editorial_work(work: Mapping[str, Any]) -> None:
     ):
         raise ProjectError("Paper editorial disclosure inventory is invalid.")
     if checkpoint is None:
-        if calls != 0 or disclosures is not None:
+        if calls != 0:
             raise ProjectError("Paper editorial checkpoint is missing after provider dispatch.")
+        # The frozen disclosure inventory is prepared before the first provider
+        # dispatch. It is safe without a checkpoint only while the call count is
+        # still zero; the inventory itself was validated above.
         return
     allowed = {
         "version",
@@ -4911,13 +4914,23 @@ def _validate_editorial_work(work: Mapping[str, Any]) -> None:
         or not all(
             isinstance(checkpoint.get(key), str)
             and re.fullmatch(r"[0-9a-f]{64}", checkpoint[key])
-            for key in ("identity", "snapshot_sha256", "policy_sha256", "required_disclosures_sha256", "original_sha256")
+            for key in (
+                "identity",
+                "snapshot_sha256",
+                "policy_sha256",
+                "required_disclosures_sha256",
+                "original_sha256",
+            )
         )
         or checkpoint.get("snapshot_sha256") != work.get("snapshot_sha256")
         or not isinstance(checkpoint.get("required_disclosure_ids"), list)
         or len(checkpoint["required_disclosure_ids"]) > 32
-        or any(not isinstance(item, str) or len(item) > 100 for item in checkpoint["required_disclosure_ids"])
-        or len(set(checkpoint["required_disclosure_ids"])) != len(checkpoint["required_disclosure_ids"])
+        or any(
+            not isinstance(item, str) or len(item) > 100
+            for item in checkpoint["required_disclosure_ids"]
+        )
+        or len(set(checkpoint["required_disclosure_ids"]))
+        != len(checkpoint["required_disclosure_ids"])
         or not isinstance(checkpoint.get("original"), dict)
         or not isinstance(checkpoint.get("units"), dict)
         or len(checkpoint["units"]) > paper_editorial_revision.MAX_PROVIDER_CALLS
@@ -5136,8 +5149,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     if set(value) - allowed_keys:
         raise ProjectError("Long-paper checkpoint contains unsupported fields")
     if "editorial_stage_version" in value and (
-        type(value["editorial_stage_version"]) is not int
-        or value["editorial_stage_version"] != 1
+        type(value["editorial_stage_version"]) is not int or value["editorial_stage_version"] != 1
     ):
         raise ProjectError("Paper editorial stage version is invalid")
     if "editorial_revision" in value and (
@@ -5389,9 +5401,9 @@ def _load_work(path: str) -> dict[str, Any] | None:
     if any(
         not isinstance(run, dict)
         or type(run.get("provider_calls_attempted")) is not int
-        or not 0 <= run["provider_calls_attempted"] <= (
-            MAX_LONG_PAPER_CALLS + MAX_PROOFREAD_CALLS + paper_editorial_revision.MAX_ATTEMPTS + 1
-        )
+        or not 0
+        <= run["provider_calls_attempted"]
+        <= (MAX_LONG_PAPER_CALLS + MAX_PROOFREAD_CALLS + paper_editorial_revision.MAX_ATTEMPTS + 1)
         or not isinstance(run.get("reset_at"), str)
         for run in prior_runs
     ):
@@ -6057,7 +6069,10 @@ def _read_reset_ledger(path: str) -> dict[str, Any] | None:
                 or not 0
                 <= run["provider_calls_attempted"]
                 <= (
-                    MAX_LONG_PAPER_CALLS + MAX_PROOFREAD_CALLS + paper_editorial_revision.MAX_ATTEMPTS + 1
+                    MAX_LONG_PAPER_CALLS
+                    + MAX_PROOFREAD_CALLS
+                    + paper_editorial_revision.MAX_ATTEMPTS
+                    + 1
                 )
                 or not isinstance(run.get("reset_at"), str)
                 for run in runs
@@ -6607,11 +6622,7 @@ def progress_status(path: str) -> dict[str, Any] | None:
     return {
         "status": status,
         "stage": state["stage"],
-        **(
-            {"editorial_stage_version": 1}
-            if state.get("editorial_stage_version") == 1
-            else {}
-        ),
+        **({"editorial_stage_version": 1} if state.get("editorial_stage_version") == 1 else {}),
         **(
             {"automatically_score_paper": state["automatically_score_paper"]}
             if "automatically_score_paper" in state
@@ -8750,7 +8761,12 @@ def _publication_boundary_audit_for_render(
     guide_version: str | None,
 ) -> list[str]:
     audit = _format_boundary_audit(candidates)
-    if revision >= 11 and not math_style and guide_version in {"1.2", "1.3"} and include_validation_notes:
+    if (
+        revision >= 11
+        and not math_style
+        and guide_version in {"1.2", "1.3"}
+        and include_validation_notes
+    ):
         # The old exact accounting projection, with scope mappings and
         # provenance, belongs in the opt-in diagnostic appendix.
         audit.extend(
@@ -12873,7 +12889,9 @@ Return the complete plan JSON matching the schema."""
             "research material, not user-supplied Source Material. A passage is not independent "
             "verification."
         )
-    if package.get("editorial_guide", {}).get("version") in {"1.2", "1.3"} and not state.get("plan"):
+    if package.get("editorial_guide", {}).get("version") in {"1.2", "1.3"} and not state.get(
+        "plan"
+    ):
         boundary_budget = max(0, min(12_000, 212_000 - len(_json(plan_input))))
         material_context = _publication_material_boundary_context(
             package, indexed_refs, boundary_budget
@@ -15086,9 +15104,7 @@ def _preflight_paper_visuals(draft: PaperDraft, work: dict[str, Any]) -> PaperDr
     visual_selection = work.setdefault("visual_selection", {})
     visual_selection["preflight_removals"] = _visual_removals(before_preflight, before_render)
     visual_selection["preflight_reason"] = (
-        "invalid_diagram_or_unavailable_map"
-        if invalid_diagram_count or invalid_map_count
-        else None
+        "invalid_diagram_or_unavailable_map" if invalid_diagram_count or invalid_map_count else None
     )
     return draft
 
@@ -15111,18 +15127,15 @@ def _recoverable_editorial_unit(work: Mapping[str, Any]) -> str | None:
 
 def _editorial_accepted_draft(work: Mapping[str, Any]) -> PaperDraft:
     checkpoint = work.get("editorial_revision")
-    if (
-        not isinstance(checkpoint, dict)
-        or checkpoint.get("snapshot_sha256") != work.get("snapshot_sha256")
+    if not isinstance(checkpoint, dict) or checkpoint.get("snapshot_sha256") != work.get(
+        "snapshot_sha256"
     ):
         raise ProjectError("Paper editorial acceptance is missing or belongs to other evidence.")
     try:
         disclosures = work["editorial_disclosures"]
-        if (
-            not isinstance(disclosures, list)
-            or paper_editorial_revision.digest(disclosures)
-            != checkpoint.get("required_disclosures_sha256")
-        ):
+        if not isinstance(disclosures, list) or paper_editorial_revision.digest(
+            disclosures
+        ) != checkpoint.get("required_disclosures_sha256"):
             raise ValueError("Editorial disclosure identity changed.")
         candidate = checkpoint.get("candidate")
         return PaperDraft.model_validate(

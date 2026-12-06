@@ -43,6 +43,30 @@ def test_mandatory_editorial_revision_core_suite() -> None:
         raise AssertionError("Mandatory editorial revision core regression failed.")
 
 
+def test_editorial_disclosures_are_valid_before_first_provider_dispatch() -> None:
+    """A frozen disclosure inventory is valid before the first call checkpoint exists."""
+    disclosures = [
+        {
+            "id": "required-limitation-1",
+            "fact": "A material evidence limitation remains.",
+            "source_refs": ["source:1"],
+        }
+    ]
+    work = {
+        "editorial_stage_version": 1,
+        "editorial_disclosures": disclosures,
+        "editorial_provider_calls": 0,
+    }
+    papers._validate_editorial_work(work)
+    work["editorial_provider_calls"] = 1
+    try:
+        papers._validate_editorial_work(work)
+    except ProjectError as exc:
+        assert "checkpoint is missing after provider dispatch" in str(exc)
+    else:
+        raise AssertionError("A dispatched editorial attempt without a checkpoint was accepted.")
+
+
 def test_paper_snapshot_uses_persisted_project_standards_for_collaborators() -> None:
     """Shared Paper snapshots must not depend on each member's private catalog."""
     from types import SimpleNamespace
@@ -87,6 +111,7 @@ def test_paper_snapshot_uses_persisted_project_standards_for_collaborators() -> 
 
 def main_part1() -> None:
     test_mandatory_editorial_revision_core_suite()
+    test_editorial_disclosures_are_valid_before_first_provider_dispatch()
     test_paper_snapshot_uses_persisted_project_standards_for_collaborators()
     test_editorial_receipt_export_import_and_rewind_roundtrip()
     test_reader_exact_document_attribution_and_mechanical_guard()

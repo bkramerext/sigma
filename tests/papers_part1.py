@@ -5060,8 +5060,6 @@ def test_reader_disclosure_projection_requires_assessed_exact_fact() -> None:
     ]
 
 
-
-
 def test_research_type_specific_tex_sections_and_authoring_guidance() -> None:
     expected = {
         "biology": ("Introduction and biological context", "cross-species limits"),
@@ -5889,7 +5887,9 @@ def test_editorial_receipt_export_import_and_rewind_roundtrip() -> None:
         disclosures_sha256 = paper_editorial_revision.digest(disclosures)
         receipt = {
             "version": paper_editorial_revision.VERSION,
-            "identity": paper_editorial_revision.digest([project_id, snapshot_sha256, candidate_sha256]),
+            "identity": paper_editorial_revision.digest(
+                [project_id, snapshot_sha256, candidate_sha256]
+            ),
             "snapshot_sha256": snapshot_sha256,
             "policy_sha256": paper_editorial_revision.digest("frozen editorial policy"),
             "required_disclosures_sha256": disclosures_sha256,
@@ -5911,12 +5911,15 @@ def test_editorial_receipt_export_import_and_rewind_roundtrip() -> None:
                 "outcome": "justified_no_edit",
             },
         }
-        assert paper_editorial_revision.accepted_candidate(
-            receipt,
-            snapshot_sha256=snapshot_sha256,
-            disclosures=disclosures,
-            candidate=manuscript,
-        ) == manuscript
+        assert (
+            paper_editorial_revision.accepted_candidate(
+                receipt,
+                snapshot_sha256=snapshot_sha256,
+                disclosures=disclosures,
+                candidate=manuscript,
+            )
+            == manuscript
+        )
 
         paper_id = uuid4().hex
         record = {
