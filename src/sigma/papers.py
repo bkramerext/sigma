@@ -16222,6 +16222,7 @@ async def _generate_impl(
 
         one_shot_validation_started = False
         model = config["model"]
+        visual_selection = work.setdefault("visual_selection", {})
         if work.get("validated_draft") is not None:
             # A completed validation is a real authoring boundary. Rehydrate
             # the exact accepted draft without replaying AI authoring or edits.
@@ -16436,7 +16437,6 @@ async def _generate_impl(
             material_omissions = (
                 _material_evidence_omissions(work.get("omitted_evidence", [])) if long_form else []
             )
-            visual_selection = work.setdefault("visual_selection", {})
             if work.get("editorial_revision") is None:
                 if material_omissions:
                     draft = _apply_omission_limits(draft, material_omissions)
