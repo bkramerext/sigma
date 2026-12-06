@@ -1498,7 +1498,7 @@ with sync_playwright() as playwright:
     )
     revise_button.click()
     revise_restart = page.get_by_role("dialog", name="Confirm unfinished paper restart")
-    expect(revise_restart).to_contain_text("Restart paper 1 at Write sections?")
+    expect(revise_restart).to_contain_text("Restart paper at Write sections?")
     revise_restart.get_by_role("button", name="Cancel").click()
     expect(revise_restart).to_have_count(0)
 
@@ -2052,6 +2052,11 @@ with sync_playwright() as playwright:
                             "label": "Writing",
                             "description": "Rewrite from the frozen evidence.",
                         },
+                        {
+                            "id": "editorial_revision",
+                            "label": "Editorial Revision",
+                            "description": "Retry revision from the archived manuscript.",
+                        },
                     ],
                 }
             )
@@ -2110,12 +2115,21 @@ with sync_playwright() as playwright:
     revise_restart_button = paper_row.get_by_role(
         "button", name="Restart paper at step Editorial Revision"
     )
+    skipped_revision = paper_row.locator(
+        ".paper-stage-list li[data-paper-step='Editorial Revision']"
+    )
+    expect(skipped_revision).to_have_class("is-skipped")
+    assert skipped_revision.evaluate("node => getComputedStyle(node, '::before').content") == '"×"'
+    assert (
+        skipped_revision.locator("strong").evaluate("node => getComputedStyle(node).color")
+        == "rgb(220, 231, 240)"
+    )
     expect(revise_restart_button).to_have_attribute(
         "data-tooltip", "Restart paper at step Editorial Revision"
     )
     revise_restart_button.click()
     revise_restart_dialog = page.get_by_role("dialog", name="Confirm paper restart")
-    expect(revise_restart_dialog).to_contain_text("Restart paper 1 at Write sections?")
+    expect(revise_restart_dialog).to_contain_text("Restart paper 1 at Editorial Revision?")
     revise_restart_dialog.get_by_role("button", name="Cancel").click()
     expect(revise_restart_dialog).to_have_count(0)
     # The old shaded buttons are now transparent with underline only on hover.
@@ -2215,6 +2229,9 @@ with sync_playwright() as playwright:
         lambda response: "/api/projects/papers/preflight?" in response.url and response.ok
     ):
         page.get_by_role("button", name="Start Paper", exact=True).click()
+        expect(
+            page.locator('.paper-stage-list [data-paper-step="Editorial Revision"]')
+        ).to_be_visible()
     notice = page.get_by_role("alert", name="Paper generation feedback")
     expect(notice.locator("p").first).to_have_text(start_error)
     expect(new_paper).to_be_enabled()

@@ -178,6 +178,57 @@ class SavedPaperRewindTests(TestCase):
         )
         self.assertEqual(papers.get_pdf(self.path, self.paper_id), self.pdf)
 
+    def test_skipped_editorial_revision_restarts_from_archived_manuscript(self) -> None:
+        record_path = papers._paper_dir(self.path, create=False) / f"{self.paper_id}.json"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        record["generation"]["editorial_stage_version"] = 1
+        record["generation"]["optional_stages"] = {"editorial_revision": "skipped"}
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+
+        options = paper_rewind.describe(self.path, self.paper_id, self.view.project.id)
+        self.assertIn("editorial_revision", [item["id"] for item in options["stages"]])
+        request = api.PaperRewindRequest(
+            path=self.path,
+            expected_project_id=self.view.project.id,
+            expected_binding=self.binding["identity"],
+            source_pdf_sha256=hashlib.sha256(self.pdf).hexdigest(),
+            expected_snapshot_sha256=papers._snapshot(self.path)[1],
+            stage="editorial_revision",
+            confirm_restart=True,
+            run_id=uuid4().hex,
+        )
+        self.assertEqual(request.stage, "editorial_revision")
+        with papers.paper_run_scope(uuid4().hex):
+            result = self._new("editorial_revision")
+            self.assertEqual(result["stage"], "editorial_revision")
+            saved = papers._load_work(self.path)
+            self.assertIsNotNone(saved)
+            assert saved is not None
+            self.assertEqual(saved["progress"]["stage"], "editorial_revision")
+            self.assertEqual(saved["editorial_restart_draft"], record["draft"])
+            self.assertEqual(papers._unfinished_resume_stage(saved), "editorial_revision")
+            self.assertEqual(saved["provider_calls"], 0)
+            self.assertNotIn("editorial_revision", saved.get("optional_stages", {}))
+            admitted = papers.preflight(
+                self.path,
+                expected_project_id=self.view.project.id,
+                expected_binding=self.binding["identity"],
+                mode=self.binding["mode"],
+                model=self.config["model"],
+                reasoning_effort=self.config["reasoning_effort"],
+            )
+            self.assertTrue(admitted["resume_available"], admitted)
+            self.assertLessEqual(
+                admitted["provider_calls_remaining"],
+                papers.MAX_PROOFREAD_CALLS + papers.paper_editorial_revision.MAX_ATTEMPTS,
+            )
+            self.assertEqual(
+                admitted["maximum_restart_provider_calls"],
+                papers.MAX_PROOFREAD_CALLS + papers.paper_editorial_revision.MAX_ATTEMPTS,
+            )
+        self.assertEqual(papers.get_paper(self.path, self.paper_id)["draft"], record["draft"])
+        self.assertEqual(papers.get_pdf(self.path, self.paper_id), self.pdf)
+
     def test_imported_paper_preserves_original_guidance_dispositions(self) -> None:
         original = papers._read_one(self.path, self.paper_id)
         exported = json.loads(project_transfer.export_project(self.path))

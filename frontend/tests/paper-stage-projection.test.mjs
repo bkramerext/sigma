@@ -36,6 +36,13 @@ test('policy-v1 runs insert Editorial Revision without shifting legacy checkpoin
   ]);
 });
 
+test('new queued runs show Editorial Revision before generation progress arrives', () => {
+  const progress = { stage: 'queued', editorial_stage_version: 1 };
+  const stages = paperStagesForProgress(progress);
+  assert.equal(stages.length, 11);
+  assert.equal(stages[5].label, 'Editorial Revision');
+});
+
 test('the live editorial_revision stage activates the new progress view before the marker persists', () => {
   const progress = { stage: 'editorial_revision' };
   assert.equal(paperUsesEditorialRevision(progress), true);

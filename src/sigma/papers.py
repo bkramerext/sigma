@@ -5227,6 +5227,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "evidence_indexed",
         "evidence_strategy",
         "one_shot_draft",
+        "editorial_restart_draft",
         "editorial_stage_version",
         "editorial_revision",
         "editorial_disclosures",
@@ -5294,7 +5295,14 @@ def _load_work(path: str) -> dict[str, Any] | None:
         or re.fullmatch(r"[0-9a-f]{32}", rewind_origin["paper_id"]) is None
         or type(rewind_origin["paper_version"]) is not int
         or rewind_origin["paper_version"] < 1
-        or rewind_origin["stage"] not in {"started", "writing", "validation", "typesetting"}
+        or rewind_origin["stage"]
+        not in {
+            "started",
+            "writing",
+            "editorial_revision",
+            "validation",
+            "typesetting",
+        }
         or not isinstance(rewind_origin["pdf_sha256"], str)
         or re.fullmatch(r"[0-9a-f]{64}", rewind_origin["pdf_sha256"]) is None
     ):
@@ -5358,6 +5366,13 @@ def _load_work(path: str) -> dict[str, Any] | None:
         raise ProjectError("Paper restart validation marker is invalid")
     if "validated_draft" in value:
         PaperDraft.model_validate(value["validated_draft"])
+    if "editorial_restart_draft" in value:
+        if (
+            value.get("editorial_stage_version") != 1
+            or value.get("rewind_origin", {}).get("stage") != "editorial_revision"
+        ):
+            raise ProjectError("Paper editorial restart manuscript provenance is invalid")
+        PaperDraft.model_validate(value["editorial_restart_draft"])
     if "validated_warnings" in value and (
         not isinstance(value["validated_warnings"], list)
         or any(not isinstance(item, str) for item in value["validated_warnings"])
@@ -7307,6 +7322,8 @@ def _unfinished_resume_stage(work: Mapping[str, Any] | None) -> str | None:
         return _PAPER_RESTART_PROGRESS[pending]
     if work.get("proofread_ready"):
         return "compile"
+    if work.get("editorial_restart_draft") is not None:
+        return "editorial_revision"
     if work.get("checkpoint_revalidate_pending") is True:
         return "validation"
     if work.get("validated_draft"):
@@ -16516,6 +16533,12 @@ async def _generate_impl(
             provider_calls = int(work.get("provider_calls", 0))
             evidence_batch_count = int(work.get("next_batch", 0))
             one_shot_validation_started = True
+        elif work.get("editorial_restart_draft") is not None:
+            # A published paper with Revise skipped can retry that stage from
+            # its archived manuscript without repeating authoring.
+            draft = PaperDraft.model_validate(work["editorial_restart_draft"])
+            provider_calls = int(work.get("provider_calls", 0))
+            evidence_batch_count = int(work.get("next_batch", 0))
         elif work.get("editorial_revision") is not None:
             # Never reassemble or regenerate paid authorship after editorial admission.
             draft = PaperDraft.model_validate(work["editorial_revision"]["original"])
@@ -18299,7 +18322,9 @@ def preflight(
         else 1
     )
     maximum_restart_author_calls = (
-        (FAST_MAX_SECTIONS + MAX_LONG_PAPER_OUTLINE_CALLS) * 3
+        0
+        if work_state.get("editorial_restart_draft") is not None
+        else (FAST_MAX_SECTIONS + MAX_LONG_PAPER_OUTLINE_CALLS) * 3
         if fast_preflight
         else min(
             MAX_LONG_PAPER_CALLS,
@@ -18381,7 +18406,9 @@ def preflight(
         )
     author_remaining = (
         0
-        if one_shot_draft_available or completed_authoring
+        if one_shot_draft_available
+        or completed_authoring
+        or work_state.get("editorial_restart_draft") is not None
         else max(
             0,
             (maximum_author_calls if long_form else 1) - work_state.get("provider_calls", 0),

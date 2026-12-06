@@ -27,3 +27,46 @@ Some **Extract evidence** paths have fixed batches and **Proofread** has fixed c
 - Real Chrome combined disclosure fixture verified saved skipped labels, absence of the scoring toggle, and the historical scoring opt-out display.
 - The local `TMPDIR=/private/tmp ./sigma test` run passed. The first PR CI run passed all eight SIGMA shards. The Project Types browser scenario still asserted that every future stage lacked controls. The correction keeps that assertion for mandatory stages and adds Skip and undo checks for the eligible ones.
 - The PR runs the existing full verification matrix. Smoke testing and explicit approval remain the release gate.
+
+## Smoke follow-up: restarting skipped Revise
+
+Skipped Revise on a published paper now has a visible `×` and remains a readable,
+clickable timeline step. Restarting it creates a new run from the immutable
+archived manuscript at Editorial Revision. It does not replay Write sections;
+preflight excludes authoring calls. The prior paper and PDF remain unchanged.
+
+Verification on the follow-up revision:
+
+- `tests/paper_rewind.py`: 22 tests passed, including the provider-free archived-manuscript restart and authoring-call budget check.
+- `browser_checks/project_types_436.py`: passed in real Chrome, including the skipped marker color/`×`, restart tooltip, and Editorial Revision confirmation target.
+- Ruff check and format check passed across the repository; Pyright reported 0 errors, warnings, or information; `npm run build` passed.
+- No paper generation was launched.
+
+## Smoke follow-up: stable initial step bar
+
+Fresh paper attempts now include `editorial_stage_version: 1` in the optimistic
+queued progress state. The timeline therefore shows Editorial Revision from
+the first render, before preflight or streamed worker progress arrives. The
+same state is kept through confirmed fresh restarts instead of briefly
+clearing the timeline to the legacy stage list. The existing projection test
+now checks all 11 stages for a newly queued run, and the real-browser
+acceptance asserts Editorial Revision when Start Paper queues the run.
+
+Verification for this update:
+
+- Frontend source-material suite: 113 passed; TypeScript check and Vite
+  production build passed.
+- `tests/paper_rewind.py`: 22 passed. Paper Part 1 and Part 2 editorial core
+  cases passed in the repository runner.
+- Changed Python files passed Ruff check and format. Full repository Ruff
+  check and format also passed (729 files); Pyright reported 0 diagnostics.
+- `./sigma test` completed with three failures outside this change:
+  `tests/project_collaboration.py` had one assertion and four errors caused by
+  rejected fixture paths; `tests/research_qa.py` failed because collaboration
+  was unavailable; and `tests/papers_part2.py` timed out waiting for a
+  provider-start event in its API-disconnect test. The runner consequently
+  skipped its later build step; `npm run build` passed separately.
+- The full Chrome acceptance did not reach its paper checks: its earlier Home
+  model-cycle assertion received HTTP 403 for the settings write. The added
+  paper assertion remains in the acceptance script. No live paper was
+  generated.

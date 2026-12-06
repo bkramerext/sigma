@@ -45,6 +45,10 @@
   animation: research-running-heartbeat 1.25s ease-in-out infinite;
 }
 .workspace-page .papers-pane .paper-stage-list li.is-past { color: #a9b9c6; }
+.workspace-page .papers-pane .paper-stage-list li.is-skipped { color: #dce7f0; }
+.workspace-page .papers-pane .paper-stage-list li.is-skipped::before {
+  content: '×'; padding-right: 1px; color: var(--sigma-copper-foreground);
+}
 .workspace-page .papers-pane .paper-stage-list li span { color: #d4e0eb; }
 .workspace-page .papers-pane .paper-progress-error { color: #efa89a; }
 .workspace-page .papers-pane .paper-progress-substep { display: block; color: #c5d3df; font-size: 12px; line-height: 1.45; }

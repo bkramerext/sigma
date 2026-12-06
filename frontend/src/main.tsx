@@ -3465,7 +3465,7 @@ function PaperActivityLine({ progress }: { progress: PaperProgress }) {
   return <span className="paper-activity-line">{paperActivityLabel(progress, now)}</span>;
 }
 
-type SavedPaperRestartStage = 'started' | 'writing' | 'validation' | 'typesetting';
+type SavedPaperRestartStage = 'started' | 'writing' | 'editorial_revision' | 'validation' | 'typesetting';
 type UnfinishedPaperRestartStage = 'started' | 'review' | 'evidence' | 'planning' | 'writing' | 'validation' | 'typesetting' | 'pdf';
 type UnfinishedPaperRestartOptions = { snapshot_sha256: string; stages: UnfinishedPaperRestartStage[]; resume_stage: PaperProgress['stage']; reached_stage?: PaperProgress['stage'] | null; published_paper_id?: string };
 
@@ -3483,11 +3483,13 @@ const paperUnfinishedOptionsKey = (runId: string | null) => runId ?? 'legacy';
 function rewindProgressStage(stage: SavedPaperRestartStage): PaperProgress['stage'] {
   return stage === 'started' ? 'queued'
     : stage === 'writing' ? 'writing'
+    : stage === 'editorial_revision' ? 'editorial_revision'
     : stage === 'validation' ? 'validation'
     : 'proofreading';
 }
 function paperRestartStepName(stage: SavedPaperRestartStage): string {
   return stage === 'started' ? 'Started' : stage === 'writing' ? 'Write sections'
+    : stage === 'editorial_revision' ? 'Editorial Revision'
     : stage === 'validation' ? 'Validate'
     : 'Proofread';
 }
@@ -3634,7 +3636,9 @@ function unfinishedPaperTarget(step: number, progress?: Partial<PaperProgress> |
 }
 
 function publishedPaperTarget(step: number, progress?: Partial<PaperProgress> | null): SavedPaperRestartStage {
-  if (paperStepIsEditorialRevision(step, progress)) return 'writing';
+  if (paperStepIsEditorialRevision(step, progress))
+    return progress?.optional_stages?.editorial_revision === 'skipped'
+      ? 'editorial_revision' : 'writing';
   const legacyStep = paperUsesEditorialRevision(progress) && step > 5 ? step - 1 : step;
   return legacyStep < 4 ? 'started' : legacyStep === 4 ? 'writing'
     : legacyStep === 5 ? 'validation' : 'typesetting';
@@ -4555,6 +4559,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       onSectionOpened();
       setPaperProgress({
         ...sourceProgress, status: 'interrupted', stage: nextStage, resume_stage: nextStage,
+        ...(proposed.startFresh ? { editorial_stage_version: 1 as const } : {}),
         current: null, total: null,
         started_at: sourceProgress?.started_at ?? new Date().toISOString(),
         elapsed_seconds: sourceProgress?.elapsed_seconds ?? 0, detail: '',
@@ -4661,7 +4666,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       if (controller.signal.aborted) return;
       if (options.source_pdf_sha256 !== paper.pdf_sha256 || options.snapshot_sha256 !== paper.snapshot_sha256)
         throw new Error('The paper has changed. Reopen it before restarting.');
-      const order: SavedPaperRestartStage[] = ['started', 'writing', 'validation', 'typesetting'];
+      const order: SavedPaperRestartStage[] = ['started', 'writing', 'editorial_revision', 'validation', 'typesetting'];
       const available: SavedPaperRestartStage[] = Array.isArray(options.stages)
         ? options.stages.map((item: { id: SavedPaperRestartStage }) => item.id) : [];
       const selected = order.slice(0, order.indexOf(stage) + 1).reverse()
@@ -5210,6 +5215,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     setDraftPaperExpanded(true);
     setPaperProgress({
       status: 'interrupted', stage: 'queued', resume_stage: 'queued',
+      editorial_stage_version: 1,
       current: null, total: null, started_at: new Date().toISOString(),
       elapsed_seconds: 0, detail: '',
     });
@@ -5241,7 +5247,12 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       setConfirmRestartDraft(false);
       setContinuationAvailable(false);
       setResumeDetails(null);
-      setPaperProgress(null);
+      setPaperProgress({
+        status: 'interrupted', stage: 'queued', resume_stage: 'queued',
+        editorial_stage_version: 1,
+        current: null, total: null, started_at: new Date().toISOString(),
+        elapsed_seconds: 0,
+      });
       setNewPaperRequested(true);
       setDraftPaperExpanded(true);
       // The bar-and-arrow is a restart, not a reset requiring another Play.
@@ -5252,6 +5263,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       setNewPaperRequested(true);
       setPaperProgress({
         status: 'interrupted', stage: 'queued',
+        editorial_stage_version: 1,
         current: null, total: null, started_at: new Date().toISOString(),
         elapsed_seconds: 0,
       });
@@ -5319,7 +5331,12 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
         setRestartReady(true);
         setContinuationAvailable(false);
         setResumeDetails(null);
-        setPaperProgress(null);
+        setPaperProgress({
+          status: 'interrupted', stage: 'queued', resume_stage: 'queued',
+          editorial_stage_version: 1,
+          current: null, total: null, started_at: new Date().toISOString(),
+          elapsed_seconds: 0,
+        });
       }
       const preflightParams = new URLSearchParams({
         path, long_form: 'false', expected_project_id: projectId, expected_binding: binding,
@@ -5834,7 +5851,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           <button type="button" className="text-view-link session-start-link" disabled={loading || busy} onClick={() => {
             if (guest) { setConfirmNewPaper(false); setGuestPaperPreview(true); return; }
             setConfirmNewPaper(false); selectPaperRun(crypto.randomUUID().replaceAll('-', ''));
-            setPaperProgress({ status: 'interrupted', stage: 'queued', current: null, total: null, started_at: new Date().toISOString(), elapsed_seconds: 0 }); setNewPaperRequested(true); setDraftPaperExpanded(true);
+            setPaperProgress({ status: 'interrupted', stage: 'queued', editorial_stage_version: 1, current: null, total: null, started_at: new Date().toISOString(), elapsed_seconds: 0 }); setNewPaperRequested(true); setDraftPaperExpanded(true);
             setCheckpointMismatch(null); setRestartableCheckpoint(null); setRestartReady(false);
             setContinuationAvailable(false); setResumeDetails(null); void generatePaper();
           }}>Start Paper</button>
@@ -6103,7 +6120,11 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
               }}
               onSelectStep={!guest && !scoringId && !scoreState.busy
                 ? (step, anchor) => {
-                  const publishedProgress: Partial<PaperProgress> = { editorial_stage_version: paper.generation.editorial_stage_version, stage: 'complete' };
+                  const publishedProgress: Partial<PaperProgress> = {
+                    editorial_stage_version: paper.generation.editorial_stage_version,
+                    optional_stages: paper.generation.optional_stages,
+                    stage: 'complete',
+                  };
                   if (step === paperScoreStep(publishedProgress) && paper.pdf_available) activatePaperScoreStep(!!paper.score,
                     () => void scorePaper(paper),
                     () => void scorePaper(paper));
