@@ -81,6 +81,7 @@ class Provider:
                                 preserve="Necessary consent")] if self.edit else [],
                 rationale="Revise redundant prose." if self.edit else "Existing prose suffices.",
                 blocking_problems=[],
+                editable_ids=[key for node in payload["children"] for key in node["editable_ids"]],
             )
         if model is e.Revision:
             by_path = {tuple(row["path"]): row for row in rows}
