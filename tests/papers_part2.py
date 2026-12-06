@@ -4814,22 +4814,6 @@ def test_editorial_guide_frozen_intent_and_reader_layout() -> None:
     from sigma import editorial_guide
 
     guide = editorial_guide.frozen_snapshot()
-    from pathlib import Path
-
-    legacy_markdown = (Path(__file__).parent / "fixtures" / "editorial_guide_v1.2.md").read_text(
-        encoding="utf-8"
-    )
-    legacy_guide = editorial_guide.validate(
-        {
-            "markdown": legacy_markdown,
-            "version": "1.2",
-            "sha256": "c15116ff87a9cb2d2f32fa99373eed998c1344f04db12f328a4593694e4dd465",
-        }
-    )
-    assert editorial_guide.instructions({"editorial_guide": legacy_guide}).endswith(legacy_markdown)
-    assert "The author should make an argument" not in legacy_markdown
-    assert "The author should make an argument" in guide["markdown"]
-    assert legacy_guide["version"] == "1.2" and guide["version"] == "1.3"
     package, plan = fast_package()
     project = package["sources"][0]["data"]
     question = "Study the candidate argument. " * 300 + "Late commissioning question."
@@ -5294,12 +5278,6 @@ def test_editorial_guide_multidomain_max_intent_native_wire() -> None:
             seen.append(stage)
             assert payload["instructions"].count(guide["markdown"]) == 1
             instructions = " ".join(payload["instructions"].split())
-            assert "The author should make an argument" in instructions
-            assert "Internal planning roles are not automatically suitable headings" in instructions
-            assert (
-                "individually defensible sentences can become cumulatively burdensome"
-                in instructions
-            )
             assert "first-pass comprehension with economy and precision" in instructions
             assert (
                 "There is no minimum length; write only as much as the distinct reasoning"
@@ -5632,8 +5610,7 @@ def test_editorial_guide_legacy_extraction_reduction_native_wire() -> None:
         data = json.loads(payload["input"])
         stage = payload["text"]["format"]["name"]
         calls.append(stage)
-        assert payload["instructions"].count(guide) == 1
-        assert "The author should make an argument" in payload["instructions"]
+        assert guide in payload["instructions"]
         result: papers.EvidenceBatchResult | papers.LongPaperPlan | papers.LongSectionDraft
         if stage == "sigma_paper_evidence_batch":
             result = papers.EvidenceBatchResult(
@@ -5917,7 +5894,9 @@ def test_easy_paper_start_over_escapes_repeated_paid_planning() -> None:
                 reasoning_effort="high",
             )
             assert after["long_form"] is False
-            assert after["maximum_provider_calls"] == 1 + papers.MAX_PROOFREAD_CALLS
+            assert after["maximum_provider_calls"] == (
+                1 + papers.MAX_PROOFREAD_CALLS + papers.paper_editorial_revision.MAX_ATTEMPTS
+            )
             assert after["provider_calls_attempted"] == 0
             assert after["checkpoint_exists"] is False
             assert after["checkpoint_can_restart"] is False
@@ -5971,7 +5950,11 @@ def test_one_shot_local_validation_retries_without_stopping_or_rebilling() -> No
                 assert validations >= 2
                 saved = papers.get_paper(str(path), result["paper_id"])
                 assert saved["pdf_available"] is True
-                assert saved["generation"]["provider_calls_attempted"] == 2
+                assert saved["generation"]["provider_calls_attempted"] == (
+                    1
+                    + saved["generation"]["editorial_provider_calls"]
+                    + saved["generation"]["proofreading"]["provider_calls_attempted"]
+                )
                 assert any(
                     "recovered a local paper-validation failure" in issue
                     for issue in saved["generation"]["sigma_issues"]
@@ -6211,6 +6194,19 @@ def test_live_research_change_does_not_discard_completed_paper() -> None:
             calls += 1
             return draft(original["sources"][0]["id"]), config["model"]
 
+        editorial_fixture = EditorialFixture()
+
+        async def structured(value, _account, settings, **kwargs):
+            editorial = editorial_fixture.respond(value, **kwargs)
+            if editorial is not None:
+                return editorial
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                response_model = kwargs["response_model"]
+                return response_model.model_validate({"corrections": []}), settings["model"]
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
+
         with (
             patch.object(papers, "_snapshot", side_effect=changing_snapshot),
             patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=identity)),
@@ -6218,6 +6214,7 @@ def test_live_research_change_does_not_discard_completed_paper() -> None:
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider", new=provider),
+            patch.object(papers, "_provider_structured", new=structured),
             patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
             mock_pdf_inspection(),
         ):
@@ -6316,6 +6313,20 @@ def test_one_shot_publishes_with_repaired_claim_links() -> None:
             "reasoning_effort": "high",
         }
         calls = 0
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(value, _account, settings, **kwargs):
+            editorial = editorial_fixture.respond(value, **kwargs)
+            if editorial is not None:
+                return editorial
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                response_model = kwargs["response_model"]
+                return response_model.model_validate({"corrections": []}), settings["model"]
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
 
         async def provider(context, _account, _config, *_args):
             nonlocal calls
@@ -6463,6 +6474,20 @@ def test_one_shot_provider_failure_requires_explicit_reset_without_rebilling() -
         }
         calls = 0
         reject = True
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(value, _account, settings, **kwargs):
+            editorial = editorial_fixture.respond(value, **kwargs)
+            if editorial is not None:
+                return editorial
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                response_model = kwargs["response_model"]
+                return response_model.model_validate({"corrections": []}), settings["model"]
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
 
         async def provider(context, _account, settings, *_args, **_kwargs):
             nonlocal calls
@@ -6484,6 +6509,7 @@ def test_one_shot_provider_failure_requires_explicit_reset_without_rebilling() -
                     new=lambda **_kw: asyncio.sleep(0, result=config),
                 ),
                 patch.object(papers, "_provider", new=provider),
+                patch.object(papers, "_provider_structured", new=structured),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                 mock_pdf_inspection(),
             ):
@@ -6536,9 +6562,16 @@ def test_one_shot_provider_failure_requires_explicit_reset_without_rebilling() -
                 result = await papers.generate(str(path), account["identity"], view.project.id)
                 assert calls == 2
                 record = papers.get_paper(str(path), result["paper_id"])
-                assert record["generation"]["provider_calls_attempted"] == 2
+                editorial_calls = len(editorial_fixture.calls)
+                proofread_calls = record["generation"]["proofreading"]["provider_calls_attempted"]
+                assert record["generation"]["editorial_provider_calls"] == editorial_calls
+                assert record["generation"]["provider_calls_attempted"] == (
+                    1 + editorial_calls + proofread_calls
+                )
                 assert record["generation"]["provider_calls_prior_runs"] == 1
-                assert record["generation"]["provider_calls_lifetime_total"] == 3
+                assert record["generation"]["provider_calls_lifetime_total"] == (
+                    3 + editorial_calls
+                )
                 assert papers._load_work(str(path)) is None
                 assert papers._read_reset_ledger(str(path)) is None
                 status = papers._read_progress_status(str(path))

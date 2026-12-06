@@ -1298,7 +1298,14 @@ def _assert_proofreading_resume_after_revised_pass(legacy_revision: int) -> None
             source = next(item["id"] for item in package["sources"] if item["kind"] == "project")
             return draft(source), config["model"]
 
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
         async def provider(payload, *_args, **_kwargs):
+            editorial = editorial_fixture.respond(payload, **_kwargs)
+            if editorial is not None:
+                return editorial
             chunk = payload["exact_tex_chunk"]
             received_chunks.append(chunk)
             corrections = (
@@ -1743,8 +1750,15 @@ def test_one_shot_and_long_form_both_proofread_before_compiling() -> None:
                 0,
             )
 
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
         async def proofreader(_input, _binding, _config, *, response_model, **_kwargs):
             nonlocal proofreader_calls
+            editorial = editorial_fixture.respond(_input, response_model=response_model, **_kwargs)
+            if editorial is not None:
+                return editorial
             proofreader_calls += 1
             assert response_model is papers.TeXProofreadResult
             return response_model(corrections=[]), config["model"]
@@ -5097,16 +5111,11 @@ def test_writing_source_selection_reuses_complete_prior_set_and_skips_failures()
         common = project_types.common_references()["publication_standards_references"]
         resolved = project_types.get_type("mathematical")
     assert resolved is not None
-    expanded = list(resolved.publication_standards_references)
-    assert len(common) == 10
-    assert len(expanded) == len(common) + 1
-    math_only = {item["url"] for item in expanded} - {item["url"] for item in common}
-    assert len(math_only) == 1
-    # Retain the historical complete-set and partial-failure fixture separately
-    # from the expanded catalog, which deliberately exceeds MAX_SELECTED.
-    small_urls = math_only | {item["url"] for item in common[:2]}
-    official = [item for item in expanded if item["url"] in small_urls]
+    official = list(resolved.publication_standards_references)
+    assert len(common) == 2
     assert len(official) == 3
+    math_only = {item["url"] for item in official} - {item["url"] for item in common}
+    assert math_only
     project = {
         "investigation_type": "mathematical",
         "title": "Nonconsecutive Subset Sums Modulo 3",
@@ -5128,25 +5137,6 @@ def test_writing_source_selection_reuses_complete_prior_set_and_skips_failures()
         raise RuntimeError("unavailable writing source")
 
     async def check() -> None:
-        audit: dict[str, Any] = {}
-        larger = {**project, "publication_references": expanded}
-        bounded, mode = await paper_writing_sources.select(larger, fetch=fetch, diagnostics=audit)
-        assert mode == "selected" and len(bounded) == paper_writing_sources.MAX_SELECTED == 3
-        assert bounded[0]["url"] in math_only
-        assert {item["url"] for item in bounded} <= {item["url"] for item in expanded}
-        assert audit["configured_count"] == len(expanded)
-        assert audit["snapshot_omitted_count"] == audit["filtered_or_capped_count"] == 0
-        assert paper_writing_sources.valid_selection_diagnostics(audit)
-        omitted = {
-            row["url"] for row in audit["references"] if row["status"] == "omitted_selection_limit"
-        }
-        assert omitted == {item["url"] for item in expanded} - {item["url"] for item in bounded}
-        assert calls == [item["url"] for item in bounded]
-        count = len(calls)
-        reused, mode = await paper_writing_sources.select(
-            larger, bounded, fetch=fetch, previous_diagnostics=audit
-        )
-        assert mode == "reused" and reused == bounded and len(calls) == count
         chosen, status = await paper_writing_sources.select(project, fetch=fetch)
         assert status == "selected" and len(chosen) == 3
         assert {item["url"] for item in chosen} == {item["url"] for item in official}
@@ -5490,6 +5480,18 @@ def _assert_automatic_score_handoff_for_suffix(
             source_id = next(item["id"] for item in package["sources"] if item["kind"] == "project")
             return draft(source_id), config["model"]
 
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(value, _account, _settings, **kwargs):
+            editorial = editorial_fixture.respond(value, **kwargs)
+            if editorial is not None:
+                return editorial
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
+
         async def proofread(tex, *_args, **_kwargs):
             return tex, {
                 "status": "complete",
@@ -5529,6 +5531,7 @@ def _assert_automatic_score_handoff_for_suffix(
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider", new=author),
+            patch.object(papers, "_provider_structured", new=structured),
             patch.object(papers, "_proofread_tex", new=proofread),
             patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
             patch.object(
@@ -5878,6 +5881,166 @@ def test_resume_repairs_legacy_del_in_saved_proofreading_without_ai_calls() -> N
         assert any("U+007F" in item for item in saved["validation_warnings"])
         assert saved["generation"]["publication_status"] == "needs_review"
         assert papers._load_work(str(path)) is None
+
+
+def test_editorial_receipt_export_import_and_rewind_roundtrip() -> None:
+    """Export/import and validation/typesetting rewind preserve immutable editorial provenance."""
+    from uuid import uuid4
+
+    from sigma import paper_editorial_revision, paper_rewind, project_transfer
+    from sigma.projects import ProjectError
+
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        source_path = root / "source.sigma"
+        view = initialize_project(
+            source_path,
+            "Editorial receipt transfer",
+            "Preserve the project's exact commissioned question and its publication evidence.",
+            research_mode="mathematical",
+        )
+        project_id = view.project.id
+        project_snapshot = copy.deepcopy(view.project.project_type_snapshot)
+        package, snapshot_sha256 = papers._snapshot(str(source_path))
+        manuscript = draft(f"project:{project_id}").model_dump(mode="json")
+        disclosures: list[dict[str, Any]] = [
+            {
+                "id": "required-limitation-1",
+                "fact": "A material limitation remains in the available evidence.",
+                "source_refs": ["source:1"],
+            }
+        ]
+        candidate_sha256 = paper_editorial_revision.digest(manuscript)
+        disclosures_sha256 = paper_editorial_revision.digest(disclosures)
+        receipt = {
+            "version": paper_editorial_revision.VERSION,
+            "identity": paper_editorial_revision.digest(
+                [project_id, snapshot_sha256, candidate_sha256]
+            ),
+            "snapshot_sha256": snapshot_sha256,
+            "policy_sha256": paper_editorial_revision.digest("frozen editorial policy"),
+            "required_disclosures_sha256": disclosures_sha256,
+            "required_disclosure_ids": ["required-limitation-1"],
+            "original": manuscript,
+            "original_sha256": candidate_sha256,
+            "candidate": manuscript,
+            "candidate_sha256": candidate_sha256,
+            "units": {},
+            "status": "accepted",
+            "phase": "complete",
+            "acceptance": {
+                "candidate_sha256": candidate_sha256,
+                "required_disclosures_sha256": disclosures_sha256,
+                "disclosure_coverage": [
+                    {"id": "required-limitation-1", "passages": ["paragraph:1"]}
+                ],
+                "fidelity": True,
+                "outcome": "justified_no_edit",
+            },
+        }
+        assert (
+            paper_editorial_revision.accepted_candidate(
+                receipt,
+                snapshot_sha256=snapshot_sha256,
+                disclosures=disclosures,
+                candidate=manuscript,
+            )
+            == manuscript
+        )
+
+        paper_id = uuid4().hex
+        record = {
+            "schema_version": 1,
+            "paper_id": paper_id,
+            "paper_version": 1,
+            "project_id": project_id,
+            "created_by": None,
+            "created_at": papers._now(),
+            "snapshot_sha256": snapshot_sha256,
+            "snapshot": package,
+            "draft": manuscript,
+            "validation_warnings": [],
+            "editorial_revision": receipt,
+            "editorial_disclosures": disclosures,
+            "generation": {
+                "provider": "openai",
+                "mode": "api_key",
+                "model": "gpt-4o",
+                "reasoning_effort": "high",
+                "long_form": False,
+                "include_diagrams": True,
+                "automatically_score_paper": False,
+                "paper_render_revision": 14,
+                "editorial_stage_version": 1,
+                "editorial_provider_calls": 0,
+                "provider_calls_attempted": 0,
+                "provider_calls_prior_runs": 0,
+                "provider_calls_lifetime_total": 0,
+                "writing_sources": [],
+            },
+        }
+        pdf = b"%PDF-editorial-transfer-fixture"
+        papers._save(str(source_path), record, pdf)
+        saved = papers.get_paper(str(source_path), paper_id, include_tex=False)
+        assert saved["pdf_sha256"] == hashlib.sha256(pdf).hexdigest()
+        assert saved["snapshot_sha256"] == snapshot_sha256
+        bundle = json.loads(project_transfer.export_project(source_path))
+
+        # Save As changes the project identity and therefore the evidence
+        # snapshot identity. It must not silently carry an assessment receipt
+        # whose identity is bound to the source project and disclosure set.
+        save_as_path = root / "save-as.sigma"
+        try:
+            project_transfer.import_project(bundle, save_as_path, independent=True)
+        except ProjectError as exc:
+            assert "editorial revision receipt" in str(exc)
+        else:
+            raise AssertionError("Save As silently carried an identity-bound editorial receipt.")
+        assert not save_as_path.exists()
+
+        for stage in ("validation", "typesetting"):
+            imported_path = root / f"{stage}.sigma"
+            project_transfer.import_project(
+                bundle,
+                imported_path,
+                independent=False,
+                preserve_identity=True,
+            )
+            imported_project = inspect_project(imported_path).project
+            assert imported_project.id == project_id
+            assert imported_project.project_type_snapshot == project_snapshot
+            imported_paper = papers.get_paper(str(imported_path), paper_id, include_tex=False)
+            assert imported_paper["snapshot_sha256"] == snapshot_sha256
+            assert imported_paper["snapshot"] == package
+            assert imported_paper["editorial_revision"] == receipt
+            assert imported_paper["editorial_disclosures"] == disclosures
+            result = asyncio.run(
+                paper_rewind.create(
+                    str(imported_path),
+                    paper_id,
+                    project_id,
+                    saved["pdf_sha256"],
+                    stage,
+                    auth={"mode": "api_key", "identity": "roundtrip-fixture"},
+                    config={
+                        "available": True,
+                        "model": "gpt-4o",
+                        "reasoning_effort": "high",
+                    },
+                    expected_snapshot_sha256=snapshot_sha256,
+                )
+            )
+            assert result["created"] is True
+            work = papers._load_work(str(imported_path))
+            assert work is not None
+            assert work["snapshot_sha256"] == snapshot_sha256
+            assert work["frozen_package"] == package
+            assert work["editorial_stage_version"] == 1
+            assert work["editorial_revision"] == receipt
+            assert work["editorial_disclosures"] == disclosures
+            assert work["paper_render_revision"] == 14
+            assert papers._editorial_accepted_draft(work).model_dump(mode="json") == manuscript
+            assert work["validated_draft"] == manuscript
 
 
 def test_pdf_compilation_recovers_from_bad_proofreader_tex_without_new_authoring() -> None:

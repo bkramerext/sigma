@@ -747,6 +747,20 @@ def stat_mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
 
+def assert_frozen_catalog_references(client: httpx.Client, path: str) -> None:
+    """Check exact effective guidance after restart or backup restoration."""
+    catalog = request(client, "GET", "/api/project-types").json()
+    snapshot = request(client, "GET", "/api/projects/inspect", params={"path": path}).json()[
+        "project"
+    ]["project_type_snapshot"]
+    literature = next(item for item in catalog["project_types"] if item["id"] == "literature")
+    for field in ("research_standards_references", "publication_standards_references"):
+        expected = {ref["url"] for ref in catalog["common_references"][field]} | {
+            ref["url"] for ref in literature[field]
+        }
+        assert {ref["url"] for ref in snapshot[field]} == expected
+
+
 def check_private_diagnostic_api(
     owner: httpx.Client, other: httpx.Client, source: str, source_id: str
 ) -> None:
@@ -1032,20 +1046,6 @@ def check_private_diagnostic_api(
     print("PASS authenticated nonempty diagnostic transfer, private backup and Save As")
 
 
-def assert_frozen_catalog_references(client: httpx.Client, path: str) -> None:
-    """Check exact effective guidance after restart or backup restoration."""
-    catalog = request(client, "GET", "/api/project-types").json()
-    snapshot = request(client, "GET", "/api/projects/inspect", params={"path": path}).json()[
-        "project"
-    ]["project_type_snapshot"]
-    literature = next(item for item in catalog["project_types"] if item["id"] == "literature")
-    for field in ("research_standards_references", "publication_standards_references"):
-        expected = {ref["url"] for ref in catalog["common_references"][field]} | {
-            ref["url"] for ref in literature[field]
-        }
-        assert {ref["url"] for ref in snapshot[field]} == expected
-
-
 def main() -> None:
     check_proposal_cancellation_scope()
     with TemporaryDirectory(prefix="sigma-cloud-workspaces-") as temporary:
@@ -1091,6 +1091,7 @@ def main() -> None:
                     params={"path": a_path},
                 )
                 assert paper.content.startswith(b"%PDF-1.4") and paper.content.endswith(b"%%EOF\n")
+                assert_frozen_catalog_references(user_a, a_path)
                 reloaded_types = request(user_a, "GET", "/api/project-types").json()[
                     "project_types"
                 ]
@@ -1142,7 +1143,6 @@ def main() -> None:
                     params={"path": a_path},
                 )
                 assert paper.content.startswith(b"%PDF-1.4") and paper.content.endswith(b"%%EOF\n")
-                assert_frozen_catalog_references(user_a, a_path)
             with (
                 httpx.Client(base_url=restored.url, headers=identity("subject-a")) as user_a,
                 httpx.Client(base_url=restored.url, headers=identity("subject-b")) as user_b,

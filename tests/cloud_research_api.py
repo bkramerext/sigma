@@ -406,6 +406,12 @@ def main() -> None:
                 provider_cancel_mode = False
                 provider_cancel_started = threading.Event()
 
+                from editorial_fixture import EditorialFixture
+
+                from sigma import paper_editorial_revision
+
+                editorial_fixture = EditorialFixture()
+
                 async def provider_fixture(request):
                     nonlocal paper_long_evidence_ref, provider_calls, response_dispatches
                     provider_calls += 1
@@ -442,10 +448,55 @@ def main() -> None:
                         )
                     if provider_status != 200:
                         return httpx.Response(provider_status, json={"error": "fixture failure"})
+                    if request.url.path == "/v1/responses":
+                        common_payload = json.loads(request.content)
+                        common_schema = common_payload["text"]["format"]["name"]
+                        if common_schema.startswith("sigma_editorial_"):
+                            packet = json.loads(common_payload["input"])
+                            model_name = common_schema.removeprefix("sigma_editorial_")
+                            response_model = getattr(paper_editorial_revision, model_name.title())
+                            editorial_result = editorial_fixture.respond_packet(
+                                common_schema, packet, response_model
+                            )
+                            assert editorial_result is not None
+                            editorial, _model_name = editorial_result
+                            return httpx.Response(
+                                200,
+                                json={
+                                    "status": "completed",
+                                    "model": common_payload["model"],
+                                    "usage": {
+                                        "input_tokens": 180,
+                                        "output_tokens": 120,
+                                        "input_tokens_details": {"cached_tokens": 0},
+                                    },
+                                    "output": [
+                                        {
+                                            "type": "message",
+                                            "content": [
+                                                {
+                                                    "type": "output_text",
+                                                    "text": json.dumps(editorial.model_dump()),
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                },
+                            )
                     if paper_long_mode:
                         payload = json.loads(request.content)
                         schema_name = payload["text"]["format"]["name"]
-                        if schema_name == "sigma_tex_proofread_patches":
+                        if schema_name.startswith("sigma_editorial_"):
+                            packet = json.loads(payload["input"])
+                            model_name = schema_name.removeprefix("sigma_editorial_")
+                            response_model = getattr(paper_editorial_revision, model_name.title())
+                            editorial_result = editorial_fixture.respond_packet(
+                                schema_name, packet, response_model
+                            )
+                            assert editorial_result is not None
+                            editorial, _model_name = editorial_result
+                            output = editorial.model_dump()
+                        elif schema_name == "sigma_tex_proofread_patches":
                             output = {"corrections": []}
                         elif schema_name == "sigma_paper_evidence_batch":
                             batch = json.loads(payload["input"])
@@ -878,7 +929,10 @@ def main() -> None:
                     (paper_project_id,),
                 ).fetchone()[0]
                 db.close()
-                assert paper_audit == 2  # authoring plus mandatory TeX proofreading
+                assert paper_audit == 2 + len(editorial_fixture.calls)
+                assert {
+                    name.removeprefix("sigma_editorial_") for name in editorial_fixture.calls
+                } >= {"diagnosis", "plan", "assessment", "verdict"}
 
                 # Forced long-form generation meters every evidence, plan and
                 # section call and preserves a resumable per-project workflow.
@@ -888,6 +942,7 @@ def main() -> None:
                     params={"path": paper_path, "long_form": "true"},
                 ).json()
                 long_calls_before = provider_calls
+                long_editorial_calls_before = len(editorial_fixture.calls)
                 with (
                     patch.object(papers, "_compile_pdf", return_value=b"%PDF-1.4\nlong fixture\n"),
                     patch.object(papers, "_pdf_text_bounds_diagnostics", return_value=(1, [])),
@@ -920,9 +975,10 @@ def main() -> None:
                 assert long_response.status_code == 200, long_response.text
                 assert '"type": "complete"' in long_response.text, long_response.text
                 # Fast path makes one plan call, two section calls, and one
-                # mandatory TeX proofreading call; no separate evidence
-                # extraction call is billed.
-                assert provider_calls - long_calls_before == 4
+                # mandatory TeX proofreading call. Editorial Revision is
+                # additional and its exact dispatches are included here.
+                long_editorial_calls = len(editorial_fixture.calls) - long_editorial_calls_before
+                assert provider_calls - long_calls_before == 4 + long_editorial_calls
                 all_papers = client.get("/api/projects/papers", params={"path": paper_path}).json()[
                     "papers"
                 ]
@@ -942,7 +998,7 @@ def main() -> None:
                     (paper_project_id,),
                 ).fetchone()[0]
                 db.close()
-                assert paper_audit == 6
+                assert paper_audit == 6 + len(editorial_fixture.calls)
 
                 response_body = {
                     "status": "completed",

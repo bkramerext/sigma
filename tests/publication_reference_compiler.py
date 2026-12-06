@@ -408,10 +408,22 @@ def test_mock_paper_author_receives_compiled_guidance_and_reuses_project_cache()
             )
             return [dict(selected)], "selected"
 
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
         async def fake_structured(
-            value, _binding, _config, *, schema_name, response_model, **_kwargs
+            value, _binding, _config, *, schema_name, response_model, **kwargs
         ):
             nonlocal compiler_calls, interrupt_next_compiler
+            editorial = editorial_fixture.respond(
+                value,
+                schema_name=schema_name,
+                response_model=response_model,
+                **kwargs,
+            )
+            if editorial is not None:
+                return editorial
             if schema_name == "sigma_publication_reference_compilation":
                 compiler_calls += 1
                 assert response_model is papers.PublicationChecklist
