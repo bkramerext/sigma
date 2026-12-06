@@ -21,7 +21,6 @@ from unittest.mock import patch
 
 import httpx
 import pypdfium2
-
 from editorial_fixture import EditorialFixture
 
 from sigma import papers
