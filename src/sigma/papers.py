@@ -7273,7 +7273,7 @@ def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
             (source["data"] for source in package["sources"] if source["kind"] == "project"), {}
         )
         warnings = _intent_coverage_warnings(draft, project) + warnings
-        if package["editorial_guide"].get("version") in {"1.1", "1.2"}:
+        if package["editorial_guide"].get("version") in {"1.1", "1.2", "1.3"}:
             from sigma import publication_audit
 
             warnings.extend(publication_audit.editorial_warnings(draft.model_dump()))
@@ -8601,7 +8601,7 @@ def _publication_boundary_audit_for_render(
     guide_version: str | None,
 ) -> list[str]:
     audit = _format_boundary_audit(candidates)
-    if revision >= 11 and not math_style and guide_version == "1.2" and include_validation_notes:
+    if revision >= 11 and not math_style and guide_version in {"1.2", "1.3"} and include_validation_notes:
         # The old exact accounting projection, with scope mappings and
         # provenance, belongs in the opt-in diagnostic appendix.
         audit.extend(
@@ -10718,6 +10718,8 @@ def _tex(
                 remaining.append(item)
                 seen.add(normalized)
         for item in publication_boundaries or []:
+            if item in covered_disclosures:
+                continue
             normalized = " ".join(item.split())
             if normalized not in seen:
                 remaining.append(item)
@@ -10737,8 +10739,12 @@ def _tex(
     if conclusions:
         parts.append(article_sources(draft.conclusion_claim_ids, "\n".join(conclusions)))
     if reader_research_boundaries and publication_boundaries is None:
-        parts.append(r"\section{Additional evidence boundaries}")
-        parts += [article_paragraph(item) + "\n" for item in reader_research_boundaries]
+        remaining_boundaries = [
+            item for item in reader_research_boundaries if item not in covered_disclosures
+        ]
+        if remaining_boundaries:
+            parts.append(r"\section{Additional evidence boundaries}")
+            parts += [article_paragraph(item) + "\n" for item in remaining_boundaries]
     # Dependencies without a literal name match in a linked paragraph remain
     # visible; never silently drop a valid citation or an unresolved authority.
     outstanding_dependencies = [
@@ -12297,7 +12303,7 @@ async def _generate_long_draft(
         and state.get("evidence_strategy") == "structured_v1"
         and not state.get("plan")
         and not state.get("section_drafts")
-        and package.get("editorial_guide", {}).get("version") == "1.2"
+        and package.get("editorial_guide", {}).get("version") in {"1.2", "1.3"}
     ):
         notes, omissions = _structured_evidence_index(package)
         state.update(
@@ -15917,6 +15923,7 @@ async def _generate_impl(
                     kind=expected_kind,
                 )
                 work["frozen_package"] = package
+                work["editorial_stage_version"] = 1
                 work["writing_sources"] = writing_sources
                 work["writing_source_selection"] = writing_selection
                 work["include_diagrams"] = include_diagrams
@@ -16080,6 +16087,7 @@ async def _generate_impl(
                         kind="one_shot",
                     )
                     work["include_diagrams"] = include_diagrams
+                    work["editorial_stage_version"] = 1
                 work["writing_sources"] = writing_sources
                 work["writing_source_selection"] = writing_selection
                 work["include_diagrams"] = include_diagrams
@@ -16187,6 +16195,7 @@ async def _generate_impl(
                     config["reasoning_effort"],
                 )
                 work["include_diagrams"] = include_diagrams
+                work["editorial_stage_version"] = 1
                 work["writing_sources"] = writing_sources
                 work["writing_source_selection"] = writing_selection
                 work["frozen_package"] = package
