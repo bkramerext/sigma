@@ -176,7 +176,7 @@ def main_part1() -> None:
     test_frozen_evidence_checkpoint_survives_live_research_drift()
     test_one_shot_local_validation_retries_without_stopping_or_rebilling()
     test_table_cross_section_claim_is_omitted_without_losing_authored_prose()
-    test_optional_table_tex_failure_keeps_paper_and_publishes_text_pdf()
+    test_optional_table_tex_failure_preserves_editorially_accepted_manuscript()
     test_persistent_invalid_paper_validation_still_blocks_publication()
     test_long_paper_planning_timeout_is_stage_specific()
     test_paper_section_count_tracks_scientific_complexity()
