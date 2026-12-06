@@ -8488,8 +8488,7 @@ def _publication_boundaries_for_render(
 
 
 _MATERIAL_OMISSION_DISCLOSURE = (
-    "Some research evidence could not be included in this analysis and may affect "
-    "its conclusions."
+    "Some research evidence could not be included in this analysis and may affect its conclusions."
 )
 
 
@@ -8511,7 +8510,9 @@ def _editorial_disclosure_facts(
     The complete ledger and omission inventory remain separately auditable.
     """
     candidates = _research_boundary_candidates(draft, package, preserve_scope=True)
-    facts = _publication_boundaries_for_render(draft, package, candidates, 14, math_style=math_style)
+    facts = _publication_boundaries_for_render(
+        draft, package, candidates, 14, math_style=math_style
+    )
     result = [
         {"id": _editorial_disclosure_id(fact), "fact": fact, "source_refs": []}
         for fact in dict.fromkeys(facts)
@@ -9554,12 +9555,16 @@ def _tex(
             if not labels:
                 return ""
             return (
-                r"\par\smallskip{" + size + " Other linked documents (support not verified): "
+                r"\par\smallskip{"
+                + size
+                + " Other linked documents (support not verified): "
                 + esc("; ".join(labels))
                 + "}"
             )
         return (
-            r"\par\smallskip{" + size + " Evidence: "
+            r"\par\smallskip{"
+            + size
+            + " Evidence: "
             + esc(readable_refs(visual.evidence_refs))
             + "; claims: "
             + esc(", ".join(visual.claim_ids))
@@ -10764,7 +10769,9 @@ def _tex(
                     details += "Cited extract is partial."
             else:
                 details += (
-                    "Saved extract (partial). " if entry["incomplete_extract"] else "Saved extract. "
+                    "Saved extract (partial). "
+                    if entry["incomplete_extract"]
+                    else "Saved extract. "
                 )
                 details += "Document version " + entry["content_sha256"][:12] + "."
             parts.append(r"\bibitem{" + entry["key"] + "} " + esc(details))
