@@ -6532,7 +6532,7 @@ def test_one_shot_provider_failure_requires_explicit_reset_without_rebilling() -
                 proofread_calls = record["generation"]["proofreading"]["provider_calls_attempted"]
                 assert record["generation"]["editorial_provider_calls"] == editorial_calls
                 assert record["generation"]["provider_calls_attempted"] == (
-                    2 + editorial_calls + proofread_calls
+                    1 + editorial_calls + proofread_calls
                 )
                 assert record["generation"]["provider_calls_prior_runs"] == 1
                 assert record["generation"]["provider_calls_lifetime_total"] == (
