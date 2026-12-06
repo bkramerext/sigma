@@ -406,6 +406,11 @@ def main() -> None:
                 provider_cancel_mode = False
                 provider_cancel_started = threading.Event()
 
+                from sigma import paper_editorial_revision
+                from editorial_fixture import EditorialFixture
+
+                editorial_fixture = EditorialFixture()
+
                 async def provider_fixture(request):
                     nonlocal paper_long_evidence_ref, provider_calls, response_dispatches
                     provider_calls += 1
@@ -445,7 +450,15 @@ def main() -> None:
                     if paper_long_mode:
                         payload = json.loads(request.content)
                         schema_name = payload["text"]["format"]["name"]
-                        if schema_name == "sigma_tex_proofread_patches":
+                        if schema_name.startswith("sigma_editorial_"):
+                            packet = json.loads(payload["input"])
+                            model_name = schema_name.removeprefix("sigma_editorial_")
+                            response_model = getattr(paper_editorial_revision, model_name.title())
+                            editorial = editorial_fixture.respond_packet(
+                                schema_name, packet, response_model
+                            )
+                            output = editorial.model_dump()
+                        elif schema_name == "sigma_tex_proofread_patches":
                             output = {"corrections": []}
                         elif schema_name == "sigma_paper_evidence_batch":
                             batch = json.loads(payload["input"])
