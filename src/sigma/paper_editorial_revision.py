@@ -257,7 +257,8 @@ _PROTECTED = re.compile(
 
 
 def _tokens(text: str) -> list[str]:
-    return sorted(match.group() for match in _PROTECTED.finditer(text))
+    """Preserve protected notation and references in their original occurrence order."""
+    return [match.group() for match in _PROTECTED.finditer(text)]
 
 
 def apply_edits(original: dict, rows: list[dict], edits: list[Patch]) -> tuple[dict, list[dict]]:
