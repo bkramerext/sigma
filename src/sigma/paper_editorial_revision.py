@@ -245,9 +245,7 @@ def _tokens(text: str) -> list[str]:
     return sorted(match.group() for match in _PROTECTED.finditer(text))
 
 
-def apply_edits(
-    original: dict, rows: list[dict], edits: list[Patch]
-) -> tuple[dict, list[dict]]:
+def apply_edits(original: dict, rows: list[dict], edits: list[Patch]) -> tuple[dict, list[dict]]:
     """Atomic exact patches; section order and visual inventory are immutable."""
     indexed = {row["id"]: row for row in rows}
     by_id = {edit.id: edit for edit in edits}
@@ -308,6 +306,7 @@ def apply_edits(
         for example in section.get("examples", []):
             anchor = example["after_paragraph"] - 1
             destination = mapping.get(anchor, anchor)
+            _require(destination is not None, "Editorial consolidation loses an example anchor.")
             _require(destination in survivors, "Editorial consolidation loses an example anchor.")
             example["after_paragraph"] = survivors.index(destination) + 1
         section["paragraphs"] = [new[index] for index in survivors]
@@ -404,6 +403,8 @@ def accepted_candidate(
         == sorted(checkpoint.get("required_disclosure_ids", [])),
         "Editorial acceptance receipt is inconsistent.",
     )
+    if not isinstance(candidate, dict):
+        raise EditorialError("Editorial acceptance receipt has no candidate manuscript.")
     return deepcopy(candidate)
 
 
