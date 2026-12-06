@@ -158,6 +158,7 @@ class Provider:
                 patterns=[],
                 qualifications=[],
                 dependencies=[],
+                disclosures=[],
                 editable_ids=[
                     key for node in payload["children"] for key in node.get("editable_ids", [])
                 ],
