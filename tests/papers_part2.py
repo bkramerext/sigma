@@ -6082,6 +6082,21 @@ def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
                 }
             ), config["model"]
 
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(context, _account, settings, **kwargs):
+            editorial = editorial_fixture.respond(context, **kwargs)
+            if editorial is not None:
+                return editorial
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                response_model = kwargs["response_model"]
+                return response_model.model_validate({"corrections": []}), settings["model"]
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
+
         def compile_tex(tex, **_kwargs):
             nonlocal compile_attempts
             compile_attempts += 1
@@ -6111,6 +6126,7 @@ def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider", new=author),
+            patch.object(papers, "_provider_structured", new=structured),
             patch.object(papers, "_compile_pdf", new=compile_tex),
             (
                 nullcontext()
