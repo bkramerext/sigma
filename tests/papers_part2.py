@@ -31,8 +31,10 @@ from sigma.projects import ProjectError, initialize_project, inspect_project, re
 _NATIVE_PUBLICATION_HEADROOM = papers._publication_compiler_has_writing_headroom
 
 if __package__:
+    from .editorial_fixture import EditorialFixture
     from .papers_part1 import draft, fast_package, mock_pdf_inspection
 else:
+    from editorial_fixture import EditorialFixture
     from papers_part1 import draft, fast_package, mock_pdf_inspection
 
 
