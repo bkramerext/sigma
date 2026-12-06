@@ -12578,9 +12578,8 @@ Return the complete plan JSON matching the schema."""
             "research material, not user-supplied Source Material. A passage is not independent "
             "verification."
         )
-    if (
-        package.get("editorial_guide", {}).get("version") in {"1.2", "1.3"}
-        and not state.get("plan")
+    if package.get("editorial_guide", {}).get("version") in {"1.2", "1.3"} and not state.get(
+        "plan"
     ):
         boundary_budget = max(0, min(12_000, 212_000 - len(_json(plan_input))))
         material_context = _publication_material_boundary_context(
