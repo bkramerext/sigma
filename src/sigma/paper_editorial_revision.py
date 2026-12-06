@@ -775,9 +775,7 @@ async def revise(
                 )
                 _exact([patch.id for patch in result.edits], issue.targets, "patch targets")
                 edits.extend(result.edits)
-            candidate, paired = apply_edits(
-                original, rows, edits, section_order=plan.section_order
-            )
+            candidate, paired = apply_edits(original, rows, edits, section_order=plan.section_order)
             _require(validate(deepcopy(candidate)) == candidate, "Candidate is not canonical.")
             state["candidate"] = candidate
             state["candidate_sha256"] = digest(candidate)
