@@ -22,14 +22,30 @@ def manuscript() -> dict:
                     "The response cannot proceed without consent.",
                 ],
                 "claim_ids": ["C1"],
-                "examples": [{"title": "Example", "text": "A conditional case.",
-                              "after_paragraph": 2, "claim_ids": ["C1"]}],
+                "examples": [
+                    {
+                        "title": "Example",
+                        "text": "A conditional case.",
+                        "after_paragraph": 2,
+                        "claim_ids": ["C1"],
+                    }
+                ],
             }
         ],
-        "claims": [{"id": "C1", "status": "conditional",
-                    "statement": "Consent is necessary.", "evidence_refs": ["source:test"]}],
-        "diagrams": [{"caption": "Sequence of decisions", "placement_after_section":
-                      "The judgment this supports"}],
+        "claims": [
+            {
+                "id": "C1",
+                "status": "conditional",
+                "statement": "Consent is necessary.",
+                "evidence_refs": ["source:test"],
+            }
+        ],
+        "diagrams": [
+            {
+                "caption": "Sequence of decisions",
+                "placement_after_section": "The judgment this supports",
+            }
+        ],
         "limitations": ["The response remains conditional."],
     }
 
@@ -42,6 +58,7 @@ class Provider:
         self.rows: dict[str, dict] = {}
         self.covered: list[str] = []
         self.interrupt = False
+        self.block_cross_section = False
 
     async def __call__(self, name, payload, prompt, model, usage):
         self.calls.append(name)
@@ -55,9 +72,13 @@ class Provider:
             self.rows.update({row["id"]: row for row in rows})
             return model(
                 passages=[
-                    e.Passage(id=row["id"], argument_role="Evidence or argument",
-                              proposition=str(row["value"])[:100],
-                              qualification="Preserve conditionality", dependencies=[])
+                    e.Passage(
+                        id=row["id"],
+                        argument_role="Evidence or argument",
+                        proposition=str(row["value"])[:100],
+                        qualification="Preserve conditionality",
+                        dependencies=[],
+                    )
                     for row in rows
                 ],
                 patterns=[],
@@ -65,8 +86,10 @@ class Provider:
             )
         if model is e.Plan:
             targets = [
-                key for key, row in self.rows.items()
-                if row["path"] in [
+                key
+                for key, row in self.rows.items()
+                if row["path"]
+                in [
                     ["sections", 0, "heading"],
                     ["sections", 0, "paragraphs", 0],
                     ["sections", 0, "paragraphs", 1],
@@ -77,10 +100,35 @@ class Provider:
                 argument="Consent is a necessary condition.",
                 patterns=[],
                 qualifications=[],
-                issues=[e.Issue(targets=targets, dependencies=[], purpose="Consolidate repetition",
-                                preserve="Necessary consent")] if self.edit else [],
+                issues=[
+                    e.Issue(
+                        targets=targets,
+                        dependencies=[],
+                        purpose="Consolidate repetition",
+                        preserve="Necessary consent",
+                    )
+                ]
+                if self.edit
+                else [],
                 rationale="Revise redundant prose." if self.edit else "Existing prose suffices.",
-                blocking_problems=[],
+                blocking_problems=(
+                    [
+                        e.Finding(
+                            ids=targets,
+                            explanation="A material cross-section paragraph move is required.",
+                        )
+                    ]
+                    if self.block_cross_section
+                    else []
+                ),
+                editable_ids=[key for node in payload["children"] for key in node["editable_ids"]],
+                section_order=[
+                    key
+                    for key, row in self.rows.items()
+                    if row["path"][:1] == ["sections"]
+                    and len(row["path"]) == 3
+                    and row["path"][2] == "heading"
+                ],
             )
         if model is e.Revision:
             by_path = {tuple(row["path"]): row for row in rows}
@@ -89,41 +137,56 @@ class Provider:
             for row in rows:
                 path = row["path"]
                 replacement = (
-                    "Consent and response" if path[-1] == "heading"
-                    else "Consent is necessary for the response." if path[-1] == 0
+                    "Consent and response"
+                    if path[-1] == "heading"
+                    else "Consent is necessary for the response."
+                    if path[-1] == 0
                     else ""
                 )
-                patches.append(e.Patch(
-                    id=row["id"], expected_sha256=row["sha256"],
-                    replacement=replacement, consolidated_into=target if not replacement else None,
-                    rationale="Preserve the conditional claim."
-                ))
+                patches.append(
+                    e.Patch(
+                        id=row["id"],
+                        expected_sha256=row["sha256"],
+                        replacement=replacement,
+                        consolidated_into=target if not replacement else None,
+                        rationale="Preserve the conditional claim.",
+                    )
+                )
             return model(edits=patches)
         if model is e.Assessment:
             self.covered.extend(row["id"] for row in rows)
             found = [
-                row["id"] for row in rows
+                row["id"]
+                for row in rows
                 if row["path"] == ["limitations", 0] and row["candidate_path"] is not None
             ]
             return model(
-                reviewed=[row["id"] for row in rows], fidelity=not self.reject,
-                problems=[], editorial_findings=[],
+                reviewed=[row["id"] for row in rows],
+                fidelity=not self.reject,
+                problems=[],
+                editorial_findings=[],
                 disclosures=[e.Disclosure(id="conditional", passages=found)] if found else [],
                 summary="Reviewed original and revised passages.",
             )
         if model is e.Summary:
             return model(
                 children=[node["id"] for node in payload["children"]],
-                outline="Consent conditions response.", patterns=[], qualifications=[],
+                outline="Consent conditions response.",
+                patterns=[],
+                qualifications=[],
                 dependencies=[],
-                editable_ids=[key for node in payload["children"]
-                              for key in node.get("editable_ids", [])],
+                disclosures=[],
+                editable_ids=[
+                    key for node in payload["children"] for key in node.get("editable_ids", [])
+                ],
             )
         assert model is e.Verdict
         return model(
-            children=[node["id"] for node in payload["children"]], fidelity=not self.reject,
+            children=[node["id"] for node in payload["children"]],
+            fidelity=not self.reject,
             outcome="improved" if self.edit else "justified_no_edit",
-            resolved_issues=[1] if self.edit else [], problems=[],
+            resolved_issues=[1] if self.edit else [],
+            problems=[],
             rationale="Necessary qualification preserved.",
         )
 
@@ -144,12 +207,23 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
 
     async def run_stage(self, recovery=None):
         return await e.revise(
-            self.original, checkpoint=self.saved, snapshot_sha256="a" * 64,
-            policy="Preserve substantive conditions.", commission={"goal": "Assess response"},
-            disclosures=[{"id": "conditional", "fact": "Response is conditional.",
-                          "source_refs": ["source:test"]}],
-            validate=lambda value: value, call=self.provider, save=self.save,
-            progress=self.progress, recovery_unit=recovery,
+            self.original,
+            checkpoint=self.saved,
+            snapshot_sha256="a" * 64,
+            policy="Preserve substantive conditions.",
+            commission={"goal": "Assess response"},
+            disclosures=[
+                {
+                    "id": "conditional",
+                    "fact": "Response is conditional.",
+                    "source_refs": ["source:test"],
+                }
+            ],
+            validate=lambda value: value,
+            call=self.provider,
+            save=self.save,
+            progress=self.progress,
+            recovery_unit=recovery,
         )
 
     async def test_revision_and_full_assessment(self):
@@ -195,6 +269,15 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         assert self.saved is not None
         self.assertEqual(len(self.saved["units"]["diagnosis-1"]["attempts"]), 2)
 
+    async def test_unsupported_cross_section_move_blocks_acceptance(self):
+        self.provider.block_cross_section = True
+        with self.assertRaises(e.EditorialError):
+            await self.run_stage()
+        assert self.saved is not None
+        self.assertEqual(self.saved["status"], "failed")
+        self.assertEqual(self.saved["original"], self.original)
+        self.assertNotIn("acceptance", self.saved)
+
     async def test_rejection_is_bounded(self):
         self.provider.reject = True
         with self.assertRaises(e.EditorialError):
@@ -206,6 +289,145 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.provider.calls.count("sigma_editorial_verdict"), 2)
         with self.assertRaises(e.EditorialError):
             e.accepted_candidate(self.saved)
+
+    def test_section_reorder_uses_stable_ids_and_preserves_visual_target(self):
+        original = {
+            "title": "Order matters",
+            "sections": [
+                {"heading": "Evidence", "paragraphs": ["The observed result."]},
+                {"heading": "Analysis", "paragraphs": ["The interpretation."]},
+            ],
+            "claims": [],
+            "diagrams": [{"caption": "Figure", "placement_after_section": "Evidence"}],
+        }
+        rows = e.manifest(original)
+        heading_ids = [
+            row["id"]
+            for row in rows
+            if row["path"][:1] == ["sections"]
+            and len(row["path"]) == 3
+            and row["path"][2] == "heading"
+        ]
+        candidate, paired = e.apply_edits(
+            original, rows, [], section_order=list(reversed(heading_ids))
+        )
+        self.assertEqual(
+            [section["heading"] for section in candidate["sections"]],
+            ["Analysis", "Evidence"],
+        )
+        self.assertEqual(candidate["diagrams"][0]["placement_after_section"], "Evidence")
+        evidence_row = next(row for row in paired if row["path"] == ["sections", 0, "heading"])
+        self.assertEqual(evidence_row["candidate_path"], ["sections", 1, "heading"])
+
+    def test_section_reorder_rejects_ambiguous_visual_references(self):
+        original = {
+            "title": "Duplicate sections",
+            "sections": [
+                {"heading": "Evidence", "paragraphs": ["First."]},
+                {"heading": "Evidence", "paragraphs": ["Second."]},
+            ],
+            "claims": [],
+            "diagrams": [{"caption": "Figure", "placement_after_section": "Evidence"}],
+        }
+        rows = e.manifest(original)
+        heading_ids = [
+            row["id"]
+            for row in rows
+            if row["path"][:1] == ["sections"]
+            and len(row["path"]) == 3
+            and row["path"][2] == "heading"
+        ]
+        with self.assertRaises(e.EditorialError):
+            e.apply_edits(original, rows, [], section_order=list(reversed(heading_ids)))
+
+    def test_duplicate_conventional_headings_allow_identity_and_unanchored_reorder(self):
+        original = {
+            "title": "Repeated headings are ordinary",
+            "sections": [
+                {"heading": "Discussion", "paragraphs": ["First result."]},
+                {"heading": "Discussion", "paragraphs": ["Second result."]},
+            ],
+            "claims": [],
+        }
+        rows = e.manifest(original)
+        heading_ids = [
+            row["id"]
+            for row in rows
+            if row["path"][:1] == ["sections"]
+            and len(row["path"]) == 3
+            and row["path"][2] == "heading"
+        ]
+        unchanged, _ = e.apply_edits(original, rows, [], section_order=heading_ids)
+        self.assertEqual(unchanged, original)
+        reordered, _ = e.apply_edits(original, rows, [], section_order=list(reversed(heading_ids)))
+        self.assertEqual(
+            [section["paragraphs"][0] for section in reordered["sections"]],
+            ["Second result.", "First result."],
+        )
+
+    async def test_math_empirical_strategic_and_already_good_manuscript(self):
+        self.provider.edit = False
+        self.original["abstract"] = (
+            "The exact identity $x^2+y^2=z^2$ is retained; empirical effect is "
+            "associated with the intervention, not proven to be caused by it."
+        )
+        self.original["sections"].extend(
+            [
+                {
+                    "heading": "Evidence",
+                    "paragraphs": [
+                        "The observed estimate was 12.5%, subject to the stated sampling limits."
+                    ],
+                },
+                {
+                    "heading": "Strategic implications",
+                    "paragraphs": [
+                        (
+                            "The preferred course trades speed against reversibility; "
+                            "the decision depends on the operator's tolerance for risk."
+                        )
+                    ],
+                },
+            ]
+        )
+        before = deepcopy(self.original)
+        result = await self.run_stage()
+        assert self.saved is not None
+        self.assertEqual(result, before)
+        self.assertEqual(self.saved["acceptance"]["outcome"], "justified_no_edit")
+        self.assertTrue(
+            any(
+                "$x^2+y^2=z^2$" in row["candidate"]
+                for row in [
+                    item
+                    for item in e.apply_edits(before, e.manifest(before), [])[1]
+                    if item["path"] == ["abstract"]
+                ]
+            )
+        )
+
+    def test_protected_token_order_cannot_change(self):
+        original = {
+            "title": "Theorem C1 precedes source:alpha and then 12.",
+            "sections": [],
+            "claims": [],
+        }
+        rows = e.manifest(original)
+        title = rows[0]
+        with self.assertRaises(e.EditorialError):
+            e.apply_edits(
+                original,
+                rows,
+                [
+                    e.Patch(
+                        id=title["id"],
+                        expected_sha256=title["sha256"],
+                        replacement="Theorem 12 follows source:alpha and then C1.",
+                        consolidated_into=None,
+                        rationale="Adversarial reorder",
+                    )
+                ],
+            )
 
     def test_manifest_and_protected_patch(self):
         rows = e.manifest(self.original)
