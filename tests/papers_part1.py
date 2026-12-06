@@ -2482,7 +2482,7 @@ def _exercise_diagram_compile_fallback(*, mixed: bool) -> None:
             "model": "fixture-model",
             "reasoning_effort": "high",
         }
-        package, snapshot_hash = papers._snapshot(str(path))
+        package, _snapshot_hash = papers._snapshot(str(path))
         project_ref = next(
             source["id"] for source in package["sources"] if source["kind"] == "project"
         )
