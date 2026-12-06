@@ -320,8 +320,7 @@ def apply_edits(original: dict, rows: list[dict], edits: list[Patch]) -> tuple[d
         section = _at(candidate, list(path[:-1]))
         for example in section.get("examples", []):
             anchor = example["after_paragraph"] - 1
-            destination = mapping.get(anchor, anchor)
-            _require(destination is not None, "Editorial consolidation loses an example anchor.")
+            destination = mapping[anchor] if anchor in mapping else anchor
             _require(destination in survivors, "Editorial consolidation loses an example anchor.")
             example["after_paragraph"] = survivors.index(destination) + 1
         section["paragraphs"] = [new[index] for index in survivors]
