@@ -5950,7 +5950,11 @@ def test_one_shot_local_validation_retries_without_stopping_or_rebilling() -> No
                 assert validations >= 2
                 saved = papers.get_paper(str(path), result["paper_id"])
                 assert saved["pdf_available"] is True
-                assert saved["generation"]["provider_calls_attempted"] == 2
+                assert saved["generation"]["provider_calls_attempted"] == (
+            1
+            + saved["generation"]["editorial_provider_calls"]
+            + saved["generation"]["proofreading"]["provider_calls_attempted"]
+        )
                 assert any(
                     "recovered a local paper-validation failure" in issue
                     for issue in saved["generation"]["sigma_issues"]
@@ -6197,6 +6201,7 @@ def test_live_research_change_does_not_discard_completed_paper() -> None:
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider", new=provider),
+            patch.object(papers, "_provider_structured", new=structured),
             patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
             mock_pdf_inspection(),
         ):
@@ -6295,6 +6300,20 @@ def test_one_shot_publishes_with_repaired_claim_links() -> None:
             "reasoning_effort": "high",
         }
         calls = 0
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(value, _account, settings, **kwargs):
+            editorial = editorial_fixture.respond(value, **kwargs)
+            if editorial is not None:
+                return editorial
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                response_model = kwargs["response_model"]
+                return response_model.model_validate({"corrections": []}), settings["model"]
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
 
         async def provider(context, _account, _config, *_args):
             nonlocal calls
