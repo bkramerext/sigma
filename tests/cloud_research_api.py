@@ -474,7 +474,10 @@ def main() -> None:
                                         {
                                             "type": "message",
                                             "content": [
-                                                {"type": "output_text", "text": json.dumps(editorial.model_dump())}
+                                                {
+                                                    "type": "output_text",
+                                                    "text": json.dumps(editorial.model_dump()),
+                                                }
                                             ],
                                         }
                                     ],

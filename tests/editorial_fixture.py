@@ -33,6 +33,8 @@ class EditorialFixture:
         self.calls.append(schema_name)
         if name == "diagnosis":
             rows = packet["rows"]
+            if any(row.get("id") == "p1" and row.get("path") == ["title"] for row in rows):
+                self.section_ids = []
             for row in rows:
                 path = row.get("path", [])
                 if (

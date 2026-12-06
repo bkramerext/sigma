@@ -380,7 +380,11 @@ def reader_reference_labels(package: Mapping[str, Any]) -> dict[str, str]:
             url = info["locator"]
         elif source.get("kind") == "uploaded_pdf":
             filename = row.get("filename")
-            label = filename.strip() if isinstance(filename, str) and filename.strip() else "Supplied PDF"
+            label = (
+                filename.strip()
+                if isinstance(filename, str) and filename.strip()
+                else "Supplied PDF"
+            )
             url = _public_url(row.get("resolved_url") or row.get("url"))
         else:
             label = "Saved external document"

@@ -1756,9 +1756,7 @@ def test_one_shot_and_long_form_both_proofread_before_compiling() -> None:
 
         async def proofreader(_input, _binding, _config, *, response_model, **_kwargs):
             nonlocal proofreader_calls
-            editorial = editorial_fixture.respond(
-                _input, response_model=response_model, **_kwargs
-            )
+            editorial = editorial_fixture.respond(_input, response_model=response_model, **_kwargs)
             if editorial is not None:
                 return editorial
             proofreader_calls += 1

@@ -6528,9 +6528,16 @@ def test_one_shot_provider_failure_requires_explicit_reset_without_rebilling() -
                 result = await papers.generate(str(path), account["identity"], view.project.id)
                 assert calls == 2
                 record = papers.get_paper(str(path), result["paper_id"])
-                assert record["generation"]["provider_calls_attempted"] == 2
+                editorial_calls = len(editorial_fixture.calls)
+                proofread_calls = record["generation"]["proofreading"]["provider_calls_attempted"]
+                assert record["generation"]["editorial_provider_calls"] == editorial_calls
+                assert record["generation"]["provider_calls_attempted"] == (
+                    2 + editorial_calls + proofread_calls
+                )
                 assert record["generation"]["provider_calls_prior_runs"] == 1
-                assert record["generation"]["provider_calls_lifetime_total"] == 3
+                assert record["generation"]["provider_calls_lifetime_total"] == (
+                    3 + editorial_calls
+                )
                 assert papers._load_work(str(path)) is None
                 assert papers._read_reset_ledger(str(path)) is None
                 status = papers._read_progress_status(str(path))
