@@ -264,6 +264,29 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(e.EditorialError):
             e.accepted_candidate(self.saved)
 
+    def test_protected_token_order_cannot_change(self):
+        original = {
+            "title": "Theorem C1 precedes source:alpha and then 12.",
+            "sections": [],
+            "claims": [],
+        }
+        rows = e.manifest(original)
+        title = rows[0]
+        with self.assertRaises(e.EditorialError):
+            e.apply_edits(
+                original,
+                rows,
+                [
+                    e.Patch(
+                        id=title["id"],
+                        expected_sha256=title["sha256"],
+                        replacement="Theorem 12 follows source:alpha and then C1.",
+                        consolidated_into=None,
+                        rationale="Adversarial reorder",
+                    )
+                ],
+            )
+
     def test_manifest_and_protected_patch(self):
         rows = e.manifest(self.original)
         reordered = json.loads(json.dumps(self.original, sort_keys=True))
