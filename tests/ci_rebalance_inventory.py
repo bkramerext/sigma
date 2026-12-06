@@ -170,20 +170,23 @@ def check_ci_rebalance_inventory() -> None:
                 "'fix/blue-1286-editorial-lifecycle' && fromJSON('[\"3\",\"4\",\"5\"]') "
                 "|| fromJSON('[\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\"]') }}\n"
             )
-            production = _replace_once(
-                production,
-                stabilization_matrix,
-                                "      matrix:\n"
-                "        shard: [\"1\", \"2\", \"3\", \"4\", \"5\", \"6\", \"7\", \"8\"]\n",
+            canonical_matrix = (
+                "      matrix:\n"
+                "        shard: [\"1\", \"2\", \"3\", \"4\", \"5\", \"6\", \"7\", \"8\"]\n"
             )
+            production = _replace_once(production, stabilization_matrix, canonical_matrix)
             real_pdf_overlay = (
-
-            )
-            production = _replace_once(
-                production, real_pdf_overlay,
-                                "  real-paper-pdf:\n"
+                "  real-paper-pdf:\n"
+                "    if: ${{ github.event_name != 'pull_request' || "
+                "github.event.pull_request.head.ref != "
+                "'fix/blue-1286-editorial-lifecycle' }}\n"
                 "    name: Two-creator real PDF acceptance\n"
             )
+            real_pdf_canonical = (
+                "  real-paper-pdf:\n"
+                "    name: Two-creator real PDF acceptance\n"
+            )
+            production = _replace_once(production, real_pdf_overlay, real_pdf_canonical)
         else:
             browser_overlay = (
                 "  browser:\n"
@@ -192,11 +195,11 @@ def check_ci_rebalance_inventory() -> None:
                 "'fix/blue-1286-editorial-lifecycle' }}\n"
                 "    name: Browser acceptance (${{ matrix.group }}/4)\n"
             )
-            production = _replace_once(
-                production, browser_overlay,
-                                "  browser:\n"
+            browser_canonical = (
+                "  browser:\n"
                 "    name: Browser acceptance (${{ matrix.group }}/4)\n"
             )
+            production = _replace_once(production, browser_overlay, browser_canonical)
             browser_gate_overlay = (
                 "  browser-gate:\n"
                 "    name: Browser acceptance\n"
@@ -204,12 +207,12 @@ def check_ci_rebalance_inventory() -> None:
                 "github.event.pull_request.head.ref != "
                 "'fix/blue-1286-editorial-lifecycle') }}\n"
             )
-            production = _replace_once(
-                production, browser_gate_overlay,
-                                "  browser-gate:\n"
+            browser_gate_canonical = (
+                "  browser-gate:\n"
                 "    name: Browser acceptance\n"
                 "    if: ${{ always() }}\n"
             )
+            production = _replace_once(production, browser_gate_overlay, browser_gate_canonical)
         assert _blob_digest(production) == inventory["parallel_activation_1108"][kind], kind
         serial_path = f"tests/ci_{kind}_serial_workflow.yml"
         original = _restore_workflow(_read(serial_path), kind, inventory)
@@ -221,12 +224,11 @@ def check_ci_rebalance_inventory() -> None:
         "'fix/blue-1286-editorial-lifecycle' }}\n"
         "    name: Ruff check and format\n"
     )
-    ruff = _replace_once(
-        _read(".github/workflows/ruff.yml"),
-        ruff_overlay,
-                "  ruff:\n"
+    ruff_canonical = (
+        "  ruff:\n"
         "    name: Ruff check and format\n"
     )
+    ruff = _replace_once(_read(".github/workflows/ruff.yml"), ruff_overlay, ruff_canonical)
     assert _blob_digest(ruff) == inventory["baseline"]["ruff"]
     # #1100: reverse the two normal owner changes before earlier rounds.
     tooling = _read("src/sigma/tooling.py")
