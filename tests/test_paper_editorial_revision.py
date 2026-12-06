@@ -112,6 +112,12 @@ class Provider:
                 rationale="Revise redundant prose." if self.edit else "Existing prose suffices.",
                 blocking_problems=[],
                 editable_ids=[key for node in payload["children"] for key in node["editable_ids"]],
+                section_order=[
+                    key for key, row in self.rows.items()
+                    if row["path"][:1] == ["sections"]
+                    and len(row["path"]) == 3
+                    and row["path"][2] == "heading"
+                ],
             )
         if model is e.Revision:
             by_path = {tuple(row["path"]): row for row in rows}
@@ -263,6 +269,54 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.provider.calls.count("sigma_editorial_verdict"), 2)
         with self.assertRaises(e.EditorialError):
             e.accepted_candidate(self.saved)
+
+    def test_section_reorder_uses_stable_ids_and_preserves_visual_target(self):
+        original = {
+            "title": "Order matters",
+            "sections": [
+                {"heading": "Evidence", "paragraphs": ["The observed result."]},
+                {"heading": "Analysis", "paragraphs": ["The interpretation."]},
+            ],
+            "claims": [],
+            "diagrams": [{"caption": "Figure", "placement_after_section": "Evidence"}],
+        }
+        rows = e.manifest(original)
+        heading_ids = [
+            row["id"] for row in rows
+            if row["path"][:1] == ["sections"]
+            and len(row["path"]) == 3
+            and row["path"][2] == "heading"
+        ]
+        candidate, paired = e.apply_edits(
+            original, rows, [], section_order=list(reversed(heading_ids))
+        )
+        self.assertEqual(
+            [section["heading"] for section in candidate["sections"]],
+            ["Analysis", "Evidence"],
+        )
+        self.assertEqual(candidate["diagrams"][0]["placement_after_section"], "Evidence")
+        evidence_row = next(row for row in paired if row["path"] == ["sections", 0, "heading"])
+        self.assertEqual(evidence_row["candidate_path"], ["sections", 1, "heading"])
+
+    def test_section_reorder_rejects_ambiguous_visual_references(self):
+        original = {
+            "title": "Duplicate sections",
+            "sections": [
+                {"heading": "Evidence", "paragraphs": ["First."]},
+                {"heading": "Evidence", "paragraphs": ["Second."]},
+            ],
+            "claims": [],
+            "diagrams": [{"caption": "Figure", "placement_after_section": "Evidence"}],
+        }
+        rows = e.manifest(original)
+        heading_ids = [
+            row["id"] for row in rows
+            if row["path"][:1] == ["sections"]
+            and len(row["path"]) == 3
+            and row["path"][2] == "heading"
+        ]
+        with self.assertRaises(e.EditorialError):
+            e.apply_edits(original, rows, [], section_order=list(reversed(heading_ids)))
 
     def test_protected_token_order_cannot_change(self):
         original = {
