@@ -10,13 +10,13 @@ import importlib.util
 import json
 import shutil
 import threading
+import unittest
 import unicodedata
 from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
-import unittest
 from typing import Any, cast
 from unittest.mock import patch
 
@@ -87,6 +87,8 @@ def main_part1() -> None:
     test_mandatory_editorial_revision_core_suite()
     test_paper_snapshot_uses_persisted_project_standards_for_collaborators()
     test_editorial_receipt_export_import_and_rewind_roundtrip()
+    test_reader_exact_document_attribution_and_mechanical_guard()
+    test_reader_disclosure_projection_requires_assessed_exact_fact()
     test_reader_exact_document_attribution_and_mechanical_guard()
     test_reader_disclosure_projection_requires_assessed_exact_fact()
     test_paper_live_model_selection_changes_future_calls_only()
