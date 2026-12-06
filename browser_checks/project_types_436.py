@@ -2120,6 +2120,14 @@ with sync_playwright() as playwright:
     )
     expect(skipped_revision).to_have_class("is-skipped")
     assert skipped_revision.evaluate("node => getComputedStyle(node, '::before').content") == '"×"'
+    assert skipped_revision.evaluate(
+        """step => {
+            const marker = getComputedStyle(step, '::before');
+            const label = getComputedStyle(step.querySelector('.paper-step-restart'));
+            const outcome = getComputedStyle(step.querySelector('.paper-step-outcome'));
+            return [marker, label, outcome].map(style => [style.gridColumn, style.gridRow]);
+        }"""
+    ) == [["1", "1"], ["2", "1"], ["2", "2"]]
     assert (
         skipped_revision.locator("strong").evaluate("node => getComputedStyle(node).color")
         == "rgb(220, 231, 240)"

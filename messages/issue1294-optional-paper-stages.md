@@ -83,3 +83,17 @@ checking both skipped outcomes.
 
 Both Ruff checks passed across the CI lint scope. Project Types and combined
 disclosures both passed in local Chrome with the corrected assertions.
+
+## Smoke follow-up: skipped step layout
+
+Keep the skipped marker and its label on the first line, using the same
+two-column layout as an active stage. The outcome remains below the label.
+The Project Types scenario passed in local Chrome and checks the marker,
+restart label and outcome positions. Ruff check and format both passed across
+the CI lint scope.
+
+An automatic Editorial Revision fallback records its diagnostic and the number
+of editorial calls in the published paper record. Its partial editorial
+checkpoint is only available while that run's work is retained. Publication
+keeps the manuscript when revision was skipped, and an explicit restart from
+Editorial Revision reuses that manuscript with a fresh editorial checkpoint.
