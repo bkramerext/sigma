@@ -800,6 +800,7 @@ async def revise(
             "justification. If a necessary edit cannot be represented safely, identify it "
             "as a material blocking problem."
         )
+
         def plan_checker(
             children: list[str], editable: list[str], sections: list[str]
         ) -> Callable[[Plan], None]:
