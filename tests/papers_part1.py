@@ -5480,6 +5480,18 @@ def _assert_automatic_score_handoff_for_suffix(
             source_id = next(item["id"] for item in package["sources"] if item["kind"] == "project")
             return draft(source_id), config["model"]
 
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(value, _account, _settings, **kwargs):
+            editorial = editorial_fixture.respond(value, **kwargs)
+            if editorial is not None:
+                return editorial
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
+
         async def proofread(tex, *_args, **_kwargs):
             return tex, {
                 "status": "complete",
@@ -5519,6 +5531,7 @@ def _assert_automatic_score_handoff_for_suffix(
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider", new=author),
+            patch.object(papers, "_provider_structured", new=structured),
             patch.object(papers, "_proofread_tex", new=proofread),
             patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
             patch.object(
