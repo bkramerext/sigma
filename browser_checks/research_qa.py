@@ -553,7 +553,21 @@ with sync_playwright() as playwright:
     )
     assert failed_state_after_archive_error["started"] == failed_state_before_retry["started"]
     ask_button.click()
-    expect(dialog.locator(".sigma-inert-progress")).to_contain_text("⌛ Answering…")
+    # The local deterministic provider may finish before Playwright's next
+    # assertion observes the transient spinner. Accept either observable state:
+    # in-flight progress, or the completed saved answer. The final-card and
+    # exact-dispatch assertions below still prove the retry completed once.
+    page.wait_for_function(
+        """question => {
+            const answering = [...document.querySelectorAll(".sigma-inert-progress")]
+                .some(node => node.textContent.includes("⌛ Answering…"));
+            const saved = [...document.querySelectorAll(".saved-paper-card")]
+                .some(card => card.textContent.includes(question));
+            return answering || saved;
+        }""",
+        arg=failed_question,
+        timeout=15000,
+    )
     expect(dialog.locator(".saved-paper-card").first).to_contain_text(
         failed_question, timeout=30000
     )
