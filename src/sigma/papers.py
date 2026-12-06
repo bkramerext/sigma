@@ -12697,7 +12697,7 @@ Return the complete plan JSON matching the schema."""
             "research material, not user-supplied Source Material. A passage is not independent "
             "verification."
         )
-    if package.get("editorial_guide", {}).get("version") == "1.2" and not state.get("plan"):
+    if package.get("editorial_guide", {}).get("version") in {"1.2", "1.3"} and not state.get("plan"):
         boundary_budget = max(0, min(12_000, 212_000 - len(_json(plan_input))))
         material_context = _publication_material_boundary_context(
             package, indexed_refs, boundary_budget
@@ -12791,7 +12791,7 @@ Return the complete plan JSON matching the schema."""
                 package["sources"],
                 editorial_layout="editorial_guide" in package,
                 whole_statement_summaries=(
-                    package.get("editorial_guide", {}).get("version") == "1.2"
+                    package.get("editorial_guide", {}).get("version") in {"1.2", "1.3"}
                 ),
             )
         else:
@@ -12848,14 +12848,14 @@ Return the complete plan JSON matching the schema."""
                     package["sources"],
                     editorial_layout="editorial_guide" in package,
                     whole_statement_summaries=(
-                        package.get("editorial_guide", {}).get("version") == "1.2"
+                        package.get("editorial_guide", {}).get("version") in {"1.2", "1.3"}
                     ),
                 )
         visual_selection = state.setdefault("visual_selection", {})
         visual_selection["contextual_fallback"] = (
             "guide_not_applicable" if include_diagrams else "disabled"
         )
-        if package.get("editorial_guide", {}).get("version") == "1.2":
+        if package.get("editorial_guide", {}).get("version") in {"1.2", "1.3"}:
             long_plan = _with_contextual_geography(
                 long_plan,
                 project_data,
@@ -12943,7 +12943,7 @@ or document markup."""
         "Describe missing scholarly sources as unresolved rather than asserting their verification."
     )
     section_instructions += editorial_guide.instructions(package)
-    if package.get("editorial_guide", {}).get("version") == "1.2":
+    if package.get("editorial_guide", {}).get("version") in {"1.2", "1.3"}:
         section_instructions += (
             "\n\nThe optional planned_editorial_context shows planned surrounding prose and "
             "shared_claim_sections links claim IDs to the corresponding paper_section_roles. "
@@ -13154,7 +13154,7 @@ or document markup."""
             section_input["original_research_excerpts"] = passage_index.select(
                 passage_refs, purpose, headroom, prefer_supplied=bool(optional_records)
             )
-        if package.get("editorial_guide", {}).get("version") == "1.2":
+        if package.get("editorial_guide", {}).get("version") in {"1.2", "1.3"}:
             # Allocate editorial context only after all substantive input has
             # been selected. Do not displace relevant original evidence.
             editorial_context = _section_editorial_context(
@@ -16510,7 +16510,7 @@ async def _generate_impl(
             )
             guide_version = package.get("editorial_guide", {}).get("version")
             boundary_candidates = _research_boundary_candidates(
-                draft, package, preserve_scope=guide_version == "1.2"
+                draft, package, preserve_scope=guide_version in {"1.2", "1.3"}
             )
             if "paper_render_revision" not in work:
                 work["paper_render_revision"] = _paper_render_revision(work)
@@ -16541,13 +16541,13 @@ async def _generate_impl(
                         work["paper_render_revision"],
                         math_style=math_style,
                     )
-                    if guide_version == "1.2"
+                    if guide_version in {"1.2", "1.3"}
                     else None
                 ),
                 "integrity_excerpts": work.get("evidence_strategy") == "structured_v1",
                 "include_research_details": include_research_details,
                 "include_claim_details": include_claim_details,
-                "editorial_revision": guide_version in {"1.1", "1.2"},
+                "editorial_revision": guide_version in {"1.1", "1.2", "1.3"},
                 "include_validation_notes": include_validation_notes,
                 "include_research_excerpts": include_research_excerpts,
                 "research_diagnostics": (
