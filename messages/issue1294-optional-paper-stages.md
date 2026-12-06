@@ -10,6 +10,8 @@ Revise, Proofread, and Score accept Skip through the existing paper timeline. A 
 
 Editorial synthesis can now summarize a dense child on its own and then combine smaller summaries. Each summary still checks exact child IDs, editable IDs, and carried disclosure coverage. If one diagnosis result cannot fit even alone, diagnose smaller groups of its source rows. The original responses stay in the run receipts. Wire and call limits remain in place, so non-shrinking or exhausted reductions advance with Revise skipped.
 
+After smoke testing reported the ancestry error, oversized synthesis was updated to split the input in half recursively until each request fits, then repeat with the smaller summaries. The new request keys preserve deterministic resume. In-flight checkpoints with receipts from the earlier grouping algorithm retain their original grouping so they can still validate and reuse those receipts. The editorial core verified balanced groups and resume after the first half. The paper-generation fixture ran the real non-shrinking synthesis path, verified the diagnostic, and confirmed that a saved failed checkpoint could resume to a validated PDF without another authoring call.
+
 ## Progress proposal for Brian's approval
 
 For long form **Write sections**, show completed sections divided by the fixed saved plan total, rounded down to the nearest 10%. Display the first percentage once at least 10% has been saved. Keep the exact section counts and the existing activity line. Show 100% only when the writing checkpoint has been committed. A single authoring call stays indeterminate.

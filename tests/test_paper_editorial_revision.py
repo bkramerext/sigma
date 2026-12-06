@@ -282,12 +282,61 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         summaries = [
             unit["result"]
             for key, unit in self.saved["units"].items()
-            if key.startswith("diagnosis-1-reduce-")
+            if key.startswith("diagnosis-1-halve-")
         ]
         self.assertGreaterEqual(len(summaries), 2)
         self.assertCountEqual(
             [child for summary in summaries for child in summary["children"]],
             [key for key in self.saved["units"] if key in {"diagnosis-1", "diagnosis-2"}],
+        )
+        self.assertCountEqual(
+            self.provider.covered, [row["id"] for row in e.manifest(self.original)]
+        )
+
+    async def test_synthesis_halves_oversized_ancestry_and_keeps_every_child(self):
+        self.provider.edit = False
+        self.original["sections"][0]["paragraphs"].extend(["Additional context."] * 200)
+        fits = e._fits
+
+        def needs_halving(payload, instructions, model):
+            children = payload.get("children", [])
+            diagnoses = any("passages" in node["result"] for node in children)
+            if diagnoses and (model is e.Plan or model is e.Summary and len(children) > 3):
+                return False
+            return fits(payload, instructions, model)
+
+        report = self.progress
+
+        async def stop_after_first_half(current, total, detail):
+            await report(current, total, detail)
+            if detail == "diagnosis-1-halve-1":
+                raise asyncio.CancelledError
+
+        with patch.object(e, "_fits", new=needs_halving):
+            self.progress = stop_after_first_half
+            with self.assertRaises(asyncio.CancelledError):
+                await self.run_stage()
+            assert self.saved is not None
+            self.assertEqual(self.provider.calls.count("sigma_editorial_summary"), 1)
+            self.progress = report
+            self.assertEqual(await self.run_stage(), self.original)
+        self.assertEqual(self.provider.calls.count("sigma_editorial_summary"), 2)
+        assert self.saved is not None
+        units = self.saved["units"]
+        self.assertEqual(
+            units["diagnosis-1-halve-1"]["result"]["children"],
+            [
+                "diagnosis-1",
+                "diagnosis-2",
+            ],
+        )
+        self.assertEqual(
+            units["diagnosis-1-halve-2"]["result"]["children"],
+            [
+                "diagnosis-3",
+                "diagnosis-4",
+                "diagnosis-5",
+            ],
         )
         self.assertCountEqual(
             self.provider.covered, [row["id"] for row in e.manifest(self.original)]

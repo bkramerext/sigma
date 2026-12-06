@@ -680,28 +680,47 @@ async def revise(
         nodes: list[dict], prefix: str, prompt: str, root_model: Any, extra: dict
     ) -> list[dict]:
         """Reduce all children in bounded, contiguous groups; retain ancestry in receipts."""
+        # Existing reduction receipts bind the original input grouping. Keep
+        # that grouping for in-flight checkpoints so resumed calls reuse receipts.
+        legacy = any(key.startswith(f"{prefix}-reduce-") for key in units)
+
+        def fits_summary(group: list[dict]) -> bool:
+            return len(group) <= MAX_GROUPS and _fits(
+                {**base, "children": group}, reduction_prompt, Summary
+            )
+
+        def halve(group: list[dict]) -> list[list[dict]]:
+            if fits_summary(group):
+                return [group]
+            _require(len(group) > 1, "Editorial synthesis child exceeds request bound.")
+            middle = len(group) // 2
+            return [*halve(group[:middle]), *halve(group[middle:])]
+
+        def legacy_groups(group: list[dict]) -> list[list[dict]]:
+            chunks: list[list[dict]] = []
+            current: list[dict] = []
+            for node in group:
+                if not fits_summary([*current, node]):
+                    _require(bool(current), "Editorial synthesis child exceeds request bound.")
+                    chunks.append(current)
+                    current = []
+                    _require(
+                        fits_summary([node]), "Editorial synthesis child exceeds request bound."
+                    )
+                current.append(node)
+            return [*chunks, current] if current else chunks
+
         reductions = 0
         while len(nodes) > MAX_GROUPS or not _fits(
             {**base, **extra, "children": nodes}, prompt, root_model
         ):
-            chunks: list[list[dict]] = []
-            current: list[dict] = []
-            for node in nodes:
-                proposed = [*current, node]
-                if len(proposed) > MAX_GROUPS or not _fits(
-                    {**base, "children": proposed}, reduction_prompt, Summary
-                ):
-                    _require(bool(current), "Editorial synthesis child exceeds request bound.")
-                    chunks.append(current)
-                    current = [node]
-                    _require(
-                        _fits({**base, "children": current}, reduction_prompt, Summary),
-                        "Editorial synthesis child exceeds request bound.",
-                    )
-                else:
-                    current = proposed
-            if current:
-                chunks.append(current)
+            if legacy:
+                chunks = legacy_groups(nodes)
+            elif reductions == 0 and len(nodes) > 1:
+                midpoint = len(nodes) // 2
+                chunks = [*halve(nodes[:midpoint]), *halve(nodes[midpoint:])]
+            else:
+                chunks = halve(nodes)
             # A dense child may fit by itself but not alongside its neighbor.
             # Summarize singleton children too, retaining their full receipts.
             # Only continue a singleton round when it actually shrinks the wire.
@@ -710,7 +729,8 @@ async def revise(
             for chunk in chunks:
                 reductions += 1
                 _require(reductions <= MAX_REDUCTIONS, "Editorial synthesis budget exhausted.")
-                key = f"{prefix}-reduce-{reductions}"
+                operation = "reduce" if legacy else "halve"
+                key = f"{prefix}-{operation}-{reductions}"
                 expected_children = [node["id"] for node in chunk]
                 editable = [item for node in chunk for item in node.get("editable_ids", [])]
 

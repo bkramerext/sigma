@@ -3721,7 +3721,7 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
     """Persist skip/undo, cancel a late proofreader and publish validated authored work."""
     from sigma import paper_editorial_revision, paper_scores
 
-    for editorial_failure in ("ancestry", "provider"):
+    for editorial_failure in ("ancestry", "provider", "saved ancestry"):
         with TemporaryDirectory() as temporary:
             path = str(Path(temporary) / "optional-stages.sigma")
             view = initialize_project(Path(path), "Optional stages", "Keep evidence")
@@ -3731,17 +3731,24 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
             proof_started = asyncio.Event()
             cancelled = asyncio.Event()
             seen: list[str] = []
+            author_calls: list[str] = []
             fixture = EditorialFixture()
 
-            async def author(*_args, _view=view, _config=config, **_kwargs):
+            async def author(*_args, _view=view, _config=config, _calls=author_calls, **_kwargs):
+                _calls.append(_view.project.id)
                 return draft(f"project:{_view.project.id}"), _config["model"]
 
-            async def revise(*_args, _failure=editorial_failure, **_kwargs):
-                if _failure == "ancestry":
-                    raise paper_editorial_revision.EditorialError(
-                        "Editorial synthesis cannot fit complete ancestry."
-                    )
-                raise ProjectError("Editorial provider temporarily unavailable.")
+            real_fits = paper_editorial_revision._fits
+
+            def fits(payload, instructions, model, _failure=editorial_failure, _fits=real_fits):
+                children = payload.get("children", [])
+                if _failure in {"ancestry", "saved ancestry"} and (
+                    model is paper_editorial_revision.Plan
+                    or model is paper_editorial_revision.Summary
+                    and len(children) > 1
+                ):
+                    return False
+                return _fits(payload, instructions, model)
 
             async def provider(
                 value,
@@ -3751,8 +3758,11 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
                 _started=proof_started,
                 _cancelled=cancelled,
                 _fixture=fixture,
+                _failure=editorial_failure,
                 **kwargs,
             ):
+                if _failure == "provider" and kwargs["schema_name"] == "sigma_editorial_diagnosis":
+                    raise ProjectError("Editorial provider temporarily unavailable.")
                 if kwargs["schema_name"] == "sigma_tex_proofread_patches":
                     _started.set()
                     try:
@@ -3818,7 +3828,7 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
                     new=lambda _c=config, **_kw: asyncio.sleep(0, result=_c),
                 ),
                 patch.object(papers, "_provider", new=author),
-                patch.object(papers.paper_editorial_revision, "revise", new=revise),
+                patch.object(paper_editorial_revision, "_fits", new=fits),
                 patch.object(papers, "_provider_structured", new=provider),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                 patch.object(
@@ -3826,8 +3836,29 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
                 ),
                 mock_pdf_inspection(),
             ):
+                if editorial_failure == "saved ancestry":
+                    real_revise = papers._revise_paper_manuscript
+
+                    async def stop_before_fallback(*args, _revise=real_revise, **kwargs):
+                        try:
+                            return await _revise(*args, **kwargs)
+                        except ProjectError as exc:
+                            assert "cannot fit complete ancestry" in str(exc)
+                            raise asyncio.CancelledError from exc
+
+                    with patch.object(papers, "_revise_paper_manuscript", new=stop_before_fallback):
+                        try:
+                            asyncio.run(papers.generate(path, identity, view.project.id))
+                        except asyncio.CancelledError:
+                            pass
+                        else:
+                            raise AssertionError("Expected a stopped editorial checkpoint")
+                    saved = papers._load_work(path)
+                    assert saved is not None
+                    assert saved["editorial_revision"]["status"] == "failed"
                 result = asyncio.run(run())
             record = papers.get_paper(path, result["paper_id"])
+            assert author_calls == [view.project.id]
             assert cancelled.is_set()
             assert "validation" in seen and "compile" in seen
             assert record["generation"]["optional_stages"] == {
@@ -3836,6 +3867,12 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
                 "scoring": "skipped",
             }
             assert "editorial_revision" not in record
+            diagnostic = record["editorial_skip_diagnostic"]
+            if editorial_failure in {"ancestry", "saved ancestry"}:
+                assert "cannot fit complete ancestry" in diagnostic
+                assert fixture.calls.count("sigma_editorial_summary") >= 2
+            else:
+                assert "temporarily unavailable" in diagnostic
             assert record["score"] is None
             assert record["generation"]["proofreading"]["provider_calls_attempted"] == 1
 
