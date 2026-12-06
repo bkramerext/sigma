@@ -394,10 +394,11 @@ def apply_edits(
         final_path = None
         if row["id"] not in destinations:
             if len(path) >= 2 and path[0] == "sections":
-                path[1] = section_index_map[path[1]]
-            if len(path) >= 4 and path[0] == "sections" and path[2] == "paragraphs":
-                mapping = removed.get(tuple(path[:3]), {})
-                path[3] -= sum(index < path[3] for index in mapping)
+                original_section_index = path[1]
+                if len(path) >= 4 and path[2] == "paragraphs":
+                    mapping = removed.get(("sections", original_section_index, "paragraphs"), {})
+                    path[3] -= sum(index < path[3] for index in mapping)
+                path[1] = section_index_map[original_section_index]
             final_path = path
             if not row["editable"] and row["whole"]:
                 value = _at(candidate, path)
