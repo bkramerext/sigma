@@ -5904,7 +5904,9 @@ def test_editorial_receipt_export_import_and_rewind_roundtrip() -> None:
             "acceptance": {
                 "candidate_sha256": candidate_sha256,
                 "required_disclosures_sha256": disclosures_sha256,
-                "disclosure_coverage": [\n                    {"id": "required-limitation-1", "passages": ["paragraph:1"]}\n                ],
+                "disclosure_coverage": [
+                    {"id": "required-limitation-1", "passages": ["paragraph:1"]}
+                ],
                 "fidelity": True,
                 "outcome": "justified_no_edit",
             },

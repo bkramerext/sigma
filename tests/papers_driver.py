@@ -10,8 +10,8 @@ import importlib.util
 import json
 import shutil
 import threading
-import unittest
 import unicodedata
+import unittest
 from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
@@ -80,7 +80,9 @@ def test_paper_snapshot_uses_persisted_project_standards_for_collaborators() -> 
             lookup.assert_not_called()
             source = next(item for item in package["sources"] if item["kind"] == "project")
             assert source["data"]["publication_references"] == expected
-            assert source["data"]["publication_reference_urls"] == [item["url"] for item in expected]
+            assert source["data"]["publication_reference_urls"] == [
+                item["url"] for item in expected
+            ]
 
 
 def main_part1() -> None:

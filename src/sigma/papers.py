@@ -4860,35 +4860,46 @@ def _validate_editorial_work(work: Mapping[str, Any]) -> None:
         raise ProjectError("Paper editorial stage version is invalid.")
     if type(calls) is not int or not 0 <= calls <= paper_editorial_revision.MAX_PROVIDER_CALLS:
         raise ProjectError("Paper editorial attempt accounting is invalid.")
-    if disclosures is not None:
-        if (
-            not isinstance(disclosures, list)
-            or len(disclosures) > 32
-            or any(
-                not isinstance(item, dict)
-                or set(item) != {"id", "fact", "source_refs"}
-                or not isinstance(item["id"], str)
-                or not 1 <= len(item["id"]) <= 100
-                or not isinstance(item["fact"], str)
-                or not 1 <= len(item["fact"]) <= 4000
-                or not isinstance(item["source_refs"], list)
-                or len(item["source_refs"]) > 64
-                or any(not isinstance(ref, str) or len(ref) > 300 for ref in item["source_refs"])
-                for item in disclosures
-            )
-            or len({item["id"] for item in disclosures}) != len(disclosures)
-        ):
-            raise ProjectError("Paper editorial disclosure inventory is invalid.")
+    if disclosures is not None and (
+        not isinstance(disclosures, list)
+        or len(disclosures) > 32
+        or any(
+            not isinstance(item, dict)
+            or set(item) != {"id", "fact", "source_refs"}
+            or not isinstance(item["id"], str)
+            or not 1 <= len(item["id"]) <= 100
+            or not isinstance(item["fact"], str)
+            or not 1 <= len(item["fact"]) <= 4000
+            or not isinstance(item["source_refs"], list)
+            or len(item["source_refs"]) > 64
+            or any(not isinstance(ref, str) or len(ref) > 300 for ref in item["source_refs"])
+            for item in disclosures
+        )
+        or len({item["id"] for item in disclosures}) != len(disclosures)
+    ):
+        raise ProjectError("Paper editorial disclosure inventory is invalid.")
     if checkpoint is None:
         if calls != 0 or disclosures is not None:
             raise ProjectError("Paper editorial checkpoint is missing after provider dispatch.")
         return
     allowed = {
-        "version", "identity", "snapshot_sha256", "policy_sha256",
-        "required_disclosures_sha256", "required_disclosure_ids",
-        "original", "original_sha256", "units", "status", "phase",
-        "plan", "candidate", "candidate_sha256", "acceptance",
-        "rejections", "failure",
+        "version",
+        "identity",
+        "snapshot_sha256",
+        "policy_sha256",
+        "required_disclosures_sha256",
+        "required_disclosure_ids",
+        "original",
+        "original_sha256",
+        "units",
+        "status",
+        "phase",
+        "plan",
+        "candidate",
+        "candidate_sha256",
+        "acceptance",
+        "rejections",
+        "failure",
     }
     if (
         not isinstance(checkpoint, dict)
@@ -5587,10 +5598,22 @@ def _load_work(path: str) -> dict[str, Any] | None:
                         "output_delta_count",
                         "substep_started_at",
                         "automatically_score_paper",
+                        "editorial_stage_version",
                     }
                 )
             )
             or type(progress_state.get("automatically_score_paper", True)) is not bool
+            or (
+                "editorial_stage_version" in progress_state
+                and (
+                    type(progress_state["editorial_stage_version"]) is not int
+                    or progress_state["editorial_stage_version"] != 1
+                )
+            )
+            or (
+                progress_state.get("stage") == "editorial_revision"
+                and progress_state.get("editorial_stage_version") != 1
+            )
             or (
                 "sections_total" in progress_state
                 and (
@@ -18023,7 +18046,10 @@ def preflight(
         )
     )
     calls_remaining = (
-        author_remaining + editorial_remaining + proofread_remaining + publication_compiler_remaining
+        author_remaining
+        + editorial_remaining
+        + proofread_remaining
+        + publication_compiler_remaining
     )
     maximum_calls = calls_remaining
     maximum_output_tokens = (

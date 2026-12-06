@@ -553,7 +553,7 @@ with sync_playwright() as playwright:
     expect(new_entry.get_by_role("button", name="Remove reference")).to_be_visible()
     with page.expect_response(project_types_put, timeout=15000):
         new_entry.get_by_role("button", name="Remove reference").click()
-    expect(common.locator(".pt-reference-link")).to_have_count(4)
+    expect(common.locator(".pt-reference-link")).to_have_count(common_count)
 
     # New custom types are validated before persistence. The placeholder
     # carries no paid icon generation and the derived type copies its parent.

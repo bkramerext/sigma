@@ -760,7 +760,9 @@ class PaperGenerateRequest(OpenRequest):
     # Explicit Play authorizes redoing the exact unsaved section set checked
     # against persisted dispatch receipts; no additional dialog is needed.
     authorized_recovery_sections: list[int] | None = Field(default=None, max_length=48)
-    authorized_editorial_recovery_unit: str | None = Field(default=None, min_length=1, max_length=100)
+    authorized_editorial_recovery_unit: str | None = Field(
+        default=None, min_length=1, max_length=100
+    )
     # This may change the model or billing account of unfinished paid work.
     # Only an explicit, informed user authorization may set it to True.
     authorized_provider_change: bool = False
