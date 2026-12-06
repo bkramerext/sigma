@@ -14832,16 +14832,12 @@ def _editorial_attempt_count(checkpoint: Mapping[str, Any] | None) -> int:
 
 def _recoverable_editorial_unit(work: Mapping[str, Any]) -> str | None:
     checkpoint = work.get("editorial_revision")
-    if not isinstance(checkpoint, dict) or checkpoint.get("status") != "running":
+    if not isinstance(checkpoint, dict):
         return None
-    unknown = [
-        key
-        for key, unit in checkpoint["units"].items()
-        if unit["attempts"] and unit["attempts"][-1]["status"] == "dispatched"
-    ]
-    if len(unknown) > 1:
-        raise ProjectError("Multiple uncertain editorial dispatches; recovery is unsafe.")
-    return unknown[0] if unknown else None
+    try:
+        return paper_editorial_revision.recoverable_unit(checkpoint)
+    except paper_editorial_revision.EditorialError as exc:
+        raise ProjectError("Editorial recovery checkpoint is unsafe.") from exc
 
 
 def _editorial_accepted_draft(work: Mapping[str, Any]) -> PaperDraft:
@@ -14859,7 +14855,15 @@ def _editorial_accepted_draft(work: Mapping[str, Any]) -> PaperDraft:
             != checkpoint.get("required_disclosures_sha256")
         ):
             raise ValueError("Editorial disclosure identity changed.")
-        return PaperDraft.model_validate(paper_editorial_revision.accepted_candidate(checkpoint))
+        candidate = checkpoint.get("candidate")
+        return PaperDraft.model_validate(
+            paper_editorial_revision.accepted_candidate(
+                checkpoint,
+                snapshot_sha256=str(work["snapshot_sha256"]),
+                disclosures=disclosures,
+                candidate=candidate,
+            )
+        )
     except (ValueError, KeyError, TypeError) as exc:
         raise ProjectError("Paper editorial acceptance is invalid.") from exc
 
