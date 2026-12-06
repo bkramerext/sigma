@@ -2415,10 +2415,8 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
         def intermittent_compile(tex: str, **_kwargs) -> bytes:
             nonlocal compile_calls
             compile_calls += 1
-            if compile_calls % 2:
-                diagnostic_sources.append(tex)
-                return b"%PDF-diagnostics-fixture"
-            if compile_calls in {2, 4}:
+            diagnostic_sources.append(tex)
+            if compile_calls in {1, 2}:
                 raise RuntimeError("fixture final compile failure; preserve checkpoint")
             return b"%PDF-final-fixture"
 
@@ -2480,7 +2478,7 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
         saved = papers.get_paper(str(path), result["paper_id"])
         assert author_calls == 1, "Option changes must reuse the saved authored draft."
         assert proofreading_calls == 6  # two bounded chunks for each TeX rendering
-        assert compile_calls == 6
+        assert compile_calls == 3
         assert len(diagnostic_sources) == 3 and len(set(diagnostic_sources)) == 3
         assert saved["generation"]["proofreading"]["provider_calls_current_render"] == 2
         assert saved["generation"]["proofreading"]["prior_render_provider_calls"] == 4
