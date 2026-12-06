@@ -1,0 +1,24 @@
+# #1294 optional paper stages
+
+Revise, Proofread, and Score accept Skip through the existing paper timeline. A pending request is saved and can be undone before the stage starts. The generation worker waits for an active stage to release its task before moving on. A skip is recorded separately from completion in the checkpoint and published generation metadata. Legacy papers retain their recorded scoring preference. New papers default to scoring, controlled from the timeline.
+
+| Stage | Checkpoint carried forward |
+| --- | --- |
+| Revise | Keep the authored manuscript on Skip or editorial failure. A partially patched candidate has no authority to reach Validate. Keep attempted call accounting and the failure diagnostic. Mandatory validation and compilation still run. |
+| Proofread | Use already committed corrections for the current TeX and original source for unfinished chunks. Mark the resulting source unverified by proofreading. Mandatory PDF compilation and inspection still run. |
+| Score | Keep the published PDF. Cancel an automatic scoring request for this run and check again before writing its score. Independently requested manual scoring retains its existing lifecycle. An already committed score remains authoritative. |
+
+Editorial synthesis can now summarize a dense child on its own and then combine smaller summaries. Each summary still checks exact child IDs, editable IDs, and carried disclosure coverage. If one diagnosis result cannot fit even alone, diagnose smaller groups of its source rows. The original responses stay in the run receipts. Wire and call limits remain in place, so non-shrinking or exhausted reductions advance with Revise skipped.
+
+## Progress proposal for Brian's approval
+
+For long form **Write sections**, show completed sections divided by the fixed saved plan total, rounded down to the nearest 10%. Display the first percentage once at least 10% has been saved. Keep the exact section counts and the existing activity line. Show 100% only when the writing checkpoint has been committed. A single authoring call stays indeterminate.
+
+Some **Extract evidence** paths have fixed batches and **Proofread** has fixed chunks for each pass. They can report progress for that batch set or named pass, but retries, consolidation, and additional passes make an overall stage percentage misleading. Retain exact counts on those paths. **Review publication standards, Planning, Revise, Validate, Generate PDF, Score, and Finish** stay indeterminate, using the current stage or substep text. PDF passes and editorial reductions can change in number as the job runs. Nothing estimates progress from elapsed time.
+
+## Verification
+
+- Focused generation fixture exercised ancestry and provider failure, mandatory validation and PDF publication, durable Score skip/undo, and cancellation of a proofreading provider that returned after cancellation.
+- Editorial core fixture demonstrated successful singleton reduction with complete coverage.
+- Real Chrome combined disclosure fixture verified saved skipped labels, absence of the scoring toggle, and the historical scoring opt-out display.
+- The PR runs the existing full verification matrix. Smoke testing and explicit approval remain the release gate.

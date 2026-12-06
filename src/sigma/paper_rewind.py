@@ -157,6 +157,12 @@ async def create(
                 work["paper_render_revision"] = revision
             if source["generation"].get("editorial_stage_version") == 1:
                 work["editorial_stage_version"] = 1
+            if (
+                source["generation"].get("optional_stages", {}).get("editorial_revision")
+                == "skipped"
+            ):
+                work["optional_stages"] = {"editorial_revision": "skipped"}
+            elif source["generation"].get("editorial_stage_version") == 1:
                 work["editorial_revision"] = paper.get("editorial_revision")
                 work["editorial_disclosures"] = paper.get("editorial_disclosures")
                 work["editorial_provider_calls"] = int(

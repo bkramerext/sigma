@@ -3315,13 +3315,17 @@ function latestPaperModel(generation: PaperSummary['generation']): { model: stri
   return last ? { model: last.to_model, thinking: last.to_effort } : { model: generation.model, thinking: generation.reasoning_effort };
 }
 
-type PaperSummary = { score?: PaperScore | null; score_status?: 'current' | 'stale' | 'never_scored'; paper_id: string; paper_version: number; download_basename: string; title: string; created_at: string; snapshot_sha256: string; validation_warnings: string[]; author_review_warnings?: string[]; pdf_available?: boolean; pdf_sha256?: string; created_by?: string; generation: { automatically_score_paper?: boolean; editorial_stage_version?: 1; mode: string; model: string; reasoning_effort: string; model_change_history?: { from_model: string; to_model: string; from_effort: string; to_effort: string; call_index: number }[]; call_limit: number; publication_status?: 'needs_review' | 'proofreading_complete'; layout_status?: 'needs_review' | 'no_severe_box_warnings_reported'; proofreading?: { status?: string; verification_status?: string; review_reason?: string }; provider_calls_attempted?: number; provider_calls_prior_runs?: number; provider_calls_lifetime_total?: number; generation_elapsed_seconds?: number; progress_run_id?: string; long_form?: boolean; evidence_batch_count?: number; evidence_fields_omitted?: number; omitted_evidence?: { field_ref: string; source_ref: string; field: string; reason: string }[]; evidence_note_compaction_events?: number; reduction_source_refs_omitted?: string[]; evidence_conflict_note_count?: number; evidence_conflicts?: { statement: string; evidence_refs: string[] }[]; writing_source_selection?: string; writing_sources?: { title: string; url: string; tier: string; type: string; branch: string; sha256: string }[]; sigma_issues?: string[]; sigma_issues_included?: boolean } };
+type OptionalPaperStage = 'editorial_revision' | 'proofreading' | 'scoring';
+type OptionalPaperStages = Partial<Record<OptionalPaperStage, 'pending' | 'skipped' | 'complete'>>;
+type PaperSkipAction = (stage: OptionalPaperStage, skip: boolean) => void;
+
+type PaperSummary = { score?: PaperScore | null; score_status?: 'current' | 'stale' | 'never_scored'; paper_id: string; paper_version: number; download_basename: string; title: string; created_at: string; snapshot_sha256: string; validation_warnings: string[]; author_review_warnings?: string[]; pdf_available?: boolean; pdf_sha256?: string; created_by?: string; generation: { optional_stages?: OptionalPaperStages; automatically_score_paper?: boolean; editorial_stage_version?: 1; mode: string; model: string; reasoning_effort: string; model_change_history?: { from_model: string; to_model: string; from_effort: string; to_effort: string; call_index: number }[]; call_limit: number; publication_status?: 'needs_review' | 'proofreading_complete'; layout_status?: 'needs_review' | 'no_severe_box_warnings_reported'; proofreading?: { status?: string; verification_status?: string; review_reason?: string }; provider_calls_attempted?: number; provider_calls_prior_runs?: number; provider_calls_lifetime_total?: number; generation_elapsed_seconds?: number; progress_run_id?: string; long_form?: boolean; evidence_batch_count?: number; evidence_fields_omitted?: number; omitted_evidence?: { field_ref: string; source_ref: string; field: string; reason: string }[]; evidence_note_compaction_events?: number; reduction_source_refs_omitted?: string[]; evidence_conflict_note_count?: number; evidence_conflicts?: { statement: string; evidence_refs: string[] }[]; writing_source_selection?: string; writing_sources?: { title: string; url: string; tier: string; type: string; branch: string; sha256: string }[]; sigma_issues?: string[]; sigma_issues_included?: boolean } };
 function paperModelThinkingLabel(generation: PaperSummary['generation']): string {
   const latest = latestPaperModel(generation);
   return modelThinkingLabel(latest.model, latest.thinking);
 }
 
-type PaperProgress = { automatically_score_paper?: boolean; editorial_stage_version?: 1; run_id?: string; status: 'queued' | 'active' | 'interrupted' | 'failed' | 'cancelled' | 'complete'; resume_stage?: PaperProgress['stage'] | null; stage: 'queued' | 'snapshot' | 'source_material' | 'publication_compilation' | 'writing' | 'evidence' | 'consolidation' | 'planning' | 'sections' | 'editorial_revision' | 'retry' | 'validation' | 'proofreading' | 'compile' | 'pdf_check' | 'scoring' | 'score_failed' | 'finishing' | 'complete'; current: number | null; total: number | null; started_at: string; elapsed_seconds: number; sections_total?: number; last_progress_at?: string | null; output_delta_count?: number; substep_started_at?: string | null; detail?: string; failure_reason?: string; activity_state?: 'active' | 'milestone' | 'complete'; model?: string; reasoning_effort?: string };
+type PaperProgress = { optional_stages?: OptionalPaperStages; automatically_score_paper?: boolean; editorial_stage_version?: 1; run_id?: string; status: 'queued' | 'active' | 'interrupted' | 'failed' | 'cancelled' | 'complete'; resume_stage?: PaperProgress['stage'] | null; stage: 'queued' | 'snapshot' | 'source_material' | 'publication_compilation' | 'writing' | 'evidence' | 'consolidation' | 'planning' | 'sections' | 'editorial_revision' | 'retry' | 'validation' | 'proofreading' | 'compile' | 'pdf_check' | 'scoring' | 'score_failed' | 'finishing' | 'complete'; current: number | null; total: number | null; started_at: string; elapsed_seconds: number; sections_total?: number; last_progress_at?: string | null; output_delta_count?: number; substep_started_at?: string | null; detail?: string; failure_reason?: string; activity_state?: 'active' | 'milestone' | 'complete'; model?: string; reasoning_effort?: string };
 type PaperRun = { run_id: string; number: number; creator_email: string; model: string; thinking: string; created_at: number; status: PaperProgress['status']; progress: Partial<PaperProgress> | null; paper_id?: string | null; can_control: boolean; stop_pending?: boolean; can_resume?: boolean; can_remove?: boolean; preflight_needed?: boolean };
 
 type PaperRecord = PaperSummary & { eli5?: { version?: number; source_sha256: string; markdown: string }; pdf_sha256?: string; draft: { title: string; abstract: string; abstract_claim_ids: string[]; problem_framing: string[]; problem_framing_claim_ids: string[]; methods: string[]; methods_claim_ids: string[]; claims: { id: string; statement: string; status: string; evidence_refs: string[]; reasoning: string }[]; sections: { heading: string; paragraphs: string[]; claim_ids: string[] }[]; limitations: string[]; open_obligations: string[]; conclusions: string[]; conclusion_claim_ids: string[] }; obligation_reconciliation?: { text: string; source_refs: string[]; status: string }[]; publication_requirement_reconciliation?: { text: string; status: 'missing' | 'needs_review'; note: string }[]; editorial_overlap_warnings?: string[]; snapshot: { sources: { id: string; kind: string }[] } };
@@ -3515,9 +3519,10 @@ function paperReachedStep(progress: Partial<PaperProgress> | null | undefined): 
   return paperStageIndex(stopped ? progress.resume_stage ?? progress.stage : progress.stage, progress);
 }
 
-function PaperStageSteps({ progress, published, onSelectStep }: {
+function PaperStageSteps({ progress, published, onSelectStep, onSkip }: {
   progress: PaperProgress;
   published: boolean;
+  onSkip?: PaperSkipAction;
   onSelectStep?: (step: number, anchor: HTMLButtonElement) => void;
 }) {
   const display = paperDisplayProgress(progress);
@@ -3531,22 +3536,40 @@ function PaperStageSteps({ progress, published, onSelectStep }: {
       const interactive = step < stages.length - 1 && !!onSelectStep &&
         !paperStepIsEditorialRevision(step, progress) &&
         (published || step <= paperReachedStep(progress));
+      const stage = group.stages.find((value): value is OptionalPaperStage =>
+        value === 'editorial_revision' || value === 'proofreading' || value === 'scoring');
+      const outcome = stage && progress.optional_stages?.[stage];
+      const skipped = outcome === 'skipped';
+      const label = skipped ? (stage === 'editorial_revision' ? 'Revise' : group.label)
+        : paperStageLabel(step, index, display);
+      const canSkip = stage && onSkip && !published && step >= index && !skipped &&
+        outcome !== 'complete' && ['active', 'queued'].includes(progress.status) && display.stage !== 'score_failed';
+      const undo = outcome === 'pending' && step > index;
+      const action = undo ? "Don't skip" : 'Skip';
       return <li key={group.label} data-paper-step={group.label}
-        className={next ? 'is-next' : step === index
+        className={skipped ? 'is-skipped' : next ? 'is-next' : step === index
           ? (display.stage === 'score_failed' ? 'is-upcoming' : progress.status === 'queued'
             ? 'is-queued' : progress.status === 'active' ? 'is-active'
             : progress.status === 'complete' ? 'is-past' : 'is-idle')
           : step < index ? 'is-past' : 'is-upcoming'}>
-        {interactive
+        {canSkip && (outcome !== 'pending' || undo)
+          ? <button type="button" className="paper-step-restart" data-tooltip={action}
+              aria-label={action + ' ' + group.label}
+              onClick={() => onSkip(stage, !undo)}>
+              <strong>{label}</strong>
+            </button>
+          : interactive && !skipped
           ? <button type="button" className="paper-step-restart"
               aria-label={step === scoreStep && progress.status === 'complete'
                 ? 'View paper score'
                 : `Restart paper at step ${step === 0 ? 'Started' : group.label}`}
               onClick={event => onSelectStep?.(step, event.currentTarget)}>
-              <strong>{paperStageLabel(step, index, display)}</strong>
+              <strong>{label}</strong>
             </button>
-          : <strong>{paperStageLabel(step, index, display)}</strong>}
-        {step === index && <PaperActivityLine progress={progress}/>}
+          : <strong>{label}</strong>}
+        {skipped ? <span className="paper-step-outcome">Skipped.</span>
+          : outcome === 'pending' ? <span className="paper-step-outcome">Will skip</span>
+          : step === index && <PaperActivityLine progress={progress}/>}
       </li>;
     })}
   </ol>;
@@ -3554,11 +3577,12 @@ function PaperStageSteps({ progress, published, onSelectStep }: {
 
 /** All papers use one view model: immutable attribution, authoritative resume
     target, and a single action bar. Disclosure hides the bar and all details. */
-function PaperTimeline({ metadata, progress, expanded, published = false, onSelectStep, message, detail }: {
+function PaperTimeline({ metadata, progress, expanded, published = false, onSelectStep, onSkip, message, detail }: {
   metadata: ReactNode;
   progress: Partial<PaperProgress> | null;
   expanded: boolean;
   published?: boolean;
+  onSkip?: PaperSkipAction;
   onSelectStep?: (step: number, anchor: HTMLButtonElement) => void;
   message?: ReactNode;
   detail?: string | null;
@@ -3585,7 +3609,7 @@ function PaperTimeline({ metadata, progress, expanded, published = false, onSele
         {detail && <span className="paper-progress-substep">{visible.stage === 'scoring' && visible.status === 'active' ? scoringActivityLabel(detail) : paperUserMessage(detail)}</span>}
       </div>}
     <div className="ai-paper-status ai-paper-progress" role="status" hidden={!expanded}>
-      <PaperStageSteps progress={visible} published={published} onSelectStep={onSelectStep}/>
+      <PaperStageSteps progress={visible} published={published} onSelectStep={onSelectStep} onSkip={onSkip}/>
     </div>
   </div>;
 }
@@ -3812,7 +3836,6 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
   const [includeResearchExcerpts, setIncludeResearchExcerpts] = useState(() => window.localStorage.getItem('sigma.paper.excerpts:' + projectId) === 'true');
   const [includeSigmaIssues, setIncludeSigmaIssues] = useState(() => window.localStorage.getItem('sigma.paper.issues:' + projectId) === 'true');
   const [includeDiagramsAndTables, setIncludeDiagramsAndTables] = useState(() => window.localStorage.getItem('sigma.paper.diagrams:' + projectId) !== 'false');
-  const [automaticallyScorePaper, setAutomaticallyScorePaper] = useState(() => window.localStorage.getItem('sigma.paper.autoScore:' + projectId) !== 'false');
   const [checkpointMismatch, setCheckpointMismatch] = useState<any>(null);
   const [restartableCheckpoint, setRestartableCheckpoint] = useState<any>(null);
   const [restartReady, setRestartReady] = useState(false);
@@ -4078,6 +4101,23 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
   }, [scoreError, eli5Error, copyError, success]);
   const paperRefreshRead = useRef<AbortController | null>(null);
   useEffect(() => () => paperRefreshRead.current?.abort(), [path, guest]);
+  async function skipPaperStage(runId: string | null, stage: OptionalPaperStage, skip: boolean) {
+    try {
+      const response = await fetch('/api/projects/papers/skip-stage', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path, run_id: runId, expected_project_id: projectId, stage, skip }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail ?? 'Could not change the paper step.');
+      if (runId === selectedRunId) {
+        setPaperProgress(current => current && ({ ...current, optional_stages: result.optional_stages }));
+      }
+      await refresh(undefined, true);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }
+
   async function refresh(keepId?: string, silent = false) {
     paperRefreshRead.current?.abort();
     const controller = new AbortController();
@@ -5301,7 +5341,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       requestDispatched = true;
       paperSubmissionDispatched.current = true;
       const response = await fetch('/api/projects/papers', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Sigma-Error-Handled': 'true' }, signal: controller.signal,
-        body: JSON.stringify({ path, run_id: runId, expected_project_id: projectId, expected_binding: binding, expected_snapshot_sha256: preflight.snapshot_sha256, browser_presence_required: true, long_form: false, include_claim_details: includeClaimDetails, include_validation_notes: includeValidationNotes, include_research_excerpts: includeResearchExcerpts, include_sigma_issues: includeSigmaIssues, include_diagrams: includeDiagramsOverride ?? includeDiagramsAndTables, automatically_score_paper: automaticallyScorePaper,
+        body: JSON.stringify({ path, run_id: runId, expected_project_id: projectId, expected_binding: binding, expected_snapshot_sha256: preflight.snapshot_sha256, browser_presence_required: true, long_form: false, include_claim_details: includeClaimDetails, include_validation_notes: includeValidationNotes, include_research_excerpts: includeResearchExcerpts, include_sigma_issues: includeSigmaIssues, include_diagrams: includeDiagramsOverride ?? includeDiagramsAndTables,
           ...(pendingRecovery.length ? { authorized_recovery_sections: pendingRecovery } : {}),
           ...(authorizeEditorialRecovery && editorialRecoveryUnit ? { authorized_editorial_recovery_unit: editorialRecoveryUnit } : {}),
           authorized_provider_change: false }) });
@@ -5787,7 +5827,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           <button type="button" className="text-view-link session-start-link" disabled={loading || busy} onClick={() => {
             if (guest) { setConfirmNewPaper(false); setGuestPaperPreview(true); return; }
             setConfirmNewPaper(false); selectPaperRun(crypto.randomUUID().replaceAll('-', ''));
-            setPaperProgress({ status: 'interrupted', stage: 'queued', current: null, total: null, started_at: new Date().toISOString(), elapsed_seconds: 0, automatically_score_paper: automaticallyScorePaper }); setNewPaperRequested(true); setDraftPaperExpanded(true);
+            setPaperProgress({ status: 'interrupted', stage: 'queued', current: null, total: null, started_at: new Date().toISOString(), elapsed_seconds: 0 }); setNewPaperRequested(true); setDraftPaperExpanded(true);
             setCheckpointMismatch(null); setRestartableCheckpoint(null); setRestartReady(false);
             setContinuationAvailable(false); setResumeDetails(null); void generatePaper();
           }}>Start Paper</button>
@@ -5810,12 +5850,6 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
           <label className="ai-paper-details"><input type="checkbox" checked={includeClaimDetails} disabled={generating} onChange={event => (window.localStorage.setItem('sigma.paper.claims:' + projectId, String(event.target.checked)), setIncludeClaimDetails(event.target.checked))}/>Claim details</label>
           <label className="ai-paper-details"><input type="checkbox" checked={includeValidationNotes} disabled={generating} onChange={event => (window.localStorage.setItem('sigma.paper.validation:' + projectId, String(event.target.checked)), setIncludeValidationNotes(event.target.checked))}/>Research issues and limitations</label>
           <label className="ai-paper-details"><input type="checkbox" checked={includeResearchExcerpts} disabled={generating} onChange={event => (window.localStorage.setItem('sigma.paper.excerpts:' + projectId, String(event.target.checked)), setIncludeResearchExcerpts(event.target.checked))}/>Research excerpts</label>
-        </div>
-      </fieldset>
-      <div className="paper-includes-dialog-heading paper-options-heading"><h3 id="paper-options-title">Options</h3></div>
-      <fieldset className="ai-paper-includes" aria-labelledby="paper-options-title">
-        <div className="ai-paper-options">
-          <label className="ai-paper-details"><input type="checkbox" checked={automaticallyScorePaper} disabled={generating} onChange={event => (window.localStorage.setItem('sigma.paper.autoScore:' + projectId, String(event.target.checked)), setAutomaticallyScorePaper(event.target.checked))}/>Automatically score paper</label>
         </div>
       </fieldset>
           </div>}
@@ -5878,6 +5912,8 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
               </>}/>
           </div></div>
           <PaperTimeline expanded={draftPaperExpanded}
+            onSkip={!guest && canControlDraft
+              ? (stage, skip) => void skipPaperStage(selectedRunId, stage, skip) : undefined}
             metadata={<>
               {formatRunAttribution({
                 kind: 'paper', creator: activeDraftCreator || viewerEmail,
@@ -5906,7 +5942,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
             progress={paperProgress && (paperProgress.status === 'active' || paperProgress.status === 'queued')
               ? paperProgress
               : { ...(paperProgress ?? selectedRun?.progress ?? {}),
-                  automatically_score_paper: paperProgress?.automatically_score_paper ?? selectedRun?.progress?.automatically_score_paper ?? (selectedRun ? true : automaticallyScorePaper),
+                  automatically_score_paper: paperProgress?.automatically_score_paper ?? selectedRun?.progress?.automatically_score_paper ?? true,
                   resume_stage: paperProgress?.resume_stage ?? selectedRun?.progress?.resume_stage }}
             onSelectStep={!guest && !selectedRun?.paper_id && (canResumeDraft || canControlDraft)
               ? (step, anchor) => {
@@ -5977,6 +6013,8 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
               </div>
             </div>
             <PaperTimeline expanded={expandedOtherPaperRunIds.has(run.run_id)}
+              onSkip={!guest && run.can_control
+                ? (stage, skip) => void skipPaperStage(run.run_id, stage, skip) : undefined}
               detail={optimisticPaperStop?.runId === run.run_id ? null : run.progress?.detail}
               metadata={<>
                 {formatRunAttribution({
@@ -6048,8 +6086,9 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
               </>}/>
             <PaperTimeline published expanded={expandedPaperId === paper.paper_id} message={scoringId === paper.paper_id ? null : undefined} metadata={<><span>{dateLabel(paper.created_at)}</span>{typeof paper.generation.generation_elapsed_seconds === 'number' && Number.isFinite(paper.generation.generation_elapsed_seconds) && paper.generation.generation_elapsed_seconds >= 0 && <>{' · '}<span>Elapsed {savedPaperElapsed(wholeElapsed)}</span></>}{' · '}{(artifactAuthors?.[paper.paper_id] || paper.created_by) ? <span className="artifact-attribution">{formatRunAttribution({ kind: 'paper', creator: artifactAuthors?.[paper.paper_id] || paper.created_by, ...(() => { const last = latestPaperModel(paper.generation); return { model: last.model, thinking: last.thinking }; })() })}</span> : <span>{paperModelThinkingLabel(paper.generation)}</span>}{' · '}<button type="button" className="text-view-link paper-score-link paper-see-scoring-link paper-meta-score-action paper-inline-score" aria-busy={scoreState.busy} disabled={!!scoringId || scoreState.busy} onClick={() => guest && !paper.score ? setGuestScorePreview(true) : void scorePaper(paper)}>{!autoScoreEnabled && !paper.score && !scoreState.busy ? 'No score' : scoreState.label}</button></>}
               progress={{
-                status: autoScoreEnabled ? scoreState.status : scoreState.busy && scoringId !== paper.paper_id ? 'active' : 'complete',
-                stage: autoScoreEnabled ? scoreState.stage : scoreState.busy && scoringId !== paper.paper_id ? 'finishing' : 'complete',
+                status: paper.generation.optional_stages?.scoring === 'skipped' && !scoreState.busy ? 'complete' : autoScoreEnabled ? scoreState.status : scoreState.busy && scoringId !== paper.paper_id ? 'active' : 'complete',
+                optional_stages: paper.generation.optional_stages,
+                stage: paper.generation.optional_stages?.scoring === 'skipped' && !scoreState.busy ? 'complete' : autoScoreEnabled ? scoreState.stage : scoreState.busy && scoringId !== paper.paper_id ? 'finishing' : 'complete',
                 automatically_score_paper: autoScoreEnabled,
                 editorial_stage_version: paper.generation.editorial_stage_version,
                 current: null, total: null, started_at: paper.created_at,

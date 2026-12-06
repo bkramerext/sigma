@@ -601,6 +601,11 @@ async def revise(
         "Identify every material problem; cite only present passages for disclosure coverage."
     )
     diagnosis_groups = _groups(rows, base, diag_prompt, Diagnosis)
+    reduction_prompt = common + (
+        "\nSynthesize all child evidence without losing argument dependencies, "
+        "material qualifications, cross-group editorial findings or editable IDs. "
+        "Retain exact child IDs. Do not invent passage IDs."
+    )
     _, unchanged_pairs = apply_edits(original, rows, [])
     initial_assessment_groups = _groups(unchanged_pairs, base, assess_prompt, Assessment)
     _require(
@@ -676,12 +681,9 @@ async def revise(
     ) -> list[dict]:
         """Reduce all children in bounded, contiguous groups; retain ancestry in receipts."""
         reductions = 0
-        while not _fits({**base, **extra, "children": nodes}, prompt, root_model):
-            reduction_prompt = common + (
-                "\nSynthesize all child evidence without losing argument dependencies, "
-                "material qualifications, cross-group editorial findings or editable IDs. "
-                "Retain exact child IDs. Do not invent passage IDs."
-            )
+        while len(nodes) > MAX_GROUPS or not _fits(
+            {**base, **extra, "children": nodes}, prompt, root_model
+        ):
             chunks: list[list[dict]] = []
             current: list[dict] = []
             for node in nodes:
@@ -700,7 +702,10 @@ async def revise(
                     current = proposed
             if current:
                 chunks.append(current)
-            _require(len(chunks) < len(nodes), "Editorial synthesis cannot fit complete ancestry.")
+            # A dense child may fit by itself but not alongside its neighbor.
+            # Summarize singleton children too, retaining their full receipts.
+            # Only continue a singleton round when it actually shrinks the wire.
+            previous_size = len(_wire(nodes))
             reduced = []
             for chunk in chunks:
                 reductions += 1
@@ -743,6 +748,10 @@ async def revise(
                     ids,
                 )
                 reduced.append({"id": key, "result": result.model_dump(), "editable_ids": editable})
+            _require(
+                len(reduced) < len(nodes) or len(_wire(reduced)) < previous_size,
+                "Editorial synthesis cannot fit complete ancestry.",
+            )
             nodes = reduced
         return nodes
 
@@ -777,13 +786,23 @@ async def revise(
             for judgment in result.passages:
                 _require(set(judgment.dependencies) <= ids, "Unknown argument dependency.")
             _located(result.patterns, {row["id"] for row in group})
-            return [
-                {
-                    "id": key,
-                    "result": result.model_dump(),
-                    "editable_ids": [row["id"] for row in group if row["editable"]],
-                }
-            ]
+            node = {
+                "id": key,
+                "result": result.model_dump(),
+                "editable_ids": [row["id"] for row in group if row["editable"]],
+            }
+            # A valid response can be much larger than its request. If even
+            # one child cannot fit a synthesis request, re-diagnose smaller
+            # source groups and leave the original response in its receipt.
+            if len(group) > 1 and not _fits(
+                {**base, "children": [node]}, reduction_prompt, Summary
+            ):
+                midpoint = len(group) // 2
+                return [
+                    *await diagnose(group[:midpoint], key + "-left"),
+                    *await diagnose(group[midpoint:], key + "-right"),
+                ]
+            return [node]
 
         nodes = []
         for number, group in enumerate(diagnosis_groups, 1):

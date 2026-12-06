@@ -6,6 +6,7 @@ import asyncio
 import json
 import unittest
 from copy import deepcopy
+from unittest.mock import patch
 
 from sigma import paper_editorial_revision as e
 
@@ -262,6 +263,55 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         calls = len(self.provider.calls)
         self.assertEqual(await self.run_stage(), result)
         self.assertEqual(len(self.provider.calls), calls)
+
+    async def test_dense_ancestry_can_reduce_singletons_before_merging(self):
+        self.provider.edit = False
+        self.original["sections"][0]["paragraphs"].extend(["Additional context."] * 55)
+        fits = e._fits
+
+        def dense_children(payload, instructions, model):
+            children = payload.get("children", [])
+            has_diagnosis = any("passages" in node["result"] for node in children)
+            if has_diagnosis and (model is e.Plan or len(children) > 1):
+                return False
+            return fits(payload, instructions, model)
+
+        with patch.object(e, "_fits", new=dense_children):
+            self.assertEqual(await self.run_stage(), self.original)
+        assert self.saved is not None
+        summaries = [
+            unit["result"]
+            for key, unit in self.saved["units"].items()
+            if key.startswith("diagnosis-1-reduce-")
+        ]
+        self.assertGreaterEqual(len(summaries), 2)
+        self.assertCountEqual(
+            [child for summary in summaries for child in summary["children"]],
+            [key for key in self.saved["units"] if key in {"diagnosis-1", "diagnosis-2"}],
+        )
+        self.assertCountEqual(
+            self.provider.covered, [row["id"] for row in e.manifest(self.original)]
+        )
+
+    async def test_nonshrinking_ancestry_fails_without_accepting_a_candidate(self):
+        self.provider.edit = False
+        self.original["sections"][0]["paragraphs"].extend(["Additional context."] * 55)
+        fits = e._fits
+
+        def cannot_combine(payload, instructions, model):
+            children = payload.get("children", [])
+            if (model is e.Plan and children) or (model is e.Summary and len(children) > 1):
+                return False
+            return fits(payload, instructions, model)
+
+        with (
+            patch.object(e, "_fits", new=cannot_combine),
+            self.assertRaisesRegex(e.EditorialError, "cannot fit complete ancestry"),
+        ):
+            await self.run_stage()
+        assert self.saved is not None
+        self.assertEqual(self.saved["original"], self.original)
+        self.assertNotIn("acceptance", self.saved)
 
     async def test_no_edit_still_assessed_and_multigroup(self):
         self.provider.edit = False

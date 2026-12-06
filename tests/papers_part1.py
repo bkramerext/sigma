@@ -3717,6 +3717,129 @@ def test_editorial_revision_dispatches_for_all_generation_modes() -> None:
                     assert "diagnosis-1-right" in record["editorial_revision"]["units"]
 
 
+def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip() -> None:
+    """Persist skip/undo, cancel a late proofreader and publish validated authored work."""
+    from sigma import paper_editorial_revision, paper_scores
+
+    for editorial_failure in ("ancestry", "provider"):
+        with TemporaryDirectory() as temporary:
+            path = str(Path(temporary) / "optional-stages.sigma")
+            view = initialize_project(Path(path), "Optional stages", "Keep evidence")
+            identity = "fixture"
+            account = {"identity": identity, "mode": "api_key", "token": "unused"}
+            config = {"available": True, "model": "fixture-model", "reasoning_effort": "low"}
+            proof_started = asyncio.Event()
+            cancelled = asyncio.Event()
+            seen: list[str] = []
+            fixture = EditorialFixture()
+
+            async def author(*_args, _view=view, _config=config, **_kwargs):
+                return draft(f"project:{_view.project.id}"), _config["model"]
+
+            async def revise(*_args, _failure=editorial_failure, **_kwargs):
+                if _failure == "ancestry":
+                    raise paper_editorial_revision.EditorialError(
+                        "Editorial synthesis cannot fit complete ancestry."
+                    )
+                raise ProjectError("Editorial provider temporarily unavailable.")
+
+            async def provider(
+                value,
+                binding,
+                settings,
+                *,
+                _started=proof_started,
+                _cancelled=cancelled,
+                _fixture=fixture,
+                **kwargs,
+            ):
+                if kwargs["schema_name"] == "sigma_tex_proofread_patches":
+                    _started.set()
+                    try:
+                        await asyncio.Future()
+                    except asyncio.CancelledError:
+                        _cancelled.set()
+                return await _fixture.structured_provider(value, binding, settings, **kwargs)
+
+            async def observe(event, _seen=seen, _path=path):
+                _seen.append(event["stage"])
+                if event["stage"] == "validation" and event["state"] == "active":
+
+                    def toggle(skip):
+                        return papers.set_optional_stage_skip(
+                            _path, "scoring", skip=skip, expected_run_id=event["run_id"]
+                        )
+
+                    assert toggle(True)["scoring"] == "pending"
+                    pending = papers._load_work(_path)
+                    assert pending is not None
+                    assert pending["optional_stages"]["scoring"] == "pending"
+                    assert "scoring" not in toggle(False)
+                    undone = papers._load_work(_path)
+                    assert undone is not None
+                    assert "scoring" not in undone["optional_stages"]
+                    assert toggle(True)["scoring"] == "pending"
+
+            async def run(
+                _path=path,
+                _view=view,
+                _started=proof_started,
+                _notice=observe,
+                _identity=identity,
+            ):
+                generation = asyncio.create_task(
+                    papers.generate(_path, _identity, _view.project.id, progress=_notice)
+                )
+                proof_wait = asyncio.create_task(_started.wait())
+                try:
+                    done, _ = await asyncio.wait(
+                        {generation, proof_wait}, timeout=10, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if generation in done:
+                        return await generation
+                    assert proof_wait in done
+                    papers.set_optional_stage_skip(
+                        _path, "proofreading", skip=True, expected_run_id=None
+                    )
+                    return await generation
+                finally:
+                    proof_wait.cancel()
+                    if not generation.done():
+                        generation.cancel()
+                        await asyncio.gather(generation, return_exceptions=True)
+
+            with (
+                patch.object(
+                    papers, "auth_context", new=lambda _a=account: asyncio.sleep(0, result=_a)
+                ),
+                patch.object(
+                    papers,
+                    "configuration",
+                    new=lambda _c=config, **_kw: asyncio.sleep(0, result=_c),
+                ),
+                patch.object(papers, "_provider", new=author),
+                patch.object(papers.paper_editorial_revision, "revise", new=revise),
+                patch.object(papers, "_provider_structured", new=provider),
+                patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+                patch.object(
+                    paper_scores, "score_paper", side_effect=AssertionError("Score was skipped")
+                ),
+                mock_pdf_inspection(),
+            ):
+                result = asyncio.run(run())
+            record = papers.get_paper(path, result["paper_id"])
+            assert cancelled.is_set()
+            assert "validation" in seen and "compile" in seen
+            assert record["generation"]["optional_stages"] == {
+                "editorial_revision": "skipped",
+                "proofreading": "skipped",
+                "scoring": "skipped",
+            }
+            assert "editorial_revision" not in record
+            assert record["score"] is None
+            assert record["generation"]["proofreading"]["provider_calls_attempted"] == 1
+
+
 def test_failed_diagnosis_checkpoint_resumes_without_rewriting() -> None:
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "diagnosis-resume.sigma"
