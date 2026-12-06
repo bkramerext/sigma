@@ -2515,7 +2515,9 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
         assert all(
             render in {1, 2} for render in failed_final_compile_attempts
         )
-        assert len(diagnostic_sources) == 3 and len(set(diagnostic_sources)) == 3
+        assert len(diagnostic_sources) == 3
+        assert diagnostic_sources[0] == diagnostic_sources[2]
+        assert diagnostic_sources[0] != diagnostic_sources[1]
         assert saved["generation"]["proofreading"]["provider_calls_current_render"] == 2
         assert saved["generation"]["proofreading"]["prior_render_provider_calls"] == 4
         assert saved["generation"]["proofreading"]["provider_calls_attempted"] == 6
