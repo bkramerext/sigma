@@ -326,7 +326,8 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         }
         rows = e.manifest(original)
         heading_ids = [
-            row["id"] for row in rows
+            row["id"]
+            for row in rows
             if row["path"][:1] == ["sections"]
             and len(row["path"]) == 3
             and row["path"][2] == "heading"
