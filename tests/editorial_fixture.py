@@ -10,6 +10,7 @@ class EditorialFixture:
 
     def __init__(self) -> None:
         self.section_ids: list[str] = []
+        self.calls: list[str] = []
 
     def respond(self, value: Any, **kwargs: Any):
         schema_name = kwargs.get("schema_name", "")
@@ -29,6 +30,7 @@ class EditorialFixture:
         if not schema_name.startswith("sigma_editorial_"):
             return None
         name = schema_name.removeprefix("sigma_editorial_")
+        self.calls.append(schema_name)
         if name == "diagnosis":
             rows = packet["rows"]
             for row in rows:

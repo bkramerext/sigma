@@ -922,7 +922,10 @@ def main() -> None:
                     (paper_project_id,),
                 ).fetchone()[0]
                 db.close()
-                assert paper_audit == 2  # authoring plus mandatory TeX proofreading
+                assert paper_audit == 2 + len(editorial_fixture.calls)
+                assert {
+                    name.removeprefix("sigma_editorial_") for name in editorial_fixture.calls
+                } >= {"diagnosis", "plan", "assessment", "verdict"}
 
                 # Forced long-form generation meters every evidence, plan and
                 # section call and preserves a resumable per-project workflow.
