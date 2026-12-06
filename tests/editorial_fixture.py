@@ -12,6 +12,31 @@ class EditorialFixture:
         self.section_ids: list[str] = []
         self.calls: list[str] = []
 
+    async def structured_provider(
+        self,
+        value: Any,
+        _account: Any,
+        settings: dict[str, Any],
+        *,
+        schema_name: str,
+        response_model: Any,
+        **kwargs: Any,
+    ):
+        """Answer editorial and proofreading schemas without a live provider."""
+        editorial = self.respond(
+            value,
+            schema_name=schema_name,
+            response_model=response_model,
+            **kwargs,
+        )
+        if editorial is not None:
+            return editorial
+        if schema_name == "sigma_tex_proofread_patches":
+            return response_model.model_validate({"corrections": []}), settings["model"]
+        raise AssertionError(
+            f"Unexpected structured provider schema: {schema_name}"
+        )
+
     def respond(self, value: Any, **kwargs: Any):
         schema_name = kwargs.get("schema_name", "")
         if not schema_name.startswith("sigma_editorial_"):
@@ -108,7 +133,28 @@ class EditorialFixture:
                 "rationale": "Independent paired review found no loss of meaning or evidence.",
             }
         elif name == "summary":
-            raise AssertionError("Fixture unexpectedly required editorial hierarchy reduction.")
+            children = packet["children"]
+            disclosures: dict[str, list[str]] = {}
+            for child in children:
+                for item in child.get("result", {}).get("disclosures", []):
+                    disclosures.setdefault(item["id"], []).extend(item["passages"])
+            result = {
+                "children": [child["id"] for child in children],
+                "outline": (
+                    "The existing manuscript argument is coherent; retain its claims, "
+                    "dependencies, qualifications and required disclosures."
+                ),
+                "patterns": [],
+                "qualifications": [],
+                "dependencies": [],
+                "editable_ids": [
+                    item for child in children for item in child.get("editable_ids", [])
+                ],
+                "disclosures": [
+                    {"id": identifier, "passages": list(dict.fromkeys(passages))}
+                    for identifier, passages in disclosures.items()
+                ],
+            }
         else:
             raise AssertionError(f"Unknown Editorial Revision schema: {schema_name}")
         return model.model_validate(result), "editorial-fixture"

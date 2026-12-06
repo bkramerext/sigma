@@ -756,6 +756,10 @@ def main_part2() -> None:
             "reasoning_effort": "high",
         }
 
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
         async def fake_provider(context, *_args):
             project_source = next(
                 item["id"] for item in context["sources"] if item["kind"] == "project"
@@ -768,6 +772,9 @@ def main_part2() -> None:
                 papers, "configuration", new=lambda **kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider", new=fake_provider),
+            patch.object(
+                papers, "_provider_structured", new=editorial_fixture.structured_provider
+            ),
             patch.object(papers, "_compile_pdf", new=lambda *_args, **_kwargs: b"%PDF-fixture"),
             mock_pdf_inspection(),
         ):
@@ -797,7 +804,9 @@ def main_part2() -> None:
         assert r"\section*{About this paper}" not in record["tex_source"]
         assert "AI-generated research synthesis" not in record["tex_source"]
         assert "SIGMA AI-assisted research synthesis" in record["tex_source"]
-        assert record["generation"]["call_limit"] == 1 + papers.MAX_PROOFREAD_CALLS
+        assert record["generation"]["call_limit"] == (
+            1 + papers.MAX_PROOFREAD_CALLS + papers.paper_editorial_revision.MAX_ATTEMPTS
+        )
         assert papers.get_pdf(str(path), first["paper_id"]).startswith(b"%PDF-")
         saved_text = papers.paper_text(str(path), first["paper_id"])
         assert saved_text.startswith("An evidence-bound exploratory note\n")
@@ -885,6 +894,9 @@ def main_part2() -> None:
                 papers, "configuration", new=lambda **kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider", new=exploratory_provider),
+            patch.object(
+                papers, "_provider_structured", new=editorial_fixture.structured_provider
+            ),
             patch.object(papers, "_compile_pdf", new=lambda *_args, **_kwargs: b"%PDF-fixture"),
             mock_pdf_inspection(),
         ):

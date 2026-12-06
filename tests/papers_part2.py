@@ -2558,9 +2558,17 @@ def test_public_resume_publishes_legacy_planning_provenance() -> None:
         papers._save_work(str(path), work)
         dispatched: list[str] = []
         score_calls = 0
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
 
         async def provider(_input, _binding, _config, *, schema_name, response_model, **_kwargs):
             dispatched.append(schema_name)
+            editorial = editorial_fixture.respond(
+                _input, schema_name=schema_name, response_model=response_model
+            )
+            if editorial is not None:
+                return editorial
             if response_model is papers.TeXProofreadResult:
                 return response_model(corrections=[]), config["model"]
             assert schema_name == "sigma_long_paper_section"
@@ -3526,6 +3534,9 @@ def test_three_paper_generators_run_concurrently_and_fourth_fails_fast() -> None
         first_started = asyncio.Event()
         release = asyncio.Event()
         provider_calls = 0
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
 
         async def blocked_provider(context, *_args):
             nonlocal provider_calls
@@ -3545,6 +3556,9 @@ def test_three_paper_generators_run_concurrently_and_fourth_fails_fast() -> None
             with (
                 patch.object(papers, "auth_context", new=credentials),
                 patch.object(papers, "configuration", new=configuration),
+                patch.object(
+                    papers, "_provider_structured", new=editorial_fixture.structured_provider
+                ),
                 patch.object(papers, "_provider", new=blocked_provider),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                 mock_pdf_inspection(),
@@ -3604,6 +3618,9 @@ def test_three_papers_reach_compilation_together_and_hold_capacity() -> None:
         finish_compiling = threading.Event()
         compilations = 0
         provider_calls = 0
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
 
         def blocked_compiler(*_args, **_kwargs):
             nonlocal compilations
@@ -3629,6 +3646,9 @@ def test_three_papers_reach_compilation_together_and_hold_capacity() -> None:
             with (
                 patch.object(papers, "auth_context", new=credentials),
                 patch.object(papers, "configuration", new=configuration),
+                patch.object(
+                    papers, "_provider_structured", new=editorial_fixture.structured_provider
+                ),
                 patch.object(papers, "_provider", new=provider),
                 patch.object(papers, "_compile_pdf", new=blocked_compiler),
                 mock_pdf_inspection(),
@@ -3718,6 +3738,9 @@ def test_eight_research_sessions_overlap_three_paper_generators() -> None:
     paper_ready = asyncio.Event()
     release = asyncio.Event()
     paper_count = 0
+    from editorial_fixture import EditorialFixture
+
+    editorial_fixture = EditorialFixture()
 
     async def credentials():
         return {
@@ -3813,6 +3836,9 @@ def test_eight_research_sessions_overlap_three_paper_generators() -> None:
             patch.object(research_sessions, "execution_capabilities", return_value=[]),
             patch.object(papers, "auth_context", new=credentials),
             patch.object(papers, "configuration", new=paper_configuration),
+            patch.object(
+                papers, "_provider_structured", new=editorial_fixture.structured_provider
+            ),
             patch.object(papers, "_provider", new=paper_provider),
             patch.object(papers, "_compile_pdf", return_value=b"%PDF-mock"),
             mock_pdf_inspection(),
@@ -4085,9 +4111,22 @@ def test_tadpoles_five_session_mock_provider_to_pdf_timing() -> None:
             "reasoning_effort": "high",
         }
         mock_calls: list[str] = []
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
 
         async def simulated_provider(input_value, _binding, _config, *, schema_name, **_kwargs):
             mock_calls.append(schema_name)
+            editorial = editorial_fixture.respond(
+                input_value,
+                schema_name=schema_name,
+                response_model=_kwargs["response_model"],
+                max_input_bytes=_kwargs.get(
+                    "max_input_bytes", papers.MAX_PROVIDER_INPUT_BYTES
+                ),
+            )
+            if editorial is not None:
+                return editorial
             if schema_name == "sigma_tex_proofread_patches":
                 return papers.TeXProofreadResult(corrections=[]), config["model"]
             if schema_name == "sigma_long_paper_plan":
@@ -4200,7 +4239,9 @@ def test_tadpoles_five_session_mock_provider_to_pdf_timing() -> None:
         record = papers.get_paper(str(path), result["paper_id"])
         assert record["pdf_available"] is True
         assert record["pdf_size_bytes"] > 500
-        assert record["generation"]["provider_calls_attempted"] == 4
+        assert (
+            record["generation"]["provider_calls_attempted"] == 4 + len(editorial_fixture.calls)
+        )
         assert record["generation"]["evidence_batch_count"] == 0
         assert record["generation"]["evidence_fields_omitted"] == 0
         assert (
@@ -4220,7 +4261,7 @@ def test_tadpoles_five_session_mock_provider_to_pdf_timing() -> None:
             and item["status"] == "Listed as open in paper"
             for item in record["obligation_reconciliation"]
         )
-        assert len(mock_calls) == 4
+        assert len(mock_calls) == 4 + len(editorial_fixture.calls)
         assert elapsed_seconds < 300
         compiler_label = (
             "real Tectonic compilation" if tectonic_available else "stub PDF (Tectonic unavailable)"

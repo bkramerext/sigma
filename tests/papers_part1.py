@@ -2305,10 +2305,15 @@ def test_one_shot_draft_is_reused_after_pdf_compilation_failure() -> None:
 
         saved = papers.get_paper(str(path), result["paper_id"])
         assert provider_calls == 1
-        assert compile_calls == 4
-        assert saved["generation"]["provider_calls_attempted"] == 1
+        assert compile_calls == 3
         assert saved["generation"]["proofreading"]["provider_calls_attempted"] == 1
-        assert saved["generation"]["provider_calls_lifetime_total"] == 1
+        expected_provider_calls = 2 + len(editorial_fixture.calls)
+        assert (
+            saved["generation"]["provider_calls_attempted"] == expected_provider_calls
+        )
+        assert (
+            saved["generation"]["provider_calls_lifetime_total"] == expected_provider_calls
+        )
         assert saved["generation"]["include_diagrams_and_tables"] is True
         assert saved["draft"]["diagrams"]
         assert saved["draft"]["sections"][0]["tables"]
@@ -2383,14 +2388,20 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
         proofreading_calls = 0
         compile_calls = 0
         diagnostic_sources: list[str] = []
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
 
         async def author(_context, *_args):
             nonlocal author_calls
             author_calls += 1
             return authored, config["model"]
 
-        async def proofreader(*_args, **_kwargs):
+        async def proofreader(value, _binding, _settings, **kwargs):
             nonlocal proofreading_calls
+            editorial = editorial_fixture.respond(value, **kwargs)
+            if editorial is not None:
+                return editorial
             proofreading_calls += 1
             return papers.TeXProofreadResult(corrections=[]), config["model"]
 
@@ -2456,7 +2467,9 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
                 reasoning_effort=config["reasoning_effort"],
             )
             assert preflight["draft_recovery_available"] is True
-            assert preflight["provider_calls_attempted"] == 5  # author 1 + proofreader 4
+            assert (
+                preflight["provider_calls_attempted"] == 5 + len(editorial_fixture.calls)
+            )
             assert preflight["provider_calls_lifetime_total"] == 5
             return await run(details=False, diagrams=True, notes=True)
 
@@ -2469,8 +2482,13 @@ def test_proofreading_option_changes_keep_per_render_and_cumulative_call_counts(
         assert saved["generation"]["proofreading"]["provider_calls_current_render"] == 2
         assert saved["generation"]["proofreading"]["prior_render_provider_calls"] == 4
         assert saved["generation"]["proofreading"]["provider_calls_attempted"] == 6
-        assert saved["generation"]["provider_calls_attempted"] == 7
-        assert saved["generation"]["provider_calls_lifetime_total"] == 7
+        assert (
+            saved["generation"]["provider_calls_attempted"] == 7 + len(editorial_fixture.calls)
+        )
+        assert (
+            saved["generation"]["provider_calls_lifetime_total"]
+            == 7 + len(editorial_fixture.calls)
+        )
         assert saved["generation"]["include_validation_notes"] is True
         assert saved["generation"]["include_diagrams_and_tables"] is True
         assert papers._load_work(str(path)) is None
@@ -3098,6 +3116,9 @@ def test_api_disconnect_preserves_running_paper_until_explicit_cancel(path: Path
             "model": "gpt-6.1-sol",
             "reasoning_effort": "high",
         }
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
 
         async def slow_provider(*_args):
             started.set()
@@ -3139,6 +3160,9 @@ def test_api_disconnect_preserves_running_paper_until_explicit_cancel(path: Path
             patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
             patch.object(
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
+            ),
+            patch.object(
+                papers, "_provider_structured", new=editorial_fixture.structured_provider
             ),
             patch.object(papers, "_provider", new=slow_provider),
         ):
@@ -5729,6 +5753,9 @@ def _run_pdf_recovery_for_bad_proofreader_tex(corrections: list[str]) -> None:
         }
         authored_calls = 0
         compile_sources: list[str] = []
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
 
         async def author(package, *_args):
             nonlocal authored_calls
@@ -5764,6 +5791,9 @@ def _run_pdf_recovery_for_bad_proofreader_tex(corrections: list[str]) -> None:
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
             ),
             patch.object(papers, "_provider", new=author),
+            patch.object(
+                papers, "_provider_structured", new=editorial_fixture.structured_provider
+            ),
             patch.object(papers, "_proofread_tex", new=introduce_invalid_correction),
             patch.object(papers, "_compile_pdf", new=compile_fixture),
             mock_pdf_inspection(),
@@ -5801,6 +5831,9 @@ def test_resume_repairs_legacy_del_in_saved_proofreading_without_ai_calls() -> N
         author_calls = 0
         proofread_calls = 0
         compiled_tex: list[str] = []
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
 
         async def author(package, *_args):
             nonlocal author_calls
@@ -5835,6 +5868,9 @@ def test_resume_repairs_legacy_del_in_saved_proofreading_without_ai_calls() -> N
             patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
             patch.object(
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
+            ),
+            patch.object(
+                papers, "_provider_structured", new=editorial_fixture.structured_provider
             ),
             mock_pdf_inspection(),
         ):
