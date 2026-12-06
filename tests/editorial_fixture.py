@@ -21,6 +21,11 @@ class EditorialFixture:
             papers._provider_input_text(value, schema_name, kwargs["max_input_bytes"])
         )
         model = kwargs["response_model"]
+        return self.respond_packet(schema_name, packet, model)
+
+    def respond_packet(self, schema_name: str, packet: dict[str, Any], model: Any):
+        if not schema_name.startswith("sigma_editorial_"):
+            return None
         name = schema_name.removeprefix("sigma_editorial_")
         if name == "diagnosis":
             rows = packet["rows"]
