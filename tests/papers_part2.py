@@ -5951,10 +5951,10 @@ def test_one_shot_local_validation_retries_without_stopping_or_rebilling() -> No
                 saved = papers.get_paper(str(path), result["paper_id"])
                 assert saved["pdf_available"] is True
                 assert saved["generation"]["provider_calls_attempted"] == (
-            1
-            + saved["generation"]["editorial_provider_calls"]
-            + saved["generation"]["proofreading"]["provider_calls_attempted"]
-        )
+                    1
+                    + saved["generation"]["editorial_provider_calls"]
+                    + saved["generation"]["proofreading"]["provider_calls_attempted"]
+                )
                 assert any(
                     "recovered a local paper-validation failure" in issue
                     for issue in saved["generation"]["sigma_issues"]
@@ -6193,6 +6193,19 @@ def test_live_research_change_does_not_discard_completed_paper() -> None:
             nonlocal calls
             calls += 1
             return draft(original["sources"][0]["id"]), config["model"]
+
+        editorial_fixture = EditorialFixture()
+
+        async def structured(value, _account, settings, **kwargs):
+            editorial = editorial_fixture.respond(value, **kwargs)
+            if editorial is not None:
+                return editorial
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                response_model = kwargs["response_model"]
+                return response_model.model_validate({"corrections": []}), settings["model"]
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
 
         with (
             patch.object(papers, "_snapshot", side_effect=changing_snapshot),
