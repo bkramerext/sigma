@@ -3534,7 +3534,6 @@ function PaperStageSteps({ progress, published, onSelectStep, onSkip }: {
       if (step === scoreStep && progress.automatically_score_paper === false) return null;
       const next = step === index && ['interrupted', 'cancelled', 'failed'].includes(progress.status);
       const interactive = step < stages.length - 1 && !!onSelectStep &&
-        !paperStepIsEditorialRevision(step, progress) &&
         (published || step <= paperReachedStep(progress));
       const stage = group.stages.find((value): value is OptionalPaperStage =>
         value === 'editorial_revision' || value === 'proofreading' || value === 'scoring');
@@ -3558,9 +3557,12 @@ function PaperStageSteps({ progress, published, onSelectStep, onSkip }: {
               onClick={() => onSkip(stage, !undo)}>
               <strong>{label}</strong>
             </button>
-          : interactive && !skipped
+          : interactive
           ? <button type="button" className="paper-step-restart"
               aria-label={step === scoreStep && progress.status === 'complete'
+                ? 'View paper score'
+                : `Restart paper at step ${step === 0 ? 'Started' : group.label}`}
+              data-tooltip={step === scoreStep && progress.status === 'complete'
                 ? 'View paper score'
                 : `Restart paper at step ${step === 0 ? 'Started' : group.label}`}
               onClick={event => onSelectStep?.(step, event.currentTarget)}>
@@ -3625,6 +3627,7 @@ function PaperStepFeedback({ message, onDismiss }: { message: string; onDismiss:
 }
 
 function unfinishedPaperTarget(step: number, progress?: Partial<PaperProgress> | null): UnfinishedPaperRestartStage {
+  if (paperStepIsEditorialRevision(step, progress)) return 'writing';
   const stages = paperUnfinishedStagesForProgress(progress);
   const lastRestartStep = paperUsesEditorialRevision(progress) ? 8 : 7;
   return (stages[Math.min(step, lastRestartStep)] as UnfinishedPaperRestartStage | null) ?? 'started';
@@ -6104,8 +6107,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
                   if (step === paperScoreStep(publishedProgress) && paper.pdf_available) activatePaperScoreStep(!!paper.score,
                     () => void scorePaper(paper),
                     () => void scorePaper(paper));
-                  else if (!paperStepIsEditorialRevision(step, publishedProgress))
-                    void proposePaperStepRestart(paper, publishedPaperTarget(step, publishedProgress), anchor);
+                  else void proposePaperStepRestart(paper, publishedPaperTarget(step, publishedProgress), anchor);
                 } : undefined}/>
             {paperRemovalErrors[paper.paper_id] && <div role="alert" className="ai-paper-warning paper-saved-removal-error">
               <span>{paperUserMessage(paperRemovalErrors[paper.paper_id])}</span>

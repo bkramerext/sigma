@@ -1313,6 +1313,7 @@ with sync_playwright() as playwright:
         "elapsed_seconds": 90,
     }
     reached_case = {"stage": "planning"}
+    checkpoint_stages = ["started", "review", "evidence", "planning"]
     checkpoint_reads = []
 
     def planning_progress(route):
@@ -1323,7 +1324,7 @@ with sync_playwright() as playwright:
         route.fulfill(
             json={
                 "snapshot_sha256": "a" * 64,
-                "stages": ["started", "review", "evidence", "planning"],
+                "stages": checkpoint_stages,
                 "resume_stage": "planning",
                 "reached_stage": reached_case["stage"],
             }
@@ -1473,6 +1474,34 @@ with sync_playwright() as playwright:
             timeline.get_by_role("button", name="Restart paper at step Planning")
         ).to_be_visible()
 
+    # A skipped editorial stage remains restartable. Its durable restart
+    # boundary is Writing, since the revision pass consumes that manuscript.
+    progress_case.update(
+        status="failed",
+        stage="editorial_revision",
+        resume_stage="validation",
+        editorial_stage_version=1,
+        optional_stages={"editorial_revision": "skipped"},
+    )
+    reached_case["stage"] = "validation"
+    checkpoint_stages.append("writing")
+    page.reload()
+    revise_card = page.locator(".papers-pane .paper-draft-card").first
+    revise_timeline = revise_card.locator(".paper-stage-list")
+    revise_button = revise_timeline.get_by_role(
+        "button", name="Restart paper at step Editorial Revision", exact=True
+    )
+    expect(revise_button).to_be_visible(timeout=10000)
+    expect(revise_button).to_be_enabled()
+    expect(revise_button).to_have_attribute(
+        "data-tooltip", "Restart paper at step Editorial Revision"
+    )
+    revise_button.click()
+    revise_restart = page.get_by_role("dialog", name="Confirm unfinished paper restart")
+    expect(revise_restart).to_contain_text("Restart paper 1 at Write sections?")
+    revise_restart.get_by_role("button", name="Cancel").click()
+    expect(revise_restart).to_have_count(0)
+
     page.unroute("**/api/projects/papers/unfinished-checkpoints?*", planning_checkpoints)
     page.unroute("**/api/projects/papers/progress?*", planning_progress)
     stale_output_at = (datetime.now(UTC) - timedelta(minutes=6)).isoformat()
@@ -1572,6 +1601,8 @@ with sync_playwright() as playwright:
             "reasoning_effort": "high",
             "call_limit": 1,
             "publication_status": "proofreading_complete",
+            "editorial_stage_version": 1,
+            "optional_stages": {"editorial_revision": "skipped"},
         },
     }
     page.route(
@@ -2067,6 +2098,7 @@ with sync_playwright() as playwright:
         "Extract evidence",
         "Planning",
         "Write sections",
+        "Editorial Revision",
         "Validate",
         "Proofread",
         "Generate PDF",
@@ -2075,6 +2107,17 @@ with sync_playwright() as playwright:
             paper_row.get_by_role("button", name=f"Restart paper at step {step}")
         ).to_be_visible()
     assert paper_row.get_by_role("button", name="Restart paper at step Finish").count() == 0
+    revise_restart_button = paper_row.get_by_role(
+        "button", name="Restart paper at step Editorial Revision"
+    )
+    expect(revise_restart_button).to_have_attribute(
+        "data-tooltip", "Restart paper at step Editorial Revision"
+    )
+    revise_restart_button.click()
+    revise_restart_dialog = page.get_by_role("dialog", name="Confirm paper restart")
+    expect(revise_restart_dialog).to_contain_text("Restart paper 1 at Write sections?")
+    revise_restart_dialog.get_by_role("button", name="Cancel").click()
+    expect(revise_restart_dialog).to_have_count(0)
     # The old shaded buttons are now transparent with underline only on hover.
     hover_style = start_button.evaluate("""button => {
       const base = getComputedStyle(button);
