@@ -49,6 +49,11 @@ class Diagnosis(Strict):
     outline: str = Field(min_length=1, max_length=1200)
 
 
+class Disclosure(Strict):
+    id: str
+    passages: list[str] = Field(min_length=1, max_length=16)
+
+
 class Summary(Strict):
     children: list[str] = Field(min_length=1, max_length=MAX_GROUPS)
     outline: str = Field(min_length=1, max_length=2400)
@@ -56,6 +61,7 @@ class Summary(Strict):
     qualifications: list[Finding] = Field(max_length=24)
     dependencies: list[Finding] = Field(max_length=24)
     editable_ids: list[str] = Field(max_length=1536)
+    disclosures: list[Disclosure] = Field(max_length=32)
 
 
 class Issue(Strict):
@@ -73,6 +79,7 @@ class Plan(Strict):
     issues: list[Issue] = Field(max_length=MAX_PATCH_GROUPS)
     rationale: str = Field(min_length=1, max_length=1000)
     blocking_problems: list[Finding] = Field(max_length=24)
+    editable_ids: list[str] = Field(max_length=1536)
 
 
 class Patch(Strict):
@@ -85,11 +92,6 @@ class Patch(Strict):
 
 class Revision(Strict):
     edits: list[Patch] = Field(min_length=1, max_length=16)
-
-
-class Disclosure(Strict):
-    id: str
-    passages: list[str] = Field(min_length=1, max_length=16)
 
 
 class Assessment(Strict):
@@ -555,7 +557,24 @@ async def revise(
                 "material qualifications, cross-group editorial findings or editable IDs. "
                 "Retain exact child IDs. Do not invent passage IDs."
             )
-            chunks = _groups(nodes, base, reduction_prompt, Summary)
+            chunks: list[list[dict]] = []
+            current: list[dict] = []
+            for node in nodes:
+                proposed = [*current, node]
+                if len(proposed) > MAX_GROUPS or not _fits(
+                    {**base, "children": proposed}, reduction_prompt, Summary
+                ):
+                    _require(bool(current), "Editorial synthesis child exceeds request bound.")
+                    chunks.append(current)
+                    current = [node]
+                    _require(
+                        _fits({**base, "children": current}, reduction_prompt, Summary),
+                        "Editorial synthesis child exceeds request bound.",
+                    )
+                else:
+                    current = proposed
+            if current:
+                chunks.append(current)
             _require(len(chunks) < len(nodes), "Editorial synthesis cannot fit complete ancestry.")
             reduced = []
             for chunk in chunks:
@@ -567,6 +586,25 @@ async def revise(
                 )
                 _exact(result.children, [node["id"] for node in chunk], "synthesis children")
                 _located(result.patterns + result.qualifications + result.dependencies, ids)
+                child_disclosures = {
+                    (item["id"], passage)
+                    for node in chunk
+                    for item in node.get("result", {}).get("disclosures", [])
+                    for passage in item["passages"]
+                }
+                summary_disclosures = {
+                    (item.id, passage)
+                    for item in result.disclosures
+                    for passage in item.passages
+                }
+                _require(
+                    child_disclosures <= summary_disclosures,
+                    "Editorial synthesis dropped required disclosure coverage.",
+                )
+                _located(
+                    [Finding(ids=item.passages, explanation=item.id) for item in result.disclosures],
+                    ids,
+                )
                 editable = [item for node in chunk for item in node.get("editable_ids", [])]
                 _exact(result.editable_ids, editable, "synthesis editable IDs")
                 reduced.append(
@@ -612,6 +650,11 @@ async def revise(
             )
             _exact(plan.children, [node["id"] for node in plan_nodes], "plan children")
             _located(plan.patterns + plan.qualifications + plan.blocking_problems, ids)
+            _exact(
+                plan.editable_ids,
+                [key for node in plan_nodes for key in node.get("editable_ids", [])],
+                "plan editable IDs",
+            )
             _require(not plan.blocking_problems, "Editorial plan requires unsupported material edits.")
             state["plan"] = plan.model_dump()
             state["phase"] = "revision"
