@@ -6444,11 +6444,16 @@ def test_one_shot_provider_failure_requires_explicit_reset_without_rebilling() -
 
         editorial_fixture = EditorialFixture()
 
-        async def structured(value, _account, _settings, **kwargs):
+        async def structured(value, _account, settings, **kwargs):
             editorial = editorial_fixture.respond(value, **kwargs)
             if editorial is not None:
                 return editorial
-            raise AssertionError(f"Unexpected structured provider schema: {kwargs.get('schema_name')}")
+            if kwargs.get("schema_name") == "sigma_tex_proofread_patches":
+                response_model = kwargs["response_model"]
+                return response_model.model_validate({"corrections": []}), settings["model"]
+            raise AssertionError(
+                f"Unexpected structured provider schema: {kwargs.get('schema_name')}"
+            )
 
         async def provider(context, _account, settings, *_args, **_kwargs):
             nonlocal calls

@@ -1750,8 +1750,17 @@ def test_one_shot_and_long_form_both_proofread_before_compiling() -> None:
                 0,
             )
 
+        from editorial_fixture import EditorialFixture
+
+        editorial_fixture = EditorialFixture()
+
         async def proofreader(_input, _binding, _config, *, response_model, **_kwargs):
             nonlocal proofreader_calls
+            editorial = editorial_fixture.respond(
+                _input, response_model=response_model, **_kwargs
+            )
+            if editorial is not None:
+                return editorial
             proofreader_calls += 1
             assert response_model is papers.TeXProofreadResult
             return response_model(corrections=[]), config["model"]
