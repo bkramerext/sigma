@@ -268,7 +268,7 @@ def apply_edits(
     edits: list[Patch],
     section_order: list[str] | None = None,
 ) -> tuple[dict, list[dict]]:
-    """Atomic exact patches; section order and visual inventory are immutable."""
+    """Apply exact patches and identity-addressed whole-section reordering atomically."""
     indexed = {row["id"]: row for row in rows}
     by_id = {edit.id: edit for edit in edits}
     _require(len(by_id) == len(edits), "Overlapping editorial edits.")
@@ -327,7 +327,7 @@ def apply_edits(
         section = _at(candidate, list(path[:-1]))
         for example in section.get("examples", []):
             anchor = example["after_paragraph"] - 1
-            destination = mapping[anchor] if anchor in mapping else anchor
+            destination = mapping.get(anchor, anchor)
             _require(destination in survivors, "Editorial consolidation loses an example anchor.")
             example["after_paragraph"] = survivors.index(destination) + 1
         section["paragraphs"] = [new[index] for index in survivors]
@@ -338,11 +338,21 @@ def apply_edits(
     for index, old in enumerate(old_sections):
         before, after = old["heading"], new_sections[index]["heading"]
         if before != after:
-            _require(
-                sum(section["heading"] == before for section in old_sections) == 1
-                and sum(section["heading"] == after for section in new_sections) == 1,
-                "Ambiguous editorial heading or visual placement identity.",
-            )
+            references = [
+                visual.get("placement_after_section")
+                for kind in ("diagrams", "maps")
+                for visual in candidate.get(kind, [])
+            ]
+            if before in references:
+                _require(
+                    sum(section["heading"] == before for section in old_sections) == 1,
+                    "Ambiguous editorial heading or visual placement identity.",
+                )
+            if after in references:
+                _require(
+                    sum(section["heading"] == after for section in new_sections) == 1,
+                    "Ambiguous editorial heading or visual placement identity.",
+                )
             heading_changes[before] = after
     for kind in ("diagrams", "maps"):
         for visual in candidate.get(kind, []):
@@ -369,23 +379,21 @@ def apply_edits(
             "Section reorder must name every stable section identity exactly once.",
         )
         headings = [section["heading"] for section in new_sections]
-        _require(
-            len(set(headings)) == len(headings),
-            "Section reorder requires unique headings for reference reconciliation.",
-        )
         ordered_old_indexes = [heading_rows[key] for key in section_order]
+        reordered = ordered_old_indexes != list(range(len(new_sections)))
         section_index_map = {
             old_index: new_index for new_index, old_index in enumerate(ordered_old_indexes)
         }
         candidate["sections"] = [new_sections[index] for index in ordered_old_indexes]
-        for kind in ("diagrams", "maps"):
-            for visual in candidate.get(kind, []):
-                placement = visual.get("placement_after_section")
-                if placement is not None:
-                    _require(
-                        headings.count(placement) == 1,
-                        "Section reorder cannot reconcile an ambiguous visual reference.",
-                    )
+        if reordered:
+            for kind in ("diagrams", "maps"):
+                for visual in candidate.get(kind, []):
+                    placement = visual.get("placement_after_section")
+                    if placement is not None:
+                        _require(
+                            headings.count(placement) == 1,
+                            "Section reorder cannot reconcile an ambiguous visual reference.",
+                        )
 
     paired = []
     for row in rows:
@@ -696,8 +704,11 @@ async def revise(
             "Plan coordinated exact passage edits and an explicit order of every stable section "
             "identity. Reorder whole sections only; section identities, claims, evidence, "
             "internal anchors and visual placement references must remain reconcilable. "
-            "No visual removal. No-edit requires substantive justification. If a necessary "
-            "edit cannot be represented safely, identify it as a material blocking problem."
+            "Cross-section paragraph moves are outside this revision version: if one is "
+            "materially required, return a blocking problem rather than simulating it with "
+            "unrelated replacements. No visual removal. No-edit requires substantive "
+            "justification. If a necessary edit cannot be represented safely, identify it "
+            "as a material blocking problem."
         )
         rejected = []
         for cycle in (1, 2):
