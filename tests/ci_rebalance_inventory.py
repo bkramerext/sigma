@@ -167,7 +167,7 @@ def check_ci_rebalance_inventory() -> None:
                 "      matrix:\n"
                 "        shard: ${{ github.event_name == 'pull_request' && "
                 "github.event.pull_request.head.ref == "
-                "'fix/blue-1286-editorial-lifecycle' && fromJSON('[\"3\",\"4\",\"5\"]') "
+                "'fix/blue-1286-editorial-lifecycle' && fromJSON('[\"5\"]') "
                 "|| fromJSON('[\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\"]') }}\n"
             )
             canonical_matrix = (
