@@ -695,9 +695,7 @@ async def revise(
                         "argument": plan.argument,
                         "issue": issue.model_dump(),
                         "rows": [
-                            row
-                            for row in rows
-                            if row["id"] in targets | set(issue.dependencies)
+                            row for row in rows if row["id"] in targets | set(issue.dependencies)
                         ],
                     },
                     common
