@@ -328,7 +328,8 @@ def apply_edits(
         for example in section.get("examples", []):
             anchor = example["after_paragraph"] - 1
             destination = mapping.get(anchor, anchor)
-            _require(destination in survivors, "Editorial consolidation loses an example anchor.")
+            if not isinstance(destination, int) or destination not in survivors:
+                raise EditorialError("Editorial consolidation loses an example anchor.")
             example["after_paragraph"] = survivors.index(destination) + 1
         section["paragraphs"] = [new[index] for index in survivors]
 

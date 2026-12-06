@@ -392,6 +392,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         )
         before = deepcopy(self.original)
         result = await self.run_stage()
+        assert self.saved is not None
         self.assertEqual(result, before)
         self.assertEqual(self.saved["acceptance"]["outcome"], "justified_no_edit")
         self.assertTrue(
