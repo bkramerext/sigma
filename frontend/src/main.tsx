@@ -6057,7 +6057,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
               }}
               onSelectStep={!guest && !scoringId && !scoreState.busy
                 ? (step, anchor) => {
-                  const publishedProgress = { editorial_stage_version: paper.generation.editorial_stage_version, stage: 'complete' };
+                  const publishedProgress: Partial<PaperProgress> = { editorial_stage_version: paper.generation.editorial_stage_version, stage: 'complete' };
                   if (step === paperScoreStep(publishedProgress) && paper.pdf_available) activatePaperScoreStep(!!paper.score,
                     () => void scorePaper(paper),
                     () => void scorePaper(paper));
