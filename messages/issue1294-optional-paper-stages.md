@@ -70,3 +70,16 @@ Verification for this update:
   model-cycle assertion received HTTP 403 for the settings write. The added
   paper assertion remains in the acceptance script. No live paper was
   generated.
+
+## Browser CI follow-up
+
+All eight SIGMA test shards passed on `8e415c1fa`. The standalone Project
+Types job and the consolidated browser shard reported two assertion failures.
+The new queue assertion matched a saved paper as well as the draft. It now
+checks the draft card only. The combined disclosures scenario expected skipped
+steps to have no button. It now verifies the accessible restart buttons and
+SIGMA tooltips for skipped Editorial Revision and Proofread, while still
+checking both skipped outcomes.
+
+Both Ruff checks passed across the CI lint scope. Project Types and combined
+disclosures both passed in local Chrome with the corrected assertions.

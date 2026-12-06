@@ -591,7 +591,13 @@ def main():
                 for step in ("Editorial Revision", "Proofread"):
                     item = legacy_card.locator(f'[data-paper-step="{step}"]')
                     expect(item.get_by_text("Skipped.", exact=True)).to_be_visible()
-                    expect(item.get_by_role("button")).to_have_count(0)
+                    restart_action = item.get_by_role(
+                        "button", name=f"Restart paper at step {step}", exact=True
+                    )
+                    expect(restart_action).to_be_enabled()
+                    expect(restart_action).to_have_attribute(
+                        "data-tooltip", f"Restart paper at step {step}"
+                    )
                 opted_out = workspace.locator("[data-paper-id='no-auto-score-fixture']")
                 opted_out.locator(".saved-paper-expand").click()
                 expect(opted_out.locator('[data-paper-step="Score"]')).to_have_count(0)

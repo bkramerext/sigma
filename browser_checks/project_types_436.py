@@ -2230,7 +2230,7 @@ with sync_playwright() as playwright:
     ):
         page.get_by_role("button", name="Start Paper", exact=True).click()
         expect(
-            page.locator('.paper-stage-list [data-paper-step="Editorial Revision"]')
+            page.locator('.paper-draft-card [data-paper-step="Editorial Revision"]')
         ).to_be_visible()
     notice = page.get_by_role("alert", name="Paper generation feedback")
     expect(notice.locator("p").first).to_have_text(start_error)
