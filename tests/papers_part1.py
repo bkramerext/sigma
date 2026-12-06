@@ -5882,7 +5882,7 @@ def test_editorial_receipt_export_import_and_rewind_roundtrip() -> None:
         disclosures_sha256 = paper_editorial_revision.digest(disclosures)
         receipt = {
             "version": paper_editorial_revision.VERSION,
-            "identity": "provider-free-roundtrip-fixture",
+            "identity": paper_editorial_revision.digest([project_id, snapshot_sha256, candidate_sha256]),
             "snapshot_sha256": snapshot_sha256,
             "policy_sha256": paper_editorial_revision.digest("frozen editorial policy"),
             "required_disclosures_sha256": disclosures_sha256,
