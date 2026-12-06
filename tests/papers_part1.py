@@ -2712,7 +2712,7 @@ def test_unrelated_compile_failure_does_not_remove_valid_diagrams() -> None:
                     papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
                 ),
                 patch.object(papers, "_provider", new=fake_provider),
-                patch.object(papers, "_provider_structured", new=fake_proofreader),
+                patch.object(papers, "_provider_structured", new=structured),
                 patch.object(papers, "_compile_pdf", new=unrelated_failure),
                 mock_pdf_inspection(),
             ):
