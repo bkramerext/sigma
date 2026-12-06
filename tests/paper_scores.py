@@ -1123,8 +1123,15 @@ def test_combined_writer_archive_and_reader_score() -> None:
                     "elapsed_seconds": 0,
                 }
 
+            from editorial_fixture import EditorialFixture
+
+            editorial_fixture = EditorialFixture()
+
             async def dispatch(value, _auth, _config, **kwargs):
                 nonlocal score_calls
+                editorial = editorial_fixture.respond(value, **kwargs)
+                if editorial is not None:
+                    return editorial
                 assert kwargs["schema_name"] == "sigma_paper_score_v4"
                 score_calls += 1
                 assert kwargs["instructions"].endswith(guide["markdown"])
