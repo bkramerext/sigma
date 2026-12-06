@@ -342,7 +342,7 @@ def _reader_label(source: Mapping[str, Any], row: Mapping[str, Any], url: str, l
         label = "Prior SIGMA research synthesis (secondary context): " + label
     scope = source.get("source_material_scope", {})
     if isinstance(scope, Mapping) and scope.get("disposition") == "historical_only":
-        label += " (historical saved version)"
+        label += " (historical version)"
     retrieved = row.get("retrieved_at")
     if isinstance(retrieved, str):
         try:
@@ -352,6 +352,52 @@ def _reader_label(source: Mapping[str, Any], row: Mapping[str, Any], url: str, l
         else:
             label += " (retrieved " + day.isoformat() + ")"
     return label
+
+
+def reader_reference_labels(package: Mapping[str, Any]) -> dict[str, str]:
+    """Return reader-safe labels for eligible saved external documents."""
+    metadata = scholarly_references.catalog(package)
+    labels: dict[str, str] = {}
+    for source in package.get("sources", []):
+        row = source.get("data")
+        ref = source.get("id")
+        if (
+            source.get("kind")
+            not in {"uploaded_pdf", "uploaded_link", "external_source", "external_scholarly_source"}
+            or not isinstance(ref, str)
+            or not isinstance(row, dict)
+            or not _saved_extract(row)
+        ):
+            continue
+        scope = source.get("source_material_scope")
+        if isinstance(scope, Mapping) and scope.get("disposition") == "current_unread":
+            continue
+        if source.get("kind") == "external_source" and saved_optional_ref(row) != ref:
+            continue
+        info = metadata.get(ref)
+        if info:
+            label = ", ".join(info["authors"]) + ". " + info["title"] + ". " + info["year"]
+            url = info["locator"]
+        elif source.get("kind") == "uploaded_pdf":
+            label = row.get("filename") if isinstance(row.get("filename"), str) else "Supplied PDF"
+            url = _public_url(row.get("resolved_url") or row.get("url"))
+        else:
+            label = "Saved external document"
+            url = _public_url(row.get("resolved_url") or row.get("url"))
+        label = _reader_label(source, row, url, label)
+        if row.get("incomplete_extract"):
+            label += " (partial extract)"
+        labels[ref] = label
+    return labels
+
+
+def project_exact_refs(text: str, labels: Mapping[str, str]) -> str:
+    """Replace only complete known source IDs, leaving partial/unknown IDs untouched."""
+    if not labels:
+        return text
+    keys = sorted(labels, key=len, reverse=True)
+    pattern = re.compile(r"(?<![\\w-])(" + "|".join(re.escape(key) for key in keys) + r")(?![\\w:-])")
+    return pattern.sub(lambda match: labels[match.group(1)], text)
 
 
 def resolve(
