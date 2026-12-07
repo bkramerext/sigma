@@ -15749,6 +15749,7 @@ async def _revise_paper_manuscript(
                     "editorial_revision", None, None, detail=f"{detail} (attempt {current})"
                 )
             return
+        establishing_total = batch is None or batch[1:] != (total, detail)
         if batch is not None:
             previous_current, previous_total, previous_phase = batch
             # On Resume, the core reconstructs earlier batches from durable
@@ -15758,11 +15759,12 @@ async def _revise_paper_manuscript(
             ):
                 return
         batch = (current, total, detail)
+        # Entering review adds batches to the total. It completes no work.
         await report(
             "editorial_revision",
             current,
             total,
-            "milestone" if current else "active",
+            "active" if establishing_total else "milestone",
             detail=detail,
         )
 

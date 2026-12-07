@@ -306,8 +306,8 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
                     [
                         (0, 1, "Editing paragraphs"),
                         (1, 1, "Editing paragraphs"),
-                        (0, 1, "Reviewing edits"),
-                        (1, 1, "Reviewing edits"),
+                        (1, 2, "Reviewing edits"),
+                        (2, 2, "Reviewing edits"),
                     ],
                 )
                 assert self.saved is not None
@@ -371,7 +371,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
 
         async def stop_after_failed_batch(current, total, detail):
             await regular_progress(current, total, detail)
-            if (current, total, detail) == (2, 3, "Reviewing edits"):
+            if (current, total, detail) == (3, 4, "Reviewing edits"):
                 raise asyncio.CancelledError
 
         with patch.object(e, "_groups", new=review_individually):
@@ -483,6 +483,21 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(set(edited_ids)), 111)
         self.assertEqual(len(edited_ids), 111)
+        writing_counts = [
+            (done, total)
+            for done, total, phase in self.batch_progress
+            if phase == "Editing paragraphs"
+        ]
+        reviewing_counts = [
+            (done, total)
+            for done, total, phase in self.batch_progress
+            if phase == "Reviewing edits"
+        ]
+        self.assertEqual(writing_counts, [(done, 7) for done in range(8)])
+        review_total = 7 + len(reviewing_counts) - 1
+        self.assertEqual(
+            reviewing_counts, [(done, review_total) for done in range(7, review_total + 1)]
+        )
         assert self.saved is not None
         self.assertLessEqual(len(self.saved["units"]), e.MAX_LOCAL_ATTEMPTS)
 

@@ -1103,8 +1103,10 @@ async def revise(
                 local_assess_prompt,
                 LocalAssessment,
             )
+            edit_batches = len(groups)
+            total_batches = edit_batches + len(review_groups)
             if review_groups:
-                await progress(0, len(review_groups), LOCAL_BATCH_PHASES[1])
+                await progress(edit_batches, total_batches, LOCAL_BATCH_PHASES[1])
             for number, group in enumerate(review_groups, 1):
                 key = f"local-assessment-{number}"
                 group_ids = {row["id"] for row in group}
@@ -1201,7 +1203,7 @@ async def revise(
                             and not reverted_ids.intersection(item.passages)
                         ):
                             coverage.setdefault(item.id, set()).update(item.passages)
-                await progress(number, len(review_groups), LOCAL_BATCH_PHASES[1])
+                await progress(edit_batches + number, total_batches, LOCAL_BATCH_PHASES[1])
             missing_disclosures = sorted(set(disclosure_ids) - set(coverage))
             _require(
                 not missing_disclosures or render_missing_local_disclosures,

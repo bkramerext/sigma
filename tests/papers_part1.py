@@ -3992,8 +3992,8 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
             assert batch_progress == [
                 (0, 1, "Editing paragraphs"),
                 (1, 1, "Editing paragraphs"),
-                (0, 1, "Reviewing edits"),
-                (1, 1, "Reviewing edits"),
+                (1, 2, "Reviewing edits"),
+                (2, 2, "Reviewing edits"),
             ]
             if outcome == "accepted":
                 assert record["draft"]["sections"][0]["heading"] == "What the evidence establishes"

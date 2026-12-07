@@ -335,3 +335,18 @@ review scope and request identities.
   proposed edits. These are request counts from injected provider responses.
 - The 27 editorial tests, both paper integration shards, Ruff check/format,
   and Pyright passed. No paid provider calls were made.
+
+## Cumulative Local batch count
+
+Editing three batches advances Revise through `1/3`, `2/3`, and
+`3/3`. The phase label says Editing paragraphs. Once the proposed edits
+determine the review batches, the denominator expands and the numerator
+keeps the processed editing batches. For one review batch the first review
+display is `3/4` with Reviewing edits underneath. The count measures batch
+dispositions, including a batch whose text was withheld. Retries add no
+extra tick.
+
+The browser acceptance fixture checks each transition above. The core
+fixture verifies that seven editing batches are carried forward into the
+review count, and the generation fixture verifies the values sent to the
+browser.
