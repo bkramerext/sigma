@@ -3354,7 +3354,13 @@ function paperStageLabel(step: number, active: number, progress: PaperProgress):
     }
     return label;
   }
-  if (label === 'Editorial Revision') return completed ? 'Revised' : current ? 'Revising' : 'Revise';
+  if (label === 'Editorial Revision') {
+    if (completed) return 'Revised';
+    if (!current) return 'Revise';
+    const { current: done, total } = progress;
+    return progress.stage === 'editorial_revision' && done !== null && total !== null &&
+      total > 0 && done >= 0 && done <= total ? `Revising (${done}/${total})` : 'Revising';
+  }
   if (label === 'Validate') return completed ? 'Validated' : current ? 'Validating' : label;
   if (label === 'Proofread') return completed ? 'Proofread' : current ? 'Proofreading' : label;
   if (label === 'Generate PDF') return completed ? 'Generated PDF' : current ? 'Generating PDF' : label;
@@ -3422,7 +3428,10 @@ function paperActivityLabel(progress: PaperProgress, now: number): string {
     const fallback = progress.stage === 'compile' ? 'Compiling TeX' + pass : 'Checking PDF' + pass;
     return (progress.detail || fallback) + duration;
   }
-  if (progress.stage === 'editorial_revision') return 'Editorial Revision';
+  if (progress.stage === 'editorial_revision') {
+    return progress.detail === 'Editing paragraphs' || progress.detail === 'Reviewing edits'
+      ? progress.detail : 'Editorial Revision';
+  }
   if (progress.stage === 'planning') {
     const start = Date.parse(progress.substep_started_at ?? progress.last_progress_at ?? progress.started_at);
     const elapsed = Number.isFinite(start) ? Math.max(0, Math.floor((now - start) / 1000)) : 0;

@@ -15670,15 +15670,54 @@ async def _revise_paper_manuscript(
             raise asyncio.CancelledError
         return response
 
+    batch_phases = paper_editorial_revision.LOCAL_BATCH_PHASES
+    saved_progress = work.get("progress") or {}
+    saved_phase = saved_progress.get("detail")
+    if saved_phase not in batch_phases:
+        # Stop and pause replace the status detail with recovery guidance.
+        local_phase = (checkpoint or {}).get("phase", "")
+        saved_phase = {
+            "local revision": batch_phases[0],
+            "local assessment": batch_phases[1],
+        }.get(local_phase)
+    batch: tuple[int, int, str] | None = None
+    if (
+        saved_progress.get("stage") == "editorial_revision"
+        and saved_phase in batch_phases
+        and saved_progress.get("total") is not None
+        and _paper_progress_counts_valid(saved_progress.get("current"), saved_progress["total"])
+    ):
+        batch = (saved_progress["current"], saved_progress["total"], saved_phase)
+
     async def progress(current: int, total: int | None, detail: str) -> None:
+        nonlocal batch
+        if total is None:
+            if batch is None:
+                await report(
+                    "editorial_revision", None, None, detail=f"{detail} (attempt {current})"
+                )
+            return
+        if batch is not None:
+            previous_current, previous_total, previous_phase = batch
+            # On Resume, the core reconstructs earlier batches from durable
+            # responses. Keep the displayed phase and count while it does so.
+            if batch_phases.index(detail) < batch_phases.index(previous_phase) or (
+                detail == previous_phase and total == previous_total and current <= previous_current
+            ):
+                return
+        batch = (current, total, detail)
         await report(
             "editorial_revision",
-            current if total is not None else None,
+            current,
             total,
-            detail=f"{detail} (attempt {current})",
+            "milestone" if current else "active",
+            detail=detail,
         )
 
-    await report("editorial_revision", None, None)
+    if batch is None:
+        await report("editorial_revision", None, None)
+    else:
+        await report("editorial_revision", batch[0], batch[1], detail=batch[2])
 
     async def revise_pass(
         original: PaperDraft,
@@ -15756,6 +15795,9 @@ async def _revise_paper_manuscript(
     if two_pass and not _editorial_finished(work):
         # The Local acceptance is durable before any Document request is issued.
         # Stop and browser pause keep both ledgers for explicit Resume.
+        if batch is not None:
+            batch = None
+            await report("editorial_revision", None, None)
         try:
             async with asyncio.timeout(paper_editorial_revision.DOCUMENT_FOLLOWUP_SECONDS):
                 await revise_pass(
@@ -15793,7 +15835,8 @@ async def _revise_paper_manuscript(
             )
             _save_work(path, work)
     accepted = _editorial_accepted_draft(work)
-    await report("editorial_revision", None, None, "milestone")
+    if batch is None:
+        await report("editorial_revision", None, None, "milestone")
     return accepted
 
 

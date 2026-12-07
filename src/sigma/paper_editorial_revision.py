@@ -23,6 +23,7 @@ MAX_LOCAL_ATTEMPTS = 24
 MAX_DOCUMENT_FOLLOWUP_ATTEMPTS = 8
 DOCUMENT_FOLLOWUP_SECONDS = 180
 MAX_PROVIDER_CALLS = MAX_ATTEMPTS
+LOCAL_BATCH_PHASES = ("Editing paragraphs", "Reviewing edits")
 EditorialAttention = Literal["none", "local", "document"]
 
 
@@ -960,6 +961,8 @@ async def revise(
             )
             edits = []
             state["phase"] = "local revision"
+            if groups:
+                await progress(0, len(groups), LOCAL_BATCH_PHASES[0])
             for number, group in enumerate(groups, 1):
                 allowed = {row["id"] for row in group}
 
@@ -1029,6 +1032,7 @@ async def revise(
                     < attempt_budget,
                 )
                 edits.extend(result.edits)
+                await progress(number, len(groups), LOCAL_BATCH_PHASES[0])
             candidate, paired = apply_edits(original, rows, edits)
             _require(validate(deepcopy(candidate)) == candidate, "Candidate is not canonical.")
             state["candidate"] = candidate
@@ -1042,6 +1046,8 @@ async def revise(
                 local_assess_prompt,
                 LocalAssessment,
             )
+            if review_groups:
+                await progress(0, len(review_groups), LOCAL_BATCH_PHASES[1])
             for number, group in enumerate(review_groups, 1):
                 key = f"local-assessment-{number}"
                 group_ids = {row["id"] for row in group}
@@ -1129,6 +1135,7 @@ async def revise(
                     for item in reviewed.disclosures:
                         if not reverted_ids.intersection(item.passages):
                             coverage.setdefault(item.id, set()).update(item.passages)
+                await progress(number, len(review_groups), LOCAL_BATCH_PHASES[1])
             missing_disclosures = sorted(set(disclosure_ids) - set(coverage))
             _require(
                 not missing_disclosures or render_missing_local_disclosures,

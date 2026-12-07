@@ -287,3 +287,20 @@ their original inputs. The Document pass keeps its existing scope and budget.
 - All 26 editorial core tests passed, including the new large manuscript
   fixture. Paper Integration Part 1, Ruff, and Pyright passed. No paid calls
   were made.
+
+## Local revision batch progress
+
+Revise displays the number of completed batches out of the total for the
+current phase. The activity line identifies editing or independent review.
+The review count starts at zero once the edited draft determines its review
+groups. A retry does not advance the count. Resume reconstructs saved results
+without rewinding the displayed counter. During experimental Document
+synthesis the count is indeterminate.
+
+- The coverage retry regression verified that retries do not add progress
+  ticks. Paper Integration Part 1 verified both phases in the actual
+  generation event stream, followed by the Document pass.
+- The Chrome fixture checks `Revising (6/7)` and the transition to
+  `Revising (0/8)`. The local full Chrome scenario stopped at its existing
+  Home model selector assertion before reaching the timeline. Frontend
+  type checking and both Ruff checks passed.

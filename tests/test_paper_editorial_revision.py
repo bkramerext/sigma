@@ -218,6 +218,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         self.provider = Provider()
         self.provider_call: e.Call = self.provider
         self.saved = None
+        self.batch_progress: list[tuple[int, int, str]] = []
 
     def save(self, value):
         # The actual work-file JSON uses sorted keys.
@@ -225,7 +226,10 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
 
     async def progress(self, current, total, detail):
         assert self.saved is not None
-        assert self.saved["units"][detail]["attempts"][-1]["status"] == "complete"
+        if total is None:
+            assert self.saved["units"][detail]["attempts"][-1]["status"] == "complete"
+        else:
+            self.batch_progress.append((current, total, detail))
 
     async def run_stage(
         self, recovery=None, *, local=False, render_disclosures=False, long_commission=False
@@ -259,6 +263,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         for repair_succeeds in (True, False):
             with self.subTest(repair_succeeds=repair_succeeds):
                 self.saved = None
+                self.batch_progress.clear()
                 assessments = 0
 
                 async def provider(
@@ -290,6 +295,15 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
                 self.provider_call = provider
                 result = await self.run_stage(local=True, render_disclosures=True)
                 self.assertEqual(assessments, 2)
+                self.assertEqual(
+                    self.batch_progress,
+                    [
+                        (0, 1, "Editing paragraphs"),
+                        (1, 1, "Editing paragraphs"),
+                        (0, 1, "Reviewing edits"),
+                        (1, 1, "Reviewing edits"),
+                    ],
+                )
                 assert self.saved is not None
                 self.assertIn("local-assessment-1-coverage-retry", self.saved["units"])
                 receipt = self.saved["acceptance"]

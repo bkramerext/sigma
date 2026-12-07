@@ -1344,6 +1344,21 @@ with sync_playwright() as playwright:
     page.route("**/api/projects/papers/progress?*", planning_progress)
     page.route("**/api/projects/papers/unfinished-checkpoints?*", planning_checkpoints)
 
+    progress_case.update(
+        stage="editorial_revision", current=6, total=7, detail="Editing paragraphs"
+    )
+    page.reload()
+    revise_step = page.locator(
+        ".papers-pane .paper-draft-card [data-paper-step='Editorial Revision']"
+    )
+    expect(revise_step.locator("strong")).to_have_text("Revising (6/7)", timeout=10000)
+    expect(revise_step.locator(".paper-activity-line")).to_have_text("Editing paragraphs")
+    progress_case.update(current=0, total=8, detail="Reviewing edits")
+    expect(revise_step.locator("strong")).to_have_text("Revising (0/8)", timeout=10000)
+    expect(revise_step.locator(".paper-activity-line")).to_have_text("Reviewing edits")
+    progress_case.update(stage="planning", current=None, total=None)
+    progress_case.pop("detail")
+
     def assert_unreached_paper_steps():
         card = page.locator(".papers-pane .paper-draft-card").first
         timeline = card.locator(".paper-stage-list")

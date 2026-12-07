@@ -3730,7 +3730,12 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
             fixture = EditorialFixture()
             started = asyncio.Event()
             calls: list[str] = []
+            batch_progress = []
             prefix = "In practical terms, "
+
+            async def capture_progress(event, _events=batch_progress):
+                if event["stage"] == "editorial_revision" and event["total"] is not None:
+                    _events.append((event["current"], event["total"], event["detail"]))
 
             async def author(*_args, _id=view.project.id, **_kwargs):
                 return draft(f"project:{_id}"), "fixture-model"
@@ -3818,7 +3823,13 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
                     )
                 return response, model
 
-            async def generate(_path=path, _id=view.project.id, _outcome=outcome, _started=started):
+            async def generate(
+                _path=path,
+                _id=view.project.id,
+                _outcome=outcome,
+                _started=started,
+                _progress=capture_progress,
+            ):
                 def submit(**kwargs):
                     return papers.generate(
                         _path,
@@ -3826,6 +3837,7 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
                         _id,
                         automatically_score_paper=False,
                         editorial_attention="document",
+                        progress=_progress,
                         **kwargs,
                     )
 
@@ -3882,6 +3894,12 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
                 name.startswith("sigma_editorial_") for name in calls
             )
             assert calls.count("sigma_editorial_localrevision") == 1
+            assert batch_progress == [
+                (0, 1, "Editing paragraphs"),
+                (1, 1, "Editing paragraphs"),
+                (0, 1, "Reviewing edits"),
+                (1, 1, "Reviewing edits"),
+            ]
             if outcome == "accepted":
                 assert record["draft"]["sections"][0]["heading"] == "What the evidence establishes"
                 assert record["editorial_document"]["candidate"] == record["draft"]
