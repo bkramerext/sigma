@@ -25,7 +25,7 @@ MAX_DOCUMENT_FOLLOWUP_ATTEMPTS = 8
 DOCUMENT_FOLLOWUP_SECONDS = 180
 MAX_PROVIDER_CALLS = MAX_ATTEMPTS
 LOCAL_BATCH_PHASES = ("Editing paragraphs", "Reviewing edits")
-LOCAL_REVIEW_SCOPE = "paragraph_decisions"
+LOCAL_REVIEW_SCOPE = "principal_judgments"
 LOCAL_CALL_LIMITS = {
     "sigma_editorial_localrevision": 90,
     "sigma_editorial_localassessment": 60,
@@ -718,7 +718,10 @@ async def revise(
         state["local_review_scope"] = (
             LOCAL_REVIEW_SCOPE if render_missing_local_disclosures else "reader_prose"
         )
-    paragraph_decisions = local and state.get("local_review_scope") == "paragraph_decisions"
+    principal_judgments = local and state.get("local_review_scope") == "principal_judgments"
+    paragraph_decisions = principal_judgments or (
+        local and state.get("local_review_scope") == "paragraph_decisions"
+    )
     changed_only = (
         paragraph_decisions or local and state.get("local_review_scope") == "changed_paragraphs"
     )
@@ -997,6 +1000,10 @@ async def revise(
                 local_base["commission"]["project_brief"] = _local_project_brief(
                     commission.get("problem")
                 )
+            if principal_judgments:
+                # Local review makes no disclosure-coverage decisions. Keep the
+                # inventory in the receipt and let the renderer print it.
+                local_base.pop("required_disclosures")
             local_prompt = common + (
                 "\nMake only high-value edits within individual paragraphs. "
                 "Favor clear, direct, persuasive prose. Avoid reflexive contrast structures "
@@ -1031,6 +1038,30 @@ async def revise(
                 and row["path"][2] == "paragraphs"
                 and row["whole"]
             ]
+            if principal_judgments:
+                local_prompt += (
+                    "\nFor the abstract, put the main supported judgment in the first sentence "
+                    "and explain why it matters to this audience. Give each body paragraph a "
+                    "clear job: explain the evidence, a trade-off, or a consequence. In the "
+                    "conclusions, state the takeaway or what the reader should require before "
+                    "acting. Preserve the meaning tied to each conclusion and its claim references. "
+                    "Rewrite formulaic antitheses and manufactured profundity. Cut sentences "
+                    "that add no specific fact, inference, or consequence. Replace generic caveats "
+                    "with the uncertainty that changes the judgment. For example, replace "
+                    "'The real issue is not the deadline, but what evidence exists' with "
+                    "'The decision depends on the available evidence.' Replace 'The formula "
+                    "tells us where the obstacle lives; it does not remove it' with a specific "
+                    "remaining obstacle if the passage states one. Otherwise cut the filler. "
+                    "Prefer a substantial rewrite when cosmetic edits would leave the main "
+                    "point buried. Keep an abstract of at least 80 characters."
+                )
+                paragraphs = [
+                    row
+                    for row in rows
+                    if row["path"][0] in {"abstract", "conclusions"}
+                    and row["whole"]
+                    and row["editable"]
+                ] + paragraphs
             local_assess_prompt = (
                 common + "\nIndependently compare each supplied original and revised paragraph."
                 if changed_only
@@ -1058,18 +1089,34 @@ async def revise(
                     "changes. Choose changes_meaning for substantive omissions, new claims or "
                     "lost qualifications. Judge each paragraph separately. Include each ID once."
                 )
+            if principal_judgments:
+                local_assess_prompt += (
+                    "\nUse the passage role and project requirements when judging improvement. "
+                    "Check that a rewritten abstract leads with a supported judgment, a body "
+                    "passage makes the evidence or consequence easier to grasp, and a conclusion "
+                    "gives the reader a clear takeaway. Reject cosmetic rewrites that leave "
+                    "the same stock contrast or vague abstraction in place. Keep material "
+                    "distinctions, uncertainty, and the link between each judgment and its support."
+                )
             edit_model = LocalProseEdits if paragraph_decisions else LocalRevision
             review_model = LocalParagraphReview if paragraph_decisions else LocalAssessment
             max_targets = MAX_PATCH_TARGETS if reader_prose else MAX_ROWS
             if paragraph_decisions:
                 batches_needed = max(1, (len(paragraphs) + max_targets - 1) // max_targets)
                 max_targets = max(1, (len(paragraphs) + batches_needed - 1) // batches_needed)
+
+            def passage_heading(row: dict) -> str:
+                path = row["path"]
+                if path[0] == "sections":
+                    return original["sections"][path[1]]["heading"]
+                return {"abstract": "Abstract", "conclusions": "Conclusions"}[path[0]]
+
             groups = _groups(
                 [
                     {
                         "id": row["id"],
                         "value": row["value"],
-                        "heading": original["sections"][row["path"][1]]["heading"],
+                        "heading": passage_heading(row),
                     }
                     for row in paragraphs
                 ]
@@ -1115,6 +1162,14 @@ async def revise(
                     for edit in value.edits
                 ]
 
+            def validate_local_candidate(patches: list[Patch]) -> None:
+                candidate, _ = apply_edits(original, rows, patches)
+                try:
+                    canonical = validate(deepcopy(candidate))
+                except ValueError as exc:
+                    raise EditorialError("Local edit violates the manuscript schema.") from exc
+                _require(canonical == candidate, "Candidate is not canonical.")
+
             if groups:
                 await progress(0, len(groups), LOCAL_BATCH_PHASES[0])
             for number, group in enumerate(groups, 1):
@@ -1133,7 +1188,10 @@ async def revise(
                     )
                     for edit in patches:
                         _check_patch_notation(edit, index)
-                    apply_edits(original, rows, patches)
+                    if principal_judgments:
+                        validate_local_candidate(patches)
+                    else:
+                        apply_edits(original, rows, patches)
 
                 def keep_valid_local_patches(
                     value: LocalRevision | LocalProseEdits,
@@ -1160,6 +1218,13 @@ async def revise(
                             and bool(edit.replacement.strip())
                             and _tokens(str(row["value"])) == _tokens(edit.replacement)
                         ):
+                            if principal_judgments:
+                                try:
+                                    validate_local_candidate([edit])
+                                except EditorialError:
+                                    rejected.append(edit.id)
+                                    seen.add(edit.id)
+                                    continue
                             valid.append(edit)
                         else:
                             rejected.append(edit.id)
@@ -1168,8 +1233,8 @@ async def revise(
                         diagnostics = state.setdefault("patch_diagnostics", [])
                         message = (
                             "Local revision withheld "
-                            f"{len(rejected)} unsafe or invalid patch(es) after a corrective "
-                            "attempt; the affected passages were left unchanged."
+                            f"{len(rejected)} unsafe or invalid patch(es); "
+                            "the affected passages were left unchanged."
                         )
                         if message not in diagnostics:
                             diagnostics.append(message)
@@ -1187,7 +1252,8 @@ async def revise(
                         "citation, reference and identifier in each target. Change only surrounding "
                         "prose, and return each edited target ID once.",
                         keep_valid_local_patches,
-                        allow_retry=attempted_calls() + 1 + len(groups) - number + baseline_reviews
+                        allow_retry=not principal_judgments
+                        and attempted_calls() + 1 + len(groups) - number + baseline_reviews
                         < attempt_budget,
                     )
                 except LocalBatchUnavailable:
@@ -1232,7 +1298,14 @@ async def revise(
                             {
                                 **local_base,
                                 "rows": [
-                                    {k: row[k] for k in ("id", "value", "candidate")}
+                                    {
+                                        **{k: row[k] for k in ("id", "value", "candidate")},
+                                        **(
+                                            {"heading": passage_heading(row)}
+                                            if principal_judgments
+                                            else {}
+                                        ),
+                                    }
                                     for row in group
                                 ],
                             },
@@ -1260,7 +1333,9 @@ async def revise(
                             restore_local_text(withheld)
                             note_local_issue(
                                 f"Local assessment batch {number} retained original text in "
-                                f"{len(withheld)} paragraphs without one approving review decision."
+                                f"{len(withheld)} "
+                                f"{'passages' if principal_judgments else 'paragraphs'} "
+                                "without one approving review decision."
                             )
                     await progress(edit_batches + number, total_batches, LOCAL_BATCH_PHASES[1])
                     continue
@@ -1370,12 +1445,15 @@ async def revise(
                     index[edit.id]["value"] != _at(candidate, index[edit.id]["path"])
                     for edit in edits
                 )
-                total_paragraphs = sum(
-                    len(section["paragraphs"]) for section in original["sections"]
+                total_paragraphs = (
+                    len(paragraphs)
+                    if principal_judgments
+                    else sum(len(section["paragraphs"]) for section in original["sections"])
                 )
+                label = "passages" if principal_judgments else "paragraphs"
                 note_local_issue(
                     f"Local revision kept reviewed edits in {retained} of {total_paragraphs} "
-                    "paragraphs after a provider batch did not complete."
+                    f"{label} after a provider batch did not complete."
                 )
             _require(validate(deepcopy(candidate)) == candidate, "Candidate is not canonical.")
             _require(recovery_unit is None, "Editorial recovery authorization was not consumed.")

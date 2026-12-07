@@ -3858,7 +3858,11 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
             ):
                 _calls.append(schema_name)
                 if response_model is editorial.LocalProseEdits:
-                    row = value["rows"][0]
+                    row = next(
+                        row
+                        for row in value["rows"]
+                        if row["heading"] not in {"Abstract", "Conclusions"}
+                    )
                     return response_model(
                         edits=[
                             editorial.LocalProseEdit(
