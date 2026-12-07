@@ -156,4 +156,7 @@ contract suite: a queued diagnostic write could still be creating files when
 its temporary project directory was removed. The test now flushes that
 already-asserted session's diagnostic queue before directory cleanup. This
 keeps the production behavior and every test assertion unchanged. The exact
-case passes locally after the fix; the consolidated CI rerun is pending.
+case passes locally after the fix. The consolidated CI rerun on source commit
+`15f108203` passed all eight SIGMA shards, browser acceptance, Project Types,
+integrated storage, the PDF compiler, Ruff, typecheck/build, and optimizer
+verification.
