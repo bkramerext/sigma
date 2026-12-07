@@ -15,6 +15,7 @@ VERSION = 1
 MAX_WIRE_BYTES = 48_000
 MAX_GROUPS = 32
 MAX_ROWS = 48
+MAX_PATCH_TARGETS = 16
 MAX_PATCH_GROUPS = 16
 MAX_REDUCTIONS = 12
 MAX_ATTEMPTS = 160
@@ -102,11 +103,11 @@ class Patch(Strict):
 
 
 class Revision(Strict):
-    edits: list[Patch] = Field(min_length=1, max_length=16)
+    edits: list[Patch] = Field(min_length=1, max_length=MAX_PATCH_TARGETS)
 
 
 class LocalRevision(Strict):
-    edits: list[Patch] = Field(max_length=16)
+    edits: list[Patch] = Field(max_length=MAX_PATCH_TARGETS)
 
 
 class Assessment(Strict):
@@ -227,13 +228,17 @@ def _fits(payload: dict, instructions: str, model: type[BaseModel]) -> bool:
 
 
 def _groups(
-    rows: list[dict], base: dict, instructions: str, model: type[BaseModel]
+    rows: list[dict],
+    base: dict,
+    instructions: str,
+    model: type[BaseModel],
+    max_rows: int = MAX_ROWS,
 ) -> list[list[dict]]:
     groups: list[list[dict]] = []
     current: list[dict] = []
     for row in rows:
         proposed = [*current, row]
-        if len(proposed) > MAX_ROWS or not _fits({**base, "rows": proposed}, instructions, model):
+        if len(proposed) > max_rows or not _fits({**base, "rows": proposed}, instructions, model):
             _require(bool(current), "Editorial passage exceeds request bound.")
             groups.append(current)
             current = [row]
@@ -247,6 +252,23 @@ def _groups(
         groups.append(current)
     _require(len(groups) <= MAX_GROUPS, "Complete editorial coverage exceeds group budget.")
     return groups
+
+
+def _local_review_rows(pairs: list[dict]) -> list[dict]:
+    """Send reader prose for Local assessment. Patch application protects all other fields."""
+    return [
+        {key: row[key] for key in ("id", "path", "value", "candidate", "candidate_path")}
+        for row in pairs
+        if isinstance(row["value"], str)
+        and row["value"].strip()
+        and (
+            row["path"][0]
+            in {"title", "abstract", "problem_framing", "methods", "conclusions", "limitations"}
+            or row["path"][:1] == ["sections"]
+            and len(row["path"]) >= 3
+            and row["path"][2] in {"heading", "paragraphs"}
+        )
+    ]
 
 
 def _exact(actual: list, expected: list, label: str) -> None:
@@ -640,6 +662,10 @@ async def revise(
         "Editorial Revision failed; original preserved.",
     )
     units = state["units"]
+    # Existing paid units retain their exact request payloads on Resume.
+    if local and not units:
+        state["local_review_scope"] = "reader_prose"
+    reader_prose = local and state.get("local_review_scope") == "reader_prose"
     attempt_budget = (
         max_attempts
         if max_attempts is not None
@@ -876,6 +902,18 @@ async def revise(
 
     try:
         if local:
+            # Local compares against the frozen manuscript. Keep its paper requirements
+            # and editorial policy without resending the research brief on every call.
+            local_base = (
+                {
+                    **base,
+                    "commission": {
+                        key: value for key, value in commission.items() if key != "problem"
+                    },
+                }
+                if reader_prose
+                else base
+            )
             local_prompt = common + (
                 "\nMake only high-value edits within individual paragraphs. "
                 "Favor clear, direct, persuasive prose. Avoid reflexive contrast structures "
@@ -901,9 +939,20 @@ async def revise(
                 "useful improvement for being imperfect. Reject changes only when they materially "
                 "worsen clarity, accuracy, support, fidelity or qualification."
             )
-            groups = _groups(paragraphs, base, local_prompt, LocalRevision)
+            groups = _groups(
+                paragraphs,
+                local_base,
+                local_prompt,
+                LocalRevision,
+                MAX_PATCH_TARGETS if reader_prose else MAX_ROWS,
+            )
             baseline_reviews = len(
-                _groups(unchanged_pairs, base, local_assess_prompt, LocalAssessment)
+                _groups(
+                    _local_review_rows(unchanged_pairs) if reader_prose else unchanged_pairs,
+                    local_base,
+                    local_assess_prompt,
+                    LocalAssessment,
+                )
             )
             _require(
                 len(groups) + baseline_reviews <= attempt_budget,
@@ -968,7 +1017,7 @@ async def revise(
 
                 result = await run_checked(
                     f"local-patch-{number}",
-                    {**base, "rows": group},
+                    {**local_base, "rows": group},
                     local_prompt,
                     LocalRevision,
                     check_local_patch,
@@ -987,7 +1036,12 @@ async def revise(
             state["phase"] = "local assessment"
             coverage: dict[str, set[str]] = {}
             review_units = []
-            review_groups = _groups(paired, base, local_assess_prompt, LocalAssessment)
+            review_groups = _groups(
+                _local_review_rows(paired) if reader_prose else paired,
+                local_base,
+                local_assess_prompt,
+                LocalAssessment,
+            )
             for number, group in enumerate(review_groups, 1):
                 key = f"local-assessment-{number}"
                 group_ids = {row["id"] for row in group}
@@ -1016,7 +1070,7 @@ async def revise(
 
                 reviewed: LocalAssessment | None = await run_checked(
                     key,
-                    {**base, "rows": group},
+                    {**local_base, "rows": group},
                     local_assess_prompt,
                     LocalAssessment,
                     check_review,

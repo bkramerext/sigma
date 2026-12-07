@@ -227,13 +227,18 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         assert self.saved is not None
         assert self.saved["units"][detail]["attempts"][-1]["status"] == "complete"
 
-    async def run_stage(self, recovery=None, *, local=False, render_disclosures=False):
+    async def run_stage(
+        self, recovery=None, *, local=False, render_disclosures=False, long_commission=False
+    ):
         return await e.revise(
             self.original,
             checkpoint=self.saved,
             snapshot_sha256="a" * 64,
-            policy="Preserve substantive conditions.",
-            commission={"goal": "Assess response"},
+            policy="Preserve substantive conditions." * (450 if long_commission else 1),
+            commission={
+                "goal": "Assess response",
+                **({"problem": "Detailed research brief. " * 700} if long_commission else {}),
+            },
             disclosures=[
                 {
                     "id": "conditional",
@@ -330,6 +335,66 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         assert self.saved is not None
         self.assertEqual(set(self.saved["units"]), {"local-patch-1", "local-assessment-1"})
         self.assertEqual(await self.run_stage(local=True), result)
+
+    async def test_local_reviews_large_paper_prose_within_budget(self):
+        paragraphs = [
+            "For the purposes of this account, consent remains necessary. " * 8 for _ in range(111)
+        ]
+        self.original["sections"] = [
+            {"heading": label, "paragraphs": paragraphs[start:end]}
+            for label, start, end in (("First", 0, 60), ("Second", 60, 111))
+        ]
+        self.original["intent_coverage"] = [
+            {"binding": f"source:record-{index}", "detail": "Immutable assessment. " * 60}
+            for index in range(1000)
+        ]
+        original = deepcopy(self.original)
+        edited_ids = []
+
+        async def local_provider(schema, payload, prompt, model, usage):
+            rows = payload["rows"]
+            self.assertNotIn("problem", payload["commission"])
+            self.assertTrue(e._fits(payload, prompt, model))
+            if model is e.LocalRevision:
+                self.assertLessEqual(len(rows), e.MAX_PATCH_TARGETS)
+                edited_ids.extend(row["id"] for row in rows)
+                return model(
+                    edits=[
+                        e.Patch(
+                            id=row["id"],
+                            expected_sha256=row["sha256"],
+                            replacement="Consent remains necessary.",
+                            consolidated_into=None,
+                            rationale="Remove repetition.",
+                        )
+                        for row in rows
+                    ]
+                )
+            self.assertIs(model, e.LocalAssessment)
+            self.assertFalse(any(row["path"][0] == "intent_coverage" for row in rows))
+            review = await self.provider(schema, payload, prompt, e.Assessment, usage)
+            return model(**review.model_dump(), editorial_gain=True)
+
+        self.provider_call = local_provider
+        result = await self.run_stage(local=True, long_commission=True)
+        self.assertEqual(
+            [p for section in result["sections"] for p in section["paragraphs"]],
+            ["Consent remains necessary."] * 111,
+        )
+        self.assertEqual(result["intent_coverage"], original["intent_coverage"])
+        self.assertCountEqual(
+            self.provider.covered,
+            {
+                row["id"]
+                for row in e._local_review_rows(
+                    e.apply_edits(original, e.manifest(original), [])[1]
+                )
+            },
+        )
+        self.assertEqual(len(set(edited_ids)), 111)
+        self.assertEqual(len(edited_ids), 111)
+        assert self.saved is not None
+        self.assertLessEqual(len(self.saved["units"]), e.MAX_LOCAL_ATTEMPTS)
 
     async def test_local_protected_notation_error_gets_one_bounded_repair(self):
         self.original["sections"][0]["paragraphs"][0] = (

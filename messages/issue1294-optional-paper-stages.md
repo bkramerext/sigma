@@ -262,3 +262,28 @@ original meaning.
   replay.
 - All 25 editorial core tests and Paper Integration Part 1 passed, including
   the forced disclosure rendering fixture. No live provider call was made.
+- The full local suite with `TMPDIR=/private/tmp` and all PR CI checks passed
+  on `802c07f85`.
+
+## PSI 1.1 Local editorial capacity
+
+The saved PSI 1.1 Paper 2 failed during grouping before dispatching any
+editorial requests. Its record lists Luna Low. The archived draft contains
+111 paragraphs and 952 total rows when the full manuscript and its metadata
+are expanded into individual fields.
+
+New Local runs send reader prose for assessment. They keep the frozen
+editorial policy, paper requirements, and disclosures, and omit the research
+brief from repeat requests. A patch batch now fits the response's maximum
+number of edits. Existing Local checkpoints with recorded requests retain
+their original inputs. The Document pass keeps its existing scope and budget.
+
+- The saved PSI draft completed a provider-free replay with synthetic edits
+  to all 111 paragraphs, using seven patch requests and nine assessments.
+- The saved ONP 1.5 Paper 12 draft sent all 34 paragraphs through Local
+  batching in a provider-free replay, using three patch requests and three
+  assessments with unchanged text. These checks measure coverage and
+  request count. Live editorial quality remains unverified.
+- All 26 editorial core tests passed, including the new large manuscript
+  fixture. Paper Integration Part 1, Ruff, and Pyright passed. No paid calls
+  were made.
