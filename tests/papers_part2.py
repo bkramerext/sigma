@@ -2392,6 +2392,42 @@ Body
         assert r"\section{Issues and Bugs}" not in tex
 
 
+def test_editorial_failures_are_separate_opt_in_generation_diagnostics() -> None:
+    work = {
+        "optional_stages": {"editorial_revision": "failed"},
+        "editorial_revision": {
+            "patch_diagnostics": [
+                (
+                    "Local revision withheld 1 unsafe or invalid patch(es) after a corrective "
+                    "attempt; the affected passages were left unchanged."
+                )
+            ]
+        },
+        "editorial_skip_diagnostic": "Editorial patch changes protected notation.",
+        "editorial_document_diagnostic": "Editorial assessment timed out.",
+    }
+    diagnostics = papers._editorial_generation_diagnostics(work)
+    assert diagnostics == [
+        (
+            "Local revision withheld 1 unsafe or invalid patch(es) after a corrective attempt; "
+            "the affected passages were left unchanged."
+        ),
+        "Editorial Revision did not complete: Editorial patch changes protected notation.",
+        (
+            "Document-level editorial review did not complete; accepted Local edits were retained: "
+            "Editorial assessment timed out."
+        ),
+    ]
+    tex = r"""\documentclass{article}
+\begin{document}
+Body
+\end{document}"""
+    appendix = papers._append_sigma_issues(tex, diagnostics)
+    assert "Editorial patch changes protected notation" in appendix
+    assert "Editorial assessment timed out" in appendix
+    assert "Editorial patch changes protected notation" not in tex
+
+
 def test_failed_planning_checkpoint_continues_without_repeating_paid_plan() -> None:
     """A previously failed Tadpoles-shaped plan can resume with only section calls."""
     package, _ = fast_package()

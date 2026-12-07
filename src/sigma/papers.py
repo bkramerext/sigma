@@ -5126,6 +5126,7 @@ def _validate_editorial_checkpoint(
         "rejections",
         "failure",
         "synthesis_recovery",
+        "patch_diagnostics",
     }
     if (
         not isinstance(checkpoint, dict)
@@ -5158,6 +5159,12 @@ def _validate_editorial_checkpoint(
         or not isinstance(checkpoint.get("original"), dict)
         or not isinstance(checkpoint.get("units"), dict)
         or len(checkpoint["units"]) > paper_editorial_revision.MAX_PROVIDER_CALLS
+        or not isinstance(checkpoint.get("patch_diagnostics", []), list)
+        or len(checkpoint.get("patch_diagnostics", [])) > 64
+        or any(
+            not isinstance(item, str) or not 1 <= len(item) <= 500
+            for item in checkpoint.get("patch_diagnostics", [])
+        )
         or disclosures is None
         or paper_editorial_revision.digest(disclosures) != checkpoint["required_disclosures_sha256"]
         or paper_editorial_revision.digest(checkpoint["original"]) != checkpoint["original_sha256"]
@@ -15443,6 +15450,29 @@ def _paper_requires_editorial_receipt(work: Mapping[str, Any]) -> bool:
     )
 
 
+def _editorial_generation_diagnostics(work: Mapping[str, Any]) -> list[str]:
+    """Return internal editorial failures for the opt-in generation diagnostics appendix."""
+    diagnostics: list[str] = []
+    for checkpoint_key in ("editorial_revision", "editorial_document"):
+        checkpoint = work.get(checkpoint_key)
+        if isinstance(checkpoint, Mapping):
+            diagnostics.extend(
+                item
+                for item in checkpoint.get("patch_diagnostics", [])
+                if isinstance(item, str) and item.strip()
+            )
+    revision = work.get("editorial_skip_diagnostic")
+    if isinstance(revision, str) and revision.strip():
+        diagnostics.append(f"Editorial Revision did not complete: {revision.strip()}")
+    document = work.get("editorial_document_diagnostic")
+    if isinstance(document, str) and document.strip():
+        diagnostics.append(
+            "Document-level editorial review did not complete; accepted Local edits were retained: "
+            f"{document.strip()}"
+        )
+    return diagnostics
+
+
 def _editorial_publication_receipt(work: Mapping[str, Any]) -> Mapping[str, Any]:
     document = work.get("editorial_document") or {}
     return (
@@ -18052,6 +18082,7 @@ async def _generate_impl(
         )
         record["generation"]["layout_warnings"] = layout_warnings
         sigma_issues: list[str] = list(work.get("generation_issues", []))
+        sigma_issues.extend(_editorial_generation_diagnostics(work))
         restored_math = int(work.get("static_math_restorations", 0))
         if restored_math:
             sigma_issues.append(

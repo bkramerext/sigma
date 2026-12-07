@@ -278,6 +278,143 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(self.saved["units"]), {"local-patch-1", "local-assessment-1"})
         self.assertEqual(await self.run_stage(local=True), result)
 
+    async def test_local_protected_notation_error_gets_one_bounded_repair(self):
+        self.original["sections"][0]["paragraphs"][0] = (
+            "The estimate is 12.5% under the stated conditions."
+        )
+        attempts = 0
+
+        async def local_provider(schema, payload, prompt, model, usage):
+            nonlocal attempts
+            if model is e.LocalRevision:
+                attempts += 1
+                row = payload["rows"][0]
+                replacement = (
+                    "The estimate is 13% under the stated conditions."
+                    if attempts == 1
+                    else "The estimate is 12.5% under the stated conditions."
+                )
+                return model(
+                    edits=[
+                        e.Patch(
+                            id=row["id"],
+                            expected_sha256=row["sha256"],
+                            replacement=replacement,
+                            consolidated_into=None,
+                            rationale="Clarify the estimate.",
+                        )
+                    ]
+                )
+            self.assertIs(model, e.LocalAssessment)
+            review = await self.provider(schema, payload, prompt, e.Assessment, usage)
+            return model(**review.model_dump(), editorial_gain=True)
+
+        self.provider_call = local_provider
+        result = await self.run_stage(local=True)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(
+            result["sections"][0]["paragraphs"][0],
+            "The estimate is 12.5% under the stated conditions.",
+        )
+        assert self.saved is not None
+        self.assertIn("local-patch-1-coverage-retry", self.saved["units"])
+
+    async def test_unrepairable_local_patch_is_withheld_and_diagnosed(self):
+        self.original["sections"][0]["paragraphs"] = [
+            "The estimate is 12.5% under the stated conditions.",
+            "The response cannot proceed without consent.",
+        ]
+        attempts = 0
+
+        async def local_provider(schema, payload, prompt, model, usage):
+            nonlocal attempts
+            if model is e.LocalRevision:
+                attempts += 1
+                first, second = payload["rows"]
+                return model(
+                    edits=[
+                        e.Patch(
+                            id=first["id"],
+                            expected_sha256=first["sha256"],
+                            replacement="The estimate is 13% under the stated conditions.",
+                            consolidated_into=None,
+                            rationale="Clarify the estimate.",
+                        ),
+                        e.Patch(
+                            id=second["id"],
+                            expected_sha256=second["sha256"],
+                            replacement="Consent is required before the response.",
+                            consolidated_into=None,
+                            rationale="Tighten the sentence.",
+                        ),
+                    ]
+                )
+            self.assertIs(model, e.LocalAssessment)
+            review = await self.provider(schema, payload, prompt, e.Assessment, usage)
+            return model(**review.model_dump(), editorial_gain=True)
+
+        self.provider_call = local_provider
+        result = await self.run_stage(local=True)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(
+            result["sections"][0]["paragraphs"],
+            [
+                "The estimate is 12.5% under the stated conditions.",
+                "Consent is required before the response.",
+            ],
+        )
+
+    async def test_unrepairable_document_issue_is_skipped_and_later_review_completes(self):
+        self.original["sections"][0]["paragraphs"][0] = (
+            "The estimate is 12.5% under the stated conditions."
+        )
+        ordinary = self.provider.__call__
+
+        async def document_provider(name, payload, prompt, model, usage):
+            result = await ordinary(name, payload, prompt, model, usage)
+            if model is e.Revision:
+                assert isinstance(result, e.Revision)
+                patch = next(
+                    item
+                    for item in result.edits
+                    if "12.5%"
+                    in next(row["value"] for row in payload["rows"] if row["id"] == item.id)
+                )
+                return result.model_copy(
+                    update={
+                        "edits": [
+                            item.model_copy(
+                                update={
+                                    "replacement": "The estimate is 13% under the stated conditions."
+                                }
+                            )
+                            if item.id == patch.id
+                            else item
+                            for item in result.edits
+                        ]
+                    }
+                )
+            if model is e.Verdict:
+                return result.model_copy(
+                    update={"outcome": "justified_no_edit", "resolved_issues": []}
+                )
+            return result
+
+        self.provider_call = document_provider
+        result = await self.run_stage()
+        self.assertEqual(result, self.original)
+        assert self.saved is not None
+        self.assertEqual(self.saved["status"], "accepted")
+        self.assertEqual(
+            self.saved["patch_diagnostics"],
+            [
+                (
+                    "Document revision left 3 targeted passage(s) unchanged after a "
+                    "corrective attempt because a valid, safe patch could not be produced."
+                )
+            ],
+        )
+
     async def test_revision_and_full_assessment(self):
         before = deepcopy(self.original)
         result = await self.run_stage()

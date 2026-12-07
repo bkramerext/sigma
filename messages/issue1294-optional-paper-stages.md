@@ -197,3 +197,32 @@ case passes locally after the fix. The consolidated CI rerun on source commit
 `15f108203` passed all eight SIGMA shards, browser acceptance, Project Types,
 integrated storage, the PDF compiler, Ruff, typecheck/build, and optimizer
 verification.
+
+## Editorial patch quality failures and PDF diagnostics
+
+Editorial patch validation now gets one bounded corrective provider attempt.
+If a Local group still contains invalid patches, the core keeps only individually
+safe edits and leaves affected passages unchanged. Document mode retains every
+target in a failed issue unchanged and continues the other issues. Both paths
+keep exact protected-notation, source-hash, identity and editability checks. A
+Document run with no accepted edits can complete as a justified no-edit result
+when the independent assessment finds the unchanged candidate faithful and
+disclosure coverage complete. The saved editorial receipt records a bounded
+diagnostic, which is included in `generation.sigma_issues` and therefore in the
+existing optional PDF diagnostics appendix. The Research Issues and Limitations
+section remains reserved for research limitations.
+
+Verification for this follow-up:
+
+- All 22 provider-free editorial core tests passed, including repairs and
+  persistent invalid patches in Local and Document modes.
+- Paper integration Parts 1 and 2 passed, including the mandatory editorial
+  regression suite and real PDF/layout scenarios.
+- Repository Ruff check/format and Pyright passed; frontend typecheck and
+  production build passed; Increment 15 offline-pairs check passed.
+- The full `./sigma test` reached completion but reported unrelated failures
+  in `tests/project_collaboration.py` (symlink workspace access) and
+  `tests/research_qa.py` (collaboration unavailable for the fixture project).
+  Its Increment 15 and frontend-build steps were skipped after those failures,
+  then passed when run directly. No tests or assertions were weakened.
+- No live paper or paid provider call was used.
