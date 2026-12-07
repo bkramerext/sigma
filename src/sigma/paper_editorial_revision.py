@@ -25,7 +25,7 @@ MAX_DOCUMENT_FOLLOWUP_ATTEMPTS = 8
 DOCUMENT_FOLLOWUP_SECONDS = 180
 MAX_PROVIDER_CALLS = MAX_ATTEMPTS
 LOCAL_BATCH_PHASES = ("Editing paragraphs", "Reviewing edits")
-LOCAL_REVIEW_SCOPE = "principal_judgments"
+LOCAL_REVIEW_SCOPE = "bounded_principal_judgments"
 LOCAL_CALL_LIMITS = {
     "sigma_editorial_localrevision": 90,
     "sigma_editorial_localassessment": 60,
@@ -200,7 +200,7 @@ def _mutable(path: list[Any]) -> bool:
     return path[0] in {"diagrams", "maps"} and path[-1] == "caption"
 
 
-def manifest(draft: dict[str, Any]) -> list[dict[str, Any]]:
+def manifest(draft: dict[str, Any], *, whole_abstract: bool = False) -> list[dict[str, Any]]:
     """Enumerate all scalar leaves and empty containers, without truncating text."""
     rows: list[dict[str, Any]] = []
 
@@ -229,7 +229,9 @@ def manifest(draft: dict[str, Any]) -> list[dict[str, Any]]:
         else:
             chunks = (
                 [value[i : i + MAX_LEAF_CHARS] for i in range(0, len(value), MAX_LEAF_CHARS)]
-                if isinstance(value, str) and value
+                if isinstance(value, str)
+                and value
+                and not (whole_abstract and path == ["abstract"])
                 else [value]
             )
             offset = 0
@@ -658,13 +660,9 @@ async def revise(
     A dispatched but unsaved unit requires explicit exact-unit recovery.
     """
     original = deepcopy(original)
-    rows = manifest(original)
-    ids = {row["id"] for row in rows}
-    index = {row["id"]: row for row in rows}
     disclosure_ids = [item["id"] for item in disclosures]
     _exact(disclosure_ids, list(set(disclosure_ids)), "required disclosure identity")
     _require(len(disclosure_ids) <= 32, "Editorial disclosure budget exceeded.")
-    _require(bool(rows), "Empty editorial manuscript.")
     _require(validate(deepcopy(original)) == original, "Original manuscript is not canonical.")
     identity = digest(
         {
@@ -718,7 +716,13 @@ async def revise(
         state["local_review_scope"] = (
             LOCAL_REVIEW_SCOPE if render_missing_local_disclosures else "reader_prose"
         )
-    principal_judgments = local and state.get("local_review_scope") == "principal_judgments"
+    local_scope = state.get("local_review_scope") if local else None
+    bounded_judgments = local_scope == "bounded_principal_judgments"
+    principal_judgments = bounded_judgments or local_scope == "principal_judgments"
+    rows = manifest(original, whole_abstract=bounded_judgments)
+    _require(bool(rows), "Empty editorial manuscript.")
+    ids = {row["id"] for row in rows}
+    index = {row["id"]: row for row in rows}
     paragraph_decisions = principal_judgments or (
         local and state.get("local_review_scope") == "paragraph_decisions"
     )
@@ -1111,7 +1115,23 @@ async def revise(
                     return original["sections"][path[1]]["heading"]
                 return {"abstract": "Abstract", "conclusions": "Conclusions"}[path[0]]
 
-            groups = _groups(
+            def review_packet(row: dict, replacement: str) -> dict:
+                return {
+                    "id": row["id"],
+                    "path": row["path"],
+                    "candidate_path": row["path"],
+                    "value": row["value"],
+                    "candidate": replacement,
+                    "heading": passage_heading(row),
+                }
+
+            def note_local_issue(message: str) -> None:
+                diagnostics = state.setdefault("patch_diagnostics", [])
+                if message not in diagnostics:
+                    diagnostics.append(message)
+                    save(deepcopy(state))
+
+            edit_rows = (
                 [
                     {
                         "id": row["id"],
@@ -1121,18 +1141,38 @@ async def revise(
                     for row in paragraphs
                 ]
                 if paragraph_decisions
-                else paragraphs,
-                local_base,
-                local_prompt,
-                edit_model,
-                max_targets,
+                else paragraphs
             )
-            baseline_reviews = len(
-                _groups(
-                    _local_review_rows(unchanged_pairs) if reader_prose else unchanged_pairs,
-                    local_base,
-                    local_assess_prompt,
-                    review_model,
+            if bounded_judgments:
+                eligible = []
+                oversized = 0
+                for row in edit_rows:
+                    if _fits({**local_base, "rows": [row]}, local_prompt, edit_model):
+                        eligible.append(row)
+                    elif index[row["id"]]["path"] == ["abstract"]:
+                        note_local_issue(
+                            "Local revision left the abstract unchanged because the editing "
+                            "request would exceed its size limit."
+                        )
+                    else:
+                        oversized += 1
+                if oversized:
+                    note_local_issue(
+                        f"Local revision left {oversized} original passage(s) "
+                        "unchanged because the editing request would exceed its size limit."
+                    )
+                edit_rows = eligible
+            groups = _groups(edit_rows, local_base, local_prompt, edit_model, max_targets)
+            baseline_reviews = (
+                int(bool(groups))
+                if bounded_judgments
+                else len(
+                    _groups(
+                        _local_review_rows(unchanged_pairs) if reader_prose else unchanged_pairs,
+                        local_base,
+                        local_assess_prompt,
+                        review_model,
+                    )
                 )
             )
             _require(
@@ -1141,12 +1181,6 @@ async def revise(
             )
             edits = []
             state["phase"] = "local revision"
-
-            def note_local_issue(message: str) -> None:
-                diagnostics = state.setdefault("patch_diagnostics", [])
-                if message not in diagnostics:
-                    diagnostics.append(message)
-                    save(deepcopy(state))
 
             def proposed_patches(value: LocalRevision | LocalProseEdits) -> list[Patch]:
                 if isinstance(value, LocalRevision):
@@ -1264,6 +1298,22 @@ async def revise(
                 else:
                     edits.extend(proposed_patches(result))
                 await progress(number, len(groups), LOCAL_BATCH_PHASES[0])
+            if bounded_judgments:
+                reviewable = [
+                    edit
+                    for edit in edits
+                    if _fits(
+                        {**local_base, "rows": [review_packet(index[edit.id], edit.replacement)]},
+                        local_assess_prompt,
+                        review_model,
+                    )
+                ]
+                if len(reviewable) < len(edits):
+                    note_local_issue(
+                        f"Local revision withheld {len(edits) - len(reviewable)} edit(s) "
+                        "because the review request would exceed its size limit."
+                    )
+                edits = reviewable
             candidate, paired = apply_edits(original, rows, edits)
             _require(validate(deepcopy(candidate)) == candidate, "Candidate is not canonical.")
             state["candidate"] = candidate
@@ -1279,8 +1329,13 @@ async def revise(
 
             coverage: dict[str, set[str]] = {}
             review_units = []
+            review_rows = (
+                _local_review_rows(paired, changed_only=changed_only) if reader_prose else paired
+            )
+            if bounded_judgments:
+                review_rows = [review_packet(row, row["candidate"]) for row in review_rows]
             review_groups = _groups(
-                _local_review_rows(paired, changed_only=changed_only) if reader_prose else paired,
+                review_rows,
                 local_base,
                 local_assess_prompt,
                 review_model,
@@ -1297,7 +1352,9 @@ async def revise(
                             key,
                             {
                                 **local_base,
-                                "rows": [
+                                "rows": group
+                                if bounded_judgments
+                                else [
                                     {
                                         **{k: row[k] for k in ("id", "value", "candidate")},
                                         **(

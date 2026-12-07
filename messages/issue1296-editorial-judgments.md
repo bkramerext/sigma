@@ -20,3 +20,15 @@ recovery. Live prose quality, elapsed time, and scoring still need a smoke test.
 
 All 29 editorial core tests, Paper Integration Part 1, Pyright, and both
 CI-scope Ruff checks passed locally. The full local test suite was started.
+
+Adversarial review reproduced two failures. The manifest silently skipped
+abstracts longer than 4,000 characters, and one expanded review pair could
+prevent review of all edits. Fresh runs keep the abstract whole and check
+each edit against the actual review payload size before grouping requests.
+An oversized edit keeps its original text and records a diagnostic. An
+oversized abstract input also records a diagnostic. Saved checkpoints retain
+their existing request format.
+
+All 31 editorial core tests and both CI-scope Ruff checks passed. The new
+regressions covered a long abstract and a review pair that exceeded the
+request limit while a neighboring edit survived.

@@ -504,6 +504,62 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         assert self.saved is not None
         self.assertIn("unsafe or invalid patch", self.saved["patch_diagnostics"][0])
 
+    async def test_local_reviews_long_abstract_as_one_passage(self):
+        abstract = "Consent is needed. " * 220
+        revised = "Obtain consent before responding. " + abstract[19:]
+        self.original["abstract"] = abstract
+        self.assertGreater(len(abstract), e.MAX_LEAF_CHARS)
+
+        async def provider(schema, payload, prompt, model, usage):
+            rows = payload["rows"]
+            if model is e.LocalProseEdits:
+                (row,) = [row for row in rows if row["heading"] == "Abstract"]
+                self.assertEqual(row["value"], abstract)
+                return model(edits=[e.LocalProseEdit(id=row["id"], replacement=revised)])
+            (row,) = rows
+            self.assertTrue(e._fits(payload, prompt, model))
+            self.assertEqual(row["candidate"], revised)
+            return model(decisions=[e.LocalParagraphDecision(id=row["id"], outcome="approve")])
+
+        self.provider_call = provider
+        result = await self.run_stage(local=True, render_disclosures=True)
+        self.assertEqual(result["abstract"], revised)
+
+    async def test_local_withholds_oversized_review_pair_and_keeps_other_edit(self):
+        abstract = "文" * 3900
+        self.original["abstract"] = abstract
+        body = self.original["sections"][0]["paragraphs"][0]
+        revised = "Obtain consent before responding."
+
+        async def provider(schema, payload, prompt, model, usage):
+            rows = payload["rows"]
+            if model is e.LocalProseEdits:
+                return model(
+                    edits=[
+                        e.LocalProseEdit(
+                            id=row["id"],
+                            replacement="😀" * 8000 if row["value"] == abstract else revised,
+                        )
+                        for row in rows
+                        if row["value"] in {abstract, body}
+                    ]
+                )
+            (row,) = rows
+            self.assertEqual(row["value"], body)
+            self.assertTrue(e._fits(payload, prompt, model))
+            return model(decisions=[e.LocalParagraphDecision(id=row["id"], outcome="approve")])
+
+        self.provider_call = provider
+        result = await self.run_stage(
+            local=True, render_disclosures=True, commission={"problem": "Project direction. " * 300}
+        )
+        self.assertEqual(result["abstract"], abstract)
+        self.assertEqual(result["sections"][0]["paragraphs"][0], revised)
+        assert self.saved is not None
+        self.assertIn(
+            "review request would exceed its size limit", self.saved["patch_diagnostics"][0]
+        )
+
     async def test_local_revises_paragraphs_without_document_synthesis(self):
         async def local_provider(schema, payload, prompt, model, usage):
             if model is e.LocalRevision:
