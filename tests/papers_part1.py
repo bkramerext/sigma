@@ -3728,6 +3728,14 @@ def test_local_review_timeout_publishes_the_previously_verified_edits() -> None:
         authored = draft(f"project:{view.project.id}")
         original = ["Consent is necessary.", "The evidence is incomplete."]
         authored.sections[0].paragraphs = original.copy()
+        disclosures = [
+            {
+                "id": papers._editorial_disclosure_id(f"Boundary {index}"),
+                "fact": f"Boundary {index}",
+                "source_refs": [f"fixture:{ref}" for ref in range(70)],
+            }
+            for index in range(33)
+        ]
         reviews = []
         groups = editorial._groups
 
@@ -3772,6 +3780,7 @@ def test_local_review_timeout_publishes_the_previously_verified_edits() -> None:
             ),
             patch.object(papers, "_provider_structured", new=structured),
             patch.object(editorial, "_groups", new=split_reviews),
+            patch.object(papers, "_editorial_disclosure_facts", return_value=disclosures),
             patch.dict(editorial.LOCAL_CALL_LIMITS, {"sigma_editorial_localparagraphreview": 0.05}),
             patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
             mock_pdf_inspection(),
@@ -3794,6 +3803,12 @@ def test_local_review_timeout_publishes_the_previously_verified_edits() -> None:
         assert record["draft"]["sections"][1]["paragraphs"] == authored.sections[1].paragraphs
         assert record["generation"]["optional_stages"]["editorial_revision"] == "complete"
         assert record["generation"]["editorial_provider_calls"] == 3
+        assert len(record["editorial_disclosures"]) == 32
+        assert all(len(row["source_refs"]) == 64 for row in record["editorial_disclosures"])
+        assert any(
+            "bounded disclosure inventory" in issue
+            for issue in record["generation"]["sigma_issues"]
+        )
         assert record["editorial_revision"]["acceptance"]["children"] == ["local-assessment-1"]
         assert record["editorial_revision"]["units"]["local-assessment-2"]["attempts"] == [
             {"status": "unavailable", "usage": {}}

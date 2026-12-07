@@ -386,3 +386,16 @@ lookup fails and shows the error.
 All 22 rewind tests, the frontend build and both CI-scope Ruff checks passed.
 The local Chrome scenario stopped at the Home model selector assertion before
 it reached the paper timeline. The full local suite was started.
+
+## Disclosure inventory recovery
+
+Revise bounds the disclosure rows and reference lists sent to the provider.
+The PDF still derives its research boundaries from the frozen evidence and
+run diagnostics report any reduction in the editorial inventory. The
+checkpoint is validated before the new inventory enters the working state,
+so a rejected inventory cannot also prevent saving the fallback.
+
+The provider-free regression published the approved edit with 33 disclosure
+rows, 70 references per row, and a later review timeout. It verified the
+bounded inventory, original text for the timed-out paragraph, and the saved
+diagnostic. The targeted regression and both CI-scope Ruff checks passed.

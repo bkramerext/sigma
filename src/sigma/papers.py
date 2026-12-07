@@ -9047,6 +9047,8 @@ def _editorial_disclosure_facts(
     facts = _publication_boundaries_for_render(
         draft, package, candidates, 14, math_style=math_style
     )
+    if material_omissions:
+        facts = [fact for fact in facts if fact != _MATERIAL_OMISSION_DISCLOSURE]
     result = [
         {"id": _editorial_disclosure_id(fact), "fact": fact, "source_refs": []}
         for fact in dict.fromkeys(facts)
@@ -15617,7 +15619,29 @@ async def _revise_paper_manuscript(
     )
     policy = editorial_guide.instructions(package)
     checkpoint = work.get("editorial_revision")
+    # Bound the provider inventory. The renderer independently derives the
+    # full publication boundaries and retains disclosures without coverage.
+    bounded_disclosures = [
+        {
+            **row,
+            "source_refs": [ref for ref in row["source_refs"] if len(ref) <= 300][:64],
+        }
+        for row in disclosures
+        if 1 <= len(row["fact"]) <= 4000
+    ]
+    if len(bounded_disclosures) > 32:
+        bounded_disclosures = bounded_disclosures[:31] + (
+            bounded_disclosures[-1:] if material_omissions else bounded_disclosures[31:32]
+        )
+    if bounded_disclosures != disclosures:
+        _record_paper_generation_issue(
+            work,
+            "Editorial review used a bounded disclosure inventory. Publication retained "
+            "the full research boundaries and evidence-omission record.",
+        )
+        disclosures = bounded_disclosures
     if checkpoint is None:
+        _validate_editorial_work({**work, "editorial_disclosures": disclosures})
         work["editorial_disclosures"] = disclosures
     elif work.get("editorial_disclosures") != disclosures:
         raise ProjectError("Editorial disclosure facts changed since admission.")
