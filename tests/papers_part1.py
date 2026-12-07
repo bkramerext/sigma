@@ -5762,6 +5762,20 @@ def test_reader_disclosure_projection_requires_assessed_exact_fact() -> None:
     assert boundary in render(14, {disclosures[0]["id"]})
     assert fact in render(14, {boundary_id})
 
+    retained = papers._tex(
+        output,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        material_omissions=[{"source_ref": "fixture", "reason": "bounded selection"}],
+        publication_boundaries=[],
+        editorial_disclosures=disclosures,
+        editorial_disclosures_to_render=all_ids,
+        paper_render_revision=14,
+    )
+    assert retained.count(fact) == 1
+    assert retained.count(boundary) == 1
+
     omissions = [{"source_ref": "fixture", "reason": "bounded selection"}]
     with (
         patch.object(papers, "_research_boundary_candidates", return_value=([], [], 0)),

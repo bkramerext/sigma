@@ -538,6 +538,7 @@ def accepted_candidate(
     )
     candidate = stored
     acceptance = checkpoint.get("acceptance", {})
+    rendered_disclosures = acceptance.get("disclosures_to_render", [])
     _require(
         isinstance(candidate, dict)
         and digest(candidate) == checkpoint.get("candidate_sha256")
@@ -547,7 +548,12 @@ def accepted_candidate(
         and acceptance.get("fidelity") is True
         and acceptance.get("outcome") in {"improved", "justified_no_edit"}
         and digest(checkpoint.get("original")) == checkpoint.get("original_sha256")
-        and sorted(item["id"] for item in acceptance.get("disclosure_coverage", []))
+        and isinstance(rendered_disclosures, list)
+        and all(isinstance(item, str) for item in rendered_disclosures)
+        and sorted(
+            [item["id"] for item in acceptance.get("disclosure_coverage", [])]
+            + rendered_disclosures
+        )
         == sorted(checkpoint.get("required_disclosure_ids", [])),
         "Editorial acceptance receipt is inconsistent.",
     )
@@ -571,6 +577,7 @@ async def revise(
     recovery_unit: str | None = None,
     local: bool = False,
     max_attempts: int | None = None,
+    render_missing_local_disclosures: bool = False,
 ) -> dict:
     """Run complete diagnosis, coordinated patches, and independent assessment.
 
@@ -633,6 +640,15 @@ async def revise(
         "Editorial Revision failed; original preserved.",
     )
     units = state["units"]
+    attempt_budget = (
+        max_attempts
+        if max_attempts is not None
+        else (MAX_LOCAL_ATTEMPTS if local else MAX_ATTEMPTS)
+    )
+
+    def attempted_calls() -> int:
+        return sum(len(unit["attempts"]) for unit in units.values())
+
     unknown = [key for key, unit in units.items() if unit["attempts"][-1]["status"] == "dispatched"]
     _require(
         (not unknown and recovery_unit is None) or unknown == [recovery_unit],
@@ -701,13 +717,8 @@ async def revise(
                 "Editorial unit is not authorized for recovery.",
             )
             recovery_unit = None
-        attempted = sum(len(item["attempts"]) for item in units.values())
-        limit = (
-            max_attempts
-            if max_attempts is not None
-            else (MAX_LOCAL_ATTEMPTS if local else MAX_ATTEMPTS)
-        )
-        _require(attempted < limit, "Editorial attempt budget exhausted.")
+        attempted = attempted_calls()
+        _require(attempted < attempt_budget, "Editorial attempt budget exhausted.")
         attempt: dict = {"status": "dispatched", "usage": {}}
         unit["attempts"].append(attempt)
         units[key] = unit
@@ -731,12 +742,18 @@ async def revise(
         check: Callable[[Any], None],
         repair_instruction: str | None = None,
         recover: Callable[[Any, EditorialError], Any] | None = None,
+        *,
+        allow_retry: bool = True,
     ) -> Any:
         """Repair one completed response defect without replaying its paid unit."""
         result = await run(key, payload, prompt, model)
         try:
             check(result)
-        except EditorialError:
+        except EditorialError as error:
+            if not allow_retry and key + "-coverage-retry" not in units:
+                if recover is None:
+                    raise
+                return recover(result, error)
             retry_prompt = (
                 prompt
                 + "\n"
@@ -885,10 +902,11 @@ async def revise(
                 "worsen clarity, accuracy, support, fidelity or qualification."
             )
             groups = _groups(paragraphs, base, local_prompt, LocalRevision)
+            baseline_reviews = len(
+                _groups(unchanged_pairs, base, local_assess_prompt, LocalAssessment)
+            )
             _require(
-                len(groups)
-                + len(_groups(unchanged_pairs, base, local_assess_prompt, LocalAssessment))
-                <= MAX_LOCAL_ATTEMPTS,
+                len(groups) + baseline_reviews <= attempt_budget,
                 "Complete local editorial work exceeds the bounded attempt budget.",
             )
             edits = []
@@ -958,6 +976,8 @@ async def revise(
                     "citation, reference and identifier in each target. Change only surrounding "
                     "prose, and return each edited target ID once.",
                     keep_valid_local_patches,
+                    allow_retry=attempted_calls() + 1 + len(groups) - number + baseline_reviews
+                    < attempt_budget,
                 )
                 edits.extend(result.edits)
             candidate, paired = apply_edits(original, rows, edits)
@@ -967,31 +987,66 @@ async def revise(
             state["phase"] = "local assessment"
             coverage: dict[str, set[str]] = {}
             review_units = []
-            for number, group in enumerate(
-                _groups(paired, base, local_assess_prompt, LocalAssessment), 1
-            ):
+            review_groups = _groups(paired, base, local_assess_prompt, LocalAssessment)
+            for number, group in enumerate(review_groups, 1):
                 key = f"local-assessment-{number}"
-                review_units.append(key)
-                reviewed = await run(
-                    key, {**base, "rows": group}, local_assess_prompt, LocalAssessment
-                )
                 group_ids = {row["id"] for row in group}
-                _exact(reviewed.reviewed, list(group_ids), "independent assessment")
-                _located(reviewed.problems + reviewed.editorial_findings, group_ids)
+                present = {
+                    row["id"]
+                    for row in group
+                    if isinstance(row["candidate"], str)
+                    and row["candidate"].strip()
+                    and row["path"][0]
+                    not in {"claims", "validation_warnings", "intent_coverage", "open_obligations"}
+                }
+
+                def check_review(
+                    value: LocalAssessment,
+                    *,
+                    ids: set[str] = group_ids,
+                    text_ids: set[str] = present,
+                ) -> None:
+                    _exact(value.reviewed, list(ids), "independent assessment")
+                    _located(value.problems + value.editorial_findings, ids)
+                    for item in value.disclosures:
+                        _require(
+                            item.id in disclosure_ids and set(item.passages) <= text_ids,
+                            "Disclosure assessment cites missing or unknown candidate text.",
+                        )
+
+                reviewed: LocalAssessment | None = await run_checked(
+                    key,
+                    {**base, "rows": group},
+                    local_assess_prompt,
+                    LocalAssessment,
+                    check_review,
+                    "List each supplied row ID exactly once in reviewed, including unchanged rows. "
+                    "Use only supplied row IDs in findings and cite disclosures only where "
+                    "the supplied candidate text supports them.",
+                    lambda _value, _error: None,
+                    allow_retry=attempted_calls() + 1 + len(review_groups) - number
+                    < attempt_budget,
+                )
+                if reviewed is not None:
+                    retry_key = key + "-coverage-retry"
+                    review_units.append(retry_key if retry_key in units else key)
                 changed_rows = [row for row in group if row["value"] != row["candidate"]]
                 assessment_rejected = (
-                    not reviewed.fidelity
+                    reviewed is None
+                    or not reviewed.fidelity
                     or bool(reviewed.problems)
                     or bool(changed_rows)
                     and not reviewed.editorial_gain
                 )
                 if assessment_rejected:
                     reason_categories = []
-                    if not reviewed.fidelity:
+                    if reviewed is None:
+                        reason_categories.append("invalid assessment coverage or references")
+                    elif not reviewed.fidelity:
                         reason_categories.append("fidelity concern")
-                    if reviewed.problems:
+                    if reviewed is not None and reviewed.problems:
                         reason_categories.append("material problem")
-                    if changed_rows and not reviewed.editorial_gain:
+                    if changed_rows and reviewed is not None and not reviewed.editorial_gain:
                         reason_categories.append("insufficient editorial gain")
                     for row in changed_rows:
                         _at(candidate, row["path"][:-1])[row["path"][-1]] = row["value"]
@@ -1013,24 +1068,27 @@ async def revise(
                     if message not in diagnostics:
                         diagnostics.append(message)
                     save(deepcopy(state))
-                present = {
-                    row["id"]
-                    for row in group
-                    if isinstance(row["candidate"], str)
-                    and row["candidate"].strip()
-                    and row["path"][0]
-                    not in {"claims", "validation_warnings", "intent_coverage", "open_obligations"}
-                }
-                for item in reviewed.disclosures:
-                    _require(
-                        item.id in disclosure_ids and set(item.passages) <= present,
-                        "Disclosure assessment cites missing or unknown candidate text.",
+                if reviewed is not None:
+                    reverted_ids = (
+                        {row["id"] for row in changed_rows} if assessment_rejected else set()
                     )
-                    coverage.setdefault(item.id, set()).update(item.passages)
+                    for item in reviewed.disclosures:
+                        if not reverted_ids.intersection(item.passages):
+                            coverage.setdefault(item.id, set()).update(item.passages)
+            missing_disclosures = sorted(set(disclosure_ids) - set(coverage))
             _require(
-                set(coverage) == set(disclosure_ids),
+                not missing_disclosures or render_missing_local_disclosures,
                 "Local assessment missed required disclosures.",
             )
+            if missing_disclosures:
+                diagnostics = state.setdefault("patch_diagnostics", [])
+                message = (
+                    "Local assessment did not confirm every research disclosure in the revised "
+                    "prose. The PDF retains each unconfirmed disclosure separately."
+                )
+                if message not in diagnostics:
+                    diagnostics.append(message)
+            _require(validate(deepcopy(candidate)) == candidate, "Candidate is not canonical.")
             _require(recovery_unit is None, "Editorial recovery authorization was not consumed.")
             state["acceptance"] = {
                 "children": review_units,
@@ -1049,6 +1107,7 @@ async def revise(
                     {"id": key, "passages": sorted(value)}
                     for key, value in sorted(coverage.items())
                 ],
+                **({"disclosures_to_render": missing_disclosures} if missing_disclosures else {}),
             }
             state["status"] = "accepted"
             state["phase"] = "complete"

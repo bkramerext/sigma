@@ -9902,6 +9902,7 @@ def _tex(
     reader_reference_map: Mapping[str, str] | None = None,
     editorial_disclosures: list[dict[str, Any]] | None = None,
     editorial_covered_ids: set[str] | None = None,
+    editorial_disclosures_to_render: set[str] | None = None,
     writing_sources: list[dict[str, Any]] | None = None,
     reference_comparison: Mapping[str, Any] | None = None,
     defer_geographic_maps: bool = False,
@@ -9935,6 +9936,12 @@ def _tex(
         and row["id"] in (editorial_covered_ids or set())
         and row["id"] == _editorial_disclosure_id(row["fact"])
     }
+    retained_disclosures = [
+        row["fact"]
+        for row in editorial_disclosures or []
+        if row["id"] in (editorial_disclosures_to_render or set())
+        and row["fact"] != _MATERIAL_OMISSION_DISCLOSURE
+    ]
     wrap_identifiers = paper_render_revision >= 3
     visual_catalog: publication_visuals.ReferenceCatalog | None = None
 
@@ -11216,7 +11223,7 @@ def _tex(
             if normalized not in seen:
                 remaining.append(item)
                 seen.add(normalized)
-        for item in publication_boundaries or []:
+        for item in [*(publication_boundaries or []), *retained_disclosures]:
             if item in covered_disclosures:
                 continue
             normalized = " ".join(item.split())
@@ -11244,6 +11251,9 @@ def _tex(
         if remaining_boundaries:
             parts.append(r"\section{Additional evidence boundaries}")
             parts += [article_paragraph(item) + "\n" for item in remaining_boundaries]
+    if layout is None and not editorial_revision and retained_disclosures:
+        parts.append(r"\section{Research boundaries}")
+        parts += [article_paragraph(item) + "\n" for item in retained_disclosures]
     # Dependencies without a literal name match in a linked paragraph remain
     # visible; never silently drop a valid citation or an unresolved authority.
     outstanding_dependencies = [
@@ -15702,6 +15712,7 @@ async def _revise_paper_manuscript(
                 recovery_unit=recovery,
                 local=local,
                 max_attempts=max_attempts,
+                render_missing_local_disclosures=local,
             )
         except Exception as exc:
             state = work.get(field) or {}
@@ -17390,6 +17401,10 @@ async def _generate_impl(
                 tex_options["editorial_covered_ids"] = {
                     row["id"] for row in receipt["disclosure_coverage"]
                 }
+                tex_options["editorial_disclosures_to_render"] = (
+                    set(work["editorial_revision"]["acceptance"].get("disclosures_to_render", []))
+                    - tex_options["editorial_covered_ids"]
+                )
             text_diagram_indices: list[int] = []
             tex = _tex(
                 draft,

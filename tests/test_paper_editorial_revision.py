@@ -227,7 +227,7 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         assert self.saved is not None
         assert self.saved["units"][detail]["attempts"][-1]["status"] == "complete"
 
-    async def run_stage(self, recovery=None, *, local=False):
+    async def run_stage(self, recovery=None, *, local=False, render_disclosures=False):
         return await e.revise(
             self.original,
             checkpoint=self.saved,
@@ -247,7 +247,60 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
             progress=self.progress,
             recovery_unit=recovery,
             local=local,
+            render_missing_local_disclosures=render_disclosures,
         )
+
+    async def test_local_assessment_coverage_retries_then_withholds_unverified_edits(self):
+        for repair_succeeds in (True, False):
+            with self.subTest(repair_succeeds=repair_succeeds):
+                self.saved = None
+                assessments = 0
+
+                async def provider(
+                    schema, payload, prompt, model, usage, *, repair=repair_succeeds
+                ):
+                    nonlocal assessments
+                    if model is e.LocalRevision:
+                        row = payload["rows"][0]
+                        return model(
+                            edits=[
+                                e.Patch(
+                                    id=row["id"],
+                                    expected_sha256=row["sha256"],
+                                    replacement="The response requires consent.",
+                                    consolidated_into=None,
+                                    rationale="Lead with the main point.",
+                                )
+                            ]
+                        )
+                    assessments += 1
+                    review = await self.provider(schema, payload, prompt, e.Assessment, usage)
+                    data = review.model_dump()
+                    if assessments == 1:
+                        data["reviewed"] = data["reviewed"][:-1]
+                    elif not repair:
+                        data["reviewed"][-1] = data["reviewed"][0]
+                    return model(**data, editorial_gain=True)
+
+                self.provider_call = provider
+                result = await self.run_stage(local=True, render_disclosures=True)
+                self.assertEqual(assessments, 2)
+                assert self.saved is not None
+                self.assertIn("local-assessment-1-coverage-retry", self.saved["units"])
+                receipt = self.saved["acceptance"]
+                if repair_succeeds:
+                    self.assertEqual(
+                        result["sections"][0]["paragraphs"][0], "The response requires consent."
+                    )
+                    self.assertEqual(receipt["children"], ["local-assessment-1-coverage-retry"])
+                    self.assertNotIn("disclosures_to_render", receipt)
+                else:
+                    self.assertEqual(result, self.original)
+                    self.assertEqual(receipt["children"], [])
+                    self.assertEqual(receipt["disclosures_to_render"], ["conditional"])
+                    self.assertEqual(receipt["disclosure_coverage"], [])
+                    self.assertIn("invalid assessment coverage", self.saved["patch_diagnostics"][0])
+                self.assertEqual(e.accepted_candidate(self.saved), result)
 
     async def test_local_revises_paragraphs_without_document_synthesis(self):
         async def local_provider(schema, payload, prompt, model, usage):

@@ -239,3 +239,26 @@ Verification for this follow-up:
   Its Increment 15 and frontend-build steps were skipped after those failures,
   then passed when run directly. No tests or assertions were weakened.
 - No live paper or paid provider call was used.
+
+## Paper 5 smoke follow-up
+
+The saved paper and lifecycle log identify the failure as incomplete or duplicate
+Local assessment passage coverage. The run completed two patch requests and
+one assessment request before falling back to the original draft.
+
+Local now validates review coverage and references together. It retries an
+invalid review once when the call budget allows and restores the batch's
+original text if the result still cannot be verified. Other review batches
+can retain their accepted edits. The acceptance receipt distinguishes facts
+confirmed in the manuscript from frozen disclosures the PDF must render
+separately. This preserves disclosures when a review omits them or cites a
+reverted passage. Existing receipts and initial request keys keep their
+original meaning.
+
+- Offline replay with Paper 5's saved draft and frozen evidence reproduced
+  the malformed review condition. A corrected retry kept the edit. Repeated
+  malformed reviews kept the original draft. Both outputs rendered all seven
+  required disclosures in TeX. Provider responses were injected for this
+  replay.
+- All 25 editorial core tests and Paper Integration Part 1 passed, including
+  the forced disclosure rendering fixture. No live provider call was made.
