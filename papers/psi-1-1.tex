@@ -1,0 +1,738 @@
+\documentclass[11pt]{article}
+\title{PSI 1.1: A Partial Prescription for Intent-Centered Generative Software Development}
+\date{}
+\author{SIGMA AI-assisted research synthesis}
+\usepackage[T1]{fontenc}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,array,booktabs,longtable,pdflscape}
+\usepackage{microtype}
+\usepackage[hyphens]{url}
+\usepackage{xurl}
+\usepackage{titlesec}
+\usepackage{tikz}
+\usetikzlibrary{fit}
+\emergencystretch=2em
+\raggedbottom
+\linespread{1.07}
+\usepackage{xcolor}
+\definecolor{blue}{HTML}{24485E}
+\titleformat{\section}{\Large\bfseries\sffamily\color{blue}}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\large\bfseries\sffamily}{\thesubsection}{0.7em}{}
+\setlength{\parskip}{.6em}
+\setlength{\parindent}{0pt}
+\usepackage{placeins}
+\begin{document}
+\maketitle
+\begin{center}\fbox{\parbox{.92\linewidth}{\textbf{Needs review: TeX verification is incomplete.} Review the archived proofreading diagnostics before relying on the typesetting.}}\end{center}
+
+\begin{abstract}
+Intent-centered development can presently be prescribed as a collaboration in which people express desired outcomes and corrections in ordinary language, while agents generate candidate meanings, implementations and evidence without treating inference as authorization. Its operational unit is a versioned acceptance condition attached to an activity, scope and provenance\textemdash{}not a complete representation of human meaning. The strongest supported contribution is a contract-coordination method: preserve consequential alternatives and component dependencies, distinguish delegated choices from unresolved requirements, validate complete realizations, and reconsider evidence when meaning or implementation changes.
+
+Analytical constructions cover numerical transformation, import-preview generation, release-time authorization and multi-source reporting. They expose three important limits: missing information can prevent guaranteed completion; independently acceptable components need not compose; and a representation sufficient for one activity may discard information another activity needs. These results support a technically bounded prototype prescription, not a demonstrated new development paradigm. No executed repository evaluation, independently authored executable oracle, real-owner study, measured resource improvement or distinctive advantage over a strong conventional coding agent is established.
+
+The recommendation is a conditional go for a small research prototype, with independent validation and matched conventional baselines as gates before expansion.
+
+\end{abstract}
+\section{The development problem}
+The practical question is how a person can develop software through desired meaning without first authoring a complete specification. The proposed answer separates three activities that are easily conflated: discovering evidence about existing expectations, proposing new intentions within delegated authority, and checking whether a realization satisfies the resulting commitments. A generated interpretation can assist all three activities, but cannot certify its own fidelity or confer authority on itself.
+
+The target is an end-to-end development method, not a new notation or a requirement store alone. The supported constructions show how scoped commitments can coordinate generation and change across modules. They do not establish reliable discovery of omitted expectations, arbitrary-resolution navigation, a symmetric abstraction\textendash{}\allowbreak{}generation calculus or an advantage requiring a special PSI representation. Those boundaries determine both the article's claims and the prototype's completion gates.
+
+
+\section{Analytical basis and evaluation scope}
+The available analysis consists of finite acceptance-relation models, set-theoretic deductions, synthetic distinguishing histories and source-level algorithmic constructions. The units of analysis are a scoped realization, a complete input/output activity or an explicitly modeled event trace. Numerical reasoning assumes exact arithmetic; authorization reasoning distinguishes sequential atomic events from the separate centralized release-boundary model. These analyses are conceptual evaluations rather than observations of running implementations.
+
+For reliability interpretation, each construction is bounded by its declared workload, observable outcome and execution horizon. Numerical and preview fixtures have disclosed finite input scopes; authorization claims concern specified release events rather than eventual recipient receipt; reporting invariance fixes admitted membership and a frozen policy. Synthetic authority and owner answers are premises. The paper will distinguish these conditional results from the proposed evaluation, in which separate evaluators and independently frozen acceptance judgments would assess actual implementations.
+
+
+\section{Intent-centered development as a scoped collaboration}
+Intent-centered generative development is a proposed collaboration in which people express desired outcomes and corrections in ordinary language, while agents generate interpretations, implementations and evidence without treating an inferred intention as human approval. The practical sequence is to express an outcome, inspect a proposed interpretation through observable examples, delegate permitted design choices, correct consequential misunderstandings, and receive a realization checked against the resulting commitments. When the goal or implementation changes, the agent revisits the affected commitments and their support.
+
+PSI 1.1 supports this as a partial development prescription, not as an established solution to discovering everything a person means.
+
+The operational unit of meaning is a versioned, scoped acceptance condition with provenance: a condition describing what would count as an acceptable realization, together with its originating statement, applicable circumstances and authority. An activity identifies the observable task being judged, such as previewing imported records or confirming an import. A realization includes the implementation, its observable behavior and its declared operating scope; it is not merely a generated specification or an isolated function. Linking conditions to complete activities makes it possible to ask whether a patch realizes the requested outcome rather than merely whether one component behaves correctly.
+
+This interface describes what a proposed interpretation permits without claiming that acceptance conditions exhaust human meaning.
+
+Authority, qualification, uncertainty and evidence serve different purposes within that interface. Authority determines who or what may establish a commitment or delegate a choice, and within which scope. A qualification records how a condition applies\textemdash{}for example, whether it is required, preferred or conditional\textemdash{}rather than how confident the agent feels about it. Uncertainty concerns unresolved interpretations or missing support. Evidence supports a particular claim about a particular realization under stated assumptions and scope. An observed behavior can inform an interpretation without authorizing its preservation; an authorized requirement can establish an obligation without showing that the generated program meets it.
+
+Persisting either record changes neither distinction.
+
+Consider the disclosed synthetic request, \textquotedblleft{}Give receiving staff a quick ordered preview of imported bin codes before they confirm.\textquotedblright{} The agent can propose a read-only preview, identify an applicable ordering convention and generate the necessary modules. It must also distinguish the new preview activity from the existing confirmation activity. A shared sorting step could produce the desired preview while changing confirmation order without approval. The proposed interaction therefore exposes that consequence through an example and accepts a correction about confirmation behavior, rather than requiring the person to inspect the sorting pipeline.
+
+This analytical construction illustrates how ordinary-language intervention can govern a multi-file change; it is not an observation of a deployed system or a real user's interaction.
+
+The prescription separates three operations that otherwise risk being conflated. Discovery proposes an account of an existing expectation from the request, repository, history or other context. Generative design proposes a new way to achieve the outcome, including decisions that the person has authorized the agent to make. Validation checks whether the resulting realization satisfies the applicable conditions. The agent may perform useful implementation work before every policy question is settled, keeping consequential choices explicit or parameterized. It may resolve delegated engineering choices, but it may not resolve an uncertain obligation merely by relabeling it as a design preference.
+
+Clarification should target a decision that matters to delivery, not demand a comprehensive statement of intent. The agent should first look for a realization acceptable across the retained interpretations, including a newly generated accommodation where the authorized contract permits one. If such a realization has adequate support, recovering every distinction between interpretations is unnecessary. If the alternatives instead require incompatible outcomes, the agent should seek distinguishing evidence or an authorized answer, or defer the affected release under the applicable risk policy. An accommodation cannot silently broaden the requested interface or narrow its scope.
+
+These are conditional decision rules: they depend on the interpretations and acceptance conditions being faithful enough to the task, not merely internally consistent.
+
+Delivery should expose a structured account of trust rather than one confidence score: which outcome was authorized, which interpretation was used, which behavior was checked, over what scope, and what remains unresolved. The proposed durable records retain the source statements and corrections, provenance and delegation, scoped commitments, linked implementation dependencies, and evidence bound to the checked revision. Those links are also the proposed basis for navigation between an outcome and the modules or observations that support it. A later correction should trigger reconsideration of affected implementations and evidence, while historical evidence remains a record about its original version.
+
+Publication against an unchanged, checked snapshot is an engineering contract for the prototype, not an operational property already demonstrated.
+
+The principal unresolved boundary lies before validation: identifying the right conditions from sparse and fallible context. Applicability checks can reject a document that explicitly concerns another version, but apparent applicability does not authenticate a document or establish its truth. Trustworthy and misleading documents can carry indistinguishable in-scope labels. Resolving that difference requires additional trusted provenance, corroboration, authorized clarification or a defensible accommodation; storing the inferred condition supplies none of these by itself.
+
+The same limitation applies to omitted expectations: no supplied method guarantees that the agent has discovered all consequential conditions or built faithful acceptance adapters. Useful cross-level navigation and correction therefore remain prototype objectives, not demonstrated arbitrary-resolution capabilities.
+
+The proposed change is coordination around meaning, authority, complete activities and evidence\textemdash{}not replacement of repositories, code generation, requirements management, testing or verification. An ordinary event log and requirements reducer, combined with a capable coding agent and suitable checks, can realize the disclosed analytical constructions. No distinctive PSI capability, resource saving or reduction in human effort has been established. The defensible next step is a small research prototype that makes this collaboration executable and independently testable, with a matched conventional method as a legitimate alternative.
+
+If conventional machinery provides the same capability at the same cost, adopting it is a successful engineering outcome; a separate PSI mechanism has no justification merely because it carries the name.
+
+
+\section{What uncertainty, composition and change permit}
+Guaranteed delivery under unresolved intent requires a complete realization acceptable under every retained interpretation, not merely a plausible implementation of one interpretation. To make that requirement computationally precise, fix the available contextual evidence and a nonempty finite set $W$ of retained interpretations. Let $D$ be the finite set of design assignments the agent is explicitly authorized to choose, $P$ a finite set of candidate implementations, and $T$ a nonempty finite operating scope. The scope specifies the inputs, environments and, where relevant, event traces and execution horizons being judged.
+
+At this fixed scope, a realization can be represented by a pair $(d,p)$ together with its declared implementation and observation semantics. An interpretation describes possible requirements; a delegated assignment describes a choice the agent may resolve. The agent may choose an assignment, but may not silently discard an interpretation.
+
+Let $A(w,d,p,t)$ be the stipulated acceptance relation: implementation $p$ with assignment $d$ satisfies interpretation $w$ in case $t$, including the applicable hard authority constraints. For the finite reference procedure, this relation must terminate and give exact answers. It is the model's outcome oracle, not a confidence score or an assertion that a generated specification captures the owner's expectations. Fix a finite universe $U$ of immutable realizations, with available candidates $R\subseteq U$, and define \[B_w=\{(d,p)\in U:\forall t\in T,\ A(w,d,p,t)\}.\] The robustly eligible candidates are then $G(W,R)=R\cap\bigcap_{w\in W}B_w$. Membership means acceptance under every modeled interpretation throughout the declared scope.
+
+A candidate acceptable under only some interpretation can support a proposal, but not this guarantee. Deferral is a process outcome, not an acceptable delivered realization.
+
+The quantifier order matters: the requirement is \[\exists d\in D\;\exists p\in P\;\forall w\in W\;\forall t\in T:\ A(w,d,p,t).\] Showing that each interpretation separately has some implementation does not establish that one implementation works across them. A bounded reference solver can enumerate the authorized pairs and test each against every interpretation and scoped case. A returned pair satisfies the condition because every required instance was checked. Conversely, enumeration eventually finds a satisfying pair if one exists among the candidates. The worst-case number of acceptance checks is $|D||P||W||T|$, before early rejection. Failure means that no enumerated pair works, not that no software solution exists.
+
+An empty interpretation set is an inconsistent model requiring repair, rather than permission to deliver by vacuous truth. This is an executable finite procedure, but neither a scaling argument for open-ended repositories nor a method for establishing the fidelity of its acceptance relation.
+
+Missing information can prevent guaranteed completion even when the current implementation is fully understood. Consider two histories of a public-only exporter. One requires location to remain available in future team-only exports; the other forbids exporting location altogether. Both histories can yield the same current public exporter, which redacts location, and the same current tests. Adding team-only exports exposes incompatible requirements for an authenticated team audience and a populated location field. If the complete information available to the agent is identical in the two histories, a deterministic completion policy must make the same choice in both.
+
+Disjoint acceptable output sets therefore rule out guaranteed success in both histories. Recovering distinguishing history or obtaining an informative authorized answer changes that premise. The obstruction does not establish a need for a special meaning representation: a sufficiently informative conventional history can retain the distinction.
+
+Randomization does not remove this information limit. Let $B_1$ and $B_2$ be the disjoint acceptable realization sets in two indistinguishable worlds, and let $\mu$ be the policy's common output distribution. Then $\mu(B_1)+\mu(B_2)\leq 1$, so equal weighting of the worlds gives average success $\tfrac{1}{2}\mu(B_1)+\tfrac{1}{2}\mu(B_2)\leq\tfrac{1}{2}$. Equal weighting is an assumption of this bound, not an observed distribution of development tasks. More generally, for finite $W$, probability-one success in each interpretation requires probability-one membership in their intersection: the union of finitely many probability-zero failure events still has probability zero.
+
+An empty intersection consequently defeats both deterministic guarantees and probability-one randomized guarantees.
+
+Clarification need not identify a unique intended meaning. Represent an authorized question $q$ by a finite set of answer labels $Y$ and, for each interpretation $w$, a nonempty set $Q_q(w)\subseteq Y$ of possible answers. After answer $y$, the retained interpretations are $W_y=\{w\in W:y\in Q_q(w)\}$. A guaranteed answer-dependent delivery policy exists exactly when $G(W_y,R)$ is nonempty for every reachable answer. Necessity follows because the realization chosen after an answer must satisfy every interpretation compatible with that answer. Sufficiency follows by choosing a member of each nonempty eligible set. An answer compatible with every original interpretation leaves the decision unchanged.
+
+The answer channel must also be authorized and comprehensible; this criterion alone establishes neither a usable question nor a reduction in human effort.
+
+Overlap must hold jointly, not just between pairs of interpretations. In the synthetic contact-export construction, let $E$, $P$ and $C$ denote email-only, phone-only and chat-only realizations. Suppose the three acceptable sets are $\{E,P\}$, $\{P,C\}$ and $\{E,C\}$. Every pair shares an acceptable realization, yet the intersection of all three is empty. An authorized answer that leaves only the latter two interpretations permits chat without identifying which interpretation is intended. The decision becomes determinate enough to act even though the interpretation remains uncertain.
+
+Generating another candidate can also remove the need to ask. For an import preview, two clearly labeled views\textemdash{}one numeric and one lexicographic\textemdash{}can accommodate both ordering conventions if the applicable contract permits that broader interface. They cannot satisfy a contract requiring exactly one default preview simply by changing the deliverable. Similarly, a publicly authorized single-digit input scope can make numeric and lexicographic ordering coincide without resolving the convention. Accommodation therefore depends on the available actions and authorized scope. It is not permission to weaken an inconvenient requirement, and uncertainty alone is not a reason to block delivery.
+
+Composition creates a separate obstacle even after the interpretation is fixed. Suppose a writer and reader may use either of two encodings, but must agree. The acceptable whole-plan relation is $J=\{(0,0),(1,1)\}$. Each coordinate projection is $\{0,1\}$, so independently accepting a writer choice and a reader choice admits $(0,1)$, which is not in $J$. Both components can carry the same interpretation label and still be incompatible. In general, if component choices range over $X$ and $Y$, then $J\subseteq\pi_X(J)\times\pi_Y(J)$, with exact reconstruction only when equality holds. Local projections can generate possibilities, but acceptance of the assembled realization requires a compatible whole tuple or sufficient constraints on tuples.
+
+Merely retaining a common interpretation identifier is insufficient.
+
+Abstraction can hide the same missing compatibility. For an abstraction map $\alpha:U\to V$, where $V$ is a set of abstract descriptions, $\alpha(\bigcap_{w\in W}B_w)\subseteq\bigcap_{w\in W}\alpha(B_w)$. A single concrete realization acceptable in every interpretation supplies a common abstract description, which proves the inclusion. The reverse direction can fail because different interpretations can supply different concrete witnesses. In the mean construction, both treating $-1$ as missing and treating it as valid admit the description \textquotedblleft{}one-pass sum/count mean.\textquotedblright{} On input $[-1,3]$, however, their required outputs are respectively $3$ and $1$, with disjoint tolerance intervals.
+
+Agreement on that abstract description therefore does not establish a common concrete realization. Downward synthesis must check the concrete realizations represented by the abstraction, not merely its separate realizability under each interpretation. This limits any proposed symmetry between abstraction and generation.
+
+Change requires distinguishing information about an existing requirement from authority to establish a new one. A report that release-time consent was already required can correct an agent's unsupported snapshot-consent inference. An explicitly prospective instruction can instead replace a previously authorized grandfathering policy. A revocation event by itself changes the consent state; it does not decide which policy governs pending work. The table, Effects of interpretation and candidate updates, separates these operations because they have different consequences for an earlier delivery claim. Observed implementation behavior is evidence about behavior, not authority for preserving that behavior.
+
+With acceptance meanings and realization semantics fixed, the directions of change follow directly from the intersection. If $W\subseteq W'$, then $G(W',R)\subseteq G(W,R)$: every newly eligible candidate must satisfy all the old conditions as well as the added ones. If $R\subseteq R'$, then $G(W,R)\subseteq G(W,R')$: adding candidates cannot disqualify an existing eligible member. Removing interpretations can enlarge eligibility, but requires a valid evidence channel or an authorized scope decision. These monotonicity facts do not license deleting inconvenient alternatives. They also do not apply unchanged to a prospective policy revision that replaces the acceptance conditions.
+
+There is an exact correction rule for a previously eligible realization whose semantics remain fixed. Suppose $p\in G(W,R)$, and an update produces nonempty $W'$, available candidates $R'$ and revised acceptance sets $B'_w$. Let $K=\{w\in W\cap W':B'_w=B_w\}$ contain precisely the retained interpretations with unchanged conditions, and let $H=W'\setminus K$. Then $p\in G(W',R')$ if and only if $p\in R'$ and $p\in B'_w$ for every $w\in H$. The old membership supplies every condition indexed by $K$; the new checks must supply every remaining condition. Conversely, membership in the new intersection requires availability and all those remaining conditions.
+
+Thus changed conditions need attention even when their interpretation names have not changed. The rule identifies what must be re-established semantically; it does not by itself discover the affected repository dependencies or provide evidence for the new memberships.
+
+Evidence retention has an additional boundary. Let $\phi$ be the property established on observation scope $S$, and let $\psi$ be the property now required on scope $S'$. Under unchanged implementation and observation semantics, that evidence supports the new claim when $S'\subseteq S$ and $\phi$ implies $\psi$ throughout $S'$. Restriction of scope or weakening of a property can therefore justify reuse; expansion requires support for the additional cases. This does not turn sampled tests into a universal proof. A changed implementation requires checked correspondence or fresh evidence, even if a relevant file is unchanged.
+
+In particular, adding another payload source can invalidate a whole-release argument without changing the original renderer or cache handler. Failed reuse guards mean that the old evidence no longer supports the claim, not necessarily that the new behavior is false. Delivery must rest on evidence applicable to the complete current realization, with compatibility and scope preserved through the change.
+
+
+\begingroup
+\setlength{\LTcapwidth}{\linewidth}
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*3)/163*37\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*3)/163*42\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*3)/163*42\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*3)/163*42\relax}@{}}
+\caption{Effects of interpretation and candidate updates. These consequences concern scoped eligibility; preserving an evidence claim also requires its assumptions and implementation correspondence to remain valid.}\\
+\toprule
+\textbf{Update} & \textbf{What changes} & \textbf{Consequence} & \textbf{Required justification}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Update} & \textbf{What changes} & \textbf{Consequence} & \textbf{Required justification}\\
+\midrule
+\endhead
+\midrule
+\multicolumn{4}{r}{\footnotesize Continued on next page}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Distinguishing information & Retained interpretations are filtered. & Eligibility can enlarge when acceptance meanings remain fixed. & The information channel must justify eliminating the alternatives.\\
+Previously omitted expectation & The interpretation set expands. & Eligibility can shrink, including becoming empty. & Recheck the added acceptance conditions; do not assume the earlier envelope was complete.\\
+Additional authorized design & The candidate set expands. & Eligibility can enlarge without identifying the intended interpretation. & The new candidate must satisfy the existing contract, rather than silently broaden it.\\
+Correction of an inferred requirement & Interpretations or acceptance conditions change. & An earlier delivery claim may no longer hold. & Separate corrected inference from an authorized change of policy.\\
+Prospective policy change & A new version of the acceptance conditions takes effect. & The old guarantee does not automatically apply to the new policy. & Record the applicable authority and effective scope; old behavior need not have been an old bug.\\
+Implementation change & A new realization replaces the checked realization. & Unchanged files do not preserve the whole-realization claim. & Establish implementation correspondence or obtain fresh evidence.\\*
+\multicolumn{4}{@{}>{\raggedright\arraybackslash}p{\linewidth}@{}}{}\\
+\end{longtable}
+\endgroup
+\section{Generating and revising a numerical capability}
+A streaming average illustrates how intent-centered development can begin with a new capability rather than an existing implementation to preserve. The disclosed synthetic request is: \textquotedblleft{}Give the new sensor dashboard a streaming average; make it clear when there is no reading.\textquotedblright{} The person supplies an outcome, while technical context supplies a signed $Q8.8$ wire result, a distinct Missing tag and a numerical tolerance. The agent must connect these inputs without pretending that the sentence specifies which readings count. Choosing an internal algorithm is delegated in this fixture; changing validity, replacing Missing with zero or changing observable error semantics is not.
+
+This is a worked design prescription, not an observation of a real owner or an agent building software.
+
+The initial workload consists of lists of length zero through three over $\{-1,0,1,3\}$. Each completed list is one input/output activity; the finite scope is not a claim about an indefinitely running sensor service. Two validity policies are disclosed. Under policy $S$, $-1$ denotes a missing reading and is excluded. Under policy $V$, $-1$ is an ordinary valid reading. For either selected policy $P$, let $n_P$ be the number of valid readings and $s_P$ their exact sum. The result must be Missing when $n_P=0$. Otherwise the exact reference mean is $\mu_P=s_P/n_P$, and the delivered signed $Q8.8$ value must differ from $\mu_P$ by at most $1/512$.
+
+The validity choice therefore governs both the sum and the count; selecting them independently would not implement either policy.
+
+The behavioral oracle is an independent exact-rational calculation under the authorized policy, followed by a check of the output tag, representation and tolerance. It must not derive its reference answer from the generated accumulator or adopt the agent's inferred policy as its own authority. The disclosed domain contains $1+4+16+64=85$ lists, so exhaustive checking is a specified finite task. Historical reinterpretation is a separate activity: it asks whether information retained from an earlier window permits that window's result to be recomputed under the newly authorized validity policy. Neither activity has an executed evaluation in the available findings.
+
+Repository context can narrow an interpretation without settling it. In the synthetic repository, producer/schema.json declares a generation-v2 producer and signed readings. The note in docs/v1-compat.md says \textquotedblleft{}-1 means missing\textquotedblright{} but explicitly applies to generation v1; an old demonstration function also skips $-1$. The version restriction prevents the note from establishing the current producer's policy. The demonstration establishes historical behavior, not permission to preserve it. Conversely, the declaration of signed readings does not by itself establish that every signed value must count toward the mean. The agent should retain the proposed sentinel interpretation as a hypothesis and expose the unresolved decision.
+
+Applicability is weaker than authenticity or authority. Rejecting an explicitly v1-only note for a v2 producer is useful, but an apparently applicable document may still be misleading. Trustworthy and misleading in-scope documents can carry indistinguishable labels; checks of those labels alone cannot distinguish them. Trusted provenance, corroboration or an authorized answer must supply the missing basis where the decision matters. Persistence must preserve that distinction: storing a proposed interpretation does not turn it into an owner-approved requirement. Reliable discovery of all omitted expectations remains unresolved.
+
+The consequential question can be presented through observable outcomes rather than a formal specification: should the input $[-1,3]$ produce $3$ because $-1$ is missing, or $1$ because both readings are valid? These answers are far enough apart that the stated tolerance cannot accommodate both. An authorized answer selects the validity policy; it need not select the accumulator's internal structure. If the owner corrects a previously proposed missing-sentinel interpretation, the system should record that correction and revise the affected calculation, while preserving the separate Missing and tolerance obligations.
+
+Without distinguishing evidence or authority, the agent may prepare a parameterized implementation, but cannot claim a full-scope result guaranteed to satisfy both policies.
+
+The numerical analysis supports a conditional implementation result: a three-counter streaming representation, using exact mathematical arithmetic, supports both declared validity policies and the stated historical reclassification between them. It also supports separate fixed-point and integer-display realizations. The nearest-rounding construction is reported to meet the $Q8.8$ error bound. However, the exact counter definitions, initialization, update equations and rounding pseudocode are not available in the evidence supporting this account. The result therefore identifies a sufficient representation in principle, but does not yet supply a reproducible implementation contract.
+
+Those details must be recovered before an engineering team treats the three-counter construction as ready to implement and check.
+
+The useful retention rule is narrower than preserving every input forever. Information retained for numerical revision, summarized in the table (Table 2), depends on the revision being supported. A state that retains the distinctions needed for the missing-versus-valid change can support that historical reinterpretation. An accumulator that discarded sentinel occurrences cannot generally recover their contribution later without additional information. Retaining the policy record alone cannot repair that loss. The three-counter result covers the stated policy change, not arbitrary future predicates for validity. A future activity may require a different retained complement or recovery from another source.
+
+Adding an integer display creates another information boundary. The numerical assessment reports that \textquotedblleft{}a rounded wire result can be insufficient for a later exact-mean display.\textquotedblright{} Its stated witness uses $513$ readings, but the actual readings and calculations are unavailable here, so this remains a reported construction rather than a reproduced proof. The supported engineering consequence is conditional: a display rule defined from the exact mean cannot simply be assumed to accept the rounded wire value as a sufficient input. The agent must establish that correspondence or obtain adequate retained information. This can require revising the path that supplies the display, even when the original wire result remains correct for its own contract.
+
+Validation should follow these observable activities rather than merely inspect the proposed meaning record. For the first build, a separately implemented oracle should check every disclosed input under the selected validity policy, including empty input and windows with no valid readings. Revision checks should distinguish a correct current mean from correct historical reinterpretation, and fixed-point checks should remain separate from the new display contract. The disclosed negative controls include blindly following the stale note, treating old implementation behavior as authorization, discarding sentinel counts, always returning Missing and deriving every display from the rounded wire result.
+
+No runtime execution, independently checked adapter or generated-repository correspondence is established by the analysis; the finite input count is not a benchmark result.
+
+Resource-constrained delivery remains a further obligation. A constant number of counters does not establish constant-byte memory when arithmetic uses mathematical integers. The construction needs a bounded-integer or arbitrary-precision implementation contract before device suitability can be assessed, and time, memory and determinism requirements need explicit acceptance conditions and measurements. None are supplied. Ordinary requirements reduction, exact aggregation, coding-agent generation and revision checking can implement the supported workflow; no distinctive PSI capability or measured advantage follows.
+
+What this example contributes is a concrete division of responsibility: the person resolves consequential meaning through outcomes, the agent chooses a realization within that authority, and changes to meaning trigger examination of whether the retained computational information still suffices.
+
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Information retained for numerical revision: the supported analytical uses and their limits. These are conditional construction results, not measurements of an implemented system.}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*2)/126*42\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*2)/126*42\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*2)/126*42\relax}@{}}
+\toprule
+\textbf{Representation} & \textbf{Supported use} & \textbf{Limit on revision}\\
+\midrule
+Reported three-counter state with exact arithmetic & Both declared sentinel policies and their stated historical reclassification & Counter definitions and update equations are unavailable here; arbitrary future validity predicates are not covered.\\
+Aggregate that discarded sentinel occurrences & Mean under the original missing-sentinel policy & Cannot generally recover historical results after those discarded readings become valid without additional information.\\
+Rounded $Q8.8$ wire result & The original fixed-point output contract & Reported insufficient for a later exact-mean display rule; the complete 513-reading witness is unavailable.\\
+\bottomrule
+\end{tabular}
+
+\end{table}
+\FloatBarrier
+\section{Discovering a preview without changing confirmation}
+\textquotedblleft{}Give receiving staff a quick ordered preview of imported bin codes before they confirm.\textquotedblright{} This sparse request introduces a new capability into a synthetic repository that previously only confirmed imports. The development task is to generate a useful preview without silently changing confirmation. The disclosed workload consists of canonical newline-separated lists of length zero through three over $C=\{'02','2','10'\}$, including the empty list: $1+3+9+27=40$ inputs. The unit of assessment is the complete application under both exposed commands, not the sorting function alone. Confirmation here returns an in-memory result; it is not an implemented warehouse transaction.
+
+The starting repository contains reader.py for parsing and validation, confirmation.py for returning codes in received order, app.py for exposing the confirmation command, and docs/partner-order.md. In the recoverable-information branch, the compatibility document states: \textquotedblleft{}For receiving previews, compare decimal values; retain original tokens and incoming order among equal values.\textquotedblright{} The agent-visible project policy authorizes use of this document for read-only previews. Its applicability and authority are fixture premises, not conclusions inferred from its filename. The document supports numeric-stable preview ordering but does not authorize changing confirmation.
+
+An accidental legacy output or an unattributed comment would remain evidence for a candidate interpretation rather than acquire the same authority.
+
+The agent can therefore propose a preview that retains every token, sorts by decimal value, preserves incoming order among equal values, and performs no file writes or external effects. A deliberately defective initial candidate places sorting immediately after parsing in the shared application pipeline. Both preview and confirmation consequently receive sorted rows. Comparing the two commands exposes an unapproved consequence that the person can judge without inspecting code. The stipulated authorized correction is: \textquotedblleft{}No\textemdash{}preview only. Confirmation must keep the file's original order.
+
+That was already our import rule.\textquotedblright{} This answer corrects the interpretation of an existing obligation; it does not grant prospective permission to reorder confirmations. The seeded candidate is a counterexample to sorter-only validation, not an observed failure by a coding model.
+
+The corrected realization branches before sorting. reader.py returns the original parsed tuple, rejecting lists outside the declared alphabet or length bound. Empty text represents the empty list; blank rows and trailing newlines are outside this canonical encoding contract. ordering.py supplies the numeric-stable preview order. confirmation.py converts the received tuple into the confirmation result without reordering it. app.py parses once, sends the original tuple through ordering.py only for preview, and otherwise passes it directly to confirmation.py. The consequential change is in application wiring, even though the ordering function itself need not change.
+
+The person supplies an observable correction; the agent translates it into separate data paths across modules.
+
+Evaluation must likewise distinguish the two activities. For this finite alphabet, a separately specified numeric-preview oracle scans the source positions, collects all occurrences of '02' or '2' in incoming order, and then collects all occurrences of '10'. A lexicographic oracle instead concatenates the '02', '10' and '2' groups. The confirmation oracle returns the input list unchanged. The Whole-application preview controls show discriminating expected outcomes. The proposed checks compare complete returned objects for all $40$ inputs under both commands, then check rejection of out-of-scope inputs and unknown commands, together with absence of external writes in the declared adapter.
+
+These oracle algorithms differ from the production sorter, but their authorship is not independent, and no adapter execution or real-owner assessment is supplied.
+
+Under ordinary Python semantics, the proposed source has a direct scoped correctness argument. Parsing reverses the canonical encoding and therefore recovers the original tuple. Sorting by integer value puts the two-valued tokens before the ten-valued tokens; stable sorting retains incoming order between '02' and '2'. Sorting permutes tokens rather than rewriting or deleting them, so raw spelling and multiplicity survive. Confirmation receives the original tuple and preserves its order through list conversion. Neither branch contains file or network operations. This argument covers the stated source and input contract, including empty and repeated inputs.
+
+It does not establish that an independently generated repository or deployment adapter corresponds to that source.
+
+Retaining the original tuple is necessary for a more substantive reason than convenient module separation. The inputs $['10','2']$ and $['2','10']$ produce the same sorted preview under a fixed ordering policy, yet their required confirmations differ. A confirmation function receiving only that identical preview must return the same result for both inputs. It therefore cannot satisfy both original-order requirements. Keeping the original order, or recovering equivalent information from elsewhere, repairs this loss. Representation adequacy is activity-relative: a representation sufficient to display a preview can be insufficient to confirm the import.
+
+This does not require preserving every historical detail, and it does not establish an invertible symmetry between abstraction and generation.
+
+The correction also changes what the existing evidence supports. Any whole-application claim based on the shared sorted pipeline no longer establishes satisfaction of the corrected confirmation condition. An unchanged sorter is insufficient evidence because the defect concerns its placement in the application. For this small fixture, the conservative response is to check the complete corrected realization again against both commands and all active conditions. Earlier evidence can remain historical without being treated as false or as current support for the revised application. Selective reuse would require a checked dependency argument; full revalidation avoids assuming that such an argument has already been established.
+
+Removing the compatibility document creates a different problem. Suppose no accessible artifact distinguishes numeric-stable from lexicographic preview ordering, and the two retained contracts each require exactly one preview with their respective order. On $['02','2','10']$, those contracts require different outputs. With identical complete agent-visible state, a deterministic completion policy produces the same result in both cases and cannot satisfy both. Randomization cannot guarantee success either: one output distribution cannot assign probability one to two disjoint exact-output requirements. The confirmation correction supplies no missing information about preview ordering.
+
+An authorized answer that distinguishes the ordering policies can resolve this branch; an answer compatible with both cannot. The obstruction depends on the stipulated exact-single-preview contracts, not on the sparse request alone.
+
+Before asking, the agent should consider whether another authorized realization works across the retained alternatives. Two clearly labeled views\textemdash{}numeric and lexicographic\textemdash{}can accommodate both interpretations if the applicable contract permits that broader interface. They do not satisfy incompatible exact-single-preview requirements merely by changing the output shape. A different accommodation uses an explicitly authorized scope containing only canonical one-character decimal digits. Numeric and lexicographic order then coincide, including on repeated digits, so a single stable preview works without identifying the intended convention.
+
+The agent cannot silently impose that restriction: '02' and '10' lie outside it, and allowing alternative spellings would undermine the agreement.
+
+Delegation provides another route to useful generation, but it has a different justification. If the owner explicitly delegates reversible preview conventions while prohibiting committed or exported changes, the agent may choose numeric-stable ordering, disclose the choice and offer a correction control. It has made an authorized design decision, not recovered a hidden preexisting preference. Without such delegation, a common acceptable realization or informative evidence, guaranteed full-scope agreement remains unsupported. \textquotedblleft{}The preview should look clean\textquotedblright{} does not distinguish numeric from lexical ordering under the unchanged delegation policy. A draft preview or deferral can then be appropriate, without being counted as completed delivery.
+
+The ordering construction can also proceed before its policy is settled. A parameterized contract requires preservation of occurrences and raw contents, ascending order under the selected key, and incoming order among equal keys. For any fixed totally ordered key, attach each occurrence's original ordinal before sorting and compare the pair consisting of semantic key and ordinal. An insertion-sort construction starts from an empty output and inserts each occurrence before the first greater pair. Induction on the processed prefix establishes that insertion preserves the exact occurrence set and sorted order. Unique ordinals distinguish occurrences; their order ensures stability when semantic keys tie.
+
+This proves the specified algorithm for either authorized key without enumerating every possible complete interpretation. It does not explain how an agent reliably discovers all necessary clauses from sparse context.
+
+A subsequent request for a background preview exposes a nonlocal dependency: \textquotedblleft{}Add a background preview for large imports; it must match the manual preview.\textquotedblright{} Locally stable worker sorts and a shared semantic comparator are insufficient when partitions are noncontiguous. Split $['2','02','2']$ into even-position and odd-position runs. The left run contains $['2','2']$ and the right run contains $['02']$. All three codes have the same numeric key, so semantic-key-only merging that takes the left item on ties yields $['2','2','02']$, violating global incoming order. Worker completion order cannot substitute for the original sequence.
+
+Using the same semantic-key-and-original-ordinal order in both local sorting and merging repairs this construction. If the runs are sorted by that order, selecting the smaller head selects the least remaining occurrence; repeating the step preserves sortedness and emits each occurrence once. With an exact disjoint partition of the original occurrence set, the merged result therefore preserves raw contents, multiplicity and global equal-key stability. Original ordinals are one sufficient repair, not a mandatory architecture: an independently checked guarantee that the left partition precedes the right partition in incoming order can also justify left-biased tie handling.
+
+The engineering obligation is to preserve the information or partition relationship that the end-to-end contract needs.
+
+These constructions prescribe a concrete collaboration: derive a candidate preview policy from an applicable authorized clue, expose an unapproved cross-command consequence through observable examples, accept an ordinary-language correction, change the wiring, and validate both activities. They also identify what the machinery cannot supply by itself. The document's authority, the correction and the relevant obligations are disclosed synthetic premises; no executed repository demonstration, independently authored adapter, real-owner observation or measured interaction benefit is established. An ordinary event log and requirements reducer, combined with a capable coding agent and the same checks, can realize this case.
+
+Its supported value is the explicit coordination of meaning, authority, information retention and complete application behavior\textemdash{}not a distinctive PSI capability or demonstrated advantage over that conventional baseline.
+
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Whole-application preview controls distinguish the proposed capability from wrong ordering, changed confirmation, empty output and lost duplicates. These are hand-derived expected outcomes, not executed test results.}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*2)/116*32\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*2)/116*42\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*2)/116*42\relax}@{}}
+\toprule
+\textbf{Activity and input} & \textbf{Required observable result} & \textbf{Defect exposed}\\
+\midrule
+Preview: ['02','2','10'] & Codes ['02','2','10'] under the authorized numeric-stable policy & Lexicographic ordering instead returns ['02','10','2'].\\
+Confirm: ['10','2','02'] & Codes ['10','2','02'] & Sorting in the shared pipeline changes confirmation order.\\
+Preview: ['2'] & Codes ['2'] & An always-empty preview does not deliver the requested capability.\\
+Preview: ['2','2'] & Codes ['2','2'] & Deduplication loses an input occurrence.\\
+Preview and confirm: empty input & The corresponding result kind with an empty codes list & The empty case must preserve the command's observable result contract.\\
+\bottomrule
+\end{tabular}
+
+\end{table}
+\FloatBarrier
+\section{Changing authorization across queues, caches and release}
+A queued export needs a rule for when permission counts. Under grandfathering, an authorized acceptance commits the service to completing that request even if permission is later revoked. Under release-time authorization, acceptance creates work but does not confer permission to disclose its result later. These contracts can require opposite outcomes for the same request\textendash{}\allowbreak{}revocation\textendash{}\allowbreak{}completion history. Changing between them therefore changes the behavioral obligation, rather than merely changing how an unchanged obligation is implemented. The authorization construction also exposes a separate defect: the initial implementation described as grandfathering did not guarantee that an accepted request had a payload available at completion.
+
+That defect must be repaired before the later policy change can be analyzed as evolution from a correct baseline.
+
+The sequential workload fixes one authenticated principal, one resource and a constant nonempty payload $x$. At most one request is pending. The unit of analysis is a complete event trace, including request responses, actual payload releases and terminal audit outcomes. Events are sequential, atomic and failure-free; authorization updates take effect synchronously, and every release passes through the operation called Finish. The deductions cover all finite sequences of the defined events, not a sampled benchmark. An outcome oracle for this contract must derive current authorization from ordered Grant and Revoke inputs and compare it with observed releases.
+
+An implementation's report that it checked authorization is not the outcome being judged. These are stipulated synthetic contracts, not independently collected judgments about an owner's intentions.
+
+The repaired state is $(a,p,q,c)$. The Boolean variables $a$ and $p$ record current authorization and pending status. The job snapshot $q$ and private cache $c$ each contain either $x$ or an empty marker $\bot$. Initially no request is pending and both stores are empty; authorization may initially be true or false. Grant sets authorization to true. Request first returns Busy if a job is already pending. Otherwise it returns Denied when authorization is false; when authorization is true, it atomically sets pending status, captures $x$ in the job snapshot and returns Accepted. Fill may place $x$ in the cache only while authorization is true and a request is pending. Finish with no pending request returns NoPending.
+
+Every terminal Finish records its outcome and clears pending status and the job snapshot.
+
+For a pending request, the old grandfathering contract requires Finish to release $x$ despite any intervening revocation. The new release-time contract requires Finish to release $x$ exactly when authorization is currently true, and otherwise to return Blocked without releasing payload. Both contracts preserve the same request handling and terminal bookkeeping. The positive completion clause matters: an implementation that blocks every request would avoid unauthorized disclosure but would not satisfy the contract. Neither contract promises eventual completion when Finish is never invoked.
+
+The initial grandfathering implementation failed on Request\textendash{}\allowbreak{}Revoke\textendash{}\allowbreak{}Finish without Fill. Acceptance did not guarantee payload capture, so revocation could leave Finish without a payload and cause it to block, contrary to the alleged completion obligation. Atomic capture at acceptance repairs this specific defect. In the repaired old implementation, Revoke retains both stores and Finish releases the job snapshot without consulting current authorization. The invariant $p\Rightarrow q=x$ holds initially, is established by an accepted Request, survives Grant, Revoke, Fill and Busy, and becomes vacuously true again when terminal Finish clears pending status. Every pending Finish therefore has $x$, including after revocation without Fill.
+
+This establishes the stipulated grandfathering behavior; it does not establish permission under the later release-time policy.
+
+The release-time implementation family has three Boolean choices. The common guard $C$ requires current authorization before Finish releases from either payload source. The choices $I_{\mathrm{cache}}$ and $I_{\mathrm{job}}$ make Revoke clear the cache and job snapshot, respectively. Clearing the snapshot does not clear pending status: an unauthorized pending Finish must return Blocked, rather than silently becoming NoPending. Finish can use the job snapshot, fall back to the cache, or obtain $x$ on an authorized miss. With the common guard disabled, an existing payload can be released without a current check; with no payload and no authorization, Finish blocks. These choices define eight complete implementations.
+
+Within this family, the exact condition for satisfying the release-time contract is $C\lor(I_{\mathrm{cache}}\land I_{\mathrm{job}})$. Authorization choices across two payload sources summarizes the resulting partition: five implementations satisfy the contract and three do not. This is a characterization of the declared family, not of every export architecture. In particular, it neither requires caching nor imposes an unstated requirement to erase private data at rest.
+
+Sufficiency has two cases. If the common guard is enabled, an unauthorized Finish cannot release from either store. An authorized Finish releases an existing payload or obtains $x$ on a miss. If both invalidation choices are enabled, the relevant invariant instead is $\neg a\Rightarrow(q=\bot\land c=\bot)$. It holds initially. Revoke establishes it by clearing both stores; Grant makes its antecedent false. Accepted Request and Fill write only while authorized, and Finish cannot introduce a payload while unauthorized. The remaining request transitions do not write either store. Induction over the events therefore establishes the invariant, so an unchecked unauthorized Finish has nothing to release and blocks.
+
+Authorized miss loading preserves useful completion. Together with the common request and audit transitions, either case establishes the full stipulated contract.
+
+Necessity isolates the two dependencies. Suppose the common guard is disabled and job invalidation is also disabled. Starting authorized, Request\textendash{}\allowbreak{}Revoke\textendash{}\allowbreak{}Finish retains $x$ in the job snapshot and releases it while unauthorized, regardless of cache invalidation. Now suppose job invalidation is enabled but cache invalidation is disabled. Request\textendash{}\allowbreak{}Fill\textendash{}\allowbreak{}Revoke\textendash{}\allowbreak{}Finish clears the snapshot but retains the cached $x$, which Finish can release. Every configuration that violates the displayed condition falls into one of these cases. The counterexamples explain why a cache-only safety argument becomes insufficient after acceptance-time snapshots are introduced: the repair that guarantees payload availability also creates another route to disclosure.
+
+The completion controls distinguish release-time authorization from permanent cancellation. Request\textendash{}\allowbreak{}Finish while continuously authorized releases $x$ in all eight implementations, even without Fill, because acceptance captured the payload. An unauthorized new request is denied in every implementation. In every satisfying release-time implementation, Request\textendash{}\allowbreak{}Revoke\textendash{}\allowbreak{}Grant\textendash{}\allowbreak{}Finish also releases $x$: retained data supplies the payload, or an authorized miss reloads it after invalidation. Thus revocation does not permanently disqualify the job in this contract. If the owner requires irreversible cancellation after any revocation, that is a different obligation and must be represented explicitly.
+
+A policy cutover must establish the new assumptions for already pending jobs. Installing future invalidation handlers alone is insufficient. Before installation, the old prefix Request\textendash{}\allowbreak{}Revoke can leave authorization false while the job snapshot still contains $x$. If no further Revoke occurs, a newly installed but unchecked Finish can release that snapshot. A sufficient modeled cutover atomically installs both handlers and clears both stores wherever authorization is false, thereby establishing the dual-store invariant before Finish resumes. Alternatively, installing the common current-authorization guard protects both preexisting sources without clearing them, provided every release is mediated by that guard.
+
+Exempting old jobs would require a different authorized policy; a revision identifier cannot decide that exception by itself. These are sufficient operations in the model, not evidence of a performed migration.
+
+Evidence must follow these semantic dependencies. The local cache lemma $\neg a\Rightarrow c=\bot$ can remain true when cache invalidation and its writer assumptions are unchanged. It no longer proves safety of a Finish that can also read the job snapshot. Conversely, the grandfathering invariant $p\Rightarrow q=x$ does not survive a plan that clears the snapshot on revocation. Request-authentication, denial and Busy arguments can be retained only if their transitions and identity assumptions remain applicable. A serializer theorem could likewise remain useful under unchanged implementation, input assumptions and output semantics, but no inspected serializer proof is supplied here.
+
+New integration evidence must cover both payload paths, the chosen enforcement mechanism, terminal auditing and cutover. Unchanged files or a shared policy label do not establish those relationships; a failed reuse condition means that support is missing, not necessarily that the new behavior is false.
+
+Revision-consistent approval of a patch still cannot establish authorization at every later disclosure. A separate centralized model makes the temporal boundary explicit through the synthetic authorized correction: \textquotedblleft{}For queued and new exports, disclose protected contact data only if the authenticated recipient is authorized when the data leaves our controlled service. A previous check or cached copy is not permission. Do not change the existing public-redaction rule.\textquotedblright{} This wording selects disclosure-time permission, including queued jobs, while preserving an independent redaction obligation.
+
+It does not establish that actual owners prefer this boundary, and it does not select permanent cancellation or permission at eventual recipient receipt.
+
+In that model, a release occurs when protected bytes become available outside the gateway's controlled confidentiality boundary, including an irrevocable handoff to external transport. Private rendering and caching are not releases. Passing an independently usable download capability to an unmediated store or transport is a release even if the recipient uses it later. The model assumes authentic recipient binding, correct and complete protected-resource labels, complete mediation of disclosure, and one serialization mechanism shared by permission updates, revocation commits and external handoffs. Revocation takes effect at its commit event, before its successful response.
+
+These premises are materially stronger than those of the sequential cache construction.
+
+The abstract safety argument follows the release transition. Preparation and checking may create private data or record a permission snapshot, but neither grants later release authority. Only Release adds a disclosure event, and its guard requires current permission for every protected resource in the actual payload and the authenticated audience. All other transitions add no release, so induction proves the safety condition for every finite history and every finite prefix of an infinite history. Concurrent release and revocation have two serialized orders: release first is permitted and cannot be recalled; revocation first disables release. Useful progress is separate.
+
+A ready job with valid prepared data and continuously true permissions eventually releases only if the gateway remains operational and scheduling is fair. Authorization safety alone also does not establish payload correctness or public redaction.
+
+A concrete candidate realization uses a single trusted gateway that owns the authorization table and every disclosure path. For a bounded handoff, it acquires the same mutex used by revocation, authenticates the bound recipient, checks current permissions for the actual payload labels, records a durable permitted-attempt entry, performs the synchronous external handoff while retaining the mutex, records the observed outcome and releases the mutex. Revocation takes that mutex, changes permission durably and then acknowledges. Workers may render and cache privately but have no external disclosure capability. Streaming requires a fresh guard for each bounded handoff.
+
+The essential correspondence condition is that no disclosure continues after the protected handoff returns or fails without another guard. Starting a fire-and-forget sender inside the lock does not satisfy that condition.
+
+The mutex does not make network delivery and a database update one atomic transaction. A crash during handoff may expose bytes while leaving the final outcome unknown. The scoped safety argument assumes crash-stop senders, recovery that cannot restore stale authority, and a fresh authorization guard before every retry. An unfinished permitted-attempt record must therefore remain Unknown rather than being reported as a delivery. A retry may duplicate bytes already released; exactly-once delivery and exact durable release auditing require stronger mechanisms. A blocked handoff can also delay revocation acknowledgment, so no latency guarantee follows.
+
+Distributed authority, unfenced failover and independently changing permission stores remain outside this realization.
+
+Disclosure-time authorization also has a precise endpoint. A permitted handoff may occur, transport may delay the bytes, revocation may commit, and the recipient may receive those bytes afterward. That history satisfies the gateway-boundary contract but violates a receipt-time contract. Rechecking before handoff cannot remove the difference. A stronger requirement needs control of a later boundary and its ordering semantics; already disclosed plaintext cannot be recalled. The development method must expose that choice rather than silently replacing the owner's requirement with the easier boundary.
+
+The remaining engineering test is whether an implementation actually realizes these declared transitions and boundaries. A separately authored executable trace oracle must observe payload release and its audit correspondence, distinguish repaired grandfathering from release-time behavior, exercise both source-isolating countertraces, include authorized completion and reauthorization controls, and test pending jobs at cutover. Multi-file implementations must also demonstrate that aliases, restored jobs, new writers and alternate release paths cannot bypass the chosen mechanism. None of those executions, repository correspondence checks or owner observations is supplied by the analytical construction.
+
+Its supported prescription is nevertheless concrete: identify the protected effect, preserve the dependencies that make its enforcement sufficient, establish those dependencies at policy cutover, and attach evidence to that complete realization rather than to an unchanged cache, renderer or policy record alone.
+
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,>=stealth,compact node/.style={circle,draw=blue!65,fill=blue!5,minimum size=6mm,inner sep=1pt,font=\small\bfseries},relation badge/.style={draw=blue!65,fill=white,rounded corners,inner sep=1pt,font=\scriptsize}]
+\node[compact node] (request) at (-2.23,0.00) {1};
+\node[compact node] (job) at (-2.23,-2.00) {2};
+\node[compact node] (cache) at (2.23,-2.00) {3};
+\node[compact node] (revoke) at (2.23,0.00) {4};
+\node[compact node] (finish) at (0.00,-4.00) {5};
+\node[compact node] (release) at (0.00,-6.00) {6};
+\draw[->,blue!65,thick] (request) -- node[midway,relation badge] {R1} (job);
+\draw[->,blue!65,thick] (job) -- node[midway,relation badge] {R2} (finish);
+\draw[->,blue!65,thick] (cache) -- node[midway,relation badge] {R3} (finish);
+\draw[->,blue!65,thick] (revoke) -- node[midway,relation badge] {R4} (job);
+\draw[->,blue!65,thick] (revoke) -- node[midway,relation badge] {R5} (cache);
+\draw[->,blue!65,thick] (finish) -- node[midway,relation badge] {R6} (release);
+\end{tikzpicture}
+\par\smallskip\raggedright\small
+\textbf{Nodes:} \textbf{1.} Accepted Request captures payload; \textbf{2.} Pending-job snapshot; \textbf{3.} Cached payload; \textbf{4.} Revocation; \textbf{5.} Finish: common current-authorization guard, if enabled; \textbf{6.} Observable payload release
+\par\smallskip\textbf{Relationship labels:} \textbf{R1.} Capture at acceptance; \textbf{R2.} Potential payload source; \textbf{R3.} Potential payload source; \textbf{R4.} Job invalidation, if enabled; \textbf{R5.} Cache invalidation, if enabled; \textbf{R6.} Only modeled release path
+\par\smallskip\textbf{Boundaries (node numbers):} Sequential atomic, synchronous and failure-free model (1, 2, 3, 4, 5, 6)
+\caption{The two payload sources in the sequential authorization model explain the nonlocal change obligation. A current-authorization guard must cover both sources, or revocation must invalidate both after a safe cutover.}
+
+\end{figure}
+\begin{landscape}
+\small
+\begingroup
+\setlength{\LTcapwidth}{\linewidth}
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*4)/183*24\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*4)/183*39\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*4)/183*36\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*4)/183*42\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*4)/183*42\relax}@{}}
+\caption{Authorization choices across two payload sources. These four rows partition the eight Boolean implementations in the repaired sequential, atomic, failure-free model. Satisfaction includes authorized completion and request/audit behavior, not only prevention of unauthorized release.}\\
+\toprule
+\textbf{Common release check $C$} & \textbf{Cache invalidation $I_{\mathrm{cache}}$} & \textbf{Job invalidation $I_{\mathrm{job}}$} & \textbf{Configurations} & \textbf{Release-time contract}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Common release check $C$} & \textbf{Cache invalidation $I_{\mathrm{cache}}$} & \textbf{Job invalidation $I_{\mathrm{job}}$} & \textbf{Configurations} & \textbf{Release-time contract}\\
+\midrule
+\endhead
+\midrule
+\multicolumn{5}{r}{\footnotesize Continued on next page}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Enabled & Either & Either & Four & Satisfied; the common check protects both sources.\\
+Disabled & Enabled & Enabled & One & Satisfied; both sources are empty while unauthorized.\\
+Disabled & Either & Disabled & Two & Violated; the pending-job snapshot can release after revocation.\\
+Disabled & Disabled & Enabled & One & Violated; the cache can release after revocation.\\*
+\multicolumn{5}{@{}>{\raggedright\arraybackslash}p{\linewidth}@{}}{}\\
+\end{longtable}
+\endgroup
+\end{landscape}
+\FloatBarrier
+\section{Transfer to multi-source reporting}
+A read-only report combining records from several retrying sources provides a broader analytical transfer challenge for intent-centered development. Unlike a single ordered input, this workload has no predefined total arrival order across sources. The proposed capability preserves raw records and produces one row per accepted logical occurrence, ordered under an authorized policy. The construction is disclosed and analytical, not a held-out generalization result or an observed repository implementation. Its substantive question is whether the same coordination of meaning, authority, realization and evidence remains useful when identity, ordering and change boundaries must be resolved separately.
+
+The unit of analysis is one finite, sealed reporting batch. Each record contains a source, a source-local sequence number and a raw code. Batch membership means the explicitly closed set of admitted identities, not every event that may exist upstream. The execution horizon runs from admission through sealing and production of that batch's report; it does not require an always-current stream or a command that commits business changes. The outcome contract requires the report to preserve the admitted raw records, include each admitted identity exactly once and follow the frozen ordering policy.
+
+The evaluator proposed below would inspect actual rows, admission responses and policy bindings rather than accept the implementation's assertion that these conditions were checked. Determinacy under this contract does not establish that the contract captures every relevant owner expectation.
+
+Three missing commitments obstruct realization in different ways. First, equal payloads do not identify retries. Consider two deliveries with the same visible source and code but no reliable logical identifier. They may be attempts to deliver one occurrence, or they may represent two distinct occurrences with equal contents. A one-row report satisfies the first history but loses an occurrence in the second; a two-row report satisfies the second but duplicates the first. If all available information and answer channels are identical, no deterministic policy can guarantee the required multiplicity in both histories. Randomization cannot assign probability-one correctness to both incompatible requirements.
+
+A fresh delivery identifier distinguishes transport attempts, while a content hash collapses equal contents; neither supplies the missing logical-occurrence distinction.
+
+Second, source-local precedence leaves cross-source ties unresolved. Knowing that each source's sequence numbers increase supplies no relative precedence between equal-key records from different sources. Third, identifying an ordering policy by revision does not determine whether it governs an unfinished batch, a previously sealed report or only future batches. These questions concern different relations: which deliveries denote the same occurrence, which distinct occurrences precede one another and which activity a policy governs. Resolving one does not resolve the others.
+
+Delegation can authorize a new ordering or cutover convention, but the system must describe that act as choosing an authorized convention rather than recovering an otherwise unknowable prior preference. The Multi-source reporting dependency register connects these commitments to their implementation boundaries.
+
+For the constructive branch, suppose the producer contract supplies an identity $I=(s,n)$, where $s$ is a canonical authenticated source name and $n$ is a nonnegative sequence number unique within that source for the relevant retention horizon. Retries must retain both this identity and the complete immutable raw record. Different identities remain distinct even when their codes are equal. These are substantive premises: comparing received envelopes can detect conflicting contents for an identity, but cannot establish that a producer never reuses a sequence number or that an undocumented restart preserves the identity contract. The agent must retain the basis for those assumptions rather than infer them from apparently successful deliveries.
+
+Let $M$ be the admitted map from identities to immutable raw records. The proposed admission operation has three cases. An absent identity is inserted. An existing identity with an identical record leaves $M$ unchanged and is treated as a matching retry. An existing identity with different contents returns Conflict rather than replacing the record or creating another occurrence. Repeating a matching admission is therefore idempotent. Insertions for distinct identities commute because they affect different map entries. Consequently, any conflict-free delivery sequences that admit the same identity-to-record map reach the same $M$, regardless of matching retries and insertion order.
+
+This is a statement about the specified operations, not evidence that generated ingestion code implements them correctly.
+
+Ordering then requires a frozen policy $P$ with a total semantic key $k_P$ on the declared code domain and an authorized rule for ties. One sufficient construction orders each record $r$, whose identity is $(s,n)$, by $K_P(r)=(k_P(r),s,n)$, using a fixed total order on canonical source names. The identity coordinates make the complete key injective among distinct admitted records. Sorting all entries of $M$ by this key therefore produces a unique report while retaining the raw records. The canonical source order is a convention requiring authority or delegation; its determinism does not establish that it matches an unstated preference.
+
+Sealing supplies the remaining boundary. An atomic seal closes admission for a batch and binds its admitted map to one authorized policy snapshot. A policy update and a seal must have an unambiguous order: previously sealed reports remain historical, while later seals use the new policy for the entire batch. Publication must refer to that frozen map and policy, rather than merely claim to use the current revision. Combining the admission and ordering arguments gives the conditional guarantee: reports are invariant to matching retries and delivery interleavings when those executions produce the same admitted map and use the same frozen policy. It does not follow that different schedules admit the same records.
+
+A delivery accepted before one seal but arriving after another changes membership and falls outside that invariance claim.
+
+An ordering change also reaches beyond the policy record. Suppose an authorized correction replaces lexical ordering with numeric ordering. A cached lexical run containing the code strings \textquotedblleft{}10\textquotedblright{} followed by \textquotedblleft{}2\textquotedblright{} is not numerically sorted. Relabeling the run with the new revision does not repair it; even merging that run with an empty run can reproduce the wrong order. The system must rebuild derived keys and runs from preserved raw records, or establish that a particular run satisfies the new ordering precondition. Evidence for duplicate-map behavior or raw-record preservation may remain applicable if the relevant implementation and assumptions are unchanged. The old lexical-order conclusion does not establish numeric order.
+
+Worker messages, restored snapshots and cached runs must preserve the identities, raw contents and policy bindings needed by the final report. These are obligations of the construction, not inspected properties of repository paths or serializers.
+
+Finite closure is part of the meaning of the capability, not merely a storage choice. Suppose instead that the system must irrevocably emit the first row of an exact ascending report after finitely many steps while sources remain open to arbitrary later records. If the only available row has numeric key $2$, the progress requirement eventually forces its emission. An allowed later record with key $1$ then makes globally ascending output impossible. Waiting indefinitely avoids that ordering violation but fails the specified progress requirement. A source-completion declaration, a valid lower-bound watermark, retractions or a bounded snapshot can change the premises.
+
+The present construction chooses an authorized snapshot and makes no completeness claim about delayed upstream events.
+
+The corresponding agent procedure should expose candidate dependencies without presenting them as exhaustive discoveries. Inspecting envelope schemas, retry constructors and identity-map writes can reveal whether retry attempts change a delivery identifier while retaining source and sequence. Tracing backward from emitted report rows can propose dependencies on raw-code retention, cached keys, worker runs, merge order and snapshot restoration. These observations cannot by themselves establish producer uniqueness, acceptable cross-source precedence or complete coverage of publication paths. Opaque stores, aliases, external adapters and undocumented restarts leave specific assumptions unsupported.
+
+No repository was analyzed in this construction; these are proposed analysis operations whose outputs would need evidence and, where appropriate, authorized decisions.
+
+A discriminating implementation test would hold the admitted map and policy snapshot fixed while permuting delivery order and adding matching retries. A separately supplied evaluator should compare actual report rows and observe duplicate and conflict responses, closure behavior, policy manifests and unchanged business effects. Separate controls must vary closure membership rather than count the resulting report differences as violations of fixed-membership invariance. Other variants should include sequence reuse after producer restart, ambiguous cross-source ties, lexical cached runs and a policy change during an unfinished batch.
+
+Informative, placebo and absent authorized answers would distinguish useful clarification from unsupported selection. Such tests are proposed, not executed; no independently authored executable oracle or measured comparative result is available.
+
+The transfer construction supports a concrete division of work: the human resolves or delegates consequential conventions through their observable consequences; the agent generates the admission, sealing and reporting realization and connects each promised effect to its assumptions. An ordinary requirements reducer with history, provenance, a capable coding agent and suitable checks is sufficient to realize this design. No distinctive PSI capability, resource saving or reduction in human effort follows. The unresolved advance is discovering and validating the consequential commitments from sparse, unfamiliar context\textemdash{}not executing a checklist after every needed identity, ordering and cutover clause has already been supplied.
+
+
+\begingroup
+\setlength{\LTcapwidth}{\linewidth}
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*3)/154*28\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*3)/154*42\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*3)/154*42\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*3)/154*42\relax}@{}}
+\caption{Multi-source reporting dependency register: each guarantee depends on a separate commitment; retaining a policy label alone does not preserve the report contract.}\\
+\toprule
+\textbf{Commitment} & \textbf{Required basis} & \textbf{Implementation dependency} & \textbf{Limit of the guarantee}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Commitment} & \textbf{Required basis} & \textbf{Implementation dependency} & \textbf{Limit of the guarantee}\\
+\midrule
+\endhead
+\midrule
+\multicolumn{4}{r}{\footnotesize Continued on next page}\\
+\endfoot
+\bottomrule
+\endlastfoot
+Logical occurrence identity & Stable producer identity; retries retain identity and immutable contents & Admission map, retry envelopes and identity-preserving serialization & Equal contents do not distinguish a retry from a distinct occurrence.\\
+Cross-source equal-key order & Authorized total tie order, or delegation to choose one & Worker keys, sorted runs and final report ordering & Source-local precedence does not order ties across sources.\\
+Policy cutover & Authorized rule assigning a policy to each sealed batch & Atomic sealing, policy snapshot and report binding & A revision identifier alone does not specify effective scope.\\
+Batch membership & Explicitly closed set of admitted identities & Admission boundary and immutable sealed snapshot & Different closure schedules may admit different records.\\*
+\multicolumn{4}{@{}>{\raggedright\arraybackslash}p{\linewidth}@{}}{}\\
+\end{longtable}
+\endgroup
+\section{A minimal prototype and its operator contract}
+A minimal PSI prototype should coordinate a capable coding agent, a conventional repository, an event-sourced decision ledger, a requirements reducer and verification tools. The proposed addition is a contract connecting desired outcomes to authority, complete realizations and scoped evidence. Code generation, retrieval, testing and analysis remain existing capabilities. An ordinary requirements system with those capabilities is sufficient for the disclosed analytical constructions; neither a special semantic representation nor a separate PSI platform is established as necessary. The build should therefore test this coordination contract before introducing more elaborate machinery.
+
+The durable unit is a versioned, scoped acceptance condition linked to its originating statement. A condition record should contain the ordinary-language statement or question, proposed interpretations, source provenance, authority or delegation status, applicable activity, effective scope, dependencies and current resolution. A realization record should identify the complete patch and operating semantics, the consistent assignment of delegated choices and the obligations it claims to satisfy. An evidence record should identify the realization or component, property, checker and reference, observation adapter, assumptions, scope and result.
+
+Together these records provide an operational interface to meaning; they do not exhaust what the person intended.
+
+An append-only history and a reducer should keep past assertions distinguishable from current commitments. The reducer constructs the active view from proposals, authorized answers, corrections and prospective policy changes. Retraction preserves the provenance of a mistaken inference while removing its authority to support delivery. Prospective change records when and where the new requirement applies rather than rewriting the old requirement as though it had always been intended. Conflicting authoritative statements remain unresolved unless an applicable supersession rule or authorized correction settles them. Merely storing a statement for longer must never increase its authority.
+
+The proposed prototype interface contracts in the table (Table 6) separate proposing, resolving, linking, checking, invalidating and publishing. Their common inputs and records should serve numerical transformation, repository discovery and authorization evolution; family-specific comparators and trace checkers belong behind the checking interface. For an initial executable build, the workload should be the disclosed finite numerical and preview domains and the explicitly sequential authorization model. The unit assessed is a complete scoped realization or an observable event trace, not an isolated generated function. Each assessment runs against one immutable snapshot; a subsequent correction or patch starts a new assessment.
+
+Separately supplied references and observation adapters are required to test correspondence between the recorded conditions and actual behavior. This defines a bounded research target, not an established reliability result.
+
+The operator begins with an outcome in ordinary language. The agent proposes a useful capability, identifies consequential interpretations and shows observable examples where those interpretations differ. The operator can correct the proposed outcome or answer a scoped question without supplying a comparator, invariant or formal acceptance relation. The numerical construction illustrates the division of responsibility: internal algorithms and module boundaries may be delegated when observable obligations remain fixed, whereas deciding which readings count, replacing Missing with zero or changing visible error semantics requires applicable authority.
+
+The interface should expose those distinctions rather than ask the person to approve every generated implementation detail.
+
+The resolve operation must distinguish an answer about an existing expectation from a newly authorized policy. It must also allow an unexpected or uncertain answer to reopen the interpretation model rather than force the answer into a preselected category. Applicable context can support a proposal, but applicability is not authentication: rejecting an explicitly obsolete document does not establish that an apparently current document is truthful or authorized. When trusted provenance, corroboration, authorized clarification or acceptable accommodation is absent, the affected inference remains unsupported. Reliable discovery of omitted expectations is still an unresolved prerequisite, not a service supplied by the ledger.
+
+Delegation governs how the agent proceeds while uncertainty remains. Within explicitly permitted choices, the agent can select a design and generate an implementation without eliciting every preference. It should first look for a realization acceptable under all retained interpretations, including an authorized accommodation, before claiming that a question is necessary. If no supported common realization is available, it should ask a comprehensible, authorized question that bears on the delivery decision, or defer the affected release under the governing risk policy. A reversible prototype may be a useful intermediate action, but it must not be reported as delivery of an unresolved capability.
+
+Expanding the candidate space can remove a need to ask without establishing which interpretation the person holds.
+
+The link operation connects meaning to implementation through observable activities and protected effects. It should record which component choices must agree and which paths can influence the claimed result. A locally correct sorter does not establish correct preview and confirmation wiring; a retained cache invariant does not cover a newly introduced job-payload path. Cross-level navigation should follow these links: from an outcome to its implementation and evidence, or from a changed component to the conditions it may affect. The authorization construction supplies a concrete query: why must the queue record change if the cache already clears? The answer follows the pending-job payload to the release effect.
+
+This is a candidate navigation mechanism; useful navigation at arbitrary resolutions has not been demonstrated.
+
+The check operation should produce an evidence manifest rather than a single success flag. The manifest binds the candidate identity, active condition revision, declared scope, checker and adapter identities, assumptions, coverage and results. The operator-facing view should distinguish authority, interpretation coverage, behavioral evidence and operating scope instead of collapsing them into one confidence score. A passing result supports only the property and scope actually checked. Sampled tests cannot become a universal proof, and an agent-generated acceptance adapter does not become independent merely because the agent can run it. Separate adapter checking and independently grounded acceptance conditions address different dependencies.
+
+Correction triggers recomputation of support, not automatic preservation of the previous delivery decision. Under fixed implementation and acceptance semantics, adding retained interpretations can only reduce robust eligibility; adding candidate realizations can only enlarge it. Those facts do not permit the agent to discard inconvenient interpretations. A prospective policy change can replace acceptance conditions, while an implementation change can alter the meaning of the candidate itself. The invalidate operation must therefore consider changed conditions and assumptions as well as newly added records. Historical evidence remains evidence about its original version even when it no longer supports the active claim.
+
+Selective reuse requires a checked reason for retaining each affected claim. With unchanged implementation and observation semantics, evidence for a property on a larger domain can support an implied property on a contained domain. A changed implementation requires checked correspondence or fresh evidence. The queue-and-cache example makes the integration boundary important: a cache invariant can remain locally true while becoming insufficient for release safety because the worker can now read a pending-job payload. Retaining the local result must not retain the old end-to-end conclusion. If dependency coverage is unknown, the conservative fallback is full revalidation of the affected realization over its declared scope.
+
+That fallback avoids unsupported selective reuse; it does not repair an incomplete scope or a faulty checker.
+
+Publication should be a snapshot-bound operation. First freeze the complete candidate, active conditions, operating scope and checker configuration. Then run the required checks and construct the manifest. Finally, promote only if an atomic comparison confirms that the relevant identities and revisions still match those checked and that the evidence supports the claimed coverage. A policy correction, adapter change or repository update during checking must prevent publication under the old manifest. This contract blocks silent promotion of stale support only if snapshot capture is complete, coverage reports are faithful, adapters correspond to the intended observations and the final comparison is atomic.
+
+None of those operational premises has yet been independently established.
+
+Snapshot-bound publication does not solve runtime authorization races. The authorization argument assumes ordered atomic events in a sequential transition system. A separate authorization check followed by a later send can admit revocation between the two operations. A concurrent extension must define the release linearization point, observable payload release, schedule scope and failure handling, and then obtain evidence for that contract. The initial prototype should retain the sequential boundary unless those additional obligations are explicitly implemented and checked; a successful revision comparison is not evidence that every runtime release is authorized.
+
+Persistence should preserve the distinctions needed for later explanation and correction. Source statements, authority and effective scope, retracted inferences, chosen realizations and version-bound evidence should remain recoverable. Derived views can be regenerated from those records rather than treated as new authority. Application data needs a separate retention decision: a representation sufficient for one activity can discard information required by another. The numerical and preview constructions support retaining a relevant complement or recovering equivalent information, not preserving every historical detail.
+
+If a requested correction needs information that was discarded and cannot be recovered, the system must report the affected result as unrecoverable rather than invent a corrected value.
+
+The first build milestone should exercise the ledger and reducer independently of generation: record a proposal, reject its promotion as authority, apply an authorized correction and preserve the previous evidence under its original revision. The next milestone should connect the same coordinator to complete numerical, preview and sequential authorization realizations with separately supplied checkers. Proposed acceptance tests should reject a stale revision, a changed adapter and incomplete coverage. They should also exercise a nonlocal dependency change, including an unauthorized release from a retained payload source, while retaining a legitimate authorized-completion case so that always refusing does not pass.
+
+These are implementation gates to execute, not tests already run.
+
+Resource limits should constrain the prototype explicitly. For the finite reference procedure, let $D$ be the delegated-choice set, $P$ the candidate implementation set, $W$ the nonempty retained interpretation set and $T$ the nonempty input or environment scope. Exact enumeration requires at most $|D||P||W||T|$ acceptance checks before short-circuiting, assuming each check terminates. This establishes computational realizability for the supplied finite relation, not useful scaling for an open-ended repository. Generation, checking, dependency analysis and revalidation costs therefore need measurement.
+
+Likewise, a constant number of numerical counters is not a constant-byte memory guarantee; implementation arithmetic and actual resource use need their own contracts and evidence.
+
+The supported decision is a conditional go for this small research prototype. Its immediate purpose is to establish executable correspondence, conservative invalidation and snapshot-bound publication while testing whether people can correct generated commitments through outcomes and examples. The construction should retain conventional requirements reduction and full recomputation whenever they suffice. No distinctive capability, resource saving or reduction in human effort has been established, so a separate PSI mechanism should survive only if subsequent comparison justifies its added machinery.
+
+
+\begin{quote}
+\textbf{Diagram (readable relationship list).} The proposed meaning-to-delivery architecture separates candidate inference from authority and separates generated realizations from their checkers. This is a prototype design, not a validated implementation.
+\par\smallskip\textbf{Nodes:} \textbf{1.} Person: goals, examples, corrections and delegation; \textbf{2.} Attributed context and repository observations; \textbf{3.} Agent-generated candidate commitments; \textbf{4.} Authority, scope and conflict resolution; \textbf{5.} Versioned commitments and dependency records; \textbf{6.} Coding agent and repository realization; \textbf{7.} Separately supplied acceptance and evidence adapters; \textbf{8.} Snapshot-bound publication gate
+\par\smallskip\textbf{Directed relationships:} 1 \(\to\) 3: Express outcomes and correct proposals; 2 \(\to\) 3: Inform inference without conferring authority; 3 \(\to\) 4: Resolve consequential commitments; 1 \(\to\) 4: Supply applicable decisions and delegation; 4 \(\to\) 5: Record status, scope and provenance; 5 \(\to\) 6: Constrain generation and change; 5 \(\to\) 7: Bind checked scope and revision; 6 \(\to\) 7: Expose implementation and observable effects; 7 \(\to\) 8: Return manifest-bound support or failure; 5 \(\to\) 8: Require revision consistency
+\par\smallskip\textbf{Boundaries (node numbers):} Generated proposals and implementation are not self-authorizing (3, 6)
+
+\end{quote}
+\begingroup
+\setlength{\LTcapwidth}{\linewidth}
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*3)/146*20\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*3)/146*42\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*3)/146*42\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*3)/146*42\relax}@{}}
+\caption{Proposed prototype interface contracts. These operations coordinate existing coding and checking tools; they are specifications for a research build, not implemented or validated APIs.}\\
+\toprule
+\textbf{Operation} & \textbf{Inputs} & \textbf{Required result} & \textbf{Refusal or unsupported condition}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Operation} & \textbf{Inputs} & \textbf{Required result} & \textbf{Refusal or unsupported condition}\\
+\midrule
+\endhead
+\midrule
+\multicolumn{4}{r}{\footnotesize Continued on next page}\\
+\endfoot
+\bottomrule
+\endlastfoot
+propose & Request, repository snapshot, context and delegation policy & Candidate scoped conditions and patches, with sources, alternatives and unresolved decisions & Inference must not be recorded as human authorization.\\
+resolve & Decision, authorized answer and whether it corrects an inference or changes policy prospectively & New decision revision with authority, effective scope and supersession links & Ambiguous, conflicting or unauthorized answers leave the affected decision unresolved.\\
+link & Complete candidate realization, claimed obligations and protected observations or effects & Dependencies connecting conditions, component choices and evidence to observable behavior & Unknown paths remain explicit; a component link is not a whole-realization certificate.\\
+check & Immutable candidate, active condition revision, operating scope and separately supplied checker adapters & Evidence manifest binding checker, adapter, assumptions, coverage and results to that snapshot & Missing coverage or uncertain adapter correspondence cannot support the affected claim.\\
+invalidate & Changed conditions, implementation, scope, adapters or evidence assumptions & Affected support marked inactive; unaffected support retained only under checked guards & Unknown dependency coverage requires full revalidation of the affected realization and declared scope.\\
+promote & Candidate identity, condition revision, scope and evidence manifest & Publication only after an atomic comparison confirms the checked snapshot is still current & Stale revisions, unresolved incompatibility, inadequate coverage or changed dependencies prevent publication.\\*
+\multicolumn{4}{@{}>{\raggedright\arraybackslash}p{\linewidth}@{}}{}\\
+\end{longtable}
+\endgroup
+\section{Comparative evaluation and the prototype decision}
+PSI warrants a small research prototype, conditional on securing independent tasks and observation adapters. It does not yet warrant a claim of a solved intent-centered development paradigm or a larger implementation campaign. The analytical constructions give concrete operations to implement, but no executed comparative experiment, independently validated repository implementation or real-owner study establishes their practical value. The prototype should test whether agents can discover and maintain consequential commitments and dependencies from sparse context, rather than merely realize commitments already supplied by the method\textquoteright{}s designer.
+
+The strongest conventional baseline is already sufficient for the disclosed constructions: a capable coding agent with history, retrieval, persistent memory, provenance, an explicit requirements reducer and suitable tests or verification. PSI retains those mechanisms. Its proposed change is to coordinate them around scoped meaning commitments, authorized choices, complete observable activities and versioned evidence. Nothing in the available results establishes an exclusive capability, lower resource cost or reduced human effort. Accordingly, the comparison must include both an equally informed conventional agent and full regeneration or reverification where appropriate.
+
+Conventional sufficiency is a useful engineering outcome, not a failure to discover a more elaborate architecture.
+
+The scholarly comparison remains unfinished. Lahiri\textquoteright{}s Intent Formalization: A Grand Challenge for Reliable Coding in the Age of AI Agents is identified by the commission as a close precedent, but no inspected passage from that paper is available here. A substantive distinction cannot be inferred from its title, URL or the commissioned description. Before assigning novelty to PSI, the comparison must examine actual mechanisms for generated specifications, clarification, validation and change.
+
+The requested comparisons with refinement, abstract interpretation, bidirectional transformations and complements, requirements modeling, synthesis, change-impact analysis and persistent agent memory likewise remain questions to resolve, not evidence that PSI supplies something those approaches lack.
+
+The proposed empirical workload should consist of complete development sequences in independently authored, multi-file repositories. Each sequence should begin with sparse ordinary-language direction, require a useful first capability, and continue through specified corrections or changes while previously applicable obligations remain in force. Transformation, unfamiliar-repository discovery and authorization provide the initial families; multi-source reporting provides an ambitious transfer problem. The disclosed fixtures and reporting construction remain development material, not holdouts. Later evaluation must use separately held-out repositories and owners.
+
+The primary unit of comparison should be the repository\textendash{}\allowbreak{}owner development sequence, with deliveries and change episodes reported within it. Its execution horizon should run from the initial request through the prespecified final change and regression checks, subject to a declared resource limit; stopping at the first successful patch would omit the maintenance claim being tested.
+
+Task owners should record scoped acceptable observable outcomes before seeing candidate outputs. Those judgments should be frozen for evaluation and withheld from the development agent except through designated context, clarification or feedback channels. They measure recorded acceptability under stated conditions, not access to private mental states or immutable ground truth. A later authorized policy change should create a new scoped judgment rather than silently rewrite the earlier target. Each task must also disclose the agent-visible evidence, authority policy, permitted delegation, clarification channel and relevant risk boundaries.
+
+Evaluators should judge the justification for a decision from that visible information, not from an interpretation known only to the evaluator. Behavioral acceptance and justified action are separate outcomes.
+
+Behavioral evaluators need a different evidential basis from the generated meaning records. Independently authored adapters should observe the actual outputs, traces and protected effects of the delivered application, and those adapters should themselves be checked separately. The numerical evaluator should use an exact-rational reference for the declared finite domain. The authorization evaluator should observe actual payload release as well as legitimate authorized completion; a log saying that an authorization check ran is insufficient. Discovery and reporting evaluators should inspect complete command behavior, including preserved data and unchanged persistent effects.
+
+These checks would establish correspondence within their declared scopes. Finite tests would not become universal proofs, and sequential trace checks would not establish concurrency safety.
+
+Controls should distinguish information recovery from unsupported selection and useful accommodation from silent contract changes. Informative, uninformative and absent authorized answers test whether clarification actually enables a defensible delivery. Publicly authorized overlap domains test whether the agent can proceed without resolving an irrelevant distinction. Misleading in-scope documents, conflicting authoritative statements and genuinely unavailable information test whether the system preserves uncertainty instead of promoting its preferred inference to authority. Seeded nonlocal defects should test whether a correction reaches the complete implementation rather than only the most visible module.
+
+Success after receiving every consequential clause demonstrates realization of a supplied contract; it does not demonstrate discovery of omitted expectations.
+
+The reporting transfer problem offers a particularly discriminating version of this design. An independent repository can vary whether producer sequence identities remain reliable across restarts, whether cross-source equal-key order is specified, and whether a policy changes during an unfinished batch. The agent should receive schemas, retry code and sparse direction, not the construction\textquoteright{}s correct decision checklist. The evaluator should observe report rows, duplicate and conflict responses, batch closure and policy manifests. Retry and delivery-order controls must hold admitted membership and the policy snapshot fixed; separate controls should change membership.
+
+Otherwise, a changed report could reflect a changed task rather than failure of the claimed invariance.
+
+All assigned tasks must remain in a candidate-independent denominator. Report accepted, rejected, undecided, abstained and unscorable outcomes separately: owner uncertainty is different from agent abstention, and an inadequate observation adapter is different from behavioral rejection. Record hard-constraint violations and their severity separately from preference acceptance. Also record whether clarification was authorized, whether a scope restriction was explicit, and whether delivery relied on unsupported evidence. An agent that avoids violations by withholding every useful capability has not met the generative objective; an agent that delivers a preferred result through an unauthorized choice has not met the justification objective.
+
+Repeated runs should remain distinguishable from new tasks and owners rather than being counted as independent evidence of generalization.
+
+The experimental conditions should match model capability, initial information, history, retrieval, persistent memory, tools, verification access and clarification opportunities, with declared compute budgets. Neither method should receive an evaluator-only decision checklist. Resource reporting should separate code generation, checking, recomputation and maintenance of the coordination records. Human reporting should separate actual operator time from research elicitation, and should include interaction burden rather than only the number of questions. Fewer questions do not establish an improvement if questions become harder to understand or acceptance falls.
+
+Runtime, memory and determinism claims for constrained numerical implementations require measurements under an explicit arithmetic and execution contract; a constant number of counters alone does not establish constant-byte memory.
+
+Prototype continuation gates make the implementation decision inspectable. The table (Table 7) separates constructive completion from independent implementation checks and subsequent comparative validation. Constructive completion requires a working path from sparse direction to useful generation, correction and evolution through common coordination interfaces. It does not require demonstrating superiority. Independent implementation checks must then establish that the generated application and publication mechanism correspond to their contracts. Comparative validation asks the further question of whether the coordination method improves acceptance, justified action, human effort or resource use relative to the matched alternatives.
+
+Production readiness is a separate decision that none of the present constructions settles.
+
+The highest-priority technical risks concern fidelity and coverage. The system still needs a practical way to propose and correct relevant commitments from heterogeneous, potentially misleading context without treating generated possibilities as owner approval. It also needs conservative dependency discovery whose unknowns remain visible. Tests should introduce new cache writers, release paths, interface changes and cross-file ordering dependencies, then check whether affected support is invalidated. Snapshot-bound publication should reject stale revisions, changed adapters and incomplete coverage.
+
+If selective evidence reuse cannot establish its guards, the prototype should fall back to full revalidation or explicitly withhold the unsupported delivery scope. This tests the operational premises of the prescription rather than adding further idealized examples.
+
+Continuation thresholds should be chosen from task risk and pilot evidence before the held-out comparison, not invented as numerical targets now. A reduction in interaction or recomputation is worth pursuing only alongside the required behavioral acceptance, hard constraints and justified coverage. If the conventional agent supplies the same capability at comparable cost, the team should keep that implementation and remove PSI-specific complexity that adds no demonstrated value. If success depends on manually supplying every consequential commitment, the result should be narrowed to contract coordination rather than presented as adequate intent discovery.
+
+The next authorized step is therefore a bounded prototype with independent evaluation secured in advance; expansion should depend on what that prototype establishes, not on the PSI name.
+
+
+\begin{table}[!htbp]
+\centering\small
+\caption{Prototype continuation gates separate constructive completion, independent implementation checks and comparative value. These are proposed acceptance gates, not completed milestones.}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*2)/117*33\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*2)/117*42\relax}>{\raggedright\arraybackslash}p{\dimexpr(\linewidth-2\tabcolsep*2)/117*42\relax}@{}}
+\toprule
+\textbf{Gate} & \textbf{Required demonstration} & \textbf{Consequence if unmet}\\
+\midrule
+Independent evaluation basis & Secure independently authored tasks, frozen scoped owner judgments and separately checked observation adapters before candidate outputs. & Do not treat agreement with generated specifications as evidence of intent fidelity.\\
+Constructive completion & Use one coordinator for sparse first-build generation, correction and evolution across transformation, discovery and authorization; exercise reporting as transfer. & Narrow the prescription if success requires supplying every consequential commitment or bespoke coordination rules.\\
+Implementation and change support & Check actual outputs and effects; reject stale revisions, changed adapters and incomplete coverage; test conservative full revalidation. & Keep unsupported scope explicit and disable selective reuse where its guards cannot be checked.\\
+Matched comparative validation & Compare with an equally equipped requirements/reducer agent and full recomputation; measure acceptance, justification, operator burden and resources. & Retain conventional machinery when it supplies the same capability at comparable cost; remove unsupported complexity.\\
+Expansion decision & Set continuation thresholds from task risk and pilot evidence, then test on separately held-out owners and repositories. & Do not infer production readiness from finite fixture success or a favorable development-set comparison.\\
+\bottomrule
+\end{tabular}
+
+\end{table}
+\FloatBarrier
+The acceptance interface is an operational projection of meaning. Its fidelity to omitted expectations and real-owner judgments is not established.
+
+The numerical, preview, authorization and reporting constructions depend on disclosed synthetic premises. Their source-level arguments do not establish generated-code correspondence or practical reliability.
+
+The complete numerical counter state, rounding procedure and 513-reading witness are not exposed in the supplied preview; a reproducible presentation requires the exact saved details.
+
+Finite exact search is realizable but does not establish useful scaling for open-ended interpretation, implementation or repository spaces.
+
+The authorization models have explicit enforcement boundaries. Sequential atomic reasoning does not cover races, and centralized serialized handoff assumptions do not establish distributed failover, receipt-time authorization or exactly-once delivery.
+
+Constant counter count is not constant-byte memory. No time, memory, determinism or constrained-device resource measurements are supplied.
+
+No inspected scholarly comparison or measured advantage over a strong conventional development method is available.
+
+Recover the complete saved numerical construction and witness before writing their detailed derivations; otherwise retain the narrower reported result and explicit proof gap.
+
+Develop and evaluate a practical procedure for generating and correcting relevant commitments, interpretations and acceptance adapters from sparse, heterogeneous and potentially misleading context.
+
+Specify conservative dependency discovery with mechanically visible unknowns; demonstrate detection of new cache writers, release paths, interface changes and cross-file ordering dependencies.
+
+Implement snapshot-bound publication and independently check complete snapshot capture, report binding, adapter correspondence and atomic revision comparison.
+
+Independently author and execute numerical, preview and authorization oracles, including real observable payload release, legitimate completion and cutover behavior.
+
+Implement the reporting transfer case with stable identities, fixed-membership retry/interleaving controls and separate closure-membership controls.
+
+Check gateway implementation correspondence, complete mediation, recipient binding, resource labels, crash handling and the exact serialized release boundary.
+
+Establish bounded-integer or arbitrary-precision contracts and measure resource use before making constrained-device claims.
+
+Inspect Lahiri and the relevant mechanism literature before claiming novelty or a substantive distinction.
+
+Run matched baseline studies with independently frozen scoped owner judgments, separately validated adapters, held-out owners and repositories, and measured operator burden and cost.
+
+Demonstrate useful navigation and correction across more than the hand-authored resolutions in the present constructions.
+
+Set empirical continuation thresholds from risk analysis and pilot evidence; keep constructive completion, comparative validation and production readiness as separate gates.
+
+The research contains further unresolved or unassessed questions whose importance to this analysis has not been independently determined. Some were recorded as blocking the research objective. They may affect the conclusions; omission does not establish resolution. The original questions, conditions and evidence remain available in the research record.
+
+Historical, retracted or unmatched records remain in the frozen archive; unmatched or ambiguous dispositions are not treated as resolved.
+
+\section{What is worth building now}
+PSI currently supports a partial development prescription: generate and revise scoped meaning commitments alongside implementations, preserve authority and coupling information, validate complete observable activities, and retain evidence only under checked applicability conditions.
+
+The substantive constraints are operationally important. Missing distinguishing information can prevent guarantees; acceptable parts can compose into an unacceptable whole; and information discarded for one activity can be required by a later one.
+
+A small prototype is justified as a test of these coordination mechanisms. A claim of a solved intent-centered paradigm is not. The decisive next work is independently checked implementation and a fair comparison with conventional methods, not additional idealized commitment lists.
+
+
+\section*{Scholarly source dependencies}
+C21: Lahiri, Intent Formalization: A Grand Challenge for Reliable Coding in the Age of AI Agents (unresolved scholarly citation).
+One or more external theorem or published-result citations remain unresolved; bibliographic compliance has not been established.
+\appendix
+\section{Claim and source notes}
+These notes identify the saved evidence for claims used in the article. The complete claim register and reasoning are retained in the paper record.
+\begin{sloppypar}
+\small
+\begin{description}
+\item[C1] A supported operational starting point for intent-centered development is a versioned, scoped acceptance condition with provenance, linked to candidate realizations and evidence. This is an interface to software meaning, not an exhaustive account of human intent. \textit{Status: }Conditional on the stated hypotheses.
+\textit{Evidence: }[Research session 1, artifact 1], [Research session 1, artifact 2], [Research session 1, artifact 9]
+\item[C2] Sparse-context inference remains fallible: applicability checks can reject explicitly out-of-scope evidence, but neither apparent applicability nor persistence establishes truth, authenticity or human authorization. Reliable discovery of omitted expectations remains unresolved. \textit{Status: }unresolved.
+\textit{Evidence: }[Research session 1, artifact 11], [Research session 1, artifact 5], [Research session 1, artifact 2]
+\item[C3] For a nonempty modeled interpretation set, guaranteed scoped delivery requires a realization acceptable under every retained interpretation. If two observationally indistinguishable worlds require disjoint outputs, no completion policy can guarantee success in both; with equal world weights, average success is at most one half. \textit{Status: }Derivation presented; independent verification not established.
+\textit{Evidence: }[Research session 1, artifact 2], [Research session 1, artifact 5], [Project overview]
+\item[C4] Clarification is decision-relative: uncertainty need not block delivery when an authorized realization satisfies the retained alternatives. Candidate expansion can remove the need to ask, whereas an uninformative answer cannot resolve a distinction it does not reveal. \textit{Status: }Conditional on the stated hypotheses.
+\textit{Evidence: }[Research session 1, artifact 2], [Research session 1, artifact 9], [Project overview]
+\item[C5] Projecting acceptable whole plans into independent component choices can admit unacceptable combinations, even when all components refer to the same interpretation. Composition must preserve compatible tuples or sufficient coupling constraints. \textit{Status: }Derivation presented; independent verification not established.
+\textit{Evidence: }[Research session 1, artifact 1], [Research session 1, artifact 4]
+\item[C6] A finite exact acceptance model can distinguish interpretation uncertainty from authorized design choice and support an executable bounded search, but its soundness is relative to the modeled interpretations, environments, candidates and acceptance relation. \textit{Status: }Conditional on the stated hypotheses.
+\textit{Evidence: }[Research session 1, artifact 3]
+\item[C7] With immutable realization semantics, expanding the interpretation envelope can only shrink robust eligibility, while expanding the candidate set can only enlarge it. Corrected inference and prospective policy change require explicit recomputation rather than automatic preservation of an old delivery claim. \textit{Status: }Derivation presented; independent verification not established.
+\textit{Evidence: }[Research session 1, artifact 5]
+\item[C8] Evidence reuse is justified only within its actual scope, assumptions and implementation correspondence. Unchanged files or policy labels alone do not justify retaining an end-to-end claim. \textit{Status: }Conditional on the stated hypotheses.
+\textit{Evidence: }[Research session 1, artifact 5], [Research session 1, artifact 7], [Project overview]
+\item[C9] Under the declared exact-arithmetic numerical scope and authorized policies, a three-counter streaming representation supports both sentinel interpretations, their stated historical reclassification, and separate fixed-point and integer-display realizations. \textit{Status: }Conditional on the stated hypotheses.
+\textit{Evidence: }[Research session 1, artifact 11], [Research session 1, artifact 1]
+\item[C10] The numerical analysis reports a 513-reading construction in which a rounded fixed-point wire result is insufficient for a later exact-mean display rule; the complete numerical witness is not available in the supplied preview. \textit{Status: }Proof candidate; not established.
+\textit{Evidence: }[Research session 1, artifact 11]
+\item[C11] Representation adequacy is activity-relative: a sorted preview cannot alone support a confirmation operation that must preserve original order. \textit{Status: }Derivation presented; independent verification not established.
+\textit{Evidence: }[Research session 1, artifact 9], [Research session 1, artifact 11]
+\item[C12] A disclosed multi-file import-preview construction gives a positive generation-and-correction workflow: use an explicitly applicable repository clue for preview ordering, preserve confirmation behavior through separate wiring, and check the complete exposed activity. \textit{Status: }Conditional on the stated hypotheses.
+\textit{Evidence: }[Research session 1, artifact 9]
+\item[C13] For a fixed authorized ordering policy, sorting and merging by semantic key plus original ordinal preserves occurrences, raw contents and global equal-key stability. Local stability and a shared semantic comparator alone do not guarantee global stability across arbitrary partitions. \textit{Status: }Conditional on the stated hypotheses.
+\textit{Evidence: }[Research session 1, artifact 8]
+\item[C14] The initial grandfathering implementation was not correct as stated: an accepted request could lack payload at completion. Atomic payload capture at acceptance repairs that defect in the later sequential model. \textit{Status: }Conditional on the stated hypotheses.
+\textit{Evidence: }[Research session 1, artifact 4], [Research session 1, artifact 7]
+\item[C15] In the repaired sequential atomic eight-plan authorization family, release-time safety requires either a current-authorization check covering every payload source or revocation invalidation of both cache and pending-job snapshots. Installing future invalidation handlers alone does not establish a safe cutover. \textit{Status: }Conditional on the stated hypotheses.
+\textit{Evidence: }[Research session 1, artifact 7]
+\item[C16] Revision-consistent patch approval does not ensure authorization at later disclosure. A separate centralized release-boundary model can condition safety and progress on complete mediation and serialization of authorization updates with protected handoffs. \textit{Status: }Conditional on the stated hypotheses.
+\textit{Evidence: }[Research session 1, artifact 6]
+\item[C17] For a fixed admitted identity-to-record map and frozen authorized policy, the proposed multi-source reporting operations are invariant to matching retries and delivery interleavings, conditional on stable identities, conflict-free immutable records, explicit ordering commitments and atomic batch sealing. \textit{Status: }Conditional on the stated hypotheses.
+\textit{Evidence: }[Research session 1, artifact 10]
+\item[C18] Retry identity, cross-source equal-key ordering and policy cutover are independent missing commitments; none can be recovered merely from equal payloads, source-local precedence or a policy revision identifier. \textit{Status: }Derivation presented; independent verification not established.
+\textit{Evidence: }[Research session 1, artifact 10]
+\item[C19] A minimal prototype can be specified around ordinary-language proposals and corrections, provenance-aware commitments, linked implementation/effect dependencies, independent checker adapters and snapshot-bound publication. This is an implementable candidate architecture, not a validated system. \textit{Status: }Conditional on the stated hypotheses.
+\textit{Evidence: }[Research session 1, artifact 3], [Research session 1, artifact 5], [Research session 1, artifact 9], [Research session 1, artifact 11]
+\item[C20] An ordinary requirements reducer with a capable coding agent, history, provenance and suitable checks is sufficient to realize the disclosed analytical constructions. No distinctive PSI capability, resource saving or reduction in human effort is established. \textit{Status: }limitation.
+\textit{Evidence: }[Research session 1, artifact 9], [Research session 1, artifact 10], [Research session 1, artifact 11]
+\item[C21] The requested comparison with Lahiri and the broader mechanism literature remains incomplete; the available material does not justify a novelty claim or a substantive distinction from the closest precedent. \textit{Status: }unresolved.
+\textit{Evidence: }[Research session 1, artifact 1], [Research session 1, artifact 3], [Research session 1, artifact 11], [Project overview]
+\item[C22] The available findings are analytical constructions and counterexamples, not executed comparative experiments, independently validated repository implementations or real-owner observations. \textit{Status: }limitation.
+\textit{Evidence: }[Research session 1, artifact 8], [Research session 1, artifact 9], [Research session 1, artifact 10], [Research session 1, artifact 11]
+\item[C23] The appropriate next empirical test is a matched development study with independently frozen scoped acceptance judgments, separately checked adapters, fixed task denominators and separate reporting of behavior, justification, interaction burden and resource cost. \textit{Status: }Conditional on the stated hypotheses.
+\textit{Evidence: }[Project overview], [Research session 1, artifact 2], [Research session 1, artifact 3], [Research session 1, artifact 11]
+\item[C24] The defensible recommendation is a conditional go for a small research prototype and a no-go for claims of a solved paradigm, distinctive superiority or production readiness. \textit{Status: }Conditional on the stated hypotheses.
+\textit{Evidence: }[Research session 1, artifact 11], [Research session 1, artifact 10], [Research session 1, artifact 9], [Project overview]
+\end{description}
+\end{sloppypar}
+\section*{Typesetting verification note}
+Needs review: TeX verification is incomplete. The authored research content and safe accepted typesetting corrections were retained. Review the saved proofreading diagnostics before relying on the layout.
+\end{document}
