@@ -48,6 +48,12 @@ _EXPECTED_FAULT_LOGS = {
         # Four deliberately failed section responses in the existing paper fixtures.
         "paper.section_response_failed": 4,
         "paper.validation_recovered": 1,
+        # Editorial failure fixtures now expose Local/Document failure stages
+        # with provider, pass, and fallback diagnostics for smoke-test triage.
+        # Includes the timed-out Local review that preserves the prior batch.
+        "paper.editorial_provider_failed": 4,
+        "paper.editorial_pass_failed": 7,
+        "paper.editorial_fallback": 7,
         "Detached paper generation failed: IndexError": 1,
         "Unexpected paper-generation failure type=IndexError": 1,
     },

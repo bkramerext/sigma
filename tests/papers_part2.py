@@ -2392,6 +2392,52 @@ Body
         assert r"\section{Issues and Bugs}" not in tex
 
 
+def test_editorial_failures_are_separate_opt_in_generation_diagnostics() -> None:
+    work = {
+        "optional_stages": {"editorial_revision": "failed"},
+        "editorial_revision": {
+            "patch_diagnostics": [
+                (
+                    "Local revision withheld 1 unsafe or invalid patch(es) after a corrective "
+                    "attempt; the affected passages were left unchanged."
+                ),
+                (
+                    "Local assessment batch 4 withheld edits in 1 passage(s) "
+                    "(insufficient editorial gain); original text was retained."
+                ),
+            ]
+        },
+        "editorial_skip_diagnostic": "Editorial patch changes protected notation.",
+        "editorial_document_diagnostic": "Editorial assessment timed out.",
+    }
+    diagnostics = papers._editorial_generation_diagnostics(work)
+    assert diagnostics == [
+        (
+            "Local revision withheld 1 unsafe or invalid patch(es) after a corrective attempt; "
+            "the affected passages were left unchanged."
+        ),
+        (
+            "Local assessment batch 4 withheld edits in 1 passage(s) "
+            "(insufficient editorial gain); original text was retained."
+        ),
+        "Editorial Revision did not complete: Editorial patch changes protected notation.",
+        (
+            "Document-level editorial review did not complete; accepted Local edits were retained: "
+            "Editorial assessment timed out."
+        ),
+    ]
+    tex = r"""\documentclass{article}
+\begin{document}
+Body
+\end{document}"""
+    appendix = papers._append_sigma_issues(tex, diagnostics)
+    assert "Editorial patch changes protected notation" in appendix
+    assert "Editorial assessment timed out" in appendix
+    assert "insufficient editorial gain" in appendix
+    assert "Editorial patch changes protected notation" not in tex
+    assert "insufficient editorial gain" not in tex
+
+
 def test_failed_planning_checkpoint_continues_without_repeating_paid_plan() -> None:
     """A previously failed Tadpoles-shaped plan can resume with only section calls."""
     package, _ = fast_package()
@@ -6751,12 +6797,14 @@ def test_summary_only_research_uses_zero_paid_evidence_extraction_calls() -> Non
 
 
 def test_long_paper_planning_timeout_is_stage_specific() -> None:
-    """Every paper inference stage allows a full hour for high-thinking models."""
+    """Authoring allows a full hour. Optional Local editorial batches have shorter limits."""
     assert papers.CALL_SECONDS == 3600
     assert papers.PLANNING_CALL_SECONDS == 3600
     assert papers._long_paper_call_timeout("sigma_long_paper_plan") == 3600
     assert papers._long_paper_call_timeout("sigma_long_paper_section") == 3600
     assert papers._long_paper_call_timeout("sigma_paper_evidence_batch") == 3600
+    assert papers._long_paper_call_timeout("sigma_editorial_localrevision") == 90
+    assert papers._long_paper_call_timeout("sigma_editorial_localassessment") == 60
 
     observed: list[float | int | httpx.Timeout] = []
 

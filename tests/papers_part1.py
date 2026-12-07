@@ -3717,6 +3717,540 @@ def test_editorial_revision_dispatches_for_all_generation_modes() -> None:
                     assert "diagnosis-1-right" in record["editorial_revision"]["units"]
 
 
+def test_local_review_timeout_publishes_the_previously_verified_edits() -> None:
+    from sigma import paper_editorial_revision as editorial
+
+    with TemporaryDirectory() as temporary:
+        path = str(Path(temporary) / "local-editorial-timeout.sigma")
+        view = initialize_project(Path(path), "Editorial timeout", "Inspect saved evidence")
+        account = {"identity": "fixture", "mode": "api_key", "token": "unused"}
+        config = {"available": True, "model": "fixture-model", "reasoning_effort": "low"}
+        authored = draft(f"project:{view.project.id}")
+        original = ["Consent is necessary.", "The evidence is incomplete."]
+        authored.sections[0].paragraphs = original.copy()
+        disclosures = [
+            {
+                "id": papers._editorial_disclosure_id(f"Boundary {index}"),
+                "fact": f"Boundary {index}",
+                "source_refs": [f"fixture:{ref}" for ref in range(70)],
+            }
+            for index in range(33)
+        ]
+        reviews = []
+        groups = editorial._groups
+
+        def split_reviews(rows, base, instructions, model, *args):
+            if model is editorial.LocalParagraphReview:
+                return [[row] for row in rows]
+            return groups(rows, base, instructions, model, *args)
+
+        async def structured(value, _binding, settings, *, schema_name, response_model, **_kwargs):
+            if schema_name == "sigma_tex_proofread_patches":
+                return response_model.model_validate({"corrections": []}), settings["model"]
+            rows = value["rows"]
+            if response_model is editorial.LocalProseEdits:
+                return response_model(
+                    edits=[
+                        editorial.LocalProseEdit(
+                            id=row["id"],
+                            replacement="In this case, " + row["value"],
+                        )
+                        for row in rows
+                        if row["value"] in original
+                    ]
+                ), settings["model"]
+            assert response_model is editorial.LocalParagraphReview
+            (row,) = rows
+            reviews.append(original.index(row["value"]))
+            if row["value"] == original[1]:
+                await asyncio.Event().wait()
+            return response_model(
+                decisions=[editorial.LocalParagraphDecision(id=row["id"], outcome="approve")],
+            ), settings["model"]
+
+        with (
+            patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=account)),
+            patch.object(
+                papers, "configuration", new=lambda **_kw: asyncio.sleep(0, result=config)
+            ),
+            patch.object(
+                papers,
+                "_provider",
+                new=lambda *_a, **_kw: asyncio.sleep(0, result=(authored, config["model"])),
+            ),
+            patch.object(papers, "_provider_structured", new=structured),
+            patch.object(editorial, "_groups", new=split_reviews),
+            patch.object(papers, "_editorial_disclosure_facts", return_value=disclosures),
+            patch.dict(editorial.LOCAL_CALL_LIMITS, {"sigma_editorial_localparagraphreview": 0.05}),
+            patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+            mock_pdf_inspection(),
+        ):
+            result = asyncio.run(
+                papers.generate(
+                    path,
+                    account["identity"],
+                    view.project.id,
+                    automatically_score_paper=False,
+                    editorial_attention="local",
+                )
+            )
+        record = papers.get_paper(path, result["paper_id"])
+        assert reviews == [0, 1]
+        assert record["draft"]["sections"][0]["paragraphs"] == [
+            "In this case, " + original[0],
+            original[1],
+        ]
+        assert record["draft"]["sections"][1]["paragraphs"] == authored.sections[1].paragraphs
+        assert record["generation"]["optional_stages"]["editorial_revision"] == "complete"
+        assert record["generation"]["editorial_provider_calls"] == 3
+        assert len(record["editorial_disclosures"]) == 32
+        assert all(len(row["source_refs"]) == 64 for row in record["editorial_disclosures"])
+        assert any(
+            "bounded disclosure inventory" in issue
+            for issue in record["generation"]["sigma_issues"]
+        )
+        assert record["editorial_revision"]["acceptance"]["children"] == ["local-assessment-1"]
+        assert record["editorial_revision"]["units"]["local-assessment-2"]["attempts"] == [
+            {"status": "unavailable", "usage": {}}
+        ]
+        assert any(
+            "no usable provider review" in issue for issue in record["generation"]["sigma_issues"]
+        )
+
+
+def test_document_followup_preserves_accepted_local_publication() -> None:
+    from sigma import paper_editorial_revision as editorial
+    from sigma import paper_rewind
+
+    for outcome in ("accepted", "provider_error", "timeout", "budget", "skip", "resume"):
+        with TemporaryDirectory() as temporary:
+            path = str(Path(temporary) / "document-followup.sigma")
+            view = initialize_project(Path(path), "Document follow-up", "Keep evidence")
+            account = {"identity": "fixture", "mode": "api_key", "token": "unused"}
+            config = {"available": True, "model": "fixture-model", "reasoning_effort": "low"}
+            fixture = EditorialFixture()
+            started = asyncio.Event()
+            calls: list[str] = []
+            batch_progress = []
+            prefix = "In practical terms, "
+
+            async def capture_progress(event, _events=batch_progress):
+                if event["stage"] == "editorial_revision" and event["total"] is not None:
+                    _events.append((event["current"], event["total"], event["detail"]))
+
+            async def author(*_args, _id=view.project.id, **_kwargs):
+                return draft(f"project:{_id}"), "fixture-model"
+
+            async def structured(
+                value,
+                binding,
+                settings,
+                *,
+                schema_name,
+                response_model,
+                _outcome=outcome,
+                _path=path,
+                _started=started,
+                _calls=calls,
+                _fixture=fixture,
+                _prefix=prefix,
+                **kwargs,
+            ):
+                _calls.append(schema_name)
+                if response_model is editorial.LocalProseEdits:
+                    row = value["rows"][0]
+                    return response_model(
+                        edits=[
+                            editorial.LocalProseEdit(
+                                id=row["id"],
+                                replacement=_prefix + row["value"],
+                            )
+                        ]
+                    ), settings["model"]
+                if response_model is editorial.LocalParagraphReview:
+                    return response_model(
+                        decisions=[
+                            editorial.LocalParagraphDecision(id=row["id"], outcome="approve")
+                            for row in value["rows"]
+                        ]
+                    ), settings["model"]
+                if response_model is editorial.Diagnosis:
+                    work = papers._load_work(_path)
+                    assert work is not None
+                    baseline = work["editorial_revision"]
+                    assert baseline["status"] == "accepted"
+                    assert work["editorial_document"]["original"] == baseline["candidate"]
+                    if _outcome == "provider_error":
+                        raise ProjectError("Document provider unavailable.")
+                    if _outcome in {"timeout", "skip", "resume"} and not _started.is_set():
+                        _started.set()
+                        await asyncio.Future()
+                if _outcome == "accepted" and response_model is editorial.Revision:
+                    (row,) = value["rows"]
+                    return response_model(
+                        edits=[
+                            editorial.Patch(
+                                id=row["id"],
+                                expected_sha256=row["sha256"],
+                                replacement="What the evidence establishes",
+                                consolidated_into=None,
+                                rationale="Describe the section's role in the argument.",
+                            )
+                        ]
+                    ), settings["model"]
+                response, model = await _fixture.structured_provider(
+                    value,
+                    binding,
+                    settings,
+                    schema_name=schema_name,
+                    response_model=response_model,
+                    **kwargs,
+                )
+                if _outcome == "accepted" and response_model is editorial.Plan:
+                    response = response.model_copy(
+                        update={
+                            "issues": [
+                                editorial.Issue(
+                                    targets=[_fixture.section_ids[0]],
+                                    dependencies=[],
+                                    purpose="Give the evidence section a more informative heading.",
+                                    preserve="Keep every substantive claim and qualification.",
+                                )
+                            ]
+                        }
+                    )
+                return response, model
+
+            async def generate(
+                _path=path,
+                _id=view.project.id,
+                _outcome=outcome,
+                _started=started,
+                _progress=capture_progress,
+            ):
+                def submit(**kwargs):
+                    return papers.generate(
+                        _path,
+                        "fixture",
+                        _id,
+                        automatically_score_paper=False,
+                        editorial_attention="document",
+                        progress=_progress,
+                        **kwargs,
+                    )
+
+                if _outcome not in {"skip", "resume"}:
+                    return await submit()
+                task = asyncio.create_task(submit())
+                try:
+                    await asyncio.wait_for(_started.wait(), timeout=5)
+                    if _outcome == "skip":
+                        papers.set_optional_stage_skip(
+                            _path, "editorial_revision", skip=True, expected_run_id=None
+                        )
+                        return await task
+                    assert await papers.cancel_generation(_path)
+                    work = papers._load_work(_path)
+                    assert work is not None
+                    recovery = papers._recoverable_editorial_unit(work)
+                    assert recovery == "diagnosis-1"
+                    return await submit(authorized_editorial_recovery_unit=recovery)
+                finally:
+                    if not task.done():
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+
+            with (
+                patch.object(
+                    papers, "auth_context", new=lambda _a=account: asyncio.sleep(0, result=_a)
+                ),
+                patch.object(
+                    papers,
+                    "configuration",
+                    new=lambda _c=config, **_kw: asyncio.sleep(0, result=_c),
+                ),
+                patch.object(papers, "_provider", new=author),
+                patch.object(papers, "_provider_structured", new=structured),
+                patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+                patch.object(
+                    editorial,
+                    "DOCUMENT_FOLLOWUP_SECONDS",
+                    0.05 if outcome == "timeout" else 180,
+                ),
+                patch.object(
+                    editorial,
+                    "MAX_DOCUMENT_FOLLOWUP_ATTEMPTS",
+                    2 if outcome == "budget" else editorial.MAX_DOCUMENT_FOLLOWUP_ATTEMPTS,
+                ),
+                mock_pdf_inspection(),
+            ):
+                result = asyncio.run(generate())
+            record = papers.get_paper(path, result["paper_id"])
+            assert record["draft"]["sections"][0]["paragraphs"][0].startswith(prefix)
+            assert record["generation"]["editorial_two_pass"] is True
+            assert record["generation"]["editorial_provider_calls"] == sum(
+                name.startswith("sigma_editorial_") for name in calls
+            )
+            assert calls.count("sigma_editorial_localproseedits") == 1
+            assert batch_progress == [
+                (0, 1, "Editing paragraphs"),
+                (1, 1, "Editing paragraphs"),
+                (1, 2, "Reviewing edits"),
+                (2, 2, "Reviewing edits"),
+            ]
+            if outcome == "accepted":
+                assert record["draft"]["sections"][0]["heading"] == "What the evidence establishes"
+                assert record["editorial_document"]["candidate"] == record["draft"]
+                assert record["editorial_revision"]["candidate"] != record["draft"]
+            else:
+                assert record["editorial_revision"]["candidate"] == record["draft"]
+            if outcome in {"accepted", "resume"}:
+                assert record["editorial_document"]["status"] == "accepted"
+            elif outcome == "skip":
+                assert record["generation"]["optional_stages"]["editorial_revision"] == "skipped"
+            elif outcome == "budget":
+                assert (
+                    record["editorial_document_diagnostic"] == "Editorial attempt budget exhausted."
+                )
+                assert record["generation"]["editorial_document_calls"] == 2
+            else:
+                assert record["editorial_document_diagnostic"] == (
+                    "TimeoutError" if outcome == "timeout" else "ProjectError"
+                )
+            assert papers.get_pdf(path, result["paper_id"]) == b"%PDF-fixture"
+            if outcome in {"accepted", "skip"}:
+                asyncio.run(
+                    paper_rewind.create(
+                        path,
+                        result["paper_id"],
+                        view.project.id,
+                        record["pdf_sha256"],
+                        "validation",
+                        auth=account,
+                        config=config,
+                    )
+                )
+                work = papers._load_work(path)
+                assert work is not None and work["editorial_two_pass"] is True
+                assert papers._editorial_accepted_draft(work).model_dump() == record["draft"]
+                assert (
+                    work["editorial_provider_calls"]
+                    == record["generation"]["editorial_provider_calls"]
+                )
+                assert papers.get_pdf(path, result["paper_id"]) == b"%PDF-fixture"
+
+
+def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip() -> None:
+    """Persist skip/undo, cancel a late proofreader and publish validated authored work."""
+    from sigma import paper_editorial_revision, paper_scores
+
+    for editorial_failure in ("ancestry", "provider", "saved ancestry", "local provider"):
+        with TemporaryDirectory() as temporary:
+            path = str(Path(temporary) / "optional-stages.sigma")
+            view = initialize_project(Path(path), "Optional stages", "Keep evidence")
+            identity = "fixture"
+            account = {"identity": identity, "mode": "api_key", "token": "unused"}
+            config = {"available": True, "model": "fixture-model", "reasoning_effort": "low"}
+            proof_started = asyncio.Event()
+            cancelled = asyncio.Event()
+            score_started = asyncio.Event()
+            score_cancelled = asyncio.Event()
+            skip_active_score = editorial_failure in {"provider", "local provider"}
+            seen: list[str] = []
+            author_calls: list[str] = []
+            fixture = EditorialFixture()
+
+            async def author(*_args, _view=view, _config=config, _calls=author_calls, **_kwargs):
+                _calls.append(_view.project.id)
+                return draft(f"project:{_view.project.id}"), _config["model"]
+
+            real_fits = paper_editorial_revision._fits
+
+            def fits(payload, instructions, model, _failure=editorial_failure, _fits=real_fits):
+                children = payload.get("children", [])
+                if _failure in {"ancestry", "saved ancestry"} and (
+                    model is paper_editorial_revision.Plan
+                    or model is paper_editorial_revision.Summary
+                    and len(children) > 1
+                ):
+                    return False
+                return _fits(payload, instructions, model)
+
+            async def provider(
+                value,
+                binding,
+                settings,
+                *,
+                _started=proof_started,
+                _cancelled=cancelled,
+                _fixture=fixture,
+                _failure=editorial_failure,
+                **kwargs,
+            ):
+                if _failure == "provider" and kwargs["schema_name"] == "sigma_editorial_diagnosis":
+                    raise ProjectError("Editorial provider temporarily unavailable.")
+                if _failure == "local provider" and kwargs["schema_name"].startswith(
+                    "sigma_editorial_"
+                ):
+                    raise ProjectError("Editorial provider temporarily unavailable.")
+                if kwargs["schema_name"] == "sigma_tex_proofread_patches":
+                    _started.set()
+                    try:
+                        await asyncio.Future()
+                    except asyncio.CancelledError:
+                        _cancelled.set()
+                return await _fixture.structured_provider(value, binding, settings, **kwargs)
+
+            async def observe(event, _seen=seen, _path=path, _active_score=skip_active_score):
+                _seen.append(event["stage"])
+                if (
+                    not _active_score
+                    and event["stage"] == "validation"
+                    and event["state"] == "active"
+                ):
+
+                    def toggle(skip):
+                        return papers.set_optional_stage_skip(
+                            _path, "scoring", skip=skip, expected_run_id=event["run_id"]
+                        )
+
+                    assert toggle(True)["scoring"] == "pending"
+                    pending = papers._load_work(_path)
+                    assert pending is not None
+                    assert pending["optional_stages"]["scoring"] == "pending"
+                    assert "scoring" not in toggle(False)
+                    undone = papers._load_work(_path)
+                    assert undone is not None
+                    assert "scoring" not in undone["optional_stages"]
+                    assert toggle(True)["scoring"] == "pending"
+
+            async def score(
+                score_path,
+                paper_id,
+                *_args,
+                _enabled=skip_active_score,
+                _started=score_started,
+                _cancelled=score_cancelled,
+                **_kwargs,
+            ):
+                assert _enabled, "Score was skipped before dispatch"
+                assert papers.get_pdf(score_path, paper_id) == b"%PDF-fixture"
+                _started.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    _cancelled.set()
+
+            async def run(
+                _path=path,
+                _view=view,
+                _started=proof_started,
+                _notice=observe,
+                _identity=identity,
+                _active_score=skip_active_score,
+                _score_started=score_started,
+                _editorial_failure=editorial_failure,
+            ):
+                generation = asyncio.create_task(
+                    papers.generate(
+                        _path,
+                        _identity,
+                        _view.project.id,
+                        progress=_notice,
+                        editorial_attention="local"
+                        if _editorial_failure == "local provider"
+                        else None,
+                    )
+                )
+                proof_wait = asyncio.create_task(_started.wait())
+                try:
+                    done, _ = await asyncio.wait(
+                        {generation, proof_wait}, timeout=10, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if generation in done:
+                        return await generation
+                    assert proof_wait in done
+                    papers.set_optional_stage_skip(
+                        _path, "proofreading", skip=True, expected_run_id=None
+                    )
+                    if _active_score:
+                        await asyncio.wait_for(_score_started.wait(), timeout=10)
+                        papers.set_optional_stage_skip(
+                            _path, "scoring", skip=True, expected_run_id=None
+                        )
+                    return await generation
+                finally:
+                    proof_wait.cancel()
+                    if not generation.done():
+                        generation.cancel()
+                        await asyncio.gather(generation, return_exceptions=True)
+
+            with (
+                patch.object(
+                    papers, "auth_context", new=lambda _a=account: asyncio.sleep(0, result=_a)
+                ),
+                patch.object(
+                    papers,
+                    "configuration",
+                    new=lambda _c=config, **_kw: asyncio.sleep(0, result=_c),
+                ),
+                patch.object(papers, "_provider", new=author),
+                patch.object(paper_editorial_revision, "_fits", new=fits),
+                patch.object(papers, "_provider_structured", new=provider),
+                patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+                patch.object(paper_scores, "score_paper", new=score),
+                mock_pdf_inspection(),
+            ):
+                if editorial_failure == "saved ancestry":
+                    real_revise = papers._revise_paper_manuscript
+
+                    async def stop_before_fallback(*args, _revise=real_revise, **kwargs):
+                        try:
+                            return await _revise(*args, **kwargs)
+                        except ProjectError as exc:
+                            assert "cannot fit complete ancestry" in str(exc)
+                            raise asyncio.CancelledError from exc
+
+                    with patch.object(papers, "_revise_paper_manuscript", new=stop_before_fallback):
+                        try:
+                            asyncio.run(papers.generate(path, identity, view.project.id))
+                        except asyncio.CancelledError:
+                            pass
+                        else:
+                            raise AssertionError("Expected a stopped editorial checkpoint")
+                    saved = papers._load_work(path)
+                    assert saved is not None
+                    assert saved["editorial_revision"]["status"] == "failed"
+                result = asyncio.run(run())
+            record = papers.get_paper(path, result["paper_id"])
+            assert author_calls == [view.project.id]
+            assert cancelled.is_set()
+            assert "validation" in seen and "compile" in seen
+            assert record["generation"]["optional_stages"] == {
+                "editorial_revision": "failed"
+                if editorial_failure == "local provider"
+                else "skipped",
+                "proofreading": "skipped",
+                "scoring": "skipped",
+            }
+            assert "editorial_revision" not in record
+            diagnostic = record["editorial_skip_diagnostic"]
+            if editorial_failure in {"ancestry", "saved ancestry"}:
+                assert "cannot fit complete ancestry" in diagnostic
+                assert fixture.calls.count("sigma_editorial_summary") >= 2
+            else:
+                assert "temporarily unavailable" in diagnostic
+            if editorial_failure == "local provider":
+                assert record["generation"]["editorial_attention"] == "local"
+                assert record["generation"]["editorial_provider_calls"] == 1
+                listed = papers.list_papers(path)
+                assert listed[0]["editorial_skip_diagnostic"] == diagnostic
+            assert record["score"] is None
+            assert "finishing" in seen and "complete" in seen
+            assert score_cancelled.is_set() is skip_active_score
+            assert record["generation"]["proofreading"]["provider_calls_attempted"] == 1
+
+
 def test_failed_diagnosis_checkpoint_resumes_without_rewriting() -> None:
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "diagnosis-resume.sigma"
@@ -5343,6 +5877,20 @@ def test_reader_disclosure_projection_requires_assessed_exact_fact() -> None:
     assert output.limitations[0] in assessed
     assert boundary in render(14, {disclosures[0]["id"]})
     assert fact in render(14, {boundary_id})
+
+    retained = papers._tex(
+        output,
+        [],
+        "a" * 64,
+        editorial_revision=True,
+        material_omissions=[{"source_ref": "fixture", "reason": "bounded selection"}],
+        publication_boundaries=[],
+        editorial_disclosures=disclosures,
+        editorial_disclosures_to_render=all_ids,
+        paper_render_revision=14,
+    )
+    assert retained.count(fact) == 1
+    assert retained.count(boundary) == 1
 
     omissions = [{"source_ref": "fixture", "reason": "bounded selection"}]
     with (

@@ -974,6 +974,17 @@ with sync_playwright() as playwright:
         abs((popup_box["x"] + popup_box["width"]) - (close_box["x"] + close_box["width"]) - 11) <= 2
     ), (popup_box, close_box)
     assert abs(close_box["y"] - popup_box["y"] - 9) <= 2, (popup_box, close_box)
+    attention = paper_options.get_by_role("combobox", name="Editorial attention")
+    expect(attention).to_have_text("Local")
+    attention.focus()
+    attention.press("ArrowDown")
+    expect(page.get_by_role("listbox", name="Editorial attention")).to_be_visible()
+    page.get_by_role("option", name="Document").press("Enter")
+    expect(attention).to_have_text("Document")
+    expect(paper_options.get_by_text("Experimental.", exact=False)).to_be_visible()
+    attention.click()
+    page.get_by_role("option", name="Local").click()
+    expect(paper_options.get_by_role("checkbox", name="Automatically score paper")).to_be_checked()
     paper_close.click()
     expect(paper_options).to_have_count(0)
     # Regression: editing the Project description swaps the toolbar pencil for
@@ -1313,6 +1324,7 @@ with sync_playwright() as playwright:
         "elapsed_seconds": 90,
     }
     reached_case = {"stage": "planning"}
+    checkpoint_stages = ["started", "review", "evidence", "planning"]
     checkpoint_reads = []
 
     def planning_progress(route):
@@ -1323,7 +1335,7 @@ with sync_playwright() as playwright:
         route.fulfill(
             json={
                 "snapshot_sha256": "a" * 64,
-                "stages": ["started", "review", "evidence", "planning"],
+                "stages": checkpoint_stages,
                 "resume_stage": "planning",
                 "reached_stage": reached_case["stage"],
             }
@@ -1331,6 +1343,29 @@ with sync_playwright() as playwright:
 
     page.route("**/api/projects/papers/progress?*", planning_progress)
     page.route("**/api/projects/papers/unfinished-checkpoints?*", planning_checkpoints)
+
+    progress_case.update(
+        stage="editorial_revision",
+        current=1,
+        total=3,
+        detail="Editing paragraphs",
+    )
+    page.reload()
+    revise_step = page.locator(
+        ".papers-pane .paper-draft-card [data-paper-step='Editorial Revision']"
+    )
+    expect(revise_step.locator("strong")).to_have_text("Revising (1/3)", timeout=10000)
+    expect(revise_step.locator(".paper-activity-line")).to_have_text("Editing paragraphs")
+    for completed_batches in (2, 3):
+        progress_case["current"] = completed_batches
+        expect(revise_step.locator("strong")).to_have_text(
+            f"Revising ({completed_batches}/3)", timeout=10000
+        )
+    progress_case.update(current=3, total=4, detail="Reviewing edits")
+    expect(revise_step.locator("strong")).to_have_text("Revising (3/4)", timeout=10000)
+    expect(revise_step.locator(".paper-activity-line")).to_have_text("Reviewing edits")
+    progress_case.update(stage="planning", current=None, total=None)
+    progress_case.pop("detail")
 
     def assert_unreached_paper_steps():
         card = page.locator(".papers-pane .paper-draft-card").first
@@ -1353,6 +1388,11 @@ with sync_playwright() as playwright:
         for label in ("Write sections", "Validate", "Proofread", "Generate PDF", "Score", "Finish"):
             future = timeline.locator(f"[data-paper-step='{label}']")
             expect(future).to_be_visible()
+            if progress_case["status"] == "active" and label in {"Proofread", "Score"}:
+                action = future.get_by_role("button", name=f"Skip {label}", exact=True)
+                expect(action).to_have_attribute("data-tooltip", "Skip")
+                expect(future.get_by_role("button")).to_have_count(1)
+                continue
             expect(future.locator("button, [tabindex], [data-tooltip]")).to_have_count(0)
             assert future.get_attribute("data-tooltip") is None
             assert (
@@ -1409,6 +1449,25 @@ with sync_playwright() as playwright:
     assert_paper_heartbeat("Starting", queued=True)
     progress_case.update(status="active", stage="planning")
     timeline = assert_unreached_paper_steps()
+    skip_requests = []
+
+    def skip_stage(route):
+        body = route.request.post_data_json
+        skip_requests.append((body["stage"], body["skip"]))
+        status = {"proofreading": "pending"} if body["skip"] else {}
+        progress_case["optional_stages"] = status
+        route.fulfill(json={"optional_stages": status})
+
+    page.route("**/api/projects/papers/skip-stage", skip_stage)
+    proofread = timeline.locator("[data-paper-step='Proofread']")
+    proofread.get_by_role("button", name="Skip Proofread", exact=True).click()
+    undo = proofread.get_by_role("button", name="Don't skip Proofread", exact=True)
+    expect(undo).to_have_attribute("data-tooltip", "Don't skip")
+    expect(proofread.get_by_text("Will skip", exact=True)).to_be_visible()
+    undo.click()
+    expect(proofread.get_by_role("button", name="Skip Proofread", exact=True)).to_be_visible()
+    assert skip_requests == [("proofreading", True), ("proofreading", False)]
+    page.unroute("**/api/projects/papers/skip-stage", skip_stage)
     assert_paper_heartbeat("Planning")
     assert_project_heartbeat()
     expect(timeline.locator("[data-paper-step='Starting'].is-past")).to_be_visible()
@@ -1448,6 +1507,34 @@ with sync_playwright() as playwright:
         expect(
             timeline.get_by_role("button", name="Restart paper at step Planning")
         ).to_be_visible()
+
+    # A skipped editorial stage remains restartable. Its durable restart
+    # boundary is Writing, since the revision pass consumes that manuscript.
+    progress_case.update(
+        status="failed",
+        stage="editorial_revision",
+        resume_stage="validation",
+        editorial_stage_version=1,
+        optional_stages={"editorial_revision": "skipped"},
+    )
+    reached_case["stage"] = "validation"
+    checkpoint_stages.append("writing")
+    page.reload()
+    revise_card = page.locator(".papers-pane .paper-draft-card").first
+    revise_timeline = revise_card.locator(".paper-stage-list")
+    revise_button = revise_timeline.get_by_role(
+        "button", name="Restart paper at step Editorial Revision", exact=True
+    )
+    expect(revise_button).to_be_visible(timeout=10000)
+    expect(revise_button).to_be_enabled()
+    expect(revise_button).to_have_attribute(
+        "data-tooltip", "Restart paper at step Editorial Revision"
+    )
+    revise_button.click()
+    revise_restart = page.get_by_role("dialog", name="Confirm unfinished paper restart")
+    expect(revise_restart).to_contain_text("Restart paper at Write sections?")
+    revise_restart.get_by_role("button", name="Cancel").click()
+    expect(revise_restart).to_have_count(0)
 
     page.unroute("**/api/projects/papers/unfinished-checkpoints?*", planning_checkpoints)
     page.unroute("**/api/projects/papers/progress?*", planning_progress)
@@ -1548,6 +1635,8 @@ with sync_playwright() as playwright:
             "reasoning_effort": "high",
             "call_limit": 1,
             "publication_status": "proofreading_complete",
+            "editorial_stage_version": 1,
+            "optional_stages": {"editorial_revision": "skipped"},
         },
     }
     page.route(
@@ -1704,9 +1793,11 @@ with sync_playwright() as playwright:
 
     # Verify a real Play dispatch (locally intercepted, never sent to AI).
     dispatched: list[str] = []
+    dispatch_payloads: list[dict] = []
 
     def simulate_generation(route):
         dispatched.append(route.request.method)
+        dispatch_payloads.append(route.request.post_data_json)
         route.fulfill(status=409, json={"error": "Fixture paper dispatch intercepted"})
 
     page.route("**/api/projects/papers", simulate_generation)
@@ -1997,6 +2088,11 @@ with sync_playwright() as playwright:
                             "label": "Writing",
                             "description": "Rewrite from the frozen evidence.",
                         },
+                        {
+                            "id": "editorial_revision",
+                            "label": "Editorial Revision",
+                            "description": "Retry revision from the archived manuscript.",
+                        },
                     ],
                 }
             )
@@ -2043,6 +2139,7 @@ with sync_playwright() as playwright:
         "Extract evidence",
         "Planning",
         "Write sections",
+        "Editorial Revision",
         "Validate",
         "Proofread",
         "Generate PDF",
@@ -2051,6 +2148,38 @@ with sync_playwright() as playwright:
             paper_row.get_by_role("button", name=f"Restart paper at step {step}")
         ).to_be_visible()
     assert paper_row.get_by_role("button", name="Restart paper at step Finish").count() == 0
+    revise_restart_button = paper_row.get_by_role(
+        "button", name="Restart paper at step Editorial Revision"
+    )
+    skipped_revision = paper_row.locator(
+        ".paper-stage-list li[data-paper-step='Editorial Revision']"
+    )
+    expect(skipped_revision).to_have_class("is-skipped")
+    assert skipped_revision.evaluate("node => getComputedStyle(node, '::before').content") == '"✗"'
+    assert (
+        skipped_revision.evaluate("node => getComputedStyle(node, '::before').color")
+        == "rgb(239, 168, 154)"
+    )
+    assert skipped_revision.evaluate(
+        """step => {
+            const marker = getComputedStyle(step, '::before');
+            const label = getComputedStyle(step.querySelector('.paper-step-restart'));
+            const outcome = getComputedStyle(step.querySelector('.paper-step-outcome'));
+            return [marker, label, outcome].map(style => [style.gridColumn, style.gridRow]);
+        }"""
+    ) == [["1", "1"], ["2", "1"], ["2", "2"]]
+    assert (
+        skipped_revision.locator("strong").evaluate("node => getComputedStyle(node).color")
+        == "rgb(220, 231, 240)"
+    )
+    expect(revise_restart_button).to_have_attribute(
+        "data-tooltip", "Restart paper at step Editorial Revision"
+    )
+    revise_restart_button.click()
+    revise_restart_dialog = page.get_by_role("dialog", name="Confirm paper restart")
+    expect(revise_restart_dialog).to_contain_text("Restart paper 1 at Editorial Revision?")
+    revise_restart_dialog.get_by_role("button", name="Cancel").click()
+    expect(revise_restart_dialog).to_have_count(0)
     # The old shaded buttons are now transparent with underline only on hover.
     hover_style = start_button.evaluate("""button => {
       const base = getComputedStyle(button);
@@ -2148,6 +2277,9 @@ with sync_playwright() as playwright:
         lambda response: "/api/projects/papers/preflight?" in response.url and response.ok
     ):
         page.get_by_role("button", name="Start Paper", exact=True).click()
+        expect(
+            page.locator('.paper-draft-card [data-paper-step="Editorial Revision"]')
+        ).to_be_visible()
     notice = page.get_by_role("alert", name="Paper generation feedback")
     expect(notice.locator("p").first).to_have_text(start_error)
     expect(new_paper).to_be_enabled()
@@ -2188,12 +2320,125 @@ with sync_playwright() as playwright:
     expect(notice).to_have_count(0)
 
     # A new attempt can pass preflight and reach the existing POST fixture.
+    page.get_by_role("button", name="Include in paper").click()
+    paper_options.get_by_role("checkbox", name="Automatically score paper").uncheck()
+    paper_close.click()
     new_paper.click()
     page.get_by_role("button", name="Start Paper", exact=True).click()
     expect(notice).to_contain_text("Fixture paper dispatch intercepted")
     assert len(dispatched) == before_dispatch + 1, dispatched
+    assert dispatch_payloads[-1]["automatically_score_paper"] is False
+    assert dispatch_payloads[-1]["editorial_attention"] == "local"
     expect(notice).not_to_contain_text(start_error)
     notice.get_by_role("button", name="Dismiss paper generation notice").click()
+
+    # A published PDF moves from active scoring to its saved card on Skip.
+    # The idle collaboration poll must leave an older restart receipt alone.
+    score_progress = {
+        "status": "active",
+        "stage": "scoring",
+        "current": None,
+        "total": None,
+        "started_at": saved_paper["created_at"],
+        "elapsed_seconds": 93,
+        "editorial_stage_version": 1,
+        "detail": "Waiting for scoring provider response",
+    }
+    scoring_run = {
+        "run_id": "b" * 32,
+        "number": 1,
+        "status": "active",
+        "paper_id": saved_paper["paper_id"],
+        "can_control": True,
+        "preflight_needed": False,
+        "progress": score_progress,
+    }
+    older_run = {
+        "run_id": "d" * 32,
+        "number": 2,
+        "status": "interrupted",
+        "can_control": True,
+        "can_resume": True,
+        "preflight_needed": False,
+        "progress": {
+            **score_progress,
+            "status": "interrupted",
+            "stage": "queued",
+            "detail": "Restart checkpoint prepared · ready to resume",
+        },
+    }
+    score_skips = []
+
+    def score_progress_fixture(route):
+        runs = [scoring_run, older_run] if score_skips else [scoring_run]
+        route.fulfill(json={"progress": score_progress, "runs": runs})
+
+    def finish_without_score(route):
+        score_skips.append(route.request.post_data_json)
+        stages = {"editorial_revision": "failed", "scoring": "skipped"}
+        saved_paper["editorial_skip_diagnostic"] = (
+            "Independent editorial assessment rejected local edits."
+        )
+        saved_paper["generation"]["optional_stages"] = stages
+        scoring_run["status"] = "complete"
+        score_progress.update(status="complete", stage="complete", optional_stages=stages)
+        route.fulfill(json={"optional_stages": {"scoring": "pending"}})
+
+    page.route("**/api/projects/papers/progress?*", score_progress_fixture)
+    page.route("**/api/projects/papers/skip-stage", finish_without_score)
+    page.route(
+        "**/api/projects/collaboration?*",
+        lambda route: route.fulfill(
+            json={
+                "owner": "fixture@example.com",
+                "you": "fixture@example.com",
+                "collaborators": [],
+                "revision": 0,
+                "shared": True,
+            }
+        ),
+    )
+    paper_fixture["scored"] = False
+    page.reload()
+    active_score = page.locator(".paper-draft-card").get_by_role("button", name="Skip Score")
+    expect(active_score).to_be_visible()
+    before_skip = len(api_requests)
+    active_score.click()
+    final_card = page.locator('[data-paper-id="fixture-paper-1"]')
+    expect(final_card.locator('[data-paper-step="Finish"]')).to_have_text("Finished")
+    expect(final_card.locator('[data-paper-step="Score"]')).to_contain_text("Skipped.")
+    expect(final_card.locator('[data-paper-step="Editorial Revision"]')).to_contain_text(
+        "Did not complete."
+    )
+    expect(final_card).to_contain_text(
+        "Editorial Revision did not complete: Independent editorial assessment rejected local edits."
+    )
+    skipped_score = final_card.locator('[data-paper-step="Score"]')
+    assert skipped_score.evaluate(
+        """step => {
+            const marker = getComputedStyle(step, '::before');
+            const label = getComputedStyle(step.querySelector('.paper-step-restart, strong'));
+            return [marker.content, marker.color, marker.gridRow, label.gridRow];
+        }"""
+    ) == ['"✗"', "rgb(239, 168, 154)", "1", "1"]
+    older_card = page.locator(f'[data-paper-run="{older_run["run_id"]}"]')
+    expect(older_card).to_be_visible()
+    with page.expect_response(
+        lambda response: (
+            "/api/projects/papers/progress?" in response.url and "run_id=" not in response.url
+        )
+    ):
+        pass
+    expect(older_card.get_by_role("button", name="Expand steps for Paper 2")).to_be_visible()
+    expect(final_card.locator('[data-paper-step="Finish"]')).to_be_visible()
+    assert len(score_skips) == 1
+    assert score_skips[0]["run_id"] == scoring_run["run_id"]
+    assert score_skips[0]["stage"] == "scoring" and score_skips[0]["skip"] is True
+    assert not [
+        url
+        for url, body in api_requests[before_skip:]
+        if body is not None and any(action in url for action in ("/restart", "/rewind", "/cancel"))
+    ]
 
     assert not errors, errors
     browser.close()

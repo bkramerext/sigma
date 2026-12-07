@@ -762,10 +762,17 @@ async def _exclusive_scoring_lease(path: str, paper_id: str):
 
 
 async def _persist_score(
-    path: str, paper_id: str, score: dict[str, Any], expected_project_id: str
+    path: str,
+    paper_id: str,
+    score: dict[str, Any],
+    expected_project_id: str,
+    *,
+    before_save: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     deadline = monotonic() + SCORE_PERSIST_WAIT_SECONDS
     while True:
+        if before_save is not None:
+            before_save()
         try:
             return _save_score(path, paper_id, score, expected_project_id=expected_project_id)
         except _ScorePersistenceBusy:
@@ -962,6 +969,11 @@ async def score_paper(
                     task = asyncio.current_task()
                     if task is not None and task.cancelling():
                         raise asyncio.CancelledError
+
+                    def check_skip() -> None:
+                        if origin == "automatic" and not owner.manual_requested:
+                            papers.reject_skipped_automatic_score(path)
+
                     set_phase("Saving score")
                     judgment = ProjectPaperJudgment.model_validate(result)
                     persisted = await _persist_score(
@@ -969,6 +981,7 @@ async def score_paper(
                         paper_id,
                         _make_project_score(judgment, sha, payload, instructions),
                         expected_project_id,
+                        before_save=check_skip,
                     )
                     # The score itself is authoritative. Failure to update the
                     # advisory receipt cannot invalidate an already saved score.

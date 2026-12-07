@@ -13,9 +13,9 @@ import stat
 import unicodedata
 import zlib
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar, copy_context
 from copy import deepcopy
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -23,7 +23,7 @@ from itertools import pairwise
 from math import cos, pi, sin
 from pathlib import Path
 from time import monotonic
-from typing import Annotated, Any, Literal, NotRequired, Protocol, TypedDict
+from typing import Annotated, Any, Literal, NotRequired, Protocol, TypedDict, TypeVar
 from uuid import uuid4
 
 import httpx
@@ -146,6 +146,7 @@ class PaperProgressEvent(TypedDict):
     substep_started_at: NotRequired[str | None]
     run_id: NotRequired[str]
     automatically_score_paper: NotRequired[bool]
+    optional_stages: NotRequired[dict[str, str]]
 
 
 PaperProgressCallback = Callable[[PaperProgressEvent], Awaitable[None]]
@@ -309,6 +310,7 @@ async def _paper_operation(
     key = _paper_state_key(path)
     gate = _paper_gate()
     admitted = False
+    pending_skips: dict[str, str] = {}
     now = _now()
     async with gate:
         if key in _busy_paper_projects:
@@ -316,10 +318,17 @@ async def _paper_operation(
         if generating and len(_paper_waiters) >= MAX_QUEUED_PAPER_GENERATIONS:
             raise ProjectError("Paper queue is full; retry after an existing paper finishes")
         if generating:
+            _optional_stage_context[key] = copy_context()
+            previous_queue = _read_queue_status(path) or {}
+            pending_skips = previous_queue.get("optional_stages", {})
             # Commit a tiny, private queue receipt before acknowledging the
             # request. A backend crash must not silently erase a waiting job.
             _write_queue_status(
-                path, "queued", now, automatically_score_paper=automatically_score_paper
+                path,
+                "queued",
+                now,
+                automatically_score_paper=automatically_score_paper,
+                optional_stages=pending_skips,
             )
         _busy_paper_projects.add(key)
         if generating:
@@ -332,6 +341,7 @@ async def _paper_operation(
                 "started_at": now,
                 "updated_at": now,
                 "elapsed_seconds": 0,
+                **({"optional_stages": pending_skips} if pending_skips else {}),
                 **(
                     {"automatically_score_paper": automatically_score_paper}
                     if automatically_score_paper is not None
@@ -370,7 +380,15 @@ async def _paper_operation(
                             "status": "running",
                         }
                     _write_progress_status(
-                        path, {**prior, "automatically_score_paper": automatically_score_paper}
+                        path,
+                        {
+                            **prior,
+                            "automatically_score_paper": automatically_score_paper,
+                            "optional_stages": {
+                                **prior.get("optional_stages", {}),
+                                **_queued_progress[key].get("optional_stages", {}),
+                            },
+                        },
                     )
                 # Never start provider work with a stale queued receipt.
                 _clear_queue_status(path)
@@ -387,6 +405,11 @@ async def _paper_operation(
     finally:
         async with gate:
             _busy_paper_projects.discard(key)
+            unadmitted_skips = (
+                _queued_progress.get(key, {}).get("optional_stages", pending_skips)
+                if generating
+                else {}
+            )
             _queued_progress.pop(key, None)
             if generating:
                 if not admitted:
@@ -408,6 +431,7 @@ async def _paper_operation(
                             if critical
                             else "Cancelled before paper generation began; no provider calls were made.",
                             automatically_score_paper=automatically_score_paper,
+                            optional_stages=unadmitted_skips,
                         )
                     except (OSError, ProjectError):
                         logging.getLogger("sigma.lifecycle").error(
@@ -449,6 +473,150 @@ def _clear_live_progress(key: str) -> None:
 # Hold strong references to running authoring tasks independently of SSE clients.
 # Losing a browser connection must never cancel an already dispatched AI call.
 _generation_tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
+OptionalPaperStage = Literal["editorial_revision", "proofreading", "scoring"]
+_StageResult = TypeVar("_StageResult")
+_OPTIONAL_PAPER_STAGES = ("editorial_revision", "proofreading", "scoring")
+_AFTER_OPTIONAL_STAGE = {
+    "editorial_revision": {"validation", "proofreading", "compile", "pdf_check", "scoring"},
+    "proofreading": {"compile", "pdf_check", "scoring"},
+    "scoring": set(),
+}
+_optional_stage_work: dict[str, dict[str, Any]] = {}
+_optional_stage_context: dict[str, Context] = {}
+_optional_stage_tasks: dict[str, tuple[OptionalPaperStage, asyncio.Task[Any]]] = {}
+
+
+def _valid_optional_stages(value: Any) -> bool:
+    return isinstance(value, dict) and all(
+        stage in _OPTIONAL_PAPER_STAGES and status in ("pending", "skipped", "complete", "failed")
+        for stage, status in value.items()
+    )
+
+
+def reject_skipped_automatic_score(path: str) -> None:
+    work = _optional_stage_work.get(_paper_state_key(path), {})
+    if work.get("optional_stages", {}).get("scoring") in {"pending", "skipped"}:
+        raise asyncio.CancelledError
+
+
+def set_optional_stage_skip(
+    path: str, stage: OptionalPaperStage, *, skip: bool, expected_run_id: str | None
+) -> dict[str, str]:
+    key = _paper_state_key(path)
+    work = _optional_stage_work.get(key)
+    progress = _active_progress.get(key)
+    queued = _queued_progress.get(key)
+    if work is None and queued is not None:
+        stages = dict(queued.get("optional_stages", {}))
+        prior = _read_progress_status(path) or {}
+        if (
+            stage not in _OPTIONAL_PAPER_STAGES
+            or not skip
+            and stages.get(stage) != "pending"
+            or prior.get("status") != "complete"
+            and (
+                prior.get("optional_stages", {}).get(stage) in {"skipped", "complete"}
+                or prior.get("resume_stage")
+                in (_AFTER_OPTIONAL_STAGE[stage] | {"score_failed", "finishing"})
+            )
+        ):
+            raise ProjectError("This paper step can no longer be changed.")
+        if skip:
+            stages[stage] = "pending"
+        else:
+            stages.pop(stage)
+        _optional_stage_context[key].run(
+            _write_queue_status,
+            path,
+            "queued",
+            queued["started_at"],
+            automatically_score_paper=queued.get("automatically_score_paper"),
+            optional_stages=stages,
+        )
+        queued["optional_stages"] = stages
+        return stages
+    if (
+        work is None
+        or progress is None
+        or (expected_run_id is not None and progress.get("run_id") != expected_run_id)
+    ):
+        raise ProjectError("This paper is no longer running.")
+    stages = dict(work.get("optional_stages", {}))
+    active = _optional_stage_tasks.get(key)
+    if (
+        stage not in _OPTIONAL_PAPER_STAGES
+        or stages.get(stage) in {"complete", "skipped", "failed"}
+        or stage == "editorial_revision"
+        and work.get("editorial_stage_version") != 1
+        or stage == "scoring"
+        and not work.get("automatically_score_paper", True)
+        or stage == "proofreading"
+        and work.get("proofread_ready") is not None
+        or stage == "editorial_revision"
+        and work.get("validated_draft") is not None
+        or stage == "editorial_revision"
+        and _editorial_finished(work)
+        or progress.get("stage") in {"finishing", "complete", "score_failed"}
+        or progress.get("stage") in _AFTER_OPTIONAL_STAGE[stage]
+        or (active is not None and active[0] == stage and (not skip or active[1].done()))
+        or (not skip and progress.get("stage") == stage)
+        or (not skip and stages.get(stage) != "pending")
+    ):
+        raise ProjectError("This paper step can no longer be changed.")
+    if skip:
+        stages[stage] = "pending"
+    else:
+        stages.pop(stage)
+    if (
+        stage == "scoring"
+        and progress.get("paper_id")
+        and get_paper(path, progress["paper_id"], include_tex=False).get("score") is not None
+    ):
+        raise ProjectError("This paper already has a saved score.")
+    if skip and work.get("optional_stages", {}).get(stage) == "pending":
+        return stages
+    _optional_stage_context[key].run(_save_work, path, {**work, "optional_stages": stages})
+    work["optional_stages"] = stages
+    _set_live_progress(key, {**progress, "optional_stages": stages})
+    if skip and active is not None and active[0] == stage:
+        active[1].cancel()
+    return stages
+
+
+async def _optional_paper_stage(
+    path: str,
+    work: dict[str, Any],
+    stage: OptionalPaperStage,
+    run: Callable[[], Coroutine[Any, Any, _StageResult]],
+) -> _StageResult | None:
+    stages = work.setdefault("optional_stages", {})
+    if stages.get(stage) in {"pending", "skipped"}:
+        stages[stage] = "skipped"
+        _save_work(path, work)
+        return None
+    key = _paper_state_key(path)
+    task = asyncio.create_task(run())
+    _optional_stage_tasks[key] = (stage, task)
+    try:
+        try:
+            result = await task
+        except (Exception, asyncio.CancelledError):
+            parent = asyncio.current_task()
+            if (
+                parent is None
+                or parent.cancelling()
+                or work["optional_stages"].get(stage) != "pending"
+            ):
+                raise
+            result = None
+        stages = work["optional_stages"]
+        stages[stage] = "skipped" if stages.get(stage) == "pending" else "complete"
+        _save_work(path, work)
+        return result if stages[stage] == "complete" else None
+    finally:
+        _optional_stage_tasks.pop(key, None)
+
+
 # Covers the tiny interval between the API accepting a request and
 # generate() registering its inner authoring task. Immediate Stop is reliable.
 _submission_tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
@@ -4572,7 +4740,14 @@ def _align_published_creator(
 
 
 @project_collaboration.fenced_checkpoint
-def _persist_generation_elapsed(path: str, paper_id: str, run_id: str, elapsed: int) -> bool:
+def _persist_generation_elapsed(
+    path: str,
+    paper_id: str,
+    run_id: str,
+    elapsed: int,
+    *,
+    optional_stages: dict[str, str] | None = None,
+) -> bool:
     """Update timing metadata only, preserving the immutable PDF and saved score."""
     descriptor = _paper_version_lock(path, nonblocking=True)
     try:
@@ -4580,9 +4755,15 @@ def _persist_generation_elapsed(path: str, paper_id: str, run_id: str, elapsed: 
         generation = record["generation"]
         if generation.get("progress_run_id") not in {None, run_id}:
             return False
-        if elapsed <= (generation.get("generation_elapsed_seconds") or 0):
+        if optional_stages is None and elapsed <= (
+            generation.get("generation_elapsed_seconds") or 0
+        ):
             return True
-        generation["generation_elapsed_seconds"] = elapsed
+        generation["generation_elapsed_seconds"] = max(
+            elapsed, generation.get("generation_elapsed_seconds") or 0
+        )
+        if optional_stages is not None:
+            generation["optional_stages"] = optional_stages
         encoded = _stored_paper_record_json(record)
         if len(encoded) > MAX_PAPER_BYTES:
             raise ProjectError("Saved paper metadata exceeds the storage limit.")
@@ -4852,6 +5033,25 @@ def _validate_editorial_work(work: Mapping[str, Any]) -> None:
     checkpoint = work.get("editorial_revision")
     disclosures = work.get("editorial_disclosures")
     calls = work.get("editorial_provider_calls", 0)
+    attention = work.get("editorial_attention", "document")
+    two_pass = work.get("editorial_two_pass", False)
+    document = work.get("editorial_document")
+    document_calls = work.get("editorial_document_calls", 0)
+    if (
+        type(two_pass) is not bool
+        or type(document_calls) is not int
+        or not 0 <= document_calls <= paper_editorial_revision.MAX_DOCUMENT_FOLLOWUP_ATTEMPTS
+        or (two_pass and (version != 1 or attention != "document"))
+        or (not two_pass and (document is not None or document_calls))
+        or (document is None and document_calls)
+    ):
+        raise ProjectError("Paper document review checkpoint is invalid.")
+    if attention not in ("none", "local", "document") or (
+        attention == "none" and (checkpoint is not None or calls)
+    ):
+        raise ProjectError("Paper editorial attention is invalid.")
+    if checkpoint is None and calls != 0:
+        raise ProjectError("Paper editorial checkpoint is missing after provider dispatch.")
     if version is None:
         if checkpoint is not None or disclosures is not None or calls:
             raise ProjectError("Historical Paper checkpoint contains unversioned editorial work.")
@@ -4878,13 +5078,35 @@ def _validate_editorial_work(work: Mapping[str, Any]) -> None:
         or len({item["id"] for item in disclosures}) != len(disclosures)
     ):
         raise ProjectError("Paper editorial disclosure inventory is invalid.")
+    local_calls = _validate_editorial_checkpoint(checkpoint, work, disclosures)
+    if document is not None and (
+        not isinstance(document, dict)
+        or not isinstance(checkpoint, dict)
+        or checkpoint.get("status") != "accepted"
+        or document.get("original") != checkpoint.get("candidate")
+        or _validate_editorial_checkpoint(document, work, disclosures) != document_calls
+    ):
+        raise ProjectError("Document review does not match the accepted Local draft.")
+    if local_calls + document_calls != calls:
+        raise ProjectError("Paper editorial attempt ledger does not match provider accounting.")
+    authoritative = _editorial_publication_receipt(work)
+    if (
+        isinstance(work.get("validated_draft"), dict)
+        and authoritative.get("status") == "accepted"
+        and work["validated_draft"]
+        != PaperDraft.model_validate(authoritative["candidate"]).model_dump(mode="json")
+    ):
+        raise ProjectError("Validated manuscript differs from accepted editorial receipt.")
+
+
+def _validate_editorial_checkpoint(
+    checkpoint: Any, work: Mapping[str, Any], disclosures: list[dict] | None
+) -> int:
     if checkpoint is None:
-        if calls != 0:
-            raise ProjectError("Paper editorial checkpoint is missing after provider dispatch.")
         # The frozen disclosure inventory is prepared before the first provider
         # dispatch. It is safe without a checkpoint only while the call count is
         # still zero; the inventory itself was validated above.
-        return
+        return 0
     allowed = {
         "version",
         "identity",
@@ -4903,14 +5125,21 @@ def _validate_editorial_work(work: Mapping[str, Any]) -> None:
         "acceptance",
         "rejections",
         "failure",
+        "synthesis_recovery",
+        "patch_diagnostics",
+        "local_review_scope",
     }
     if (
         not isinstance(checkpoint, dict)
         or set(checkpoint) - allowed
         or checkpoint.get("version") != paper_editorial_revision.VERSION
         or checkpoint.get("status") not in {"running", "accepted", "failed"}
+        or checkpoint.get("local_review_scope")
+        not in (None, "reader_prose", "changed_paragraphs", "paragraph_decisions")
         or not isinstance(checkpoint.get("phase"), str)
         or len(checkpoint["phase"]) > 40
+        or checkpoint.get("synthesis_recovery")
+        not in (None, "diagnosis-1", "diagnosis-2", "assessment-1", "assessment-2")
         or not all(
             isinstance(checkpoint.get(key), str) and re.fullmatch(r"[0-9a-f]{64}", checkpoint[key])
             for key in (
@@ -4933,6 +5162,12 @@ def _validate_editorial_work(work: Mapping[str, Any]) -> None:
         or not isinstance(checkpoint.get("original"), dict)
         or not isinstance(checkpoint.get("units"), dict)
         or len(checkpoint["units"]) > paper_editorial_revision.MAX_PROVIDER_CALLS
+        or not isinstance(checkpoint.get("patch_diagnostics", []), list)
+        or len(checkpoint.get("patch_diagnostics", [])) > 64
+        or any(
+            not isinstance(item, str) or not 1 <= len(item) <= 500
+            for item in checkpoint.get("patch_diagnostics", [])
+        )
         or disclosures is None
         or paper_editorial_revision.digest(disclosures) != checkpoint["required_disclosures_sha256"]
         or paper_editorial_revision.digest(checkpoint["original"]) != checkpoint["original_sha256"]
@@ -4960,7 +5195,9 @@ def _validate_editorial_work(work: Mapping[str, Any]) -> None:
             if (
                 not isinstance(attempt, dict)
                 or set(attempt) != {"status", "usage"}
-                or attempt.get("status") not in {"dispatched", "complete"}
+                or attempt.get("status") not in {"dispatched", "complete", "unavailable"}
+                or attempt.get("status") == "unavailable"
+                and not key.startswith("local-")
                 or not isinstance(attempt.get("usage"), dict)
                 or len(attempt["usage"]) > 32
                 or any(not isinstance(name, str) or len(name) > 100 for name in attempt["usage"])
@@ -4976,7 +5213,7 @@ def _validate_editorial_work(work: Mapping[str, Any]) -> None:
                 raise ProjectError("Paper editorial result receipt is invalid.")
         elif has_result:
             raise ProjectError("Uncertain editorial dispatch has an inconsistent result receipt.")
-    if attempts_total != calls or attempts_total > paper_editorial_revision.MAX_PROVIDER_CALLS:
+    if attempts_total > paper_editorial_revision.MAX_PROVIDER_CALLS:
         raise ProjectError("Paper editorial attempt ledger does not match provider accounting.")
     if checkpoint["status"] == "accepted":
         try:
@@ -4986,11 +5223,10 @@ def _validate_editorial_work(work: Mapping[str, Any]) -> None:
                 disclosures=disclosures,
                 candidate=checkpoint.get("candidate"),
             )
-            accepted = PaperDraft.model_validate(candidate).model_dump(mode="json")
+            PaperDraft.model_validate(candidate)
         except (paper_editorial_revision.EditorialError, ValueError, TypeError, KeyError) as exc:
             raise ProjectError("Paper editorial acceptance receipt is invalid.") from exc
-        if isinstance(work.get("validated_draft"), dict) and work["validated_draft"] != accepted:
-            raise ProjectError("Validated manuscript differs from accepted editorial receipt.")
+    return attempts_total
 
 
 def _load_work(path: str) -> dict[str, Any] | None:
@@ -5043,6 +5279,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "evidence_indexed",
         "evidence_strategy",
         "one_shot_draft",
+        "editorial_restart_draft",
         "editorial_stage_version",
         "editorial_revision",
         "editorial_disclosures",
@@ -5077,6 +5314,13 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "rewind_origin",
         "rewind_validation_done",
         "checkpoint_revalidate_pending",
+        "optional_stages",
+        "editorial_skip_diagnostic",
+        "editorial_attention",
+        "editorial_two_pass",
+        "editorial_document",
+        "editorial_document_calls",
+        "editorial_document_diagnostic",
         "unfinished_restart_request_id",
         "unfinished_restart_stage",
     }
@@ -5108,7 +5352,14 @@ def _load_work(path: str) -> dict[str, Any] | None:
         or re.fullmatch(r"[0-9a-f]{32}", rewind_origin["paper_id"]) is None
         or type(rewind_origin["paper_version"]) is not int
         or rewind_origin["paper_version"] < 1
-        or rewind_origin["stage"] not in {"started", "writing", "validation", "typesetting"}
+        or rewind_origin["stage"]
+        not in {
+            "started",
+            "writing",
+            "editorial_revision",
+            "validation",
+            "typesetting",
+        }
         or not isinstance(rewind_origin["pdf_sha256"], str)
         or re.fullmatch(r"[0-9a-f]{64}", rewind_origin["pdf_sha256"]) is None
     ):
@@ -5172,6 +5423,13 @@ def _load_work(path: str) -> dict[str, Any] | None:
         raise ProjectError("Paper restart validation marker is invalid")
     if "validated_draft" in value:
         PaperDraft.model_validate(value["validated_draft"])
+    if "editorial_restart_draft" in value:
+        if (
+            value.get("editorial_stage_version") != 1
+            or value.get("rewind_origin", {}).get("stage") != "editorial_revision"
+        ):
+            raise ProjectError("Paper editorial restart manuscript provenance is invalid")
+        PaperDraft.model_validate(value["editorial_restart_draft"])
     if "validated_warnings" in value and (
         not isinstance(value["validated_warnings"], list)
         or any(not isinstance(item, str) for item in value["validated_warnings"])
@@ -5339,6 +5597,8 @@ def _load_work(path: str) -> dict[str, Any] | None:
     value.setdefault("one_shot_draft", None)
     if "include_diagrams" in value and type(value["include_diagrams"]) is not bool:
         raise ProjectError("Long-paper diagram selection is invalid")
+    if not _valid_optional_stages(value.get("optional_stages", {})):
+        raise ProjectError("Invalid optional paper stage state.")
     if type(value.get("automatically_score_paper", True)) is not bool:
         raise ProjectError("Paper automatic scoring selection is invalid")
     # Optional diagnostic metadata must never block recovery of paid work.
@@ -5610,6 +5870,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
                         "substep_started_at",
                         "automatically_score_paper",
                         "editorial_stage_version",
+                        "optional_stages",
                     }
                 )
             )
@@ -5758,6 +6019,7 @@ def _save_work(path: str, state: dict[str, Any]) -> None:
                     # The checkpoint is already durable; the small receipt is
                     # advisory and must not turn a committed write into failure.
                     "resume_stage": _unfinished_resume_stage(state),
+                    "optional_stages": state.get("optional_stages", {}),
                 },
             )
         except (OSError, ProjectError) as exc:
@@ -5870,6 +6132,7 @@ def _write_progress_status(path: str, state: dict[str, Any]) -> None:
         "model",
         "reasoning_effort",
         "resume_stage",
+        "optional_stages",
         "automatically_score_paper",
     )
     # Progress frames can arrive after the last durable checkpoint. Keep the
@@ -5920,6 +6183,7 @@ def _read_progress_status(path: str) -> dict[str, Any] | None:
             or not isinstance(state.get("started_at"), str)
             or not isinstance(state.get("updated_at"), str)
             or type(state.get("elapsed_seconds")) is not int
+            or not _valid_optional_stages(state.get("optional_stages", {}))
             or type(state.get("automatically_score_paper", True)) is not bool
             or (
                 "resume_stage" in state
@@ -6128,6 +6392,7 @@ def _write_queue_status(
     reason: str | None = None,
     *,
     automatically_score_paper: bool | None = None,
+    optional_stages: dict[str, str] | None = None,
 ) -> None:
     file = _queue_status_file(path, create=True)
     record: dict[str, Any] = {
@@ -6140,6 +6405,8 @@ def _write_queue_status(
         record["detail"] = reason[:500]
     if automatically_score_paper is not None:
         record["automatically_score_paper"] = automatically_score_paper
+    if optional_stages:
+        record["optional_stages"] = optional_stages
     staged = _stage(file.parent, _json(record))
     try:
         os.replace(staged, file)
@@ -6179,6 +6446,7 @@ def _read_queue_status(path: str) -> dict[str, Any] | None:
             not isinstance(value, dict)
             or value.get("schema_version") != 1
             or value.get("status") not in {"queued", "cancelled", "failed"}
+            or not _valid_optional_stages(value.get("optional_stages", {}))
             or not isinstance(value.get("started_at"), str)
             or not isinstance(value.get("updated_at"), str)
             or (value.get("detail") is not None and not isinstance(value["detail"], str))
@@ -6538,6 +6806,10 @@ def progress_status(path: str) -> dict[str, Any] | None:
             if prior is not None and prior.get("stage") not in {None, "queued"}:
                 state = {
                     **prior,
+                    "optional_stages": {
+                        **prior.get("optional_stages", {}),
+                        **receipt.get("optional_stages", {}),
+                    },
                     "status": ("paused" if receipt["status"] == "queued" else receipt["status"]),
                     "detail": receipt.get("detail") or prior.get("detail"),
                 }
@@ -6568,6 +6840,11 @@ def progress_status(path: str) -> dict[str, Any] | None:
                     "total": None,
                     "started_at": receipt["started_at"],
                     "elapsed_seconds": elapsed,
+                    **(
+                        {"optional_stages": receipt["optional_stages"]}
+                        if receipt.get("optional_stages")
+                        else {}
+                    ),
                     **(
                         {"automatically_score_paper": receipt["automatically_score_paper"]}
                         if "automatically_score_paper" in receipt
@@ -6621,6 +6898,11 @@ def progress_status(path: str) -> dict[str, Any] | None:
     return {
         "status": status,
         "stage": state["stage"],
+        **(
+            {"optional_stages": statuses}
+            if (statuses := _optional_stage_work.get(key, state).get("optional_stages"))
+            else {}
+        ),
         **({"editorial_stage_version": 1} if state.get("editorial_stage_version") == 1 else {}),
         **(
             {"automatically_score_paper": state["automatically_score_paper"]}
@@ -7097,6 +7379,8 @@ def _unfinished_resume_stage(work: Mapping[str, Any] | None) -> str | None:
         return _PAPER_RESTART_PROGRESS[pending]
     if work.get("proofread_ready"):
         return "compile"
+    if work.get("editorial_restart_draft") is not None:
+        return "editorial_revision"
     if work.get("checkpoint_revalidate_pending") is True:
         return "validation"
     if work.get("validated_draft"):
@@ -7212,9 +7496,11 @@ async def restart_unfinished_step(
             key in _generation_tasks and not _generation_tasks[key].done()
         ):
             raise ProjectError("Paper generation is still releasing resources.")
+        ordinal = _PAPER_RESTART_ORDER.index(stage)
         previous_calls = int(work.get("provider_calls", 0))
         previous_calls += int(work.get("publication_compiler_calls", 0))
-        previous_calls += int(work.get("editorial_provider_calls", 0))
+        if ordinal < _PAPER_RESTART_ORDER.index("validation"):
+            previous_calls += int(work.get("editorial_provider_calls", 0))
         previous_calls += int((work.get("proofreading") or {}).get("provider_calls_attempted", 0))
         # Keep the schema-bounded recent history while preserving the separate
         # lifetime provider-call aggregate across arbitrarily many restarts.
@@ -7254,10 +7540,25 @@ async def restart_unfinished_step(
         next_work["unfinished_restart_stage"] = stage
         next_work["include_diagrams"] = bool(work.get("include_diagrams", True))
         next_work["automatically_score_paper"] = work.get("automatically_score_paper", True)
+        next_work["editorial_attention"] = work.get("editorial_attention", "document")
+        if work.get("editorial_two_pass"):
+            next_work["editorial_two_pass"] = True
 
         # Restore only earlier completed stages, never a later result or
         # an ambiguous dispatch marker from the previous authoring attempt.
-        ordinal = _PAPER_RESTART_ORDER.index(stage)
+        for optional, boundary in (("editorial_revision", "validation"), ("proofreading", "pdf")):
+            status = work.get("optional_stages", {}).get(optional)
+            if status == "pending" or (status and ordinal >= _PAPER_RESTART_ORDER.index(boundary)):
+                next_work.setdefault("optional_stages", {})[optional] = status
+        if work.get("optional_stages", {}).get("scoring") == "pending":
+            next_work.setdefault("optional_stages", {})["scoring"] = "pending"
+        if next_work["editorial_attention"] == "none":
+            next_work.setdefault("optional_stages", {})["editorial_revision"] = "skipped"
+        if (
+            next_work.get("optional_stages", {}).get("editorial_revision") == "skipped"
+            and "editorial_skip_diagnostic" in work
+        ):
+            next_work["editorial_skip_diagnostic"] = work["editorial_skip_diagnostic"]
         if ordinal >= _PAPER_RESTART_ORDER.index("evidence"):
             for field in (
                 "writing_sources",
@@ -7310,6 +7611,10 @@ async def restart_unfinished_step(
                 "editorial_stage_version",
                 "editorial_revision",
                 "editorial_disclosures",
+                "editorial_provider_calls",
+                "editorial_document",
+                "editorial_document_calls",
+                "editorial_document_diagnostic",
                 "paper_render_revision",
             ):
                 if field in work:
@@ -8742,6 +9047,8 @@ def _editorial_disclosure_facts(
     facts = _publication_boundaries_for_render(
         draft, package, candidates, 14, math_style=math_style
     )
+    if material_omissions:
+        facts = [fact for fact in facts if fact != _MATERIAL_OMISSION_DISCLOSURE]
     result = [
         {"id": _editorial_disclosure_id(fact), "fact": fact, "source_refs": []}
         for fact in dict.fromkeys(facts)
@@ -9602,6 +9909,7 @@ def _tex(
     reader_reference_map: Mapping[str, str] | None = None,
     editorial_disclosures: list[dict[str, Any]] | None = None,
     editorial_covered_ids: set[str] | None = None,
+    editorial_disclosures_to_render: set[str] | None = None,
     writing_sources: list[dict[str, Any]] | None = None,
     reference_comparison: Mapping[str, Any] | None = None,
     defer_geographic_maps: bool = False,
@@ -9635,6 +9943,12 @@ def _tex(
         and row["id"] in (editorial_covered_ids or set())
         and row["id"] == _editorial_disclosure_id(row["fact"])
     }
+    retained_disclosures = [
+        row["fact"]
+        for row in editorial_disclosures or []
+        if row["id"] in (editorial_disclosures_to_render or set())
+        and row["fact"] != _MATERIAL_OMISSION_DISCLOSURE
+    ]
     wrap_identifiers = paper_render_revision >= 3
     visual_catalog: publication_visuals.ReferenceCatalog | None = None
 
@@ -10916,7 +11230,7 @@ def _tex(
             if normalized not in seen:
                 remaining.append(item)
                 seen.add(normalized)
-        for item in publication_boundaries or []:
+        for item in [*(publication_boundaries or []), *retained_disclosures]:
             if item in covered_disclosures:
                 continue
             normalized = " ".join(item.split())
@@ -10944,6 +11258,9 @@ def _tex(
         if remaining_boundaries:
             parts.append(r"\section{Additional evidence boundaries}")
             parts += [article_paragraph(item) + "\n" for item in remaining_boundaries]
+    if layout is None and not editorial_revision and retained_disclosures:
+        parts.append(r"\section{Research boundaries}")
+        parts += [article_paragraph(item) + "\n" for item in retained_disclosures]
     # Dependencies without a literal name match in a linked paragraph remain
     # visible; never silently drop a valid citation or an unresolved authority.
     outstanding_dependencies = [
@@ -11426,6 +11743,8 @@ async def _provider(
 
 
 def _long_paper_call_timeout(schema_name: str) -> int:
+    if schema_name in paper_editorial_revision.LOCAL_CALL_LIMITS:
+        return paper_editorial_revision.LOCAL_CALL_LIMITS[schema_name]
     return PLANNING_CALL_SECONDS if schema_name == "sigma_long_paper_plan" else CALL_SECONDS
 
 
@@ -11433,6 +11752,8 @@ def _validated_stage_response(raw: Any, model: str, schema_name: str) -> dict[st
     if isinstance(raw, dict) and raw.get("status") == "completed" and raw.get("model") == model:
         return raw
     message = "Provider did not complete the selected long-paper stage"
+    if schema_name in paper_editorial_revision.LOCAL_CALL_LIMITS:
+        raise PaperStageResponseFailure(message, "response_invalid")
     if schema_name != "sigma_long_paper_section":
         raise ProjectError(message)
     diagnosis = "Provider response did not complete"
@@ -11447,6 +11768,13 @@ def _validated_stage_response(raw: Any, model: str, schema_name: str) -> dict[st
 
 
 def _classify_stage_error(exc: ProjectError, schema_name: str) -> ProjectError:
+    if isinstance(exc, IncompleteProviderResponse) and (
+        schema_name in paper_editorial_revision.LOCAL_CALL_LIMITS
+    ):
+        return PaperStageResponseFailure(
+            "Provider did not complete the Local editorial response.",
+            _incomplete_stage_diagnosis(exc.reason),
+        )
     if isinstance(exc, IncompleteProviderResponse) and schema_name == "sigma_long_paper_section":
         return PaperStageResponseFailure(
             "Provider did not complete the selected long-paper stage",
@@ -11463,6 +11791,41 @@ def _classify_stage_error(exc: ProjectError, schema_name: str) -> ProjectError:
     return PaperTransientFailure(
         "Temporary paper-stage provider failure; completed sections remain available."
     )
+
+
+def _parse_structured_stage(
+    raw: dict[str, Any], schema_name: str, response_model: type[BaseModel]
+) -> tuple[BaseModel, str]:
+    local = schema_name in paper_editorial_revision.LOCAL_CALL_LIMITS
+    try:
+        contents = [
+            part
+            for item in raw.get("output", [])
+            if item.get("type") == "message"
+            for part in item.get("content", [])
+        ]
+        if any(part.get("type") == "refusal" for part in contents):
+            if local:
+                raise PaperStageResponseFailure(
+                    "Provider declined a Local editorial batch.", "response_refused"
+                )
+            raise ProjectError("Provider declined a long-paper stage")
+        texts = [part["text"] for part in contents if part.get("type") == "output_text"]
+        if len(texts) != 1:
+            if local:
+                raise PaperStageResponseFailure(
+                    "Provider returned no single Local editorial response.", "response_invalid"
+                )
+            raise ProjectError("Provider returned no single structured long-paper stage")
+        return response_model.model_validate_json(texts[0]), texts[0]
+    except ProjectError:
+        raise
+    except (ValueError, KeyError, TypeError, ValidationError) as exc:
+        if local:
+            raise PaperStageResponseFailure(
+                "Provider returned malformed Local editorial content.", "response_invalid"
+            ) from exc
+        raise
 
 
 async def _provider_structured(
@@ -11746,25 +12109,14 @@ async def _provider_structured(
         transport_phase("Validating scoring response")
         cloud_research.settle_provider_attempt(attempt, raw)
         raw = _validated_stage_response(raw, config["model"], schema_name)
-        contents = [
-            part
-            for item in raw.get("output", [])
-            if item.get("type") == "message"
-            for part in item.get("content", [])
-        ]
-        if any(part.get("type") == "refusal" for part in contents):
-            raise ProjectError("Provider declined a long-paper stage")
-        texts = [part["text"] for part in contents if part.get("type") == "output_text"]
-        if len(texts) != 1:
-            raise ProjectError("Provider returned no single structured long-paper stage")
-        parsed_response = response_model.model_validate_json(texts[0])
+        parsed_response, response_text = _parse_structured_stage(raw, schema_name, response_model)
         if proofread_call:
             stream_log.info(
                 "paper.proofread_response_validated project_id=%s elapsed_s=%.1f "
                 "text_bytes=%d reasoning_events=%d text_events=%d",
                 project_id or "unknown",
                 monotonic() - request_started,
-                len(texts[0].encode("utf-8")),
+                len(response_text.encode("utf-8")),
                 stream_reasoning_events,
                 stream_text_events,
             )
@@ -11785,7 +12137,7 @@ async def _provider_structured(
                 project_id or "unknown",
                 diagnostic_section,
                 monotonic() - request_started,
-                len(texts[0].encode("utf-8")),
+                len(response_text.encode("utf-8")),
                 input_tokens if type(input_tokens) is int else -1,
                 output_tokens if type(output_tokens) is int else -1,
                 reasoning_tokens if type(reasoning_tokens) is int else -1,
@@ -14857,6 +15209,8 @@ async def _proofread_tex_single_pass(
                         project_id=project_id,
                         project_path_value=project_path_value,
                     )
+                    if state.get("optional_stages", {}).get("proofreading") == "pending":
+                        raise asyncio.CancelledError
                     response_received = True
                     break
                 except PaperConnectionFailure:
@@ -15129,7 +15483,9 @@ def _editorial_attempt_count(checkpoint: Mapping[str, Any] | None) -> int:
 
 
 def _recoverable_editorial_unit(work: Mapping[str, Any]) -> str | None:
-    checkpoint = work.get("editorial_revision")
+    if work.get("validated_draft") is not None or work.get("editorial_document_diagnostic"):
+        return None
+    checkpoint = work.get("editorial_document") or work.get("editorial_revision")
     if not isinstance(checkpoint, dict):
         return None
     try:
@@ -15138,8 +15494,63 @@ def _recoverable_editorial_unit(work: Mapping[str, Any]) -> str | None:
         raise ProjectError("Editorial recovery checkpoint is unsafe.") from exc
 
 
+def _paper_requires_editorial_receipt(work: Mapping[str, Any]) -> bool:
+    return work.get("editorial_stage_version") == 1 and (
+        work.get("optional_stages", {}).get("editorial_revision") not in {"skipped", "failed"}
+        or work.get("editorial_two_pass") is True
+        and _editorial_publication_receipt(work).get("status") == "accepted"
+    )
+
+
+def _editorial_generation_diagnostics(work: Mapping[str, Any]) -> list[str]:
+    """Return internal editorial failures for the opt-in generation diagnostics appendix."""
+    diagnostics: list[str] = []
+    for checkpoint_key in ("editorial_revision", "editorial_document"):
+        checkpoint = work.get(checkpoint_key)
+        if isinstance(checkpoint, Mapping):
+            diagnostics.extend(
+                item
+                for item in checkpoint.get("patch_diagnostics", [])
+                if isinstance(item, str) and item.strip()
+            )
+    revision = work.get("editorial_skip_diagnostic")
+    if isinstance(revision, str) and revision.strip():
+        diagnostics.append(f"Editorial Revision did not complete: {revision.strip()}")
+    document = work.get("editorial_document_diagnostic")
+    if isinstance(document, str) and document.strip():
+        diagnostics.append(
+            "Document-level editorial review did not complete; accepted Local edits were retained: "
+            f"{document.strip()}"
+        )
+    return diagnostics
+
+
+def _editorial_publication_receipt(work: Mapping[str, Any]) -> Mapping[str, Any]:
+    document = work.get("editorial_document") or {}
+    return (
+        document if document.get("status") == "accepted" else work.get("editorial_revision") or {}
+    )
+
+
+def _editorial_finished(work: Mapping[str, Any]) -> bool:
+    if work.get("editorial_two_pass"):
+        return (work.get("editorial_document") or {}).get("status") == "accepted" or bool(
+            work.get("editorial_document_diagnostic")
+        )
+    return _editorial_publication_receipt(work).get("status") == "accepted"
+
+
+def _editorial_limit(work: Mapping[str, Any]) -> int:
+    if work.get("editorial_two_pass"):
+        return (
+            paper_editorial_revision.MAX_LOCAL_ATTEMPTS
+            + paper_editorial_revision.MAX_DOCUMENT_FOLLOWUP_ATTEMPTS
+        )
+    return paper_editorial_revision.attempt_limit(work.get("editorial_attention", "document"))
+
+
 def _editorial_accepted_draft(work: Mapping[str, Any]) -> PaperDraft:
-    checkpoint = work.get("editorial_revision")
+    checkpoint = _editorial_publication_receipt(work)
     if not isinstance(checkpoint, dict) or checkpoint.get("snapshot_sha256") != work.get(
         "snapshot_sha256"
     ):
@@ -15192,22 +15603,69 @@ async def _revise_paper_manuscript(
         material_omissions,
         math_style=project_data.get("investigation_type") == "mathematical",
     )
+    log = logging.getLogger("sigma.lifecycle")
+    attention = work.get("editorial_attention", "document")
+    two_pass = work.get("editorial_two_pass", False)
+    paragraph_count = sum(len(section.paragraphs) for section in draft.sections)
+    log.info(
+        "paper.editorial_started project_id=%s attention=%s two_pass=%s sections=%d paragraphs=%d disclosures=%d prior_calls=%d",
+        project_id,
+        attention,
+        two_pass,
+        len(draft.sections),
+        paragraph_count,
+        len(disclosures),
+        int(work.get("editorial_provider_calls", 0)),
+    )
     policy = editorial_guide.instructions(package)
     checkpoint = work.get("editorial_revision")
+    # Bound the provider inventory. The renderer independently derives the
+    # full publication boundaries and retains disclosures without coverage.
+    bounded_disclosures = [
+        {
+            **row,
+            "source_refs": [ref for ref in row["source_refs"] if len(ref) <= 300][:64],
+        }
+        for row in disclosures
+        if 1 <= len(row["fact"]) <= 4000
+    ]
+    if len(bounded_disclosures) > 32:
+        bounded_disclosures = bounded_disclosures[:31] + (
+            bounded_disclosures[-1:] if material_omissions else bounded_disclosures[31:32]
+        )
+    if bounded_disclosures != disclosures:
+        _record_paper_generation_issue(
+            work,
+            "Editorial review used a bounded disclosure inventory. Publication retained "
+            "the full research boundaries and evidence-omission record.",
+        )
+        disclosures = bounded_disclosures
     if checkpoint is None:
+        _validate_editorial_work({**work, "editorial_disclosures": disclosures})
         work["editorial_disclosures"] = disclosures
     elif work.get("editorial_disclosures") != disclosures:
         raise ProjectError("Editorial disclosure facts changed since admission.")
 
+    def recorded_attempts(state: Any) -> int:
+        return (
+            _editorial_attempt_count(state)
+            if isinstance(state, dict) and isinstance(state.get("units"), dict)
+            else 0
+        )
+
     def validate(candidate: dict[str, Any]) -> dict[str, Any]:
         return PaperDraft.model_validate(candidate).model_dump(mode="json")
 
-    def save(state: dict[str, Any]) -> None:
+    def save_pass(state: dict[str, Any], field: str) -> None:
         attempted = _editorial_attempt_count(state)
-        delta = attempted - _editorial_attempt_count(work.get("editorial_revision"))
+        delta = attempted - _editorial_attempt_count(work.get(field))
         if delta not in (0, 1):
             raise ProjectError("Editorial attempt history changed unexpectedly.")
-        work["editorial_revision"] = state
+        if field == "editorial_document" and state.get("status") == "accepted":
+            _validate(PaperDraft.model_validate(state["candidate"]), package)
+        work[field] = state
+        if field == "editorial_document":
+            work["editorial_document_calls"] = attempted
         work["editorial_provider_calls"] = int(work.get("editorial_provider_calls", 0)) + delta
         work["provider_calls_total"] = int(work.get("provider_calls_total", 0)) + delta
         _save_work(path, work)
@@ -15221,48 +15679,243 @@ async def _revise_paper_manuscript(
     ) -> BaseModel:
         _abort_stopping_generation(path)
         _require_browser_presence(path, browser_presence_required)
-        response, _ = await _provider_structured(
-            payload,
-            binding,
-            config,
-            instructions=instructions,
-            schema_name=schema_name,
-            response_model=response_model,
-            project_id=project_id,
-            project_path_value=path,
-            usage_sink=usage,
+        attempt = int(work.get("editorial_provider_calls", 0))
+        started = monotonic()
+        log.info(
+            "paper.editorial_provider_started project_id=%s attention=%s schema=%s call=%d",
+            project_id,
+            attention,
+            schema_name,
+            attempt,
         )
+        local_deadline = paper_editorial_revision.LOCAL_CALL_LIMITS.get(schema_name)
+        try:
+            async with asyncio.timeout(local_deadline):
+                response, _ = await _provider_structured(
+                    payload,
+                    binding,
+                    config,
+                    instructions=instructions,
+                    schema_name=schema_name,
+                    response_model=response_model,
+                    project_id=project_id,
+                    project_path_value=path,
+                    usage_sink=usage,
+                )
+        except asyncio.CancelledError:
+            log.info(
+                "paper.editorial_provider_cancelled project_id=%s schema=%s call=%d elapsed_s=%.1f",
+                project_id,
+                schema_name,
+                attempt,
+                monotonic() - started,
+            )
+            raise
+        except Exception as exc:
+            log.warning(
+                "paper.editorial_provider_failed project_id=%s attention=%s schema=%s call=%d error_type=%s elapsed_s=%.1f",
+                project_id,
+                attention,
+                schema_name,
+                attempt,
+                type(exc).__name__,
+                monotonic() - started,
+            )
+            if local_deadline is not None and isinstance(
+                exc,
+                (
+                    PaperSafeRetryFailure,
+                    PaperTransientFailure,
+                    PaperStageResponseFailure,
+                    TimeoutError,
+                ),
+            ):
+                _abort_stopping_generation(path)
+                if work.get("optional_stages", {}).get("editorial_revision") == "pending":
+                    raise asyncio.CancelledError from exc
+                raise paper_editorial_revision.LocalBatchUnavailable from exc
+            raise
+        log.info(
+            "paper.editorial_provider_completed project_id=%s attention=%s schema=%s call=%d elapsed_s=%.1f",
+            project_id,
+            attention,
+            schema_name,
+            attempt,
+            monotonic() - started,
+        )
+        if work.get("optional_stages", {}).get("editorial_revision") == "pending":
+            raise asyncio.CancelledError
         return response
 
+    batch_phases = paper_editorial_revision.LOCAL_BATCH_PHASES
+    saved_progress = work.get("progress") or {}
+    saved_phase = saved_progress.get("detail")
+    if saved_phase not in batch_phases:
+        # Stop and pause replace the status detail with recovery guidance.
+        local_phase = (checkpoint or {}).get("phase", "")
+        saved_phase = {
+            "local revision": batch_phases[0],
+            "local assessment": batch_phases[1],
+        }.get(local_phase)
+    batch: tuple[int, int, str] | None = None
+    if (
+        saved_progress.get("stage") == "editorial_revision"
+        and saved_phase in batch_phases
+        and saved_progress.get("total") is not None
+        and _paper_progress_counts_valid(saved_progress.get("current"), saved_progress["total"])
+    ):
+        batch = (saved_progress["current"], saved_progress["total"], saved_phase)
+
     async def progress(current: int, total: int | None, detail: str) -> None:
+        nonlocal batch
+        if total is None:
+            if batch is None:
+                await report(
+                    "editorial_revision", None, None, detail=f"{detail} (attempt {current})"
+                )
+            return
+        establishing_total = batch is None or batch[1:] != (total, detail)
+        if batch is not None:
+            previous_current, previous_total, previous_phase = batch
+            # On Resume, the core reconstructs earlier batches from durable
+            # responses. Keep the displayed phase and count while it does so.
+            if batch_phases.index(detail) < batch_phases.index(previous_phase) or (
+                detail == previous_phase and total == previous_total and current <= previous_current
+            ):
+                return
+        batch = (current, total, detail)
+        # Entering review adds batches to the total. It completes no work.
         await report(
             "editorial_revision",
-            current if total is not None else None,
+            current,
             total,
-            detail=f"{detail} (attempt {current})",
+            "active" if establishing_total else "milestone",
+            detail=detail,
         )
 
-    await report("editorial_revision", None, None)
+    if batch is None:
+        await report("editorial_revision", None, None)
+    else:
+        await report("editorial_revision", batch[0], batch[1], detail=batch[2])
+
+    async def revise_pass(
+        original: PaperDraft,
+        field: str,
+        *,
+        local: bool,
+        recovery: str | None,
+        max_attempts: int | None = None,
+    ) -> dict:
+        state = work.get(field) or {}
+        log.info(
+            "paper.editorial_pass_started project_id=%s attention=%s pass=%s local=%s phase=%s checkpoint_status=%s calls=%d",
+            project_id,
+            attention,
+            field,
+            local,
+            state.get("phase", "new"),
+            state.get("status", "new"),
+            recorded_attempts(state),
+        )
+        try:
+            candidate = await paper_editorial_revision.revise(
+                original.model_dump(mode="json"),
+                checkpoint=work.get(field),
+                snapshot_sha256=work["snapshot_sha256"],
+                policy=policy,
+                commission=commission,
+                disclosures=disclosures,
+                validate=validate,
+                call=call,
+                save=lambda state: save_pass(state, field),
+                progress=progress,
+                recovery_unit=recovery,
+                local=local,
+                max_attempts=max_attempts,
+                render_missing_local_disclosures=local,
+            )
+        except Exception as exc:
+            state = work.get(field) or {}
+            log.warning(
+                "paper.editorial_pass_failed project_id=%s attention=%s pass=%s error_type=%s phase=%s checkpoint_status=%s calls=%d reason=%s",
+                project_id,
+                attention,
+                field,
+                type(exc).__name__,
+                state.get("phase", "unknown"),
+                state.get("status", "unknown"),
+                recorded_attempts(state),
+                str(state.get("failure") or type(exc).__name__)[:300],
+            )
+            raise
+        state = work.get(field) or {}
+        log.info(
+            "paper.editorial_pass_completed project_id=%s attention=%s pass=%s status=%s calls=%d",
+            project_id,
+            attention,
+            field,
+            state.get("status", "accepted"),
+            recorded_attempts(state),
+        )
+        return candidate
+
+    two_pass = work.get("editorial_two_pass", False)
     try:
-        candidate = await paper_editorial_revision.revise(
-            draft.model_dump(mode="json"),
-            checkpoint=checkpoint,
-            snapshot_sha256=work["snapshot_sha256"],
-            policy=policy,
-            commission=commission,
-            disclosures=disclosures,
-            validate=validate,
-            call=call,
-            save=save,
-            progress=progress,
-            recovery_unit=recovery_unit,
+        candidate = await revise_pass(
+            draft,
+            "editorial_revision",
+            local=two_pass or work.get("editorial_attention") == "local",
+            recovery=None if work.get("editorial_document") else recovery_unit,
         )
     except paper_editorial_revision.EditorialError as exc:
         raise ProjectError(f"Editorial Revision did not complete: {exc}") from exc
-    accepted = _editorial_accepted_draft(work)
-    if accepted.model_dump(mode="json") != candidate:
+    if (work.get("editorial_revision") or {}).get("candidate") != candidate:
         raise ProjectError("Editorial candidate differs from its accepted checkpoint.")
-    await report("editorial_revision", None, None, "milestone")
+    if two_pass and not _editorial_finished(work):
+        # The Local acceptance is durable before any Document request is issued.
+        # Stop and browser pause keep both ledgers for explicit Resume.
+        if batch is not None:
+            batch = None
+            await report("editorial_revision", None, None)
+        try:
+            async with asyncio.timeout(paper_editorial_revision.DOCUMENT_FOLLOWUP_SECONDS):
+                await revise_pass(
+                    PaperDraft.model_validate(candidate),
+                    "editorial_document",
+                    local=False,
+                    recovery=recovery_unit if work.get("editorial_document") else None,
+                    max_attempts=paper_editorial_revision.MAX_DOCUMENT_FOLLOWUP_ATTEMPTS,
+                )
+        except PaperBrowserPaused:
+            raise
+        except (
+            paper_editorial_revision.EditorialError,
+            ProjectError,
+            ValidationError,
+            httpx.HTTPError,
+            TimeoutError,
+        ) as exc:
+            _abort_stopping_generation(path)
+            work["editorial_document_diagnostic"] = (
+                str(exc)
+                if isinstance(exc, paper_editorial_revision.EditorialError)
+                else type(exc).__name__
+            )[:500]
+            document_state = work.get("editorial_document") or {}
+            log.warning(
+                "paper.editorial_fallback project_id=%s attention=%s pass=editorial_document error_type=%s phase=%s checkpoint_status=%s calls=%d reason=%s",
+                project_id,
+                attention,
+                type(exc).__name__,
+                document_state.get("phase", "unknown"),
+                document_state.get("status", "unknown"),
+                recorded_attempts(document_state),
+                work["editorial_document_diagnostic"],
+            )
+            _save_work(path, work)
+    accepted = _editorial_accepted_draft(work)
+    if batch is None:
+        await report("editorial_revision", None, None, "milestone")
     return accepted
 
 
@@ -15286,6 +15939,7 @@ async def _generate_impl(
     authorized_recovery_sections: list[int] | None = None,
     automatically_score_paper: bool = True,
     authorized_editorial_recovery_unit: str | None = None,
+    editorial_attention: paper_editorial_revision.EditorialAttention | None = None,
 ) -> dict[str, Any]:
     automatically_score_paper = _frozen_auto_score(path, automatically_score_paper)
     async with (
@@ -15311,6 +15965,15 @@ async def _generate_impl(
         last_output_write = 0.0
         output_delta_count = 0
         incoming_checkpoint = _load_work(path)
+        try:
+            admission_status = _read_progress_status(path) or {}
+        except (OSError, ProjectError):
+            admission_status = {}
+        admitted_skips = {
+            stage: status
+            for stage, status in admission_status.get("optional_stages", {}).items()
+            if status == "pending"
+        }
         if incoming_checkpoint is not None:
             automatically_score_paper = incoming_checkpoint.get("automatically_score_paper", True)
         # Pre-fix versions deleted their authoring checkpoint before scoring,
@@ -15371,7 +16034,9 @@ async def _generate_impl(
                 "validated_draft"
             ):
                 resume_floor = "proofreading"
-            elif incoming_checkpoint.get("editorial_revision"):
+            elif incoming_checkpoint.get("editorial_restart_draft") is not None or (
+                incoming_checkpoint.get("editorial_revision")
+            ):
                 resume_floor = "editorial_revision"
             elif incoming_checkpoint.get("section_drafts") or incoming_checkpoint.get("plan"):
                 resume_floor = "sections"
@@ -15536,6 +16201,11 @@ async def _generate_impl(
                 "elapsed_seconds": elapsed,
                 "output_delta_count": output_delta_count,
                 "automatically_score_paper": automatically_score_paper,
+                **(
+                    {"optional_stages": dict(work["optional_stages"])}
+                    if "optional_stages" in work
+                    else {}
+                ),
                 "substep_started_at": (
                     previous_active["substep_started_at"]
                     if previous_active
@@ -15586,6 +16256,8 @@ async def _generate_impl(
                 saved_progress["paper_id"] = published_progress_id
             _set_live_progress(project_key, saved_progress)
             if work:
+                _optional_stage_work[project_key] = work
+                _optional_stage_context[project_key] = copy_context()
                 work["progress"] = {
                     key: value for key, value in saved_progress.items() if key != "paper_id"
                 }
@@ -15602,24 +16274,25 @@ async def _generate_impl(
                 # Keep only bounded status after publication, not the draft checkpoint.
                 _write_progress_status(path, saved_progress)
             if progress:
-                await progress(
-                    {
-                        "type": "progress",
-                        "state": state,
-                        "stage": stage,
-                        "current": current,
-                        "total": total,
-                        "started_at": started_at,
-                        "run_id": run_id,
-                        "elapsed_seconds": elapsed,
-                        "automatically_score_paper": automatically_score_paper,
-                        "detail": detail,
-                        "sections_total": saved_progress.get("sections_total"),
-                        "last_progress_at": saved_progress.get("last_progress_at"),
-                        "output_delta_count": saved_progress.get("output_delta_count", 0),
-                        "substep_started_at": saved_progress.get("substep_started_at"),
-                    }
-                )
+                event: PaperProgressEvent = {
+                    "type": "progress",
+                    "state": state,
+                    "stage": stage,
+                    "current": current,
+                    "total": total,
+                    "started_at": started_at,
+                    "run_id": run_id,
+                    "elapsed_seconds": elapsed,
+                    "automatically_score_paper": automatically_score_paper,
+                    "detail": detail,
+                    "sections_total": saved_progress.get("sections_total"),
+                    "last_progress_at": saved_progress.get("last_progress_at"),
+                    "output_delta_count": saved_progress.get("output_delta_count", 0),
+                    "substep_started_at": saved_progress.get("substep_started_at"),
+                }
+                if work.get("optional_stages"):
+                    event["optional_stages"] = dict(work["optional_stages"])
+                await progress(event)
 
             # Browser-only lease: check at safe boundaries, not mid-response.
             if state == "milestone" or (stage == "publication_compilation" and not work):
@@ -15717,6 +16390,8 @@ async def _generate_impl(
         if checkpoint is not None:
             work = checkpoint
             work["automatically_score_paper"] = automatically_score_paper
+            if admitted_skips:
+                work.setdefault("optional_stages", {}).update(admitted_skips)
         long_form = _paper_long_form(package, force_long_form=force_long_form, existing=checkpoint)
         expected_kind = "long_form" if long_form else "one_shot"
 
@@ -15848,8 +16523,15 @@ async def _generate_impl(
             )
             work["frozen_package"] = package
             work["editorial_stage_version"] = 1
+            work["editorial_attention"] = editorial_attention or "document"
+            if editorial_attention == "document":
+                work["editorial_two_pass"] = True
             work["include_diagrams"] = include_diagrams
             work["automatically_score_paper"] = automatically_score_paper
+            if admitted_skips:
+                work["optional_stages"] = admitted_skips
+            if editorial_attention == "none":
+                work.setdefault("optional_stages", {})["editorial_revision"] = "skipped"
             _save_work(path, work)
             # New work is durable before consuming reset accounting; a crash
             # here can be retried without losing prior attempted-call totals.
@@ -15929,24 +16611,36 @@ async def _generate_impl(
                         await report("scoring", None, None, detail=detail, sidecar_only=True)
 
                 try:
-                    if uncertain_score_id == paper_id:
+                    if uncertain_score_id == paper_id and work.get("optional_stages", {}).get(
+                        "scoring"
+                    ) not in {"pending", "skipped"}:
                         raise paper_scores.ScoreRecoveryError(
                             "A previous score may have been billed. Use Score paper to retry."
                         )
                     if not expected_binding or not expected_project_id:
                         raise ProjectError("Automatic scoring requires an AI connection")
-                    await paper_scores.score_paper(
-                        path,
-                        paper_id,
-                        initial_auth["identity"],
-                        expected_project_id,
-                        origin="automatic",
-                        on_phase=report_score_phase,
-                    )
+
+                    async def score() -> Any:
+                        return await paper_scores.score_paper(
+                            path,
+                            paper_id,
+                            initial_auth["identity"],
+                            view.project.id,
+                            origin="automatic",
+                            on_phase=report_score_phase,
+                        )
+
+                    if work:
+                        await _optional_paper_stage(path, work, "scoring", score)
+                    else:
+                        await score()
                     # A returned judgment is insufficient: success requires a
                     # valid score actually persisted on this paper's PDF hash.
                     durable_score = get_paper(path, paper_id, include_tex=False).get("score")
-                    if durable_score is None:
+                    if (
+                        durable_score is None
+                        and work.get("optional_stages", {}).get("scoring") != "skipped"
+                    ):
                         raise ProjectError(
                             "Automatic scoring finished without persisting a valid score"
                         )
@@ -15964,6 +16658,13 @@ async def _generate_impl(
                     )
                     score_failure_detail = f"PDF generated; scoring did not finish. {recovery}"
                     await report("score_failed", None, None, "active", detail=score_failure_detail)
+            if work.get("optional_stages", {}).get("scoring") == "skipped":
+                stages = dict(work["optional_stages"])
+                publication_run_id = durable_record["generation"].get("progress_run_id") or run_id
+                _persist_generation_elapsed(
+                    path, paper_id, publication_run_id, 0, optional_stages=stages
+                )
+                saved_record["generation"]["optional_stages"] = stages
             # The final SSE response and the saved-paper metadata must agree
             # about whether automatic scoring has already succeeded.
             saved_record["score"] = durable_score
@@ -16244,6 +16945,12 @@ async def _generate_impl(
             provider_calls = int(work.get("provider_calls", 0))
             evidence_batch_count = int(work.get("next_batch", 0))
             one_shot_validation_started = True
+        elif work.get("editorial_restart_draft") is not None:
+            # A published paper with Revise skipped can retry that stage from
+            # its archived manuscript without repeating authoring.
+            draft = PaperDraft.model_validate(work["editorial_restart_draft"])
+            provider_calls = int(work.get("provider_calls", 0))
+            evidence_batch_count = int(work.get("next_batch", 0))
         elif work.get("editorial_revision") is not None:
             # Never reassemble or regenerate paid authorship after editorial admission.
             draft = PaperDraft.model_validate(work["editorial_revision"]["original"])
@@ -16465,19 +17172,61 @@ async def _generate_impl(
                 if work.get("editorial_stage_version") == 1:
                     draft = _preflight_paper_visuals(draft, work)
             if work.get("editorial_stage_version") == 1:
-                draft = await _revise_paper_manuscript(
-                    draft,
-                    package,
-                    work,
-                    initial_auth,
-                    config,
-                    path,
-                    view.project.id,
-                    material_omissions,
-                    report,
-                    browser_presence_required=browser_presence_required,
-                    recovery_unit=authorized_editorial_recovery_unit,
-                )
+                try:
+                    revised = await _optional_paper_stage(
+                        path,
+                        work,
+                        "editorial_revision",
+                        lambda original=draft: _revise_paper_manuscript(
+                            original,
+                            package,
+                            work,
+                            initial_auth,
+                            config,
+                            path,
+                            view.project.id,
+                            material_omissions,
+                            report,
+                            browser_presence_required=browser_presence_required,
+                            recovery_unit=authorized_editorial_recovery_unit,
+                        ),
+                    )
+                except PaperBrowserPaused:
+                    raise
+                except (ProjectError, ValidationError, httpx.HTTPError, TimeoutError) as exc:
+                    _abort_stopping_generation()
+                    checkpoint_failure = (work.get("editorial_revision") or {}).get("failure")
+                    explicit_attention = work.get("editorial_attention") in {"local", "document"}
+                    legacy_document = work.get(
+                        "editorial_attention"
+                    ) == "document" and not work.get("editorial_two_pass")
+                    work.setdefault("optional_stages", {})["editorial_revision"] = (
+                        "skipped" if not explicit_attention or legacy_document else "failed"
+                    )
+                    work["editorial_skip_diagnostic"] = diagnostic = (
+                        checkpoint_failure
+                        or (str(exc) if isinstance(exc, ProjectError) else type(exc).__name__)
+                    )[:500]
+                    revision_state = work.get("editorial_revision") or {}
+                    logging.getLogger("sigma.lifecycle").warning(
+                        "paper.editorial_fallback project_id=%s attention=%s error_type=%s phase=%s checkpoint_status=%s calls=%d reason=%s",
+                        view.project.id,
+                        work.get("editorial_attention", "document"),
+                        type(exc).__name__,
+                        revision_state.get("phase", "unknown"),
+                        revision_state.get("status", "unknown"),
+                        _editorial_attempt_count(revision_state)
+                        if isinstance(revision_state.get("units"), dict)
+                        else 0,
+                        diagnostic,
+                    )
+                    _save_work(path, work)
+                    revised = None
+                if revised is not None:
+                    draft = revised
+                elif work.get("editorial_two_pass") and _paper_requires_editorial_receipt(work):
+                    # Skip during Document keeps the previously accepted Local manuscript.
+                    draft = _editorial_accepted_draft(work)
                 await report("validation", None, None)
                 # The editorially accepted draft may receive a deterministic local
                 # validation retry, but any repair that changes its contents is
@@ -16499,7 +17248,7 @@ async def _generate_impl(
         timestamp = _now()
         from sigma import publication_audit
 
-        if work.get("editorial_stage_version") == 1:
+        if _paper_requires_editorial_receipt(work):
             if draft != _editorial_accepted_draft(work):
                 raise ProjectError("Validated manuscript differs from editorial acceptance.")
         else:
@@ -16607,11 +17356,7 @@ async def _generate_impl(
                 "call_limit": (
                     (MAX_LONG_PAPER_CALLS if long_form else 1)
                     + MAX_PROOFREAD_CALLS
-                    + (
-                        paper_editorial_revision.MAX_ATTEMPTS
-                        if work.get("editorial_stage_version") == 1
-                        else 0
-                    )
+                    + (_editorial_limit(work) if work.get("editorial_stage_version") == 1 else 0)
                     + int(work.get("publication_compiler_calls", 0))
                 ),
                 "provider_calls_attempted": (
@@ -16773,15 +17518,19 @@ async def _generate_impl(
                 "writing_sources": used_writing_sources,
                 "reference_comparison": reference_comparison,
             }
-            if work.get("editorial_stage_version") == 1:
+            if _paper_requires_editorial_receipt(work):
                 accepted = _editorial_accepted_draft(work)
                 if draft != accepted:
                     raise ProjectError("Renderer input differs from editorial acceptance.")
-                receipt = work["editorial_revision"]["acceptance"]
+                receipt = _editorial_publication_receipt(work)["acceptance"]
                 tex_options["editorial_disclosures"] = work["editorial_disclosures"]
                 tex_options["editorial_covered_ids"] = {
                     row["id"] for row in receipt["disclosure_coverage"]
                 }
+                tex_options["editorial_disclosures_to_render"] = (
+                    set(work["editorial_revision"]["acceptance"].get("disclosures_to_render", []))
+                    - tex_options["editorial_covered_ids"]
+                )
             text_diagram_indices: list[int] = []
             tex = _tex(
                 draft,
@@ -16850,15 +17599,39 @@ async def _generate_impl(
                 await report(
                     "proofreading", None, None, detail="Checking and correcting typesetting issues."
                 )
-                tex, proofreading = await _proofread_tex(
-                    tex,
+                proofread = await _optional_paper_stage(
+                    path,
                     work,
-                    binding=initial_auth,
-                    config=config,
-                    project_id=view.project.id,
-                    project_path_value=path,
-                    report=report,
+                    "proofreading",
+                    lambda authored_tex=tex: _proofread_tex(
+                        authored_tex,
+                        work,
+                        binding=initial_auth,
+                        config=config,
+                        project_id=view.project.id,
+                        project_path_value=path,
+                        report=report,
+                    ),
                 )
+                if proofread is None:
+                    saved = work.get("proofreading") or {}
+                    if saved and (
+                        saved.get("initial_tex") == tex
+                        or _proofreading_matches_render(
+                            saved, tex, strict_grouping=work["paper_render_revision"] >= 14
+                        )
+                    ):
+                        initial_tex = saved["initial_tex"]
+                        tex = "".join(
+                            saved["corrected_chunks"][i]
+                            if saved["attempts"][i] in {"complete", "rejected"}
+                            and isinstance(saved["corrected_chunks"][i], str)
+                            else initial_tex[start:end]
+                            for i, (start, end) in enumerate(saved["bounds"])
+                        )
+                    proofreading = {**saved, "status": "skipped"}
+                else:
+                    tex, proofreading = proofread
                 # Give an accepted Stop priority before transitioning from
                 # proofreading to any PDF work. Never admit the next stage on
                 # a task whose cancellation is already pending.
@@ -16963,7 +17736,9 @@ async def _generate_impl(
                 "ai_performed": proofreading.get("ai_performed", False),
                 "status": proofreading.get("status"),
                 "verification_status": (
-                    "incomplete" if proofreading.get("status") == "fallback" else "complete"
+                    "incomplete"
+                    if proofreading.get("status") in {"fallback", "skipped"}
+                    else "complete"
                 ),
                 "accepted_correction_count": len(proofreading.get("corrections", [])),
                 "correction_categories": sorted(set(proofreading.get("corrections", []))),
@@ -16990,7 +17765,7 @@ async def _generate_impl(
             )
             record["generation"]["publication_status"] = (
                 "needs_review"
-                if proofreading.get("status") == "fallback"
+                if proofreading.get("status") in {"fallback", "skipped"}
                 or invalid_control_codes
                 or any(
                     issue.startswith("Paper section ")
@@ -17011,11 +17786,7 @@ async def _generate_impl(
             record["generation"]["call_limit"] = (
                 (MAX_LONG_PAPER_CALLS if long_form else 1)
                 + MAX_PROOFREAD_CALLS
-                + (
-                    paper_editorial_revision.MAX_ATTEMPTS
-                    if work.get("editorial_stage_version") == 1
-                    else 0
-                )
+                + (_editorial_limit(work) if work.get("editorial_stage_version") == 1 else 0)
                 + int(work.get("publication_compiler_calls", 0))
             )
             compile_diagnostics: list[str] = []
@@ -17452,6 +18223,7 @@ async def _generate_impl(
         )
         record["generation"]["layout_warnings"] = layout_warnings
         sigma_issues: list[str] = list(work.get("generation_issues", []))
+        sigma_issues.extend(_editorial_generation_diagnostics(work))
         restored_math = int(work.get("static_math_restorations", 0))
         if restored_math:
             sigma_issues.append(
@@ -17573,15 +18345,34 @@ async def _generate_impl(
                 )
         # Keep the exact source that produced this version's PDF alongside the
         # frozen evidence and draft. A PDF alone is not a reproducible artifact.
-        if work.get("editorial_stage_version") == 1:
+        if _paper_requires_editorial_receipt(work):
             if draft != _editorial_accepted_draft(work):
                 raise ProjectError("Final manuscript differs from editorial acceptance.")
             record["editorial_revision"] = work["editorial_revision"]
             record["editorial_disclosures"] = work["editorial_disclosures"]
+            if work.get("editorial_two_pass"):
+                record["generation"]["editorial_two_pass"] = True
+                for field in ("editorial_document", "editorial_document_diagnostic"):
+                    if field in work:
+                        record[field] = work[field]
+                record["generation"]["editorial_document_calls"] = work.get(
+                    "editorial_document_calls", 0
+                )
             record["generation"]["editorial_stage_version"] = 1
             record["generation"]["editorial_provider_calls"] = int(
                 work.get("editorial_provider_calls", 0)
             )
+        if work.get("editorial_stage_version") == 1:
+            record["generation"]["editorial_stage_version"] = 1
+            record["generation"]["editorial_attention"] = work.get(
+                "editorial_attention", "document"
+            )
+            record["generation"]["editorial_provider_calls"] = int(
+                work.get("editorial_provider_calls", 0)
+            )
+        record["generation"]["optional_stages"] = dict(work.get("optional_stages", {}))
+        if "editorial_skip_diagnostic" in work:
+            record["editorial_skip_diagnostic"] = work["editorial_skip_diagnostic"]
         record["draft"] = draft.model_dump()
         record["validation_warnings"] = warnings
         record["generation"]["diagram_count"] = len(draft.diagrams)
@@ -17689,6 +18480,7 @@ async def generate(
     authorized_recovery_sections: list[int] | None = None,
     automatically_score_paper: bool = True,
     authorized_editorial_recovery_unit: str | None = None,
+    editorial_attention: paper_editorial_revision.EditorialAttention | None = None,
 ) -> dict[str, Any]:
     """Run independently of a browser stream, with explicit cancellation only."""
     from sigma.memory_guard import require_capacity
@@ -17719,6 +18511,7 @@ async def generate(
             authorized_recovery_sections,
             automatically_score_paper,
             authorized_editorial_recovery_unit,
+            editorial_attention,
         )
     )
     _generation_tasks[key] = task
@@ -17776,6 +18569,8 @@ async def generate(
         _started_paper_attempts.discard(key)
         if _generation_tasks.get(key) is task:
             _generation_tasks.pop(key, None)
+            _optional_stage_work.pop(key, None)
+            _optional_stage_context.pop(key, None)
         _stop_requested_keys.discard(key)
 
 
@@ -17845,9 +18640,16 @@ def preflight(
     mode: str | None = None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    editorial_attention: paper_editorial_revision.EditorialAttention | None = None,
 ) -> dict[str, Any]:
     """Estimate bounded long-paper calls without contacting an inference provider."""
     view = inspect_project(path)
+    fresh_editorial_limit = _editorial_limit(
+        {
+            "editorial_attention": editorial_attention or "document",
+            "editorial_two_pass": editorial_attention == "document",
+        }
+    )
     existing = _load_work(path)
     reset_ledger = _read_reset_ledger(path)
     legacy_scoring_available = False
@@ -17971,7 +18773,9 @@ def preflight(
         else 1
     )
     maximum_restart_author_calls = (
-        (FAST_MAX_SECTIONS + MAX_LONG_PAPER_OUTLINE_CALLS) * 3
+        0
+        if work_state.get("editorial_restart_draft") is not None
+        else (FAST_MAX_SECTIONS + MAX_LONG_PAPER_OUTLINE_CALLS) * 3
         if fast_preflight
         else min(
             MAX_LONG_PAPER_CALLS,
@@ -18005,7 +18809,7 @@ def preflight(
     maximum_restart_calls = (
         maximum_restart_author_calls
         + MAX_PROOFREAD_CALLS
-        + paper_editorial_revision.MAX_ATTEMPTS
+        + fresh_editorial_limit
         + int(has_publication_refs)
     )
     saved_proofreading = work_state.get("proofreading") if resume_available else None
@@ -18053,7 +18857,9 @@ def preflight(
         )
     author_remaining = (
         0
-        if one_shot_draft_available or completed_authoring
+        if one_shot_draft_available
+        or completed_authoring
+        or work_state.get("editorial_restart_draft") is not None
         else max(
             0,
             (maximum_author_calls if long_form else 1) - work_state.get("provider_calls", 0),
@@ -18061,6 +18867,18 @@ def preflight(
         if resume_available
         else maximum_author_calls
     )
+    if (
+        resume_available
+        and work_state.get("editorial_two_pass")
+        and (work_state.get("editorial_revision") or {}).get("status") == "accepted"
+    ):
+        editorial_limit = paper_editorial_revision.MAX_DOCUMENT_FOLLOWUP_ATTEMPTS
+        editorial_calls = int(work_state.get("editorial_document_calls", 0))
+    else:
+        editorial_limit = (
+            _editorial_limit(work_state) if resume_available else fresh_editorial_limit
+        )
+        editorial_calls = int(work_state.get("editorial_provider_calls", 0))
     editorial_remaining = (
         0
         if resume_available
@@ -18068,20 +18886,20 @@ def preflight(
             work_state.get("editorial_stage_version") != 1
             or completed_authoring
             or (
-                (work_state.get("editorial_revision") or {}).get("status") == "accepted"
+                _editorial_finished(work_state)
                 or (
                     (work_state.get("editorial_revision") or {}).get("status") == "failed"
                     and not paper_editorial_revision.can_repair_diagnosis(
                         work_state.get("editorial_revision")
                     )
+                    and paper_editorial_revision.legacy_synthesis_retry(
+                        work_state.get("editorial_revision")
+                    )
+                    is None
                 )
             )
         )
-        else max(
-            0,
-            paper_editorial_revision.MAX_ATTEMPTS
-            - int(work_state.get("editorial_provider_calls", 0)),
-        )
+        else max(0, editorial_limit - editorial_calls)
     )
     calls_remaining = (
         author_remaining
@@ -18139,7 +18957,7 @@ def preflight(
         "maximum_fresh_run_requested_output_tokens": (
             maximum_restart_author_calls * 12_000
             + MAX_PROOFREAD_CALLS * 12_000
-            + paper_editorial_revision.MAX_ATTEMPTS * 12_000
+            + fresh_editorial_limit * 12_000
             + int(has_publication_refs) * 4_000
             if mode == "api_key"
             else None
@@ -18234,6 +19052,11 @@ def _paper_listing_summary(value: Any) -> tuple[str, dict[str, Any]] | None:
                 "created_at": value["created_at"],
                 "snapshot_sha256": value["snapshot_sha256"],
                 "validation_warnings": value["validation_warnings"],
+                **(
+                    {"editorial_skip_diagnostic": value["editorial_skip_diagnostic"]}
+                    if isinstance(value.get("editorial_skip_diagnostic"), str)
+                    else {}
+                ),
                 "generation": {
                     key: item
                     for key, item in generation.items()

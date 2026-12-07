@@ -45,6 +45,10 @@
   animation: research-running-heartbeat 1.25s ease-in-out infinite;
 }
 .workspace-page .papers-pane .paper-stage-list li.is-past { color: #a9b9c6; }
+.workspace-page .papers-pane .paper-stage-list li.is-skipped { color: #dce7f0; }
+.workspace-page .papers-pane .paper-stage-list li.is-skipped::before {
+  content: '✗'; padding-right: 1px; color: #efa89a;
+}
 .workspace-page .papers-pane .paper-stage-list li span { color: #d4e0eb; }
 .workspace-page .papers-pane .paper-progress-error { color: #efa89a; }
 .workspace-page .papers-pane .paper-progress-substep { display: block; color: #c5d3df; font-size: 12px; line-height: 1.45; }
@@ -205,6 +209,9 @@
 }
 .workspace-page .paper-includes-dialog .ai-paper-includes { min-width: 0; margin: 0; padding: 0; border: 0; }
 .workspace-page .paper-includes-dialog .ai-paper-options { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+.workspace-page .paper-includes-dialog .settings-hint {
+  margin: 5px 0 0; color: #aab9c7; font-size: 11px; line-height: 1.6;
+}
 .workspace-page .paper-includes-dialog .ai-paper-details {
   display: flex; align-items: flex-start; gap: 10px;
   min-width: 0; margin: 0; color: #dce7f0;
@@ -336,6 +343,32 @@
 .workspace-page .papers-pane .paper-stage-list [data-paper-step='Writing sections'] { column-gap: 14px; }
 .workspace-page .papers-pane .paper-stage-list li.is-past::before {
   content: '✓'; padding-right: 1px; color: #7aab89;
+}
+.workspace-page .papers-pane .paper-stage-list li:has(> .paper-step-outcome) {
+  display: grid;
+  align-content: start;
+}
+.workspace-page .papers-pane .paper-stage-list li.is-skipped {
+  grid-template-columns: 8px max-content;
+  column-gap: 9px;
+  row-gap: 2px;
+}
+.workspace-page .papers-pane .paper-stage-list li.is-skipped::before {
+  grid-column: 1;
+  grid-row: 1;
+}
+.workspace-page .papers-pane .paper-stage-list li.is-skipped > :is(strong, .paper-step-restart) {
+  grid-column: 2;
+  grid-row: 1;
+}
+.workspace-page .papers-pane .paper-stage-list li.is-skipped > .paper-step-outcome {
+  grid-column: 2;
+  grid-row: 2;
+}
+.workspace-page .papers-pane .paper-stage-list .paper-step-outcome {
+  font-size: 11px;
+  font-weight: 400;
+  color: #abbac8;
 }
 .workspace-page .papers-pane .paper-stage-history {
   margin: 0; padding: 0; border: none; background: transparent;

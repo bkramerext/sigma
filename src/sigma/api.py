@@ -754,6 +754,7 @@ class PaperGenerateRequest(OpenRequest):
     # Keep the request name for compatibility; this selects both visual types.
     include_diagrams: bool = True
     automatically_score_paper: bool = True
+    editorial_attention: Literal["none", "local", "document"] | None = None
     # Only an affirmative, section-specific user action may replay a paid
     # request that was dispatched but not saved. This is never a default.
     authorized_recovery_section: int | None = Field(default=None, ge=1, le=48)
@@ -777,6 +778,13 @@ class PaperCancelRequest(OpenRequest):
 
 class PaperDiscardRequest(PaperCancelRequest):
     confirm_discard: Literal[True]
+
+
+class PaperStageSkipRequest(OpenRequest):
+    run_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    expected_project_id: str = Field(min_length=1, max_length=100)
+    stage: papers.OptionalPaperStage
+    skip: bool
 
 
 class PaperRestartRequest(OpenRequest):
@@ -811,9 +819,10 @@ class PaperRewindRequest(OpenRequest):
     expected_binding: str = Field(min_length=1, max_length=512)
     source_pdf_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     expected_snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    stage: Literal["started", "writing", "validation", "typesetting"]
+    stage: Literal["started", "writing", "editorial_revision", "validation", "typesetting"]
     confirm_restart: Literal[True]
     run_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    editorial_attention: Literal["none", "local", "document"] | None = None
 
 
 class ResearchQARequest(OpenRequest):
@@ -1071,6 +1080,7 @@ def papers_preflight_view(
     model: str | None = None,
     reasoning_effort: str | None = None,
     run_id: str | None = None,
+    editorial_attention: Literal["none", "local", "document"] | None = None,
 ):
     if run_id is not None:
         project_collaboration.execution_run(path, "paper", run_id, missing_ok=True)
@@ -1083,6 +1093,7 @@ def papers_preflight_view(
             mode=mode,
             model=model,
             reasoning_effort=reasoning_effort,
+            editorial_attention=editorial_attention,
         )
 
 
@@ -1150,6 +1161,34 @@ async def paper_cancel_view(body: PaperCancelRequest):
             (perf_counter() - control_started) * 1000,
         )
         return {"cancelled": cancelled}
+
+
+@app.post("/api/projects/papers/skip-stage")
+async def paper_skip_stage(body: PaperStageSkipRequest):
+    view = await run_in_threadpool(inspect_project, body.path)
+    if view.project.id != body.expected_project_id:
+        raise HTTPException(404, "Project not found or access denied.")
+    run_id = body.run_id if cloud_workspaces.current() is not None else None
+    if run_id is None:
+        await run_in_threadpool(
+            project_collaboration.require_paper_draft_operator,
+            body.path,
+            body.expected_project_id,
+            controlling_active=True,
+        )
+    else:
+        await run_in_threadpool(
+            project_collaboration.execution_run, body.path, "paper", run_id, operator=True
+        )
+    with papers.paper_run_scope(run_id) if run_id is not None else nullcontext():
+        return {
+            "optional_stages": papers.set_optional_stage_skip(
+                body.path,
+                body.stage,
+                skip=body.skip,
+                expected_run_id=run_id,
+            )
+        }
 
 
 @app.post("/api/projects/papers/discard")
@@ -1310,6 +1349,7 @@ async def paper_rewind_view(paper_id: str, body: PaperRewindRequest):
                 expected_snapshot_sha256=body.expected_snapshot_sha256,
                 auth=account,
                 config=config,
+                editorial_attention=body.editorial_attention,
             )
         except Exception:
             # Failed rewind admissions must not leave a phantom interrupted
@@ -1570,6 +1610,11 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
                 **(
                     {"automatically_score_paper": False}
                     if not body.automatically_score_paper
+                    else {}
+                ),
+                **(
+                    {"editorial_attention": body.editorial_attention}
+                    if body.editorial_attention is not None
                     else {}
                 ),
                 authorized_recovery_section=body.authorized_recovery_section,

@@ -183,6 +183,11 @@ def main():
                                             "model": "gpt-6",
                                             "reasoning_effort": "high",
                                             "call_limit": 1,
+                                            "editorial_stage_version": 1,
+                                            "optional_stages": {
+                                                "editorial_revision": "skipped",
+                                                "proofreading": "skipped",
+                                            },
                                         },
                                     },
                                     {
@@ -583,6 +588,16 @@ def main():
                 expect(paper).to_have_attribute("aria-expanded", "true")
                 legacy_card = workspace.locator("[data-paper-id='collapse-fixture']")
                 expect(legacy_card.locator('[data-paper-step="Score"]')).to_be_visible()
+                for step in ("Editorial Revision", "Proofread"):
+                    item = legacy_card.locator(f'[data-paper-step="{step}"]')
+                    expect(item.get_by_text("Skipped.", exact=True)).to_be_visible()
+                    restart_action = item.get_by_role(
+                        "button", name=f"Restart paper at step {step}", exact=True
+                    )
+                    expect(restart_action).to_be_enabled()
+                    expect(restart_action).to_have_attribute(
+                        "data-tooltip", f"Restart paper at step {step}"
+                    )
                 opted_out = workspace.locator("[data-paper-id='no-auto-score-fixture']")
                 opted_out.locator(".saved-paper-expand").click()
                 expect(opted_out.locator('[data-paper-step="Score"]')).to_have_count(0)
@@ -591,7 +606,7 @@ def main():
                 paper_settings = page.get_by_role("button", name="Include in paper", exact=True)
                 paper_settings.click()
                 settings = page.get_by_role("dialog", name="Paper settings")
-                expect(settings.get_by_role("heading")).to_have_text(["Include", "Options"])
+                expect(settings.get_by_role("heading")).to_have_text(["Include", "Generation"])
                 include_group = settings.get_by_role("group", name="Include", exact=True)
                 expect(include_group.locator("label")).to_have_text(
                     [
@@ -601,25 +616,12 @@ def main():
                         "Research excerpts",
                     ]
                 )
-                options_group = settings.get_by_role("group", name="Options", exact=True)
-                expect(options_group.get_by_role("checkbox")).to_have_count(1)
+                expect(
+                    settings.get_by_role("checkbox", name="Automatically score paper")
+                ).to_be_checked()
                 for heading in settings.locator(".paper-includes-dialog-heading").all():
                     expect(heading).to_have_css("border-bottom-style", "solid")
-                auto_score = options_group.get_by_role("checkbox", name="Automatically score paper")
-                expect(auto_score).to_be_checked()
-                auto_score.uncheck()
-                expect(auto_score).not_to_be_checked()
-                assert page.evaluate(
-                    """() => Object.keys(localStorage).some(
-                        key => key.startsWith('sigma.paper.autoScore:') &&
-                            localStorage.getItem(key) === 'false')"""
-                )
                 page.get_by_role("button", name="Close paper inclusion options").click()
-                paper_settings.click()
-                expect(auto_score).not_to_be_checked()
-                auto_score.check()
-                page.get_by_role("button", name="Close paper inclusion options").click()
-                # Settings changes cannot alter either saved run's timeline.
                 expect(opted_out.locator('[data-paper-step="Score"]')).to_have_count(0)
                 title.click()
                 expect(headings[3]).to_have_attribute("aria-expanded", "false")

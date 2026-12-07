@@ -628,6 +628,7 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             saved = research_sessions._read(str(path), identifier)
             self.assertEqual(saved["supervisor_ceiling_calls"], 0)
             self.assertNotIn(session_supervisor.STEERING_KEY, saved["session_settings"])
+            session_log.flush()
 
     async def test_live_steering_changes_at_review_boundary_without_extra_calls(self):
         for historical in (False, True):

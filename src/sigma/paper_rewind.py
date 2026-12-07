@@ -14,6 +14,7 @@ from typing import Any
 from uuid import uuid4
 
 from sigma import papers
+from sigma.paper_editorial_revision import EditorialAttention
 from sigma.projects import ProjectError, inspect_project
 
 
@@ -71,6 +72,17 @@ def describe(path: str, paper_id: str, project_id: str) -> dict[str, Any]:
                 "label": "Write sections",
                 "description": "Reuse frozen evidence to author a new manuscript and rebuild the PDF.",
             },
+            *(
+                [
+                    {
+                        "id": "editorial_revision",
+                        "label": "Editorial Revision",
+                        "description": "Run editorial revision on the archived manuscript, then validate and rebuild the PDF.",
+                    }
+                ]
+                if paper.get("generation", {}).get("editorial_stage_version") == 1
+                else []
+            ),
             {
                 "id": "validation",
                 "label": "Validate",
@@ -96,9 +108,10 @@ async def create(
     auth: Mapping[str, Any],
     config: dict[str, Any],
     expected_snapshot_sha256: str | None = None,
+    editorial_attention: EditorialAttention | None = None,
 ) -> dict[str, Any]:
     """Seed the current (newly reserved) run; source publication stays immutable."""
-    if stage not in {"started", "writing", "validation", "typesetting"}:
+    if stage not in {"started", "writing", "editorial_revision", "validation", "typesetting"}:
         raise ProjectError("Unknown Paper restart checkpoint.")
     if not config.get("available"):
         raise ProjectError(config.get("message") or "AI provider unavailable.")
@@ -110,6 +123,10 @@ async def create(
             and paper["snapshot_sha256"] != expected_snapshot_sha256
         ):
             raise ProjectError("Published Paper changed; reopen before restarting.")
+        if stage == "editorial_revision" and not any(
+            option["id"] == stage for option in describe(path, paper_id, project_id)["stages"]
+        ):
+            raise ProjectError("Editorial Revision is not an available restart checkpoint.")
         origin = {
             "paper_id": paper_id,
             "paper_version": paper["paper_version"],
@@ -157,6 +174,20 @@ async def create(
                 work["paper_render_revision"] = revision
             if source["generation"].get("editorial_stage_version") == 1:
                 work["editorial_stage_version"] = 1
+            if stage != "editorial_revision" and (
+                source["generation"].get("optional_stages", {}).get("editorial_revision")
+                in {"skipped", "failed"}
+            ):
+                work["optional_stages"] = {"editorial_revision": "skipped"}
+            if (
+                stage != "editorial_revision"
+                and source["generation"].get("editorial_stage_version") == 1
+                and (
+                    work.get("optional_stages", {}).get("editorial_revision")
+                    not in {"skipped", "failed"}
+                    or isinstance(paper.get("editorial_revision"), dict)
+                )
+            ):
                 work["editorial_revision"] = paper.get("editorial_revision")
                 work["editorial_disclosures"] = paper.get("editorial_disclosures")
                 work["editorial_provider_calls"] = int(
@@ -166,8 +197,37 @@ async def create(
                     int(source["generation"].get("provider_calls_lifetime_total", 0)),
                     work["editorial_provider_calls"],
                 )
+                if source["generation"].get("editorial_two_pass") is True:
+                    work["editorial_two_pass"] = True
+                    work["editorial_document_calls"] = source["generation"].get(
+                        "editorial_document_calls", 0
+                    )
+                    for field in ("editorial_document", "editorial_document_diagnostic"):
+                        if field in paper:
+                            work[field] = paper[field]
                 if papers._editorial_accepted_draft(work) != source["draft"]:
                     raise ProjectError("Archived manuscript differs from editorial acceptance.")
+        if stage == "editorial_revision":
+            work["editorial_stage_version"] = 1
+            work["editorial_restart_draft"] = source["draft"].model_dump()
+        if work.get("editorial_stage_version") == 1:
+            saved_attention = source["generation"].get("editorial_attention", "document")
+            attention = (
+                editorial_attention or saved_attention
+                if stage in {"started", "writing", "editorial_revision"}
+                else saved_attention
+            )
+            if stage == "editorial_revision" and attention == "none":
+                attention = "local"
+            work["editorial_attention"] = attention
+            if stage in {"started", "writing", "editorial_revision"} and (
+                editorial_attention == "document"
+                or editorial_attention is None
+                and source["generation"].get("editorial_two_pass") is True
+            ):
+                work["editorial_two_pass"] = True
+            if attention == "none":
+                work.setdefault("optional_stages", {})["editorial_revision"] = "skipped"
         work["include_diagrams"] = bool(source["generation"].get("include_diagrams", True))
         work["automatically_score_paper"] = source["generation"].get(
             "automatically_score_paper", True
@@ -217,6 +277,7 @@ async def create(
             "stage": {
                 "started": "queued",
                 "writing": "writing",
+                "editorial_revision": "editorial_revision",
                 "validation": "validation",
                 "typesetting": "proofreading",
             }[stage],
@@ -226,6 +287,7 @@ async def create(
             "updated_at": now,
             "elapsed_seconds": 0,
             "detail": f"Restored from Paper {paper['paper_version']} · ready to resume",
+            **({"editorial_stage_version": 1} if stage == "editorial_revision" else {}),
         }
         papers._save_work(path, work)
         # Re-read the durable checkpoint so a request cannot claim success with
