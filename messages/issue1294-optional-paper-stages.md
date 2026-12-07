@@ -123,8 +123,16 @@ Verification for this update:
   Paper Part 1 log guard before its expected counts were recorded. Paper Part
   1 passed when rerun after recording those exact fixture counts. The Sage
   failure reproduces in isolation and is outside this paper change.
-- The Project Types Chrome run stopped at its earlier Home model-cycle
-  assertion, before reaching paper checks. No live paper was generated.
+- The local Project Types Chrome run stopped at its earlier Home model-cycle
+  assertion. GitHub Chrome reached the saved-paper failure check and confirmed
+  the diagnostic and failed outcome were rendered, but the test selected the
+  short visual label instead of the DOM's full stage name. The selector now
+  uses `Editorial Revision`. No live paper was generated.
+
+The first pushed revision's CI also reported unrelated concurrency-sensitive
+research checks in SIGMA Parts 4 and 5. Parts 1, 2, 3, 6, 7 and 8 passed; all
+lint, build, optimizer and PDF compiler checks passed. The full matrix is being
+rerun after the browser selector correction.
 
 ## Paper Settings and Skip Score follow-up
 
