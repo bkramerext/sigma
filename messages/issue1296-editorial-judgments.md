@@ -32,3 +32,30 @@ their existing request format.
 All 31 editorial core tests and both CI-scope Ruff checks passed. The new
 regressions covered a long abstract and a review pair that exceeded the
 request limit while a neighboring edit survived.
+
+## Give the first editing pass the paper's context
+
+Paper 17 proposed edits for 38 of 39 eligible passages. The reviewer accepted
+27. Nine lacked a meaningful gain and two changed meaning. The main opportunity
+is to improve what the editor writes on its first pass.
+
+Fresh Local runs use a compact, deterministic outline drawn from the abstract,
+each section's heading and opening, and the conclusions. Both editor and reviewer
+get the same original outline. The editor assigns a role to each passage,
+reorders or combines sentences when useful, and cuts repeated framing or
+process narration. Problem framing and methods now join the abstract, body,
+and conclusions as eligible passages. Review requires each edit to stand
+independently and preserve its claims, support, and material qualifications.
+There are no added editing or planning stages. Runs already in progress
+retain their original request format.
+
+A provider-free replay of Paper 17's frozen source manuscript used the actual
+project brief and editorial guide. A 4,557-byte outline accompanied three
+editing batches of 14, 14 and 13 passages. With the second batch unavailable,
+one review request accepted the five supplied rewrites in the abstract,
+problem framing, methods, body and conclusions. The diagnostic reported five
+of 41 eligible passages revised. This verifies routing, protection and recovery
+with injected responses. It cannot measure live editorial quality or usage.
+
+All 32 editorial tests, Paper Integration Part 1, Pyright, and both CI-scope
+Ruff checks passed. The full local suite was started.

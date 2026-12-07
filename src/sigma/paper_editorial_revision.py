@@ -25,7 +25,7 @@ MAX_DOCUMENT_FOLLOWUP_ATTEMPTS = 8
 DOCUMENT_FOLLOWUP_SECONDS = 180
 MAX_PROVIDER_CALLS = MAX_ATTEMPTS
 LOCAL_BATCH_PHASES = ("Editing paragraphs", "Reviewing edits")
-LOCAL_REVIEW_SCOPE = "bounded_principal_judgments"
+LOCAL_REVIEW_SCOPE = "contextual_judgments"
 LOCAL_CALL_LIMITS = {
     "sigma_editorial_localrevision": 90,
     "sigma_editorial_localassessment": 60,
@@ -321,6 +321,36 @@ def _local_project_brief(problem: Any) -> str:
         source[: available - tail].decode(errors="ignore")
         + marker
         + source[-tail:].decode(errors="ignore")
+    )
+
+
+def _local_manuscript_outline(draft: dict[str, Any]) -> str:
+    """Give each batch a bounded view of the original paper without another call."""
+
+    def excerpt(text: str, limit: int) -> str:
+        value = " ".join(text.split())
+        encoded = value.encode()
+        if len(encoded) <= limit:
+            return value
+        return encoded[: limit - 3].decode(errors="ignore").rstrip() + "…"
+
+    sections = draft["sections"]
+    section_budget = 3_000 // max(1, len(sections))
+    heading_budget = min(120, section_budget // 2)
+    conclusions = draft.get("conclusions", [])
+    conclusion_budget = 1_000 // max(1, len(conclusions))
+    return "\n".join(
+        [
+            "Abstract excerpt: " + excerpt(draft["abstract"], 800),
+            "Section headings and opening excerpts:",
+            *(
+                f"{number}. {excerpt(section['heading'], heading_budget)} — "
+                f"{excerpt(section['paragraphs'][0], section_budget - heading_budget)}"
+                for number, section in enumerate(sections, 1)
+            ),
+            "Conclusion excerpts:",
+            *(excerpt(item, conclusion_budget) for item in conclusions),
+        ]
     )
 
 
@@ -717,7 +747,8 @@ async def revise(
             LOCAL_REVIEW_SCOPE if render_missing_local_disclosures else "reader_prose"
         )
     local_scope = state.get("local_review_scope") if local else None
-    bounded_judgments = local_scope == "bounded_principal_judgments"
+    contextual_judgments = local_scope == "contextual_judgments"
+    bounded_judgments = contextual_judgments or local_scope == "bounded_principal_judgments"
     principal_judgments = bounded_judgments or local_scope == "principal_judgments"
     rows = manifest(original, whole_abstract=bounded_judgments)
     _require(bool(rows), "Empty editorial manuscript.")
@@ -1008,6 +1039,8 @@ async def revise(
                 # Local review makes no disclosure-coverage decisions. Keep the
                 # inventory in the receipt and let the renderer print it.
                 local_base.pop("required_disclosures")
+            if contextual_judgments:
+                local_base["manuscript_outline"] = _local_manuscript_outline(original)
             local_prompt = common + (
                 "\nMake only high-value edits within individual paragraphs. "
                 "Favor clear, direct, persuasive prose. Avoid reflexive contrast structures "
@@ -1018,7 +1051,7 @@ async def revise(
                 "Return only changed passages with exact supplied IDs and hashes. "
                 "Do not delete, move or consolidate paragraphs. Use an empty list when no edit helps."
             )
-            if paragraph_decisions:
+            if paragraph_decisions and not contextual_judgments:
                 local_prompt = common + (
                     "\nEdit for a clear argument and natural prose within each paragraph. "
                     "Use the project brief, paper requirements and section heading to identify "
@@ -1042,7 +1075,28 @@ async def revise(
                 and row["path"][2] == "paragraphs"
                 and row["whole"]
             ]
-            if principal_judgments:
+            if contextual_judgments:
+                local_prompt = common + (
+                    "\nRead the project brief, deliverables and original manuscript outline "
+                    "before editing the targets. Use them to decide what each passage needs to "
+                    "contribute and what the reader already knows. Lead the abstract with the "
+                    "most important supported judgment and its significance. Give framing a "
+                    "clear question and stakes. Describe methods only where they help the "
+                    "reader understand or assess the evidence. In the body, lead with the "
+                    "fact, inference, trade-off or consequence that advances the argument. "
+                    "Make conclusions a succinct takeaway or a specific decision principle. "
+                    "Reorder or combine sentences within a passage when that improves the "
+                    "argument. Cut redundant setup, repeated generic caveats, and research "
+                    "process narration. Replace formulaic antithesis and manufactured "
+                    "profundity with direct claims. Name the actor, consequence or unresolved "
+                    "condition instead of saying where an obstacle lives. Recast the whole "
+                    "passage when a wording change would leave the point buried. Keep evidence, "
+                    "material uncertainty and qualifications with the claims they support. "
+                    "Preserve exact notation, numbers and references in order. Keep the passage "
+                    "boundaries and an abstract of at least 80 characters. Do not import claims "
+                    "from the outline into the target. Return only meaningful edits."
+                )
+            elif principal_judgments:
                 local_prompt += (
                     "\nFor the abstract, put the main supported judgment in the first sentence "
                     "and explain why it matters to this audience. Give each body paragraph a "
@@ -1059,12 +1113,14 @@ async def revise(
                     "Prefer a substantial rewrite when cosmetic edits would leave the main "
                     "point buried. Keep an abstract of at least 80 characters."
                 )
+            if principal_judgments:
+                narrative_fields = {"abstract", "conclusions"}
+                if contextual_judgments:
+                    narrative_fields.update(("problem_framing", "methods"))
                 paragraphs = [
                     row
                     for row in rows
-                    if row["path"][0] in {"abstract", "conclusions"}
-                    and row["whole"]
-                    and row["editable"]
+                    if row["path"][0] in narrative_fields and row["whole"] and row["editable"]
                 ] + paragraphs
             local_assess_prompt = (
                 common + "\nIndependently compare each supplied original and revised paragraph."
@@ -1083,7 +1139,21 @@ async def revise(
                     "once in reviewed. The PDF will print required disclosures separately unless "
                     "the supplied candidate passages support them."
                 )
-            if paragraph_decisions:
+            if contextual_judgments:
+                local_assess_prompt = common + (
+                    "\nCompare each original passage with its proposed rewrite. Use the brief "
+                    "and manuscript outline to judge whether it does its job in the paper. "
+                    "Approve a meaningful gain in focus, directness, readability or usefulness "
+                    "that keeps the supported claims, evidence, reasoning and material "
+                    "qualifications. Check that the abstract leads with a supported judgment "
+                    "and the conclusion gives a clear takeaway. Accept the removal of repeated "
+                    "framing and empty caveats when the passage still carries its argument "
+                    "and material limits. Choose no_gain for cosmetic changes or a main "
+                    "point that remains buried. Choose changes_meaning for a new claim, "
+                    "missing support or lost qualification. Approve each passage independently. "
+                    "Do not assume an edit elsewhere will be accepted. Include each ID once."
+                )
+            elif paragraph_decisions:
                 local_assess_prompt = common + (
                     "\nGive an independent decision for each supplied paragraph ID. "
                     "Approve a meaningful gain in directness, clarity, flow, focus on the project "
@@ -1093,7 +1163,7 @@ async def revise(
                     "changes. Choose changes_meaning for substantive omissions, new claims or "
                     "lost qualifications. Judge each paragraph separately. Include each ID once."
                 )
-            if principal_judgments:
+            if principal_judgments and not contextual_judgments:
                 local_assess_prompt += (
                     "\nUse the passage role and project requirements when judging improvement. "
                     "Check that a rewritten abstract leads with a supported judgment, a body "
@@ -1113,7 +1183,12 @@ async def revise(
                 path = row["path"]
                 if path[0] == "sections":
                     return original["sections"][path[1]]["heading"]
-                return {"abstract": "Abstract", "conclusions": "Conclusions"}[path[0]]
+                return {
+                    "abstract": "Abstract",
+                    "conclusions": "Conclusions",
+                    "problem_framing": "Problem framing",
+                    "methods": "Methods",
+                }[path[0]]
 
             def review_packet(row: dict, replacement: str) -> dict:
                 return {

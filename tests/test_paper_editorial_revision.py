@@ -454,7 +454,11 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_local_rewrites_main_judgments_and_keeps_verified_siblings(self):
         abstract = self.original["abstract"]
+        framing = "The issue calls for a consideration of whether consent is necessary."
+        methods = "Our analysis carried out an assessment of the evidence on consent."
         conclusion = "The issue is important: the response requires consent before action."
+        self.original["problem_framing"] = [framing]
+        self.original["methods"] = [methods]
         self.original["conclusions"] = [conclusion]
         self.original["abstract_claim_ids"] = ["C1"]
         self.original["conclusion_claim_ids"] = ["C1"]
@@ -462,6 +466,8 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         paragraphs[1] = "Consent is required under Article 3."
         replacements = {
             abstract: "Obtain consent before the response proceeds. The decision depends on it.",
+            framing: "Does the response require consent?",
+            methods: "We assessed the evidence on consent.",
             conclusion: "Confirm consent before authorizing the response.",
             paragraphs[0]: "Obtain consent before responding.",
             paragraphs[1]: "Consent is required under Article 4.",
@@ -471,9 +477,18 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         async def provider(schema, payload, prompt, model, usage):
             calls.append(model)
             rows = payload["rows"]
+            outline = payload["manuscript_outline"]
+            self.assertIn(abstract, outline)
+            self.assertIn(self.original["sections"][0]["heading"], outline)
+            self.assertIn(conclusion, outline)
+            self.assertTrue(e._fits(payload, prompt, model))
             if model is e.LocalProseEdits:
-                self.assertEqual([row["heading"] for row in rows[:2]], ["Abstract", "Conclusions"])
+                self.assertEqual(
+                    [row["heading"] for row in rows[:4]],
+                    ["Abstract", "Problem framing", "Methods", "Conclusions"],
+                )
                 self.assertIn("manufactured", prompt.lower())
+                self.assertIn("Reorder or combine sentences", prompt)
                 return model(
                     edits=[
                         e.LocalProseEdit(id=row["id"], replacement=replacements[row["value"]])
@@ -481,8 +496,12 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
                     ]
                 )
             self.assertIs(model, e.LocalParagraphReview)
-            self.assertEqual({row["value"] for row in rows}, {abstract, conclusion, paragraphs[0]})
+            self.assertEqual(
+                {row["value"] for row in rows},
+                {abstract, framing, methods, conclusion, paragraphs[0]},
+            )
             self.assertIn("supported judgment", prompt)
+            self.assertIn("Do not assume an edit elsewhere will be accepted.", prompt)
             return model(
                 decisions=[
                     e.LocalParagraphDecision(
@@ -497,12 +516,27 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         result = await self.run_stage(local=True, render_disclosures=True)
         self.assertEqual(calls, [e.LocalProseEdits, e.LocalParagraphReview])
         self.assertEqual(result["abstract"], replacements[abstract])
+        self.assertEqual(result["problem_framing"], [replacements[framing]])
+        self.assertEqual(result["methods"], [replacements[methods]])
         self.assertEqual(result["conclusions"], [replacements[conclusion]])
         self.assertEqual(result["sections"][0]["paragraphs"], paragraphs)
         self.assertEqual(result["abstract_claim_ids"], ["C1"])
         self.assertEqual(result["conclusion_claim_ids"], ["C1"])
         assert self.saved is not None
         self.assertIn("unsafe or invalid patch", self.saved["patch_diagnostics"][0])
+
+    def test_local_outline_samples_every_section_with_bounded_utf8(self):
+        self.original["abstract"] = "摘要" * 4000
+        self.original["sections"] = [
+            {"heading": f"Section {i} " + "标题" * 120, "paragraphs": ["正文" * 4000]}
+            for i in range(1, 49)
+        ]
+        self.original["conclusions"] = [f"Conclusion {i} " + "结论" * 1000 for i in range(1, 9)]
+        outline = e._local_manuscript_outline(self.original)
+        self.assertLess(len(outline.encode()), 5_400)
+        self.assertIn("1. Section 1 ", outline)
+        self.assertIn("48. Section 48 ", outline)
+        self.assertIn("Conclusion 8 ", outline)
 
     async def test_local_reviews_long_abstract_as_one_passage(self):
         abstract = "Consent is needed. " * 220

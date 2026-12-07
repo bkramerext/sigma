@@ -3861,7 +3861,8 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
                     row = next(
                         row
                         for row in value["rows"]
-                        if row["heading"] not in {"Abstract", "Conclusions"}
+                        if row["heading"]
+                        not in {"Abstract", "Problem framing", "Methods", "Conclusions"}
                     )
                     return response_model(
                         edits=[

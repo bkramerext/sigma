@@ -5142,6 +5142,7 @@ def _validate_editorial_checkpoint(
             "paragraph_decisions",
             "principal_judgments",
             "bounded_principal_judgments",
+            "contextual_judgments",
         )
         or not isinstance(checkpoint.get("phase"), str)
         or len(checkpoint["phase"]) > 40
