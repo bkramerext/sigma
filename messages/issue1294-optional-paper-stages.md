@@ -212,17 +212,30 @@ diagnostic, which is included in `generation.sigma_issues` and therefore in the
 existing optional PDF diagnostics appendix. The Research Issues and Limitations
 section remains reserved for research limitations.
 
+Local assessment rejection is also now passage-batch scoped. It restores only
+the text from a rejected assessment batch, retains edits from batches that pass,
+and records the assessment category in the checkpoint diagnostic. Local writing
+guidance favors direct, persuasive prose and accepts modest improvements in
+clarity, flow, concision, naturalness or persuasive force without demanding
+perfect prose. This covers the observed
+`Independent assessment rejected local editorial edits` failure without
+relying on another paid run.
+
 Verification for this follow-up:
 
-- All 22 provider-free editorial core tests passed, including repairs and
+- All 24 provider-free editorial core tests passed, including repairs and
   persistent invalid patches in Local and Document modes.
+- Local assessment regressions prove rejected edits roll back at batch scope,
+  passing neighboring edits remain, and an all-rejected pass completes with
+  the unchanged manuscript and a diagnostic.
 - Paper integration Parts 1 and 2 passed, including the mandatory editorial
   regression suite and real PDF/layout scenarios.
 - Repository Ruff check/format and Pyright passed; frontend typecheck and
   production build passed; Increment 15 offline-pairs check passed.
 - The full `./sigma test` reached completion but reported unrelated failures
-  in `tests/project_collaboration.py` (symlink workspace access) and
-  `tests/research_qa.py` (collaboration unavailable for the fixture project).
+  in `tests/project_collaboration.py` (fixture workspace path rejected as a
+  symlink) and `tests/research_qa.py` (collaboration unavailable for its
+  fixture project).
   Its Increment 15 and frontend-build steps were skipped after those failures,
   then passed when run directly. No tests or assertions were weakened.
 - No live paper or paid provider call was used.

@@ -2400,7 +2400,11 @@ def test_editorial_failures_are_separate_opt_in_generation_diagnostics() -> None
                 (
                     "Local revision withheld 1 unsafe or invalid patch(es) after a corrective "
                     "attempt; the affected passages were left unchanged."
-                )
+                ),
+                (
+                    "Local assessment batch 4 withheld edits in 1 passage(s) "
+                    "(insufficient editorial gain); original text was retained."
+                ),
             ]
         },
         "editorial_skip_diagnostic": "Editorial patch changes protected notation.",
@@ -2411,6 +2415,10 @@ def test_editorial_failures_are_separate_opt_in_generation_diagnostics() -> None
         (
             "Local revision withheld 1 unsafe or invalid patch(es) after a corrective attempt; "
             "the affected passages were left unchanged."
+        ),
+        (
+            "Local assessment batch 4 withheld edits in 1 passage(s) "
+            "(insufficient editorial gain); original text was retained."
         ),
         "Editorial Revision did not complete: Editorial patch changes protected notation.",
         (
@@ -2425,7 +2433,9 @@ Body
     appendix = papers._append_sigma_issues(tex, diagnostics)
     assert "Editorial patch changes protected notation" in appendix
     assert "Editorial assessment timed out" in appendix
+    assert "insufficient editorial gain" in appendix
     assert "Editorial patch changes protected notation" not in tex
+    assert "insufficient editorial gain" not in tex
 
 
 def test_failed_planning_checkpoint_continues_without_repeating_paid_plan() -> None:

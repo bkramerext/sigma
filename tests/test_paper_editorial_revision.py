@@ -415,6 +415,88 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_local_assessment_rejection_rolls_back_only_rejected_group(self):
+        self.original["sections"][0]["paragraphs"] = [
+            "The estimate is 12.5% under the stated conditions.",
+            "The response cannot proceed without consent.",
+        ]
+
+        def singleton_groups(rows, *_args):
+            return [[row] for row in rows]
+
+        async def local_provider(schema, payload, prompt, model, usage):
+            if model is e.LocalRevision:
+                self.assertIn("clear, direct, persuasive", prompt)
+                row = payload["rows"][0]
+                replacement = (
+                    "The estimate, at 12.5%, remains under the stated conditions."
+                    if row["path"][-1] == 0
+                    else "Consent is required before the response."
+                )
+                return model(
+                    edits=[
+                        e.Patch(
+                            id=row["id"],
+                            expected_sha256=row["sha256"],
+                            replacement=replacement,
+                            consolidated_into=None,
+                            rationale="Tighten this sentence.",
+                        )
+                    ]
+                )
+            self.assertIs(model, e.LocalAssessment)
+            self.assertIn("modest gain", prompt)
+            review = await self.provider(schema, payload, prompt, e.Assessment, usage)
+            changed_rows = [row for row in payload["rows"] if row["value"] != row["candidate"]]
+            rejected = any(row["path"] == ["sections", 0, "paragraphs", 0] for row in changed_rows)
+            return model(**review.model_dump(), editorial_gain=not rejected)
+
+        self.provider_call = local_provider
+        with patch.object(e, "_groups", new=singleton_groups):
+            result = await self.run_stage(local=True)
+        self.assertEqual(
+            result["sections"][0]["paragraphs"],
+            [
+                "The estimate is 12.5% under the stated conditions.",
+                "Consent is required before the response.",
+            ],
+        )
+        assert self.saved is not None
+        self.assertEqual(self.saved["status"], "accepted")
+        self.assertEqual(len(self.saved["patch_diagnostics"]), 1)
+        self.assertIn(
+            "withheld edits in 1 passage(s) (insufficient editorial gain); original text was retained.",
+            self.saved["patch_diagnostics"][0],
+        )
+
+    async def test_local_assessment_can_retain_original_when_every_edit_is_rejected(self):
+        self.provider.reject = True
+
+        async def local_provider(schema, payload, prompt, model, usage):
+            if model is e.LocalRevision:
+                row = payload["rows"][0]
+                return model(
+                    edits=[
+                        e.Patch(
+                            id=row["id"],
+                            expected_sha256=row["sha256"],
+                            replacement="Consent is required before the response.",
+                            consolidated_into=None,
+                            rationale="Tighten the sentence.",
+                        )
+                    ]
+                )
+            self.assertIs(model, e.LocalAssessment)
+            review = await self.provider(schema, payload, prompt, e.Assessment, usage)
+            return model(**review.model_dump(), editorial_gain=False)
+
+        self.provider_call = local_provider
+        self.assertEqual(await self.run_stage(local=True), self.original)
+        assert self.saved is not None
+        self.assertEqual(self.saved["status"], "accepted")
+        self.assertEqual(self.saved["acceptance"]["outcome"], "justified_no_edit")
+        self.assertTrue(self.saved["patch_diagnostics"])
+
     async def test_revision_and_full_assessment(self):
         before = deepcopy(self.original)
         result = await self.run_stage()

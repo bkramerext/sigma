@@ -861,6 +861,10 @@ async def revise(
         if local:
             local_prompt = common + (
                 "\nMake only high-value edits within individual paragraphs. "
+                "Favor clear, direct, persuasive prose. Avoid reflexive contrast structures "
+                "such as 'not X, but Y' unless the contrast materially advances the argument. "
+                "Integrate necessary qualifications naturally instead of making the prose sound "
+                "apologetic or overqualified. "
                 "Keep headings, structure, citations and evidence intact. "
                 "Return only changed passages with exact supplied IDs and hashes. "
                 "Do not delete, move or consolidate paragraphs. Use an empty list when no edit helps."
@@ -874,8 +878,11 @@ async def revise(
                 and row["whole"]
             ]
             local_assess_prompt = assess_prompt + (
-                "\nSet editorial_gain to true only when the changes improve the prose "
-                "without weakening a claim or material qualification."
+                "\nSet editorial_gain to true for a net prose improvement, including a modest "
+                "gain in clarity, flow, concision, naturalness or persuasive force, while keeping "
+                "claims and material qualifications sound. Do not demand ideal prose or reject a "
+                "useful improvement for being imperfect. Reject changes only when they materially "
+                "worsen clarity, accuracy, support, fidelity or qualification."
             )
             groups = _groups(paragraphs, base, local_prompt, LocalRevision)
             _require(
@@ -971,15 +978,41 @@ async def revise(
                 group_ids = {row["id"] for row in group}
                 _exact(reviewed.reviewed, list(group_ids), "independent assessment")
                 _located(reviewed.problems + reviewed.editorial_findings, group_ids)
-                _require(
-                    reviewed.fidelity
-                    and not reviewed.problems
-                    and (
-                        reviewed.editorial_gain
-                        or all(row["value"] == row["candidate"] for row in group)
-                    ),
-                    "Independent assessment rejected local editorial edits.",
+                changed_rows = [row for row in group if row["value"] != row["candidate"]]
+                assessment_rejected = (
+                    not reviewed.fidelity
+                    or bool(reviewed.problems)
+                    or bool(changed_rows)
+                    and not reviewed.editorial_gain
                 )
+                if assessment_rejected:
+                    reason_categories = []
+                    if not reviewed.fidelity:
+                        reason_categories.append("fidelity concern")
+                    if reviewed.problems:
+                        reason_categories.append("material problem")
+                    if changed_rows and not reviewed.editorial_gain:
+                        reason_categories.append("insufficient editorial gain")
+                    for row in changed_rows:
+                        _at(candidate, row["path"][:-1])[row["path"][-1]] = row["value"]
+                        row["candidate"] = row["value"]
+                    state["candidate"] = candidate
+                    state["candidate_sha256"] = digest(candidate)
+                    diagnostics = state.setdefault("patch_diagnostics", [])
+                    reasons = ", ".join(reason_categories) or "assessment concern"
+                    if changed_rows:
+                        message = (
+                            f"Local assessment batch {number} withheld edits in "
+                            f"{len(changed_rows)} passage(s) ({reasons}); original text was retained."
+                        )
+                    else:
+                        message = (
+                            f"Local assessment batch {number} flagged unchanged text ({reasons}); "
+                            "the manuscript was retained."
+                        )
+                    if message not in diagnostics:
+                        diagnostics.append(message)
+                    save(deepcopy(state))
                 present = {
                     row["id"]
                     for row in group
@@ -1005,7 +1038,11 @@ async def revise(
                 "outcome": "improved" if candidate != original else "justified_no_edit",
                 "resolved_issues": [],
                 "problems": [],
-                "rationale": "All local groups passed independent assessment.",
+                "rationale": (
+                    "Accepted local edits passed assessment; rejected edits were withheld."
+                    if state.get("patch_diagnostics")
+                    else "All local groups passed independent assessment."
+                ),
                 "candidate_sha256": digest(candidate),
                 "required_disclosures_sha256": digest(disclosures),
                 "disclosure_coverage": [
