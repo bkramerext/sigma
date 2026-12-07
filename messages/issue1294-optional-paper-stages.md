@@ -129,10 +129,11 @@ Verification for this update:
   short visual label instead of the DOM's full stage name. The selector now
   uses `Editorial Revision`. No live paper was generated.
 
-The first pushed revision's CI also reported unrelated concurrency-sensitive
-research checks in SIGMA Parts 4 and 5. Parts 1, 2, 3, 6, 7 and 8 passed; all
-lint, build, optimizer and PDF compiler checks passed. The full matrix is being
-rerun after the browser selector correction.
+The first pushed revision's CI also reported concurrency-sensitive research
+checks in SIGMA Parts 4 and 5; those passed on the corrected revision. The
+latest PR CI run passed all eight SIGMA shards, all four consolidated browser
+groups, standalone Project Types Chrome acceptance, Ruff, frontend typecheck and
+build, optimizer, storage/migration, and both PDF compiler checks.
 
 ## Paper Settings and Skip Score follow-up
 
