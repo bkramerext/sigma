@@ -575,7 +575,10 @@ class ProductionBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
                 },
             ),
+            ExitStack() as cleanup,
         ):
+            # Session diagnostics are written on a background thread.
+            cleanup.callback(session_log.flush)
             path = Path(directory) / "role-only.sigma"
             view, strategy, credential, config = await setup(path)
 

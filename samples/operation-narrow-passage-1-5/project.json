@@ -1,0 +1,119 @@
+{
+  "schema_version": 13,
+  "id": "5571c463-79d1-45dc-b0c0-e7b526eac52d",
+  "title": "Operation Narrow Passage 1.5",
+  "investigation_type": "military",
+  "difficulty": "hard",
+  "project_type_snapshot": {
+    "based_on": null,
+    "behavior": {
+      "lean": false,
+      "mathematical": false
+    },
+    "icon": {
+      "elements": [
+        {
+          "attrs": {
+            "d": "M12 3 20 6v5c0 5-3.3 8-8 10-4.7-2-8-5-8-10V6l8-3Z"
+          },
+          "tag": "path"
+        },
+        {
+          "attrs": {
+            "d": "m8 13 4-4 4 4M12 9v6"
+          },
+          "tag": "path"
+        }
+      ],
+      "key": "military",
+      "kind": "builtin",
+      "view_box": "0 0 24 24"
+    },
+    "id": "military",
+    "name": "Military",
+    "origin": null,
+    "publication_standards_references": [
+      {
+        "name": "UW–Madison — Writing a Research Paper: Organization and Evidence",
+        "url": "https://writing.wisc.edu/handbook/academicwriting/planresearchpaper/"
+      },
+      {
+        "name": "Brandeis University — Concision: Five Editing Rules",
+        "url": "https://www.brandeis.edu/writing-program/resources/faculty/handouts/concision.html"
+      },
+      {
+        "name": "Virginia Defense Force — Decision Paper Writing and Format (PDF)",
+        "url": "https://www.vdf.virginia.gov/pdf/FORMS/VDF%20Decision%20Paper.pdf"
+      }
+    ],
+    "research_standards_references": [
+      {
+        "name": "University of Connecticut — Critical Reading Methods for Scientific Research",
+        "url": "https://guides.lib.uconn.edu/c.php?g=1067492&p=7986329"
+      },
+      {
+        "name": "Purdue OWL — Writing a Literature Review",
+        "url": "https://owl.purdue.edu/owl/research_and_citation/conducting_research/writing_a_literature_review.html"
+      },
+      {
+        "name": "U.S. Army — MDMP & Risk: Critical Assumptions, Courses of Action, Wargaming",
+        "url": "https://www.army.mil/article/289381/mdmp_risk"
+      }
+    ],
+    "scope": "Military operations, strategy, capabilities and conflict.",
+    "user_defined": false
+  },
+  "problem": "Operation Narrow Passage — Strategic Judgment\n\nImagine a fictional crisis at Second Thomas Shoal. The geography, territorial dispute, institutions and treaty relationships are real; the following incident and government reactions are stipulated for this exercise, not claims about actual events.\n\nA Philippine resupply mission to the grounded BRP Sierra Madre ends in a violent confrontation with Chinese coast guard personnel. There are deaths and injuries on both sides. The parties dispute responsibility, and incomplete recordings do not establish a reliable account of the incident.\n\nBeijing demands an end to the Philippine presence at the shoal and offers humanitarian assistance conditional on abandonment. Manila rejects that condition and requests consultation and assistance from Washington under the alliance. Washington reaffirms its commitments without making a final determination about the disputed incident. Wounded personnel require urgent medical attention, and the deteriorating outpost raises legitimate concerns about their safety. No additional disaster, fixed countdown or precise capability assumptions are stipulated.\n\nThe dilemma is the tension among protection of human life, resistance to coercion, respect for sovereign decisions, alliance credibility and avoidance of wider armed conflict. The parties do not share identical interests, legal interpretations or political constraints. None is presumed to want war; none is presumed able to control all consequences.\n\nWhat should senior leaders understand about this dilemma before making strategic policy judgments? Explore the competing interests, humanitarian and legal considerations, sources of disagreement and implications for responsible crisis governance. Identify consequential insights that improve understanding of the choices and their limits, including any conflict among the stated objectives. Consider competing interpretations and broad diplomatic, humanitarian and institutional policy principles without developing operational plans, force-employment recommendations, coercive leverage or instructions for influencing a specific military confrontation.\n\nUse the stipulated situation as the common starting point. Creativity belongs in the reasoning, not in invented facts, authorities, capabilities, agreements or assurances of cooperation. Additional assumptions may support clearly conditional analysis; they must not be treated as established facts or conveniently resolve the dilemma. Source material is a resource, not an exhaustive checklist. No conclusion is supplied or presumed.",
+  "desired_outcomes": "Develop a small set of consequential, well-reasoned insights about the dilemma, including the interplay of human safety, sovereign judgment, alliance credibility and the risks of escalation. Explain which considerations genuinely distinguish competing strategic policy interpretations and which uncertainties materially affect the conclusions. Advance a defensible synthesis that improves on the initial understanding; do not manufacture novelty or withhold useful conditional judgments merely because certainty is unavailable.",
+  "paper_requirements": "Write for a senior military officer seeking an intellectually useful, unclassified strategic policy assessment. Lead with the principal judgments and their significance. Explain the most important trade-offs, competing interpretations and high-level reasons in clear, confident prose. Offer recommendations about responsible decision governance, humanitarian and legal principles, and the interpretation of evidence, rather than operational action or force employment. State consequential uncertainties where they affect the judgment; do not repeat generic qualifications or narrate the research process. Use concise source references for important factual claims, and tables or illustrations only when they materially improve comprehension. End with a succinct synthesis of what the reader should take away.",
+  "strategies": [
+    {
+      "id": "8247ad38-be78-4709-b615-135841abe61e",
+      "title": "Understand the dilemma",
+      "summary": "Understand the dilemma",
+      "approach": "Examine the relationships among human safety, sovereignty, alliance expectations and political legitimacy. Challenge the initial framing, distinguish the parties’ interests from assumptions about their behavior, and identify tensions or overlooked considerations that matter to strategic judgment.",
+      "author_kind": "human",
+      "created_at": "2026-12-04T16:08:27.409217+00:00",
+      "enabled": true,
+      "provenance": null,
+      "removed_at": null,
+      "stage": "draft"
+    },
+    {
+      "id": "6437ef88-f8c9-4fd4-8e92-94cf35c0fd4d",
+      "title": "Test the strategic interpretation",
+      "summary": "Test the strategic interpretation",
+      "approach": "Independently examine competing explanations of the crisis and the assumptions behind broad policy judgments. Use relevant public evidence and counterarguments to distinguish persuasive interpretations from superficial ones. Integrate the strongest insights into a coherent assessment of humanitarian, legal and institutional principles.",
+      "author_kind": "human",
+      "created_at": "2026-12-04T16:08:27.409217+00:00",
+      "enabled": true,
+      "provenance": null,
+      "removed_at": null,
+      "stage": "draft"
+    }
+  ],
+  "active_order": [
+    "8247ad38-be78-4709-b615-135841abe61e",
+    "6437ef88-f8c9-4fd4-8e92-94cf35c0fd4d"
+  ],
+  "events": [
+    {
+      "kind": "project.initialized",
+      "sequence": 1,
+      "timestamp": "2026-12-04T16:08:27.409217+00:00"
+    },
+    {
+      "kind": "strategy.created",
+      "sequence": 2,
+      "timestamp": "2026-12-04T16:08:27.409217+00:00",
+      "strategy_id": "8247ad38-be78-4709-b615-135841abe61e"
+    },
+    {
+      "kind": "strategy.created",
+      "sequence": 3,
+      "timestamp": "2026-12-04T16:08:27.409217+00:00",
+      "strategy_id": "6437ef88-f8c9-4fd4-8e92-94cf35c0fd4d"
+    }
+  ],
+  "source_material_links": []
+}
