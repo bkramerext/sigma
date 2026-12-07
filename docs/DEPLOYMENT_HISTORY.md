@@ -1,5 +1,56 @@
 # SIGMA Deployment History (archived)
 
+## 2026-12-07 — SIGMA v0.5.0 production release
+
+Deployed the exact merged `main` SHA
+`883434a9cc6589c9f81651dc23bc670d81b80b13` (PR #1308, version 0.5.0).
+Ruff lint and format, Frontend build, SIGMA verification, and Browser
+verification passed on this SHA. The local full `./sigma test` completed with
+all steps passing.
+
+Before cutover, production was healthy on v0.4.4 at
+`cef25725202604ae87ce8113641d4e1d25e17404`. The guarded helper passed host
+preflight and built both images before changing the release pin. A fresh
+application-consistent copy was made with SIGMA stopped on the existing boot
+disk at
+`/var/backups/sigma-state-v050-pre-883434a9-20261207T215904Z/state`. The
+root-owned backup directory is mode 0700, contains 353 files, and a
+checksum/metadata comparison found no differences. The complete copy retains
+15 zero-byte files under `auth/workspaces/provider-slots`; a separate
+read-only verifier view excluded only that lock-only directory. Verification
+passed three SQLite integrity checks, 3 identities/workspaces, 24 projects,
+74 persisted artifacts, one matching TeX/PDF pair, 10 terminal historical job
+rows, and 124 accounting calls ($8.562287 recorded/reserved; 18 reserved or
+unknown outcomes).
+
+The guarded command was:
+
+```sh
+sudo python3 /opt/sigma/current/deploy/deploy-gce-release.py \
+  883434a9cc6589c9f81651dc23bc670d81b80b13 \
+  --backup-verified --schema-compatible
+```
+
+The release pin, checkout, and backend/frontend image revision labels match the
+full SHA. Backend image ID:
+`sha256:c50dc075c968c58ed3b93ad40da007fc9d81214ec17981a0b220c132adf2660b`.
+Frontend image ID:
+`sha256:e683e1c8d02261c2a31b1da22ac885f6b7f770fd63587ea872f82f72488e82e2`.
+The existing persistent state disk UUID
+`28ef67cb-4da8-46e7-9a8b-dce0470153a5` remained mounted. `sigma.service`, Caddy,
+the Personal broker service, and all three application containers are healthy.
+
+Post-deployment read-only verification matched the pre-deployment data counts:
+3 identities/workspaces, 24 projects, 74 artifacts, one matching TeX/PDF pair,
+10 terminal historical job rows, and the same 124 accounting calls and
+$8.562287 recorded/reserved amount. Public HTTPS served Version 0.5.0 / Build
+`883434a`; hosted auth reported enabled and ready; `/api/health` returned the
+expected anonymous 401; and Google login-start redirected to
+`accounts.google.com` with the production HTTPS callback. Real Chrome About
+acceptance passed at 1440, 390, and 320 pixel widths, including the touch help
+interaction. Maintenance remained off. No Google account sign-in or paid
+inference was performed.
+
 ## 2026-11-17 — SIGMA 0.4.3 production release accepted
 
 PR #885 supplied the hosted Personal ChatGPT worker and automatic Paper Score
