@@ -181,9 +181,13 @@ async def create(
                 == "skipped"
             ):
                 work["optional_stages"] = {"editorial_revision": "skipped"}
-            elif (
+            if (
                 stage != "editorial_revision"
                 and source["generation"].get("editorial_stage_version") == 1
+                and (
+                    work.get("optional_stages", {}).get("editorial_revision") != "skipped"
+                    or isinstance(paper.get("editorial_revision"), dict)
+                )
             ):
                 work["editorial_revision"] = paper.get("editorial_revision")
                 work["editorial_disclosures"] = paper.get("editorial_disclosures")
@@ -194,6 +198,14 @@ async def create(
                     int(source["generation"].get("provider_calls_lifetime_total", 0)),
                     work["editorial_provider_calls"],
                 )
+                if source["generation"].get("editorial_two_pass") is True:
+                    work["editorial_two_pass"] = True
+                    work["editorial_document_calls"] = source["generation"].get(
+                        "editorial_document_calls", 0
+                    )
+                    for field in ("editorial_document", "editorial_document_diagnostic"):
+                        if field in paper:
+                            work[field] = paper[field]
                 if papers._editorial_accepted_draft(work) != source["draft"]:
                     raise ProjectError("Archived manuscript differs from editorial acceptance.")
         if stage == "editorial_revision":
@@ -209,6 +221,12 @@ async def create(
             if stage == "editorial_revision" and attention == "none":
                 attention = "local"
             work["editorial_attention"] = attention
+            if stage in {"started", "writing", "editorial_revision"} and (
+                editorial_attention == "document"
+                or editorial_attention is None
+                and source["generation"].get("editorial_two_pass") is True
+            ):
+                work["editorial_two_pass"] = True
             if attention == "none":
                 work.setdefault("optional_stages", {})["editorial_revision"] = "skipped"
         work["include_diagrams"] = bool(source["generation"].get("include_diagrams", True))

@@ -19,6 +19,8 @@ MAX_PATCH_GROUPS = 16
 MAX_REDUCTIONS = 12
 MAX_ATTEMPTS = 160
 MAX_LOCAL_ATTEMPTS = 24
+MAX_DOCUMENT_FOLLOWUP_ATTEMPTS = 8
+DOCUMENT_FOLLOWUP_SECONDS = 180
 MAX_PROVIDER_CALLS = MAX_ATTEMPTS
 EditorialAttention = Literal["none", "local", "document"]
 
@@ -557,6 +559,7 @@ async def revise(
     progress: Progress,
     recovery_unit: str | None = None,
     local: bool = False,
+    max_attempts: int | None = None,
 ) -> dict:
     """Run complete diagnosis, coordinated patches, and independent assessment.
 
@@ -687,7 +690,11 @@ async def revise(
             )
             recovery_unit = None
         attempted = sum(len(item["attempts"]) for item in units.values())
-        limit = MAX_LOCAL_ATTEMPTS if local else MAX_ATTEMPTS
+        limit = (
+            max_attempts
+            if max_attempts is not None
+            else (MAX_LOCAL_ATTEMPTS if local else MAX_ATTEMPTS)
+        )
         _require(attempted < limit, "Editorial attempt budget exhausted.")
         attempt: dict = {"status": "dispatched", "usage": {}}
         unit["attempts"].append(attempt)

@@ -754,7 +754,7 @@ class PaperGenerateRequest(OpenRequest):
     # Keep the request name for compatibility; this selects both visual types.
     include_diagrams: bool = True
     automatically_score_paper: bool = True
-    editorial_attention: Literal["none", "local", "document"] = "document"
+    editorial_attention: Literal["none", "local", "document"] | None = None
     # Only an affirmative, section-specific user action may replay a paid
     # request that was dispatched but not saved. This is never a default.
     authorized_recovery_section: int | None = Field(default=None, ge=1, le=48)
@@ -1080,7 +1080,7 @@ def papers_preflight_view(
     model: str | None = None,
     reasoning_effort: str | None = None,
     run_id: str | None = None,
-    editorial_attention: Literal["none", "local", "document"] = "document",
+    editorial_attention: Literal["none", "local", "document"] | None = None,
 ):
     if run_id is not None:
         project_collaboration.execution_run(path, "paper", run_id, missing_ok=True)
@@ -1614,7 +1614,7 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
                 ),
                 **(
                     {"editorial_attention": body.editorial_attention}
-                    if body.editorial_attention != "document"
+                    if body.editorial_attention is not None
                     else {}
                 ),
                 authorized_recovery_section=body.authorized_recovery_section,

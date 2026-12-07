@@ -124,3 +124,29 @@ Project Types and combined disclosures passed in local Chrome. Project Types
 covered keyboard selection, the scoring preference on submission, Skip Score
 through Finish with an older restart receipt present, and both skipped marker
 positions. The full local suite was still running at publication.
+
+## Experimental Document attention: bounded Local-first follow-up
+
+Explicitly selected Document attention now runs the existing bounded Local
+pass first. Once Local has an accepted, paper-validated draft, that draft and
+its provider-call ledger are saved before Document requests begin. Document
+receives that exact Local candidate as its immutable input. Its follow-up is
+capped at eight provider attempts and three minutes per uninterrupted run; a
+failed, invalid, exhausted, or timed-out Document pass publishes the accepted
+Local draft with a diagnostic and separate attempt accounting. A user Skip
+also keeps Local. Stop/Resume retains both checkpoints and does not replay
+accepted Local work. Historical checkpoints and callers omitting an explicit
+attention mode retain their previous Document behavior. No live paper or paid
+provider call was used for this change.
+
+The follow-up tests cover an applied heading edit, provider error, timeout,
+exhausted budget, Skip, Stop/Resume, validation rewind, and immutable PDF
+publication. The full `./sigma test` completed with one failure in the
+unrelated `tests/sage_execution.py::test_mixed_queue_stop_and_resume` queue
+state assertion; rerunning that test alone reproduced the failure. Both paper
+integration shards and all editorial/recovery checks passed. Repository Ruff
+check and format, Pyright, and the frontend production build passed. Real
+Chrome Project Types acceptance passed before the final backend-only
+validation guard; the frontend layout did not change in this follow-up.
+Targeted retrieval/index redesign and live long-paper timing remain outside
+this increment.
