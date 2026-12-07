@@ -304,3 +304,34 @@ synthesis the count is indeterminate.
   `Revising (0/8)`. The local full Chrome scenario stopped at its existing
   Home model selector assertion before reaching the timeline. Frontend
   type checking and both Ruff checks passed.
+
+## Local review reliability and request time
+
+PSI Paper 4 completed seven of eight review batches. Its final request
+returned a temporary provider failure after 900 seconds. The previous
+fallback published the original manuscript even though the checkpoint
+contained reviewed edits to 21 of 111 paragraphs.
+
+Local gives an editing request at most 90 seconds and an independent
+review request at most 60 seconds. A timeout, transient provider failure,
+or unusable response is confined to its batch. Local retains the original
+text for unreviewed passages and keeps verified edits from other batches.
+An unavailable attempt is kept in the ledger. Resume reuses its disposition
+without dispatching it again. User Stop and process interruption retain the
+existing authorization rules for uncertain calls.
+
+Fresh Local runs ask the independent reviewer to assess changed paragraphs.
+The renderer includes frozen disclosures whenever the review does not establish
+their coverage in the revised text. In-flight work continues with its saved
+review scope and request identities.
+
+- The integration fixture published a paper with the first approved edit
+  and the original text of a second paragraph after its review timed out.
+  It verified both the unavailable attempt and the generation diagnostic.
+- Offline simulation on the archived PSI draft proposed 24 edits in seven
+  editing requests and reviewed them in two requests. Injecting a failure in
+  the last review retained the first 15 edits and withheld the other nine.
+  The ONP draft simulation used three edit requests and one review for 12
+  proposed edits. These are request counts from injected provider responses.
+- The 27 editorial tests, both paper integration shards, Ruff check/format,
+  and Pyright passed. No paid provider calls were made.

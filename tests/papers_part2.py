@@ -6797,12 +6797,14 @@ def test_summary_only_research_uses_zero_paid_evidence_extraction_calls() -> Non
 
 
 def test_long_paper_planning_timeout_is_stage_specific() -> None:
-    """Every paper inference stage allows a full hour for high-thinking models."""
+    """Authoring allows a full hour. Optional Local editorial batches have shorter limits."""
     assert papers.CALL_SECONDS == 3600
     assert papers.PLANNING_CALL_SECONDS == 3600
     assert papers._long_paper_call_timeout("sigma_long_paper_plan") == 3600
     assert papers._long_paper_call_timeout("sigma_long_paper_section") == 3600
     assert papers._long_paper_call_timeout("sigma_paper_evidence_batch") == 3600
+    assert papers._long_paper_call_timeout("sigma_editorial_localrevision") == 90
+    assert papers._long_paper_call_timeout("sigma_editorial_localassessment") == 60
 
     observed: list[float | int | httpx.Timeout] = []
 

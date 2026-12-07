@@ -271,7 +271,6 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
                 ):
                     nonlocal assessments
                     if model is e.LocalRevision:
-                        row = payload["rows"][0]
                         return model(
                             edits=[
                                 e.Patch(
@@ -281,11 +280,18 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
                                     consolidated_into=None,
                                     rationale="Lead with the main point.",
                                 )
+                                for row in payload["rows"]
                             ]
                         )
                     assessments += 1
+                    self.assertTrue(
+                        all(row["value"] != row["candidate"] for row in payload["rows"])
+                    )
                     review = await self.provider(schema, payload, prompt, e.Assessment, usage)
                     data = review.model_dump()
+                    data["disclosures"] = [
+                        {"id": "conditional", "passages": [payload["rows"][0]["id"]]}
+                    ]
                     if assessments == 1:
                         data["reviewed"] = data["reviewed"][:-1]
                     elif not repair:
@@ -320,6 +326,76 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(receipt["disclosure_coverage"], [])
                     self.assertIn("invalid assessment coverage", self.saved["patch_diagnostics"][0])
                 self.assertEqual(e.accepted_candidate(self.saved), result)
+
+    async def test_local_unavailable_review_keeps_verified_edits_and_is_not_replayed(self):
+        self.original["sections"][0]["paragraphs"].append("Consent must be verified.")
+        reviewed = []
+
+        async def local_provider(schema, payload, prompt, model, usage):
+            if model is e.LocalRevision:
+                return model(
+                    edits=[
+                        e.Patch(
+                            id=row["id"],
+                            expected_sha256=row["sha256"],
+                            replacement="In this case, " + row["value"],
+                            consolidated_into=None,
+                            rationale="Introduce the case.",
+                        )
+                        for row in payload["rows"]
+                    ]
+                )
+            row = payload["rows"][0]
+            paragraph = row["path"][-1]
+            reviewed.append(paragraph)
+            if paragraph == 1:
+                raise e.LocalBatchUnavailable
+            return model(
+                reviewed=[row["id"]],
+                fidelity=True,
+                problems=[],
+                editorial_findings=[],
+                disclosures=[],
+                summary="Meaning preserved.",
+                editorial_gain=True,
+            )
+
+        self.provider_call = local_provider
+        groups = e._groups
+        regular_progress = self.progress
+
+        def review_individually(rows, base, instructions, model, *args):
+            if model is e.LocalAssessment:
+                return [[row] for row in rows]
+            return groups(rows, base, instructions, model, *args)
+
+        async def stop_after_failed_batch(current, total, detail):
+            await regular_progress(current, total, detail)
+            if (current, total, detail) == (2, 3, "Reviewing edits"):
+                raise asyncio.CancelledError
+
+        with patch.object(e, "_groups", new=review_individually):
+            self.progress = stop_after_failed_batch
+            with self.assertRaises(asyncio.CancelledError):
+                await self.run_stage(local=True, render_disclosures=True)
+            assert self.saved is not None
+            self.assertIsNone(e.recoverable_unit(self.saved))
+            self.assertEqual(
+                self.saved["units"]["local-assessment-2"]["attempts"],
+                [{"status": "unavailable", "usage": {}}],
+            )
+            self.progress = regular_progress
+            result = await self.run_stage(local=True, render_disclosures=True)
+
+        original = self.original["sections"][0]["paragraphs"]
+        self.assertEqual(
+            result["sections"][0]["paragraphs"],
+            ["In this case, " + original[0], original[1], "In this case, " + original[2]],
+        )
+        self.assertEqual(reviewed, [0, 1, 2])
+        assert self.saved is not None
+        self.assertEqual(self.saved["acceptance"]["disclosures_to_render"], ["conditional"])
+        self.assertEqual(self.saved["acceptance"]["outcome"], "improved")
 
     async def test_local_revises_paragraphs_without_document_synthesis(self):
         async def local_provider(schema, payload, prompt, model, usage):

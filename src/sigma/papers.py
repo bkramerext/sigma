@@ -5134,7 +5134,7 @@ def _validate_editorial_checkpoint(
         or set(checkpoint) - allowed
         or checkpoint.get("version") != paper_editorial_revision.VERSION
         or checkpoint.get("status") not in {"running", "accepted", "failed"}
-        or checkpoint.get("local_review_scope") not in (None, "reader_prose")
+        or checkpoint.get("local_review_scope") not in (None, "reader_prose", "changed_paragraphs")
         or not isinstance(checkpoint.get("phase"), str)
         or len(checkpoint["phase"]) > 40
         or checkpoint.get("synthesis_recovery")
@@ -5194,7 +5194,9 @@ def _validate_editorial_checkpoint(
             if (
                 not isinstance(attempt, dict)
                 or set(attempt) != {"status", "usage"}
-                or attempt.get("status") not in {"dispatched", "complete"}
+                or attempt.get("status") not in {"dispatched", "complete", "unavailable"}
+                or attempt.get("status") == "unavailable"
+                and not key.startswith("local-")
                 or not isinstance(attempt.get("usage"), dict)
                 or len(attempt["usage"]) > 32
                 or any(not isinstance(name, str) or len(name) > 100 for name in attempt["usage"])
@@ -11738,6 +11740,8 @@ async def _provider(
 
 
 def _long_paper_call_timeout(schema_name: str) -> int:
+    if schema_name in paper_editorial_revision.LOCAL_CALL_LIMITS:
+        return paper_editorial_revision.LOCAL_CALL_LIMITS[schema_name]
     return PLANNING_CALL_SECONDS if schema_name == "sigma_long_paper_plan" else CALL_SECONDS
 
 
@@ -11745,6 +11749,8 @@ def _validated_stage_response(raw: Any, model: str, schema_name: str) -> dict[st
     if isinstance(raw, dict) and raw.get("status") == "completed" and raw.get("model") == model:
         return raw
     message = "Provider did not complete the selected long-paper stage"
+    if schema_name in paper_editorial_revision.LOCAL_CALL_LIMITS:
+        raise PaperStageResponseFailure(message, "response_invalid")
     if schema_name != "sigma_long_paper_section":
         raise ProjectError(message)
     diagnosis = "Provider response did not complete"
@@ -11759,6 +11765,13 @@ def _validated_stage_response(raw: Any, model: str, schema_name: str) -> dict[st
 
 
 def _classify_stage_error(exc: ProjectError, schema_name: str) -> ProjectError:
+    if isinstance(exc, IncompleteProviderResponse) and (
+        schema_name in paper_editorial_revision.LOCAL_CALL_LIMITS
+    ):
+        return PaperStageResponseFailure(
+            "Provider did not complete the Local editorial response.",
+            _incomplete_stage_diagnosis(exc.reason),
+        )
     if isinstance(exc, IncompleteProviderResponse) and schema_name == "sigma_long_paper_section":
         return PaperStageResponseFailure(
             "Provider did not complete the selected long-paper stage",
@@ -11775,6 +11788,41 @@ def _classify_stage_error(exc: ProjectError, schema_name: str) -> ProjectError:
     return PaperTransientFailure(
         "Temporary paper-stage provider failure; completed sections remain available."
     )
+
+
+def _parse_structured_stage(
+    raw: dict[str, Any], schema_name: str, response_model: type[BaseModel]
+) -> tuple[BaseModel, str]:
+    local = schema_name in paper_editorial_revision.LOCAL_CALL_LIMITS
+    try:
+        contents = [
+            part
+            for item in raw.get("output", [])
+            if item.get("type") == "message"
+            for part in item.get("content", [])
+        ]
+        if any(part.get("type") == "refusal" for part in contents):
+            if local:
+                raise PaperStageResponseFailure(
+                    "Provider declined a Local editorial batch.", "response_refused"
+                )
+            raise ProjectError("Provider declined a long-paper stage")
+        texts = [part["text"] for part in contents if part.get("type") == "output_text"]
+        if len(texts) != 1:
+            if local:
+                raise PaperStageResponseFailure(
+                    "Provider returned no single Local editorial response.", "response_invalid"
+                )
+            raise ProjectError("Provider returned no single structured long-paper stage")
+        return response_model.model_validate_json(texts[0]), texts[0]
+    except ProjectError:
+        raise
+    except (ValueError, KeyError, TypeError, ValidationError) as exc:
+        if local:
+            raise PaperStageResponseFailure(
+                "Provider returned malformed Local editorial content.", "response_invalid"
+            ) from exc
+        raise
 
 
 async def _provider_structured(
@@ -12058,25 +12106,14 @@ async def _provider_structured(
         transport_phase("Validating scoring response")
         cloud_research.settle_provider_attempt(attempt, raw)
         raw = _validated_stage_response(raw, config["model"], schema_name)
-        contents = [
-            part
-            for item in raw.get("output", [])
-            if item.get("type") == "message"
-            for part in item.get("content", [])
-        ]
-        if any(part.get("type") == "refusal" for part in contents):
-            raise ProjectError("Provider declined a long-paper stage")
-        texts = [part["text"] for part in contents if part.get("type") == "output_text"]
-        if len(texts) != 1:
-            raise ProjectError("Provider returned no single structured long-paper stage")
-        parsed_response = response_model.model_validate_json(texts[0])
+        parsed_response, response_text = _parse_structured_stage(raw, schema_name, response_model)
         if proofread_call:
             stream_log.info(
                 "paper.proofread_response_validated project_id=%s elapsed_s=%.1f "
                 "text_bytes=%d reasoning_events=%d text_events=%d",
                 project_id or "unknown",
                 monotonic() - request_started,
-                len(texts[0].encode("utf-8")),
+                len(response_text.encode("utf-8")),
                 stream_reasoning_events,
                 stream_text_events,
             )
@@ -12097,7 +12134,7 @@ async def _provider_structured(
                 project_id or "unknown",
                 diagnostic_section,
                 monotonic() - request_started,
-                len(texts[0].encode("utf-8")),
+                len(response_text.encode("utf-8")),
                 input_tokens if type(input_tokens) is int else -1,
                 output_tokens if type(output_tokens) is int else -1,
                 reasoning_tokens if type(reasoning_tokens) is int else -1,
@@ -15626,18 +15663,20 @@ async def _revise_paper_manuscript(
             schema_name,
             attempt,
         )
+        local_deadline = paper_editorial_revision.LOCAL_CALL_LIMITS.get(schema_name)
         try:
-            response, _ = await _provider_structured(
-                payload,
-                binding,
-                config,
-                instructions=instructions,
-                schema_name=schema_name,
-                response_model=response_model,
-                project_id=project_id,
-                project_path_value=path,
-                usage_sink=usage,
-            )
+            async with asyncio.timeout(local_deadline):
+                response, _ = await _provider_structured(
+                    payload,
+                    binding,
+                    config,
+                    instructions=instructions,
+                    schema_name=schema_name,
+                    response_model=response_model,
+                    project_id=project_id,
+                    project_path_value=path,
+                    usage_sink=usage,
+                )
         except asyncio.CancelledError:
             log.info(
                 "paper.editorial_provider_cancelled project_id=%s schema=%s call=%d elapsed_s=%.1f",
@@ -15657,6 +15696,19 @@ async def _revise_paper_manuscript(
                 type(exc).__name__,
                 monotonic() - started,
             )
+            if local_deadline is not None and isinstance(
+                exc,
+                (
+                    PaperSafeRetryFailure,
+                    PaperTransientFailure,
+                    PaperStageResponseFailure,
+                    TimeoutError,
+                ),
+            ):
+                _abort_stopping_generation(path)
+                if work.get("optional_stages", {}).get("editorial_revision") == "pending":
+                    raise asyncio.CancelledError from exc
+                raise paper_editorial_revision.LocalBatchUnavailable from exc
             raise
         log.info(
             "paper.editorial_provider_completed project_id=%s attention=%s schema=%s call=%d elapsed_s=%.1f",

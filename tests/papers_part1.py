@@ -3717,6 +3717,101 @@ def test_editorial_revision_dispatches_for_all_generation_modes() -> None:
                     assert "diagnosis-1-right" in record["editorial_revision"]["units"]
 
 
+def test_local_review_timeout_publishes_the_previously_verified_edits() -> None:
+    from sigma import paper_editorial_revision as editorial
+
+    with TemporaryDirectory() as temporary:
+        path = str(Path(temporary) / "local-editorial-timeout.sigma")
+        view = initialize_project(Path(path), "Editorial timeout", "Inspect saved evidence")
+        account = {"identity": "fixture", "mode": "api_key", "token": "unused"}
+        config = {"available": True, "model": "fixture-model", "reasoning_effort": "low"}
+        authored = draft(f"project:{view.project.id}")
+        original = ["Consent is necessary.", "The evidence is incomplete."]
+        authored.sections[0].paragraphs = original.copy()
+        reviews = []
+        groups = editorial._groups
+
+        def split_reviews(rows, base, instructions, model, *args):
+            if model is editorial.LocalAssessment:
+                return [[row] for row in rows]
+            return groups(rows, base, instructions, model, *args)
+
+        async def structured(value, _binding, settings, *, schema_name, response_model, **_kwargs):
+            if schema_name == "sigma_tex_proofread_patches":
+                return response_model.model_validate({"corrections": []}), settings["model"]
+            rows = value["rows"]
+            if response_model is editorial.LocalRevision:
+                return response_model(
+                    edits=[
+                        editorial.Patch(
+                            id=row["id"],
+                            expected_sha256=row["sha256"],
+                            replacement="In this case, " + row["value"],
+                            consolidated_into=None,
+                            rationale="Introduce the case.",
+                        )
+                        for row in rows
+                        if row["path"][1] == 0
+                    ]
+                ), settings["model"]
+            assert response_model is editorial.LocalAssessment
+            (row,) = rows
+            reviews.append(row["path"][-1])
+            if row["path"][-1] == 1:
+                await asyncio.Event().wait()
+            return response_model(
+                reviewed=[row["id"]],
+                fidelity=True,
+                problems=[],
+                editorial_findings=[],
+                disclosures=[],
+                summary="The edited sentence preserves the claim.",
+                editorial_gain=True,
+            ), settings["model"]
+
+        with (
+            patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=account)),
+            patch.object(
+                papers, "configuration", new=lambda **_kw: asyncio.sleep(0, result=config)
+            ),
+            patch.object(
+                papers,
+                "_provider",
+                new=lambda *_a, **_kw: asyncio.sleep(0, result=(authored, config["model"])),
+            ),
+            patch.object(papers, "_provider_structured", new=structured),
+            patch.object(editorial, "_groups", new=split_reviews),
+            patch.dict(editorial.LOCAL_CALL_LIMITS, {"sigma_editorial_localassessment": 0.05}),
+            patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+            mock_pdf_inspection(),
+        ):
+            result = asyncio.run(
+                papers.generate(
+                    path,
+                    account["identity"],
+                    view.project.id,
+                    automatically_score_paper=False,
+                    editorial_attention="local",
+                )
+            )
+        record = papers.get_paper(path, result["paper_id"])
+        assert reviews == [0, 1]
+        assert record["draft"]["sections"][0]["paragraphs"] == [
+            "In this case, " + original[0],
+            original[1],
+        ]
+        assert record["draft"]["sections"][1]["paragraphs"] == authored.sections[1].paragraphs
+        assert record["generation"]["optional_stages"]["editorial_revision"] == "complete"
+        assert record["generation"]["editorial_provider_calls"] == 3
+        assert record["editorial_revision"]["acceptance"]["children"] == ["local-assessment-1"]
+        assert record["editorial_revision"]["units"]["local-assessment-2"]["attempts"] == [
+            {"status": "unavailable", "usage": {}}
+        ]
+        assert any(
+            "no usable provider review" in issue for issue in record["generation"]["sigma_issues"]
+        )
+
+
 def test_document_followup_preserves_accepted_local_publication() -> None:
     from sigma import paper_editorial_revision as editorial
     from sigma import paper_rewind

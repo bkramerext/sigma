@@ -24,6 +24,10 @@ MAX_DOCUMENT_FOLLOWUP_ATTEMPTS = 8
 DOCUMENT_FOLLOWUP_SECONDS = 180
 MAX_PROVIDER_CALLS = MAX_ATTEMPTS
 LOCAL_BATCH_PHASES = ("Editing paragraphs", "Reviewing edits")
+LOCAL_CALL_LIMITS = {
+    "sigma_editorial_localrevision": 90,
+    "sigma_editorial_localassessment": 60,
+}
 EditorialAttention = Literal["none", "local", "document"]
 
 
@@ -36,6 +40,10 @@ MAX_LEAF_CHARS = 4_000
 
 class EditorialError(ValueError):
     """A failure is not permission to publish."""
+
+
+class LocalBatchUnavailable(Exception):
+    """Local work can continue after a batch returns no usable provider response."""
 
 
 class Strict(BaseModel):
@@ -255,13 +263,14 @@ def _groups(
     return groups
 
 
-def _local_review_rows(pairs: list[dict]) -> list[dict]:
+def _local_review_rows(pairs: list[dict], *, changed_only: bool = False) -> list[dict]:
     """Send reader prose for Local assessment. Patch application protects all other fields."""
     return [
         {key: row[key] for key in ("id", "path", "value", "candidate", "candidate_path")}
         for row in pairs
         if isinstance(row["value"], str)
         and row["value"].strip()
+        and (not changed_only or row["value"] != row["candidate"])
         and (
             row["path"][0]
             in {"title", "abstract", "problem_framing", "methods", "conclusions", "limitations"}
@@ -665,8 +674,11 @@ async def revise(
     units = state["units"]
     # Existing paid units retain their exact request payloads on Resume.
     if local and not units:
-        state["local_review_scope"] = "reader_prose"
-    reader_prose = local and state.get("local_review_scope") == "reader_prose"
+        state["local_review_scope"] = (
+            "changed_paragraphs" if render_missing_local_disclosures else "reader_prose"
+        )
+    changed_only = local and state.get("local_review_scope") == "changed_paragraphs"
+    reader_prose = changed_only or local and state.get("local_review_scope") == "reader_prose"
     attempt_budget = (
         max_attempts
         if max_attempts is not None
@@ -739,20 +751,36 @@ async def revise(
             )
             return model.model_validate(unit["result"])
         if unit["attempts"]:
+            if local and unit["attempts"][-1]["status"] == "unavailable":
+                raise LocalBatchUnavailable
             _require(
                 recovery_unit == key and unit["attempts"][-1]["status"] == "dispatched",
                 "Editorial unit is not authorized for recovery.",
             )
             recovery_unit = None
         attempted = attempted_calls()
+        if local and attempted >= attempt_budget:
+            raise LocalBatchUnavailable
         _require(attempted < attempt_budget, "Editorial attempt budget exhausted.")
         attempt: dict = {"status": "dispatched", "usage": {}}
         unit["attempts"].append(attempt)
         units[key] = unit
         save(deepcopy(state))
-        response = await call(
-            "sigma_editorial_" + model.__name__.lower(), payload, prompt, model, attempt["usage"]
-        )
+        try:
+            response = await call(
+                "sigma_editorial_" + model.__name__.lower(),
+                payload,
+                prompt,
+                model,
+                attempt["usage"],
+            )
+        except LocalBatchUnavailable:
+            _require(local, "Unexpected Local editorial batch failure.")
+            # Retain the attempt for accounting. Resume must not replay a
+            # settled failure or confuse it with an interrupted dispatch.
+            attempt["status"] = "unavailable"
+            save(deepcopy(state))
+            raise
         result = model.model_validate(response.model_dump())
         unit["result"] = result.model_dump()
         unit["result_sha256"] = digest(unit["result"])
@@ -791,7 +819,12 @@ async def revise(
             )
             if not _fits(payload, retry_prompt, model):
                 retry_prompt = prompt
-            result = await run(key + "-coverage-retry", payload, retry_prompt, model)
+            try:
+                result = await run(key + "-coverage-retry", payload, retry_prompt, model)
+            except LocalBatchUnavailable:
+                if recover is not None and model is LocalRevision:
+                    return recover(result, error)
+                raise
             try:
                 check(result)
             except EditorialError as second_error:
@@ -933,13 +966,23 @@ async def revise(
                 and row["path"][2] == "paragraphs"
                 and row["whole"]
             ]
-            local_assess_prompt = assess_prompt + (
+            local_assess_prompt = (
+                common + "\nIndependently compare each supplied original and revised paragraph."
+                if changed_only
+                else assess_prompt
+            ) + (
                 "\nSet editorial_gain to true for a net prose improvement, including a modest "
                 "gain in clarity, flow, concision, naturalness or persuasive force, while keeping "
                 "claims and material qualifications sound. Do not demand ideal prose or reject a "
                 "useful improvement for being imperfect. Reject changes only when they materially "
                 "worsen clarity, accuracy, support, fidelity or qualification."
             )
+            if changed_only:
+                local_assess_prompt += (
+                    "\nOnly changed paragraphs are supplied. List each supplied row ID exactly "
+                    "once in reviewed. The PDF will print required disclosures separately unless "
+                    "the supplied candidate passages support them."
+                )
             groups = _groups(
                 paragraphs,
                 local_base,
@@ -961,6 +1004,13 @@ async def revise(
             )
             edits = []
             state["phase"] = "local revision"
+
+            def note_local_issue(message: str) -> None:
+                diagnostics = state.setdefault("patch_diagnostics", [])
+                if message not in diagnostics:
+                    diagnostics.append(message)
+                    save(deepcopy(state))
+
             if groups:
                 await progress(0, len(groups), LOCAL_BATCH_PHASES[0])
             for number, group in enumerate(groups, 1):
@@ -1018,20 +1068,27 @@ async def revise(
                         save(deepcopy(state))
                     return LocalRevision(edits=valid)
 
-                result = await run_checked(
-                    f"local-patch-{number}",
-                    {**local_base, "rows": group},
-                    local_prompt,
-                    LocalRevision,
-                    check_local_patch,
-                    "Correct the patch while preserving every exact math token, numeric value, "
-                    "citation, reference and identifier in each target. Change only surrounding "
-                    "prose, and return each edited target ID once.",
-                    keep_valid_local_patches,
-                    allow_retry=attempted_calls() + 1 + len(groups) - number + baseline_reviews
-                    < attempt_budget,
-                )
-                edits.extend(result.edits)
+                try:
+                    result = await run_checked(
+                        f"local-patch-{number}",
+                        {**local_base, "rows": group},
+                        local_prompt,
+                        LocalRevision,
+                        check_local_patch,
+                        "Correct the patch while preserving every exact math token, numeric value, "
+                        "citation, reference and identifier in each target. Change only surrounding "
+                        "prose, and return each edited target ID once.",
+                        keep_valid_local_patches,
+                        allow_retry=attempted_calls() + 1 + len(groups) - number + baseline_reviews
+                        < attempt_budget,
+                    )
+                except LocalBatchUnavailable:
+                    note_local_issue(
+                        f"Local editing batch {number} had no usable provider response. "
+                        "Its paragraphs were left unchanged."
+                    )
+                else:
+                    edits.extend(result.edits)
                 await progress(number, len(groups), LOCAL_BATCH_PHASES[0])
             candidate, paired = apply_edits(original, rows, edits)
             _require(validate(deepcopy(candidate)) == candidate, "Candidate is not canonical.")
@@ -1041,7 +1098,7 @@ async def revise(
             coverage: dict[str, set[str]] = {}
             review_units = []
             review_groups = _groups(
-                _local_review_rows(paired) if reader_prose else paired,
+                _local_review_rows(paired, changed_only=changed_only) if reader_prose else paired,
                 local_base,
                 local_assess_prompt,
                 LocalAssessment,
@@ -1068,25 +1125,31 @@ async def revise(
                 ) -> None:
                     _exact(value.reviewed, list(ids), "independent assessment")
                     _located(value.problems + value.editorial_findings, ids)
-                    for item in value.disclosures:
-                        _require(
-                            item.id in disclosure_ids and set(item.passages) <= text_ids,
-                            "Disclosure assessment cites missing or unknown candidate text.",
-                        )
+                    if not changed_only:
+                        for item in value.disclosures:
+                            _require(
+                                item.id in disclosure_ids and set(item.passages) <= text_ids,
+                                "Disclosure assessment cites missing or unknown candidate text.",
+                            )
 
-                reviewed: LocalAssessment | None = await run_checked(
-                    key,
-                    {**local_base, "rows": group},
-                    local_assess_prompt,
-                    LocalAssessment,
-                    check_review,
-                    "List each supplied row ID exactly once in reviewed, including unchanged rows. "
-                    "Use only supplied row IDs in findings and cite disclosures only where "
-                    "the supplied candidate text supports them.",
-                    lambda _value, _error: None,
-                    allow_retry=attempted_calls() + 1 + len(review_groups) - number
-                    < attempt_budget,
-                )
+                review_unavailable = False
+                try:
+                    reviewed: LocalAssessment | None = await run_checked(
+                        key,
+                        {**local_base, "rows": group},
+                        local_assess_prompt,
+                        LocalAssessment,
+                        check_review,
+                        "List each supplied row ID exactly once in reviewed, including unchanged rows. "
+                        "Use only supplied row IDs in findings and cite disclosures only where "
+                        "the supplied candidate text supports them.",
+                        lambda _value, _error: None,
+                        allow_retry=attempted_calls() + 1 + len(review_groups) - number
+                        < attempt_budget,
+                    )
+                except LocalBatchUnavailable:
+                    reviewed = None
+                    review_unavailable = True
                 if reviewed is not None:
                     retry_key = key + "-coverage-retry"
                     review_units.append(retry_key if retry_key in units else key)
@@ -1100,7 +1163,9 @@ async def revise(
                 )
                 if assessment_rejected:
                     reason_categories = []
-                    if reviewed is None:
+                    if review_unavailable:
+                        reason_categories.append("no usable provider review")
+                    elif reviewed is None:
                         reason_categories.append("invalid assessment coverage or references")
                     elif not reviewed.fidelity:
                         reason_categories.append("fidelity concern")
@@ -1113,7 +1178,6 @@ async def revise(
                         row["candidate"] = row["value"]
                     state["candidate"] = candidate
                     state["candidate_sha256"] = digest(candidate)
-                    diagnostics = state.setdefault("patch_diagnostics", [])
                     reasons = ", ".join(reason_categories) or "assessment concern"
                     if changed_rows:
                         message = (
@@ -1125,15 +1189,17 @@ async def revise(
                             f"Local assessment batch {number} flagged unchanged text ({reasons}); "
                             "the manuscript was retained."
                         )
-                    if message not in diagnostics:
-                        diagnostics.append(message)
-                    save(deepcopy(state))
+                    note_local_issue(message)
                 if reviewed is not None:
                     reverted_ids = (
                         {row["id"] for row in changed_rows} if assessment_rejected else set()
                     )
                     for item in reviewed.disclosures:
-                        if not reverted_ids.intersection(item.passages):
+                        if (
+                            item.id in disclosure_ids
+                            and set(item.passages) <= present
+                            and not reverted_ids.intersection(item.passages)
+                        ):
                             coverage.setdefault(item.id, set()).update(item.passages)
                 await progress(number, len(review_groups), LOCAL_BATCH_PHASES[1])
             missing_disclosures = sorted(set(disclosure_ids) - set(coverage))
@@ -1142,13 +1208,22 @@ async def revise(
                 "Local assessment missed required disclosures.",
             )
             if missing_disclosures:
-                diagnostics = state.setdefault("patch_diagnostics", [])
-                message = (
+                note_local_issue(
                     "Local assessment did not confirm every research disclosure in the revised "
                     "prose. The PDF retains each unconfirmed disclosure separately."
                 )
-                if message not in diagnostics:
-                    diagnostics.append(message)
+            if any(unit["attempts"][-1]["status"] == "unavailable" for unit in units.values()):
+                retained = sum(
+                    index[edit.id]["value"] != _at(candidate, index[edit.id]["path"])
+                    for edit in edits
+                )
+                total_paragraphs = sum(
+                    len(section["paragraphs"]) for section in original["sections"]
+                )
+                note_local_issue(
+                    f"Local revision kept reviewed edits in {retained} of {total_paragraphs} "
+                    "paragraphs after a provider batch did not complete."
+                )
             _require(validate(deepcopy(candidate)) == candidate, "Candidate is not canonical.")
             _require(recovery_unit is None, "Editorial recovery authorization was not consumed.")
             state["acceptance"] = {
