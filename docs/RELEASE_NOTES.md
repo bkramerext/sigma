@@ -465,3 +465,83 @@ SIGMA remains experimental. Research findings, generated citations and papers, a
 SIGMA remains experimental. An AI-generated paper, Supervisor assessment, agreement between investigators, or high Paper Score is not independent scientific validation. Check research claims, source evidence, citations, and generated PDFs before relying on them.
 
 **Previous production baseline:** v0.4.3, merged SHA `613b14156adf8b0a0856ce2eda3cac2cf89d9b07` (accepted November 17, 2026). **0.4.4 notes cutoff:** merged `main` SHA `f079f1921d544a43e02797e26485289cdff7a332` (through PR #916, November 20, 2026). Python and frontend version metadata currently say `0.4.4`. **This document does not attest to release CI, production deployment, live-provider acceptance, or the creation of a Git tag.** An exact-SHA release verification and guarded production acceptance are still required.
+
+---
+
+## Version 0.5.0 — Editorial Revision and Research Continuity
+
+SIGMA adds an editorial stage for papers, improves how research resumes and
+carries evidence forward, and makes it easier to see what a paper actually
+answers. These notes cover changes since the production v0.4.4 build.
+
+### Revise and publish papers
+
+- **Edit the paper as a reader would encounter it.** Choose None, Local, or
+  experimental Document editorial attention in Paper Settings. Local revision
+  works on the abstract, problem framing, methods, body, and conclusions. It
+  uses the project brief and an outline of the paper to bring the main
+  judgments forward, make sentences more direct, and cut generic caveats and
+  process narration. Independent review checks each change for fidelity to
+  the original evidence, claims, and qualifications.
+- **Restart Revise from a saved paper.** Reuse an archived manuscript without
+  writing the sections again. The timeline tracks batches as they are edited
+  and reviewed. If a batch fails, SIGMA can retain edits verified elsewhere
+  and preserve the original text for passages it could not verify.
+- **Choose whether to score automatically.** Paper Settings again includes
+  **Automatically score paper**. Skipping an optional stage lets the remaining
+  work continue. Saved diagnostics identify editorial failures and other
+  generation issues when available.
+- **Make papers easier to read and assess.** Updated editorial guidance and
+  publication references put findings first and keep uncertainty near the
+  claims it qualifies. Reader citations, bibliographies, tables, figures, and
+  supported geographic orientation maps have improved. Paper Score uses the
+  rendered PDF and original project requirements to check audience fit,
+  reasoning, readability, and what the paper actually answers. It can report
+  incomplete evaluation coverage alongside the score.
+
+### Continue research and work with sources
+
+- **Resume from the work already accepted.** Resume can finish recording a
+  saved Investigator–Skeptic exchange before starting a new one. This preserves
+  accepted work when a provider limit or interruption strikes between those
+  steps.
+- **Keep the next question tied to the evidence.** Research can track unresolved
+  obligations and prerequisites, focus context on the evidence relevant to
+  the next exchange, and revisit a strategy as new evidence becomes available.
+  Supervisor settings now offer **Medium** guidance alongside None, Light, and
+  Heavy. The guidance addresses the research process at existing review
+  boundaries.
+- **Trace excerpts back to their source.** Research roles can request bounded
+  passages from authorized saved sources and history. Source handling records
+  access and extraction failures and preserves the relationship between
+  excerpts and the source versions that supplied them. Authorized scholarly
+  discovery can return bibliographic metadata for possible sources. Reading a
+  result remains a separate authorized action.
+
+### Sign in, inspect progress, and explore examples
+
+- **Stay signed in during long work.** Verified hosted member and administrator
+  logins last up to 30 days, with a seven-day inactivity limit and an optional
+  one-hour inactivity setting. Qualifying work resets the inactivity clock.
+  Account and spending changes still require a recent sign-in.
+- **Find session metrics and activity more easily.** Metrics group research
+  quality, token and usage data, Supervisor history, and advisories. Activity
+  indicators also follow queued and running work, including papers that are
+  still being scored after the PDF is available.
+- **Explore the new showcase papers.** The README now features Operation
+  Narrow Passage 1.5, PSI 1.1, Schanuel's Conjecture, and a conditional
+  strict-domain-monotonicity argument. ONP 1.5 is also available as a copyable
+  Sample with its saved research session.
+
+### Known limitations
+
+Editorial availability and live prose quality remain open. In the ONP Paper
+18 smoke test, three editorial requests returned no usable response and the
+paper published with its original text. [Issue #1296](https://github.com/bkramerext/sigma/issues/1296)
+tracks the remaining reliability and readability work. Generated papers,
+including the mathematical showcase, still require independent review.
+
+**Release boundary.** Previous deployed frontend build
+[`cef25725202604ae87ce8113641d4e1d25e17404`](https://github.com/bkramerext/sigma/commit/cef25725202604ae87ce8113641d4e1d25e17404).
+Feature cutoff [`478622fc57e7d7349759b05ccf7b16f387697b2a`](https://github.com/bkramerext/sigma/commit/478622fc57e7d7349759b05ccf7b16f387697b2a).
+Deployment is pending.
