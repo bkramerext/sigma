@@ -232,14 +232,21 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
             self.batch_progress.append((current, total, detail))
 
     async def run_stage(
-        self, recovery=None, *, local=False, render_disclosures=False, long_commission=False
+        self,
+        recovery=None,
+        *,
+        local=False,
+        render_disclosures=False,
+        long_commission=False,
+        commission=None,
     ):
         return await e.revise(
             self.original,
             checkpoint=self.saved,
             snapshot_sha256="a" * 64,
             policy="Preserve substantive conditions." * (450 if long_commission else 1),
-            commission={
+            commission=commission
+            or {
                 "goal": "Assess response",
                 **({"problem": "Detailed research brief. " * 700} if long_commission else {}),
             },
@@ -299,7 +306,8 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
                     return model(**data, editorial_gain=True)
 
                 self.provider_call = provider
-                result = await self.run_stage(local=True, render_disclosures=True)
+                with patch.object(e, "LOCAL_REVIEW_SCOPE", "changed_paragraphs"):
+                    result = await self.run_stage(local=True, render_disclosures=True)
                 self.assertEqual(assessments, 2)
                 self.assertEqual(
                     self.batch_progress,
@@ -330,42 +338,32 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_local_unavailable_review_keeps_verified_edits_and_is_not_replayed(self):
         self.original["sections"][0]["paragraphs"].append("Consent must be verified.")
         reviewed = []
+        original = self.original["sections"][0]["paragraphs"]
 
         async def local_provider(schema, payload, prompt, model, usage):
-            if model is e.LocalRevision:
+            if model is e.LocalProseEdits:
                 return model(
                     edits=[
-                        e.Patch(
+                        e.LocalProseEdit(
                             id=row["id"],
-                            expected_sha256=row["sha256"],
                             replacement="In this case, " + row["value"],
-                            consolidated_into=None,
-                            rationale="Introduce the case.",
                         )
                         for row in payload["rows"]
                     ]
                 )
             row = payload["rows"][0]
-            paragraph = row["path"][-1]
+            paragraph = original.index(row["value"])
             reviewed.append(paragraph)
             if paragraph == 1:
                 raise e.LocalBatchUnavailable
-            return model(
-                reviewed=[row["id"]],
-                fidelity=True,
-                problems=[],
-                editorial_findings=[],
-                disclosures=[],
-                summary="Meaning preserved.",
-                editorial_gain=True,
-            )
+            return model(decisions=[e.LocalParagraphDecision(id=row["id"], outcome="approve")])
 
         self.provider_call = local_provider
         groups = e._groups
         regular_progress = self.progress
 
         def review_individually(rows, base, instructions, model, *args):
-            if model is e.LocalAssessment:
+            if model is e.LocalParagraphReview:
                 return [[row] for row in rows]
             return groups(rows, base, instructions, model, *args)
 
@@ -387,7 +385,6 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
             self.progress = regular_progress
             result = await self.run_stage(local=True, render_disclosures=True)
 
-        original = self.original["sections"][0]["paragraphs"]
         self.assertEqual(
             result["sections"][0]["paragraphs"],
             ["In this case, " + original[0], original[1], "In this case, " + original[2]],
@@ -396,6 +393,62 @@ class EditorialCoreTests(unittest.IsolatedAsyncioTestCase):
         assert self.saved is not None
         self.assertEqual(self.saved["acceptance"]["disclosures_to_render"], ["conditional"])
         self.assertEqual(self.saved["acceptance"]["outcome"], "improved")
+
+    async def test_local_keeps_uniquely_approved_paragraphs_in_a_mixed_review(self):
+        original = [
+            f"The response warrants attention. The stated conditions also matter for group {n}."
+            for n in range(5)
+        ]
+        self.original["sections"][0]["paragraphs"] = original
+        brief = "Explain who makes the decision and what the evidence supports."
+        deliverables = "Start with the decision, then explain the supporting evidence."
+
+        async def local_provider(schema, payload, prompt, model, usage):
+            rows = payload["rows"]
+            self.assertEqual(payload["commission"]["project_brief"], brief)
+            self.assertEqual(payload["commission"]["paper_requirements"], deliverables)
+            if model is e.LocalProseEdits:
+                self.assertIn("Lead with that point", prompt)
+                self.assertIn("Break up stacked subordinate clauses", prompt)
+                self.assertTrue(all(set(row) == {"id", "value", "heading"} for row in rows))
+                return model(
+                    edits=[
+                        e.LocalProseEdit(
+                            id=row["id"], replacement=row["value"].replace("also matter", "matter")
+                        )
+                        for row in rows
+                    ]
+                )
+            self.assertIs(model, e.LocalParagraphReview)
+            ids = [row["id"] for row in rows]
+            return model(
+                decisions=[
+                    e.LocalParagraphDecision(id=ids[0], outcome="approve"),
+                    e.LocalParagraphDecision(id=ids[1], outcome="changes_meaning"),
+                    e.LocalParagraphDecision(id=ids[2], outcome="approve"),
+                    e.LocalParagraphDecision(id=ids[2], outcome="approve"),
+                    e.LocalParagraphDecision(id=ids[4], outcome="approve"),
+                    e.LocalParagraphDecision(id="unknown", outcome="approve"),
+                ]
+            )
+
+        self.provider_call = local_provider
+        result = await self.run_stage(
+            local=True,
+            render_disclosures=True,
+            commission={"problem": brief, "paper_requirements": deliverables},
+        )
+        self.assertEqual(
+            result["sections"][0]["paragraphs"],
+            [
+                original[0].replace("also matter", "matter"),
+                *original[1:4],
+                original[4].replace("also matter", "matter"),
+            ],
+        )
+        assert self.saved is not None
+        self.assertEqual(set(self.saved["units"]), {"local-patch-1", "local-assessment-1"})
+        self.assertIn("original text in 3 paragraphs", self.saved["patch_diagnostics"][0])
 
     async def test_local_revises_paragraphs_without_document_synthesis(self):
         async def local_provider(schema, payload, prompt, model, usage):

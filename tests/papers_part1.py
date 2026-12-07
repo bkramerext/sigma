@@ -3732,7 +3732,7 @@ def test_local_review_timeout_publishes_the_previously_verified_edits() -> None:
         groups = editorial._groups
 
         def split_reviews(rows, base, instructions, model, *args):
-            if model is editorial.LocalAssessment:
+            if model is editorial.LocalParagraphReview:
                 return [[row] for row in rows]
             return groups(rows, base, instructions, model, *args)
 
@@ -3740,33 +3740,24 @@ def test_local_review_timeout_publishes_the_previously_verified_edits() -> None:
             if schema_name == "sigma_tex_proofread_patches":
                 return response_model.model_validate({"corrections": []}), settings["model"]
             rows = value["rows"]
-            if response_model is editorial.LocalRevision:
+            if response_model is editorial.LocalProseEdits:
                 return response_model(
                     edits=[
-                        editorial.Patch(
+                        editorial.LocalProseEdit(
                             id=row["id"],
-                            expected_sha256=row["sha256"],
                             replacement="In this case, " + row["value"],
-                            consolidated_into=None,
-                            rationale="Introduce the case.",
                         )
                         for row in rows
-                        if row["path"][1] == 0
+                        if row["value"] in original
                     ]
                 ), settings["model"]
-            assert response_model is editorial.LocalAssessment
+            assert response_model is editorial.LocalParagraphReview
             (row,) = rows
-            reviews.append(row["path"][-1])
-            if row["path"][-1] == 1:
+            reviews.append(original.index(row["value"]))
+            if row["value"] == original[1]:
                 await asyncio.Event().wait()
             return response_model(
-                reviewed=[row["id"]],
-                fidelity=True,
-                problems=[],
-                editorial_findings=[],
-                disclosures=[],
-                summary="The edited sentence preserves the claim.",
-                editorial_gain=True,
+                decisions=[editorial.LocalParagraphDecision(id=row["id"], outcome="approve")],
             ), settings["model"]
 
         with (
@@ -3781,7 +3772,7 @@ def test_local_review_timeout_publishes_the_previously_verified_edits() -> None:
             ),
             patch.object(papers, "_provider_structured", new=structured),
             patch.object(editorial, "_groups", new=split_reviews),
-            patch.dict(editorial.LOCAL_CALL_LIMITS, {"sigma_editorial_localassessment": 0.05}),
+            patch.dict(editorial.LOCAL_CALL_LIMITS, {"sigma_editorial_localparagraphreview": 0.05}),
             patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
             mock_pdf_inspection(),
         ):
@@ -3851,26 +3842,23 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
                 **kwargs,
             ):
                 _calls.append(schema_name)
-                if response_model is editorial.LocalRevision:
+                if response_model is editorial.LocalProseEdits:
                     row = value["rows"][0]
                     return response_model(
                         edits=[
-                            editorial.Patch(
+                            editorial.LocalProseEdit(
                                 id=row["id"],
-                                expected_sha256=row["sha256"],
                                 replacement=_prefix + row["value"],
-                                consolidated_into=None,
-                                rationale="Introduce the practical consequence.",
                             )
                         ]
                     ), settings["model"]
-                if response_model is editorial.LocalAssessment:
-                    response = _fixture.respond_packet(
-                        "sigma_editorial_assessment", value, editorial.Assessment
-                    )
-                    assert response is not None
-                    assessment, model = response
-                    return response_model(**assessment.model_dump(), editorial_gain=True), model
+                if response_model is editorial.LocalParagraphReview:
+                    return response_model(
+                        decisions=[
+                            editorial.LocalParagraphDecision(id=row["id"], outcome="approve")
+                            for row in value["rows"]
+                        ]
+                    ), settings["model"]
                 if response_model is editorial.Diagnosis:
                     work = papers._load_work(_path)
                     assert work is not None
@@ -3988,7 +3976,7 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
             assert record["generation"]["editorial_provider_calls"] == sum(
                 name.startswith("sigma_editorial_") for name in calls
             )
-            assert calls.count("sigma_editorial_localrevision") == 1
+            assert calls.count("sigma_editorial_localproseedits") == 1
             assert batch_progress == [
                 (0, 1, "Editing paragraphs"),
                 (1, 1, "Editing paragraphs"),

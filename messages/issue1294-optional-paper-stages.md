@@ -350,3 +350,28 @@ The browser acceptance fixture checks each transition above. The core
 fixture verifies that seven editing batches are carried forward into the
 review count, and the generation fixture verifies the values sent to the
 browser.
+
+## Local editorial quality and recovery follow-up
+
+Fresh Local revisions now send smaller editing groups with each paragraph's
+section heading and a bounded project brief. The editor is asked to lead with
+the supported point that serves the project deliverables, trim distracting
+background and repetition, simplify clause structure, and keep necessary
+qualifications close to the claims they limit. An independent decision is
+recorded for each changed paragraph. Only a unique approval publishes that
+paragraph's edit, so a missing, duplicated, or rejected decision does not
+throw away approved edits elsewhere. Existing saved review scopes retain their
+original request format for resume compatibility.
+
+- Added a core regression for mixed approval, rejection, missing and duplicate
+  decisions, with the project brief and deliverables passed to the editor.
+- The archived ONP 1.5 Paper 14 replay remains the available prose check: nine
+  of 35 paragraphs changed. No live provider call was made to claim a new
+  quality improvement. This prompt and recovery change needs smoke testing on
+  ONP to assess its prose effect.
+- Both Ruff commands passed with the same paths as CI. Pyright passed.
+  `TMPDIR=/private/tmp ./sigma test` passed on the editorial patch before a
+  comment-only source change. The rerun with the default macOS temporary
+  path passed both paper integration shards and all 28 editorial tests, and
+  failed collaboration, research Q/A, and storage. Collaboration and Q/A
+  passed when rerun individually with `TMPDIR=/private/tmp`.
