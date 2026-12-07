@@ -3655,10 +3655,7 @@ function unfinishedPaperTarget(step: number, progress?: Partial<PaperProgress> |
 }
 
 function publishedPaperTarget(step: number, progress?: Partial<PaperProgress> | null): SavedPaperRestartStage {
-  if (paperStepIsEditorialRevision(step, progress))
-    return progress?.optional_stages?.editorial_revision === 'skipped' ||
-      progress?.optional_stages?.editorial_revision === 'failed'
-      ? 'editorial_revision' : 'writing';
+  if (paperStepIsEditorialRevision(step, progress)) return 'editorial_revision';
   const legacyStep = paperUsesEditorialRevision(progress) && step > 5 ? step - 1 : step;
   return legacyStep < 4 ? 'started' : legacyStep === 4 ? 'writing'
     : legacyStep === 5 ? 'validation' : 'typesetting';
@@ -4701,8 +4698,10 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
       const order: SavedPaperRestartStage[] = ['started', 'writing', 'editorial_revision', 'validation', 'typesetting'];
       const available: SavedPaperRestartStage[] = Array.isArray(options.stages)
         ? options.stages.map((item: { id: SavedPaperRestartStage }) => item.id) : [];
-      const selected = order.slice(0, order.indexOf(stage) + 1).reverse()
-        .find(candidate => available.includes(candidate));
+      const selected = stage === 'editorial_revision'
+        ? available.find(candidate => candidate === stage)
+        : order.slice(0, order.indexOf(stage) + 1).reverse()
+          .find(candidate => available.includes(candidate));
       if (!selected) throw new Error('This paper cannot restart from the selected step.');
       setPaperStepRestart(current => current?.paper.paper_id === paper.paper_id && current.stage === stage
         ? { ...current, stage: selected, options, checking: false, error: '' } : current);
@@ -4744,6 +4743,7 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
     setNewPaperToReveal(runId);
     setPaperProgress({
       status: 'interrupted', stage: rewindProgressStage(proposed.stage),
+      ...(proposed.stage === 'editorial_revision' ? { editorial_stage_version: 1 as const } : {}),
       current: null, total: null, started_at: new Date().toISOString(),
       elapsed_seconds: 0, detail: 'Preparing paper restart',
     });

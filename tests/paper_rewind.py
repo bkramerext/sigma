@@ -178,7 +178,7 @@ class SavedPaperRewindTests(TestCase):
         )
         self.assertEqual(papers.get_pdf(self.path, self.paper_id), self.pdf)
 
-    def test_unfinished_editorial_revision_restarts_from_archived_manuscript(self) -> None:
+    def test_published_editorial_revision_restarts_from_archived_manuscript(self) -> None:
         record_path = papers._paper_dir(self.path, create=False) / f"{self.paper_id}.json"
         record = json.loads(record_path.read_text(encoding="utf-8"))
         record["generation"]["editorial_stage_version"] = 1
@@ -186,7 +186,7 @@ class SavedPaperRewindTests(TestCase):
         record_path.write_text(json.dumps(record), encoding="utf-8")
         failed_options = paper_rewind.describe(self.path, self.paper_id, self.view.project.id)
         self.assertIn("editorial_revision", [item["id"] for item in failed_options["stages"]])
-        record["generation"]["optional_stages"] = {"editorial_revision": "skipped"}
+        record["generation"]["optional_stages"] = {}
         record_path.write_text(json.dumps(record), encoding="utf-8")
 
         options = paper_rewind.describe(self.path, self.paper_id, self.view.project.id)

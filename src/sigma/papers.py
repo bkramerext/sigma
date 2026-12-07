@@ -16010,7 +16010,9 @@ async def _generate_impl(
                 "validated_draft"
             ):
                 resume_floor = "proofreading"
-            elif incoming_checkpoint.get("editorial_revision"):
+            elif incoming_checkpoint.get("editorial_restart_draft") is not None or (
+                incoming_checkpoint.get("editorial_revision")
+            ):
                 resume_floor = "editorial_revision"
             elif incoming_checkpoint.get("section_drafts") or incoming_checkpoint.get("plan"):
                 resume_floor = "sections"

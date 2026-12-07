@@ -77,12 +77,10 @@ def describe(path: str, paper_id: str, project_id: str) -> dict[str, Any]:
                     {
                         "id": "editorial_revision",
                         "label": "Editorial Revision",
-                        "description": "Retry the skipped or incomplete editorial review using the archived manuscript; do not repeat writing.",
+                        "description": "Run editorial revision on the archived manuscript, then validate and rebuild the PDF.",
                     }
                 ]
                 if paper.get("generation", {}).get("editorial_stage_version") == 1
-                and paper.get("generation", {}).get("optional_stages", {}).get("editorial_revision")
-                in {"skipped", "failed"}
                 else []
             ),
             {

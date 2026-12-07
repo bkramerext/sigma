@@ -375,3 +375,14 @@ original request format for resume compatibility.
   path passed both paper integration shards and all 28 editorial tests, and
   failed collaboration, research Q/A, and storage. Collaboration and Q/A
   passed when rerun individually with `TMPDIR=/private/tmp`.
+
+## Restart a completed Revise step
+
+Clicking a completed Revise step on a published paper now targets Editorial
+Revision. The server restores the archived manuscript and starts progress
+at Revise. The confirmation keeps the requested target if the checkpoint
+lookup fails and shows the error.
+
+All 22 rewind tests, the frontend build and both CI-scope Ruff checks passed.
+The local Chrome scenario stopped at the Home model selector assertion before
+it reached the paper timeline. The full local suite was started.
