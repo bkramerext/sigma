@@ -3928,7 +3928,7 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
     """Persist skip/undo, cancel a late proofreader and publish validated authored work."""
     from sigma import paper_editorial_revision, paper_scores
 
-    for editorial_failure in ("ancestry", "provider", "saved ancestry"):
+    for editorial_failure in ("ancestry", "provider", "saved ancestry", "local provider"):
         with TemporaryDirectory() as temporary:
             path = str(Path(temporary) / "optional-stages.sigma")
             view = initialize_project(Path(path), "Optional stages", "Keep evidence")
@@ -3939,7 +3939,7 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
             cancelled = asyncio.Event()
             score_started = asyncio.Event()
             score_cancelled = asyncio.Event()
-            skip_active_score = editorial_failure == "provider"
+            skip_active_score = editorial_failure in {"provider", "local provider"}
             seen: list[str] = []
             author_calls: list[str] = []
             fixture = EditorialFixture()
@@ -3972,6 +3972,10 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
                 **kwargs,
             ):
                 if _failure == "provider" and kwargs["schema_name"] == "sigma_editorial_diagnosis":
+                    raise ProjectError("Editorial provider temporarily unavailable.")
+                if _failure == "local provider" and kwargs["schema_name"].startswith(
+                    "sigma_editorial_"
+                ):
                     raise ProjectError("Editorial provider temporarily unavailable.")
                 if kwargs["schema_name"] == "sigma_tex_proofread_patches":
                     _started.set()
@@ -4029,9 +4033,18 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
                 _identity=identity,
                 _active_score=skip_active_score,
                 _score_started=score_started,
+                _editorial_failure=editorial_failure,
             ):
                 generation = asyncio.create_task(
-                    papers.generate(_path, _identity, _view.project.id, progress=_notice)
+                    papers.generate(
+                        _path,
+                        _identity,
+                        _view.project.id,
+                        progress=_notice,
+                        editorial_attention="local"
+                        if _editorial_failure == "local provider"
+                        else None,
+                    )
                 )
                 proof_wait = asyncio.create_task(_started.wait())
                 try:
@@ -4098,7 +4111,9 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
             assert cancelled.is_set()
             assert "validation" in seen and "compile" in seen
             assert record["generation"]["optional_stages"] == {
-                "editorial_revision": "skipped",
+                "editorial_revision": "failed"
+                if editorial_failure == "local provider"
+                else "skipped",
                 "proofreading": "skipped",
                 "scoring": "skipped",
             }
@@ -4109,6 +4124,11 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
                 assert fixture.calls.count("sigma_editorial_summary") >= 2
             else:
                 assert "temporarily unavailable" in diagnostic
+            if editorial_failure == "local provider":
+                assert record["generation"]["editorial_attention"] == "local"
+                assert record["generation"]["editorial_provider_calls"] == 1
+                listed = papers.list_papers(path)
+                assert listed[0]["editorial_skip_diagnostic"] == diagnostic
             assert record["score"] is None
             assert "finishing" in seen and "complete" in seen
             assert score_cancelled.is_set() is skip_active_score

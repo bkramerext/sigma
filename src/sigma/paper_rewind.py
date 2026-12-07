@@ -77,12 +77,12 @@ def describe(path: str, paper_id: str, project_id: str) -> dict[str, Any]:
                     {
                         "id": "editorial_revision",
                         "label": "Editorial Revision",
-                        "description": "Retry the skipped editorial review using the archived manuscript; do not repeat writing.",
+                        "description": "Retry the skipped or incomplete editorial review using the archived manuscript; do not repeat writing.",
                     }
                 ]
                 if paper.get("generation", {}).get("editorial_stage_version") == 1
                 and paper.get("generation", {}).get("optional_stages", {}).get("editorial_revision")
-                == "skipped"
+                in {"skipped", "failed"}
                 else []
             ),
             {
@@ -178,14 +178,15 @@ async def create(
                 work["editorial_stage_version"] = 1
             if stage != "editorial_revision" and (
                 source["generation"].get("optional_stages", {}).get("editorial_revision")
-                == "skipped"
+                in {"skipped", "failed"}
             ):
                 work["optional_stages"] = {"editorial_revision": "skipped"}
             if (
                 stage != "editorial_revision"
                 and source["generation"].get("editorial_stage_version") == 1
                 and (
-                    work.get("optional_stages", {}).get("editorial_revision") != "skipped"
+                    work.get("optional_stages", {}).get("editorial_revision")
+                    not in {"skipped", "failed"}
                     or isinstance(paper.get("editorial_revision"), dict)
                 )
             ):

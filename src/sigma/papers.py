@@ -488,7 +488,7 @@ _optional_stage_tasks: dict[str, tuple[OptionalPaperStage, asyncio.Task[Any]]] =
 
 def _valid_optional_stages(value: Any) -> bool:
     return isinstance(value, dict) and all(
-        stage in _OPTIONAL_PAPER_STAGES and status in ("pending", "skipped", "complete")
+        stage in _OPTIONAL_PAPER_STAGES and status in ("pending", "skipped", "complete", "failed")
         for stage, status in value.items()
     )
 
@@ -545,7 +545,7 @@ def set_optional_stage_skip(
     active = _optional_stage_tasks.get(key)
     if (
         stage not in _OPTIONAL_PAPER_STAGES
-        or stages.get(stage) in {"complete", "skipped"}
+        or stages.get(stage) in {"complete", "skipped", "failed"}
         or stage == "editorial_revision"
         and work.get("editorial_stage_version") != 1
         or stage == "scoring"
@@ -15437,7 +15437,7 @@ def _recoverable_editorial_unit(work: Mapping[str, Any]) -> str | None:
 
 def _paper_requires_editorial_receipt(work: Mapping[str, Any]) -> bool:
     return work.get("editorial_stage_version") == 1 and (
-        work.get("optional_stages", {}).get("editorial_revision") != "skipped"
+        work.get("optional_stages", {}).get("editorial_revision") not in {"skipped", "failed"}
         or work.get("editorial_two_pass") is True
         and _editorial_publication_receipt(work).get("status") == "accepted"
     )
@@ -15521,12 +15521,33 @@ async def _revise_paper_manuscript(
         material_omissions,
         math_style=project_data.get("investigation_type") == "mathematical",
     )
+    log = logging.getLogger("sigma.lifecycle")
+    attention = work.get("editorial_attention", "document")
+    two_pass = work.get("editorial_two_pass", False)
+    paragraph_count = sum(len(section.paragraphs) for section in draft.sections)
+    log.info(
+        "paper.editorial_started project_id=%s attention=%s two_pass=%s sections=%d paragraphs=%d disclosures=%d prior_calls=%d",
+        project_id,
+        attention,
+        two_pass,
+        len(draft.sections),
+        paragraph_count,
+        len(disclosures),
+        int(work.get("editorial_provider_calls", 0)),
+    )
     policy = editorial_guide.instructions(package)
     checkpoint = work.get("editorial_revision")
     if checkpoint is None:
         work["editorial_disclosures"] = disclosures
     elif work.get("editorial_disclosures") != disclosures:
         raise ProjectError("Editorial disclosure facts changed since admission.")
+
+    def recorded_attempts(state: Any) -> int:
+        return (
+            _editorial_attempt_count(state)
+            if isinstance(state, dict) and isinstance(state.get("units"), dict)
+            else 0
+        )
 
     def validate(candidate: dict[str, Any]) -> dict[str, Any]:
         return PaperDraft.model_validate(candidate).model_dump(mode="json")
@@ -15554,16 +15575,54 @@ async def _revise_paper_manuscript(
     ) -> BaseModel:
         _abort_stopping_generation(path)
         _require_browser_presence(path, browser_presence_required)
-        response, _ = await _provider_structured(
-            payload,
-            binding,
-            config,
-            instructions=instructions,
-            schema_name=schema_name,
-            response_model=response_model,
-            project_id=project_id,
-            project_path_value=path,
-            usage_sink=usage,
+        attempt = int(work.get("editorial_provider_calls", 0))
+        started = monotonic()
+        log.info(
+            "paper.editorial_provider_started project_id=%s attention=%s schema=%s call=%d",
+            project_id,
+            attention,
+            schema_name,
+            attempt,
+        )
+        try:
+            response, _ = await _provider_structured(
+                payload,
+                binding,
+                config,
+                instructions=instructions,
+                schema_name=schema_name,
+                response_model=response_model,
+                project_id=project_id,
+                project_path_value=path,
+                usage_sink=usage,
+            )
+        except asyncio.CancelledError:
+            log.info(
+                "paper.editorial_provider_cancelled project_id=%s schema=%s call=%d elapsed_s=%.1f",
+                project_id,
+                schema_name,
+                attempt,
+                monotonic() - started,
+            )
+            raise
+        except Exception as exc:
+            log.warning(
+                "paper.editorial_provider_failed project_id=%s attention=%s schema=%s call=%d error_type=%s elapsed_s=%.1f",
+                project_id,
+                attention,
+                schema_name,
+                attempt,
+                type(exc).__name__,
+                monotonic() - started,
+            )
+            raise
+        log.info(
+            "paper.editorial_provider_completed project_id=%s attention=%s schema=%s call=%d elapsed_s=%.1f",
+            project_id,
+            attention,
+            schema_name,
+            attempt,
+            monotonic() - started,
         )
         if work.get("optional_stages", {}).get("editorial_revision") == "pending":
             raise asyncio.CancelledError
@@ -15587,21 +15646,57 @@ async def _revise_paper_manuscript(
         recovery: str | None,
         max_attempts: int | None = None,
     ) -> dict:
-        return await paper_editorial_revision.revise(
-            original.model_dump(mode="json"),
-            checkpoint=work.get(field),
-            snapshot_sha256=work["snapshot_sha256"],
-            policy=policy,
-            commission=commission,
-            disclosures=disclosures,
-            validate=validate,
-            call=call,
-            save=lambda state: save_pass(state, field),
-            progress=progress,
-            recovery_unit=recovery,
-            local=local,
-            max_attempts=max_attempts,
+        state = work.get(field) or {}
+        log.info(
+            "paper.editorial_pass_started project_id=%s attention=%s pass=%s local=%s phase=%s checkpoint_status=%s calls=%d",
+            project_id,
+            attention,
+            field,
+            local,
+            state.get("phase", "new"),
+            state.get("status", "new"),
+            recorded_attempts(state),
         )
+        try:
+            candidate = await paper_editorial_revision.revise(
+                original.model_dump(mode="json"),
+                checkpoint=work.get(field),
+                snapshot_sha256=work["snapshot_sha256"],
+                policy=policy,
+                commission=commission,
+                disclosures=disclosures,
+                validate=validate,
+                call=call,
+                save=lambda state: save_pass(state, field),
+                progress=progress,
+                recovery_unit=recovery,
+                local=local,
+                max_attempts=max_attempts,
+            )
+        except Exception as exc:
+            state = work.get(field) or {}
+            log.warning(
+                "paper.editorial_pass_failed project_id=%s attention=%s pass=%s error_type=%s phase=%s checkpoint_status=%s calls=%d reason=%s",
+                project_id,
+                attention,
+                field,
+                type(exc).__name__,
+                state.get("phase", "unknown"),
+                state.get("status", "unknown"),
+                recorded_attempts(state),
+                str(state.get("failure") or type(exc).__name__)[:300],
+            )
+            raise
+        state = work.get(field) or {}
+        log.info(
+            "paper.editorial_pass_completed project_id=%s attention=%s pass=%s status=%s calls=%d",
+            project_id,
+            attention,
+            field,
+            state.get("status", "accepted"),
+            recorded_attempts(state),
+        )
+        return candidate
 
     two_pass = work.get("editorial_two_pass", False)
     try:
@@ -15642,6 +15737,17 @@ async def _revise_paper_manuscript(
                 if isinstance(exc, paper_editorial_revision.EditorialError)
                 else type(exc).__name__
             )[:500]
+            document_state = work.get("editorial_document") or {}
+            log.warning(
+                "paper.editorial_fallback project_id=%s attention=%s pass=editorial_document error_type=%s phase=%s checkpoint_status=%s calls=%d reason=%s",
+                project_id,
+                attention,
+                type(exc).__name__,
+                document_state.get("phase", "unknown"),
+                document_state.get("status", "unknown"),
+                recorded_attempts(document_state),
+                work["editorial_document_diagnostic"],
+            )
             _save_work(path, work)
     accepted = _editorial_accepted_draft(work)
     await report("editorial_revision", None, None, "milestone")
@@ -16923,11 +17029,30 @@ async def _generate_impl(
                 except (ProjectError, ValidationError, httpx.HTTPError, TimeoutError) as exc:
                     _abort_stopping_generation()
                     checkpoint_failure = (work.get("editorial_revision") or {}).get("failure")
-                    work.setdefault("optional_stages", {})["editorial_revision"] = "skipped"
-                    work["editorial_skip_diagnostic"] = (
+                    explicit_attention = work.get("editorial_attention") in {"local", "document"}
+                    legacy_document = work.get(
+                        "editorial_attention"
+                    ) == "document" and not work.get("editorial_two_pass")
+                    work.setdefault("optional_stages", {})["editorial_revision"] = (
+                        "skipped" if not explicit_attention or legacy_document else "failed"
+                    )
+                    work["editorial_skip_diagnostic"] = diagnostic = (
                         checkpoint_failure
                         or (str(exc) if isinstance(exc, ProjectError) else type(exc).__name__)
                     )[:500]
+                    revision_state = work.get("editorial_revision") or {}
+                    logging.getLogger("sigma.lifecycle").warning(
+                        "paper.editorial_fallback project_id=%s attention=%s error_type=%s phase=%s checkpoint_status=%s calls=%d reason=%s",
+                        view.project.id,
+                        work.get("editorial_attention", "document"),
+                        type(exc).__name__,
+                        revision_state.get("phase", "unknown"),
+                        revision_state.get("status", "unknown"),
+                        _editorial_attempt_count(revision_state)
+                        if isinstance(revision_state.get("units"), dict)
+                        else 0,
+                        diagnostic,
+                    )
                     _save_work(path, work)
                     revised = None
                 if revised is not None:
@@ -18755,6 +18880,11 @@ def _paper_listing_summary(value: Any) -> tuple[str, dict[str, Any]] | None:
                 "created_at": value["created_at"],
                 "snapshot_sha256": value["snapshot_sha256"],
                 "validation_warnings": value["validation_warnings"],
+                **(
+                    {"editorial_skip_diagnostic": value["editorial_skip_diagnostic"]}
+                    if isinstance(value.get("editorial_skip_diagnostic"), str)
+                    else {}
+                ),
                 "generation": {
                     key: item
                     for key, item in generation.items()

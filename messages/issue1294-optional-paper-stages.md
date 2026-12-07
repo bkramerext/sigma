@@ -1,6 +1,6 @@
 # #1294 optional paper stages
 
-Revise, Proofread, and Score accept Skip through the existing paper timeline. A pending request is saved and can be undone before the stage starts. The generation worker waits for an active stage to release its task before moving on. A skip is recorded separately from completion in the checkpoint and published generation metadata. Legacy papers retain their recorded scoring preference. New papers default to scoring, controlled from the timeline.
+Revise, Proofread, and Score accept Skip through the existing paper timeline. A pending request is saved and can be undone before the stage starts. The generation worker waits for an active stage to release its task before moving on. A user skip is recorded separately from completion in the checkpoint and published generation metadata. Local or experimental Document failure is recorded as failed, with its diagnostic visible on the saved paper and a restart action at Editorial Revision. Legacy papers retain their recorded scoring preference. New papers default to scoring, controlled from the timeline.
 
 | Stage | Checkpoint carried forward |
 | --- | --- |
@@ -97,6 +97,34 @@ of editorial calls in the published paper record. Its partial editorial
 checkpoint is only available while that run's work is retained. Publication
 keeps the manuscript when revision was skipped, and an explicit restart from
 Editorial Revision reuses that manuscript with a fresh editorial checkpoint.
+
+## Smoke follow-up: Local failure visibility and temporary diagnostics
+
+An automatic failure with explicit Local or Document attention is now
+persisted as `failed`, rather than `skipped`, so the timeline does not imply
+the operator skipped revision. The saved-paper summary carries the existing
+failure diagnostic to the timeline, and its restart action begins at Editorial
+Revision. Legacy optional-stage behavior is retained for papers without an
+explicit attention choice.
+
+Temporary `sigma.lifecycle` events record editorial start, provider schema and
+duration, pass phase/status/call count, cancellation, and final fallback. They
+exclude manuscript and prompt text. The strict paper-fixture log guard now
+recognizes the exact expected diagnostics from existing provider-free failure
+fixtures (3 provider failures, 7 pass failures, 7 fallbacks).
+
+Verification for this update:
+
+- Paper Part 1 passed with the strict diagnostic log guard; Paper Rewind passed
+  (22 tests); Ruff check and format passed; Pyright reported 0 diagnostics; and
+  the frontend production build passed.
+- `TMPDIR=/private/tmp ./sigma test` reached the end but reported failures in
+  `tests/sage_execution.py` (mixed runtime proposal did not queue) and the
+  Paper Part 1 log guard before its expected counts were recorded. Paper Part
+  1 passed when rerun after recording those exact fixture counts. The Sage
+  failure reproduces in isolation and is outside this paper change.
+- The Project Types Chrome run stopped at its earlier Home model-cycle
+  assertion, before reaching paper checks. No live paper was generated.
 
 ## Paper Settings and Skip Score follow-up
 

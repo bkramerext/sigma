@@ -3316,7 +3316,7 @@ function latestPaperModel(generation: PaperSummary['generation']): { model: stri
 }
 
 type OptionalPaperStage = 'editorial_revision' | 'proofreading' | 'scoring';
-type OptionalPaperStages = Partial<Record<OptionalPaperStage, 'pending' | 'skipped' | 'complete'>>;
+type OptionalPaperStages = Partial<Record<OptionalPaperStage, 'pending' | 'skipped' | 'complete' | 'failed'>>;
 type PaperSkipAction = (stage: OptionalPaperStage, skip: boolean) => void;
 type EditorialAttention = 'none' | 'local' | 'document';
 const editorialAttentionHelp: Record<EditorialAttention, string> = {
@@ -3325,7 +3325,7 @@ const editorialAttentionHelp: Record<EditorialAttention, string> = {
   document: 'Experimental. Start with Local, then review the whole argument. Approved Local edits are kept if the document review cannot finish.',
 };
 
-type PaperSummary = { score?: PaperScore | null; score_status?: 'current' | 'stale' | 'never_scored'; paper_id: string; paper_version: number; download_basename: string; title: string; created_at: string; snapshot_sha256: string; validation_warnings: string[]; author_review_warnings?: string[]; pdf_available?: boolean; pdf_sha256?: string; created_by?: string; generation: { optional_stages?: OptionalPaperStages; automatically_score_paper?: boolean; editorial_stage_version?: 1; mode: string; model: string; reasoning_effort: string; model_change_history?: { from_model: string; to_model: string; from_effort: string; to_effort: string; call_index: number }[]; call_limit: number; publication_status?: 'needs_review' | 'proofreading_complete'; layout_status?: 'needs_review' | 'no_severe_box_warnings_reported'; proofreading?: { status?: string; verification_status?: string; review_reason?: string }; provider_calls_attempted?: number; provider_calls_prior_runs?: number; provider_calls_lifetime_total?: number; generation_elapsed_seconds?: number; progress_run_id?: string; long_form?: boolean; evidence_batch_count?: number; evidence_fields_omitted?: number; omitted_evidence?: { field_ref: string; source_ref: string; field: string; reason: string }[]; evidence_note_compaction_events?: number; reduction_source_refs_omitted?: string[]; evidence_conflict_note_count?: number; evidence_conflicts?: { statement: string; evidence_refs: string[] }[]; writing_source_selection?: string; writing_sources?: { title: string; url: string; tier: string; type: string; branch: string; sha256: string }[]; sigma_issues?: string[]; sigma_issues_included?: boolean } };
+type PaperSummary = { score?: PaperScore | null; score_status?: 'current' | 'stale' | 'never_scored'; paper_id: string; paper_version: number; download_basename: string; title: string; created_at: string; snapshot_sha256: string; validation_warnings: string[]; author_review_warnings?: string[]; editorial_skip_diagnostic?: string; pdf_available?: boolean; pdf_sha256?: string; created_by?: string; generation: { optional_stages?: OptionalPaperStages; automatically_score_paper?: boolean; editorial_stage_version?: 1; mode: string; model: string; reasoning_effort: string; model_change_history?: { from_model: string; to_model: string; from_effort: string; to_effort: string; call_index: number }[]; call_limit: number; publication_status?: 'needs_review' | 'proofreading_complete'; layout_status?: 'needs_review' | 'no_severe_box_warnings_reported'; proofreading?: { status?: string; verification_status?: string; review_reason?: string }; provider_calls_attempted?: number; provider_calls_prior_runs?: number; provider_calls_lifetime_total?: number; generation_elapsed_seconds?: number; progress_run_id?: string; long_form?: boolean; evidence_batch_count?: number; evidence_fields_omitted?: number; omitted_evidence?: { field_ref: string; source_ref: string; field: string; reason: string }[]; evidence_note_compaction_events?: number; reduction_source_refs_omitted?: string[]; evidence_conflict_note_count?: number; evidence_conflicts?: { statement: string; evidence_refs: string[] }[]; writing_source_selection?: string; writing_sources?: { title: string; url: string; tier: string; type: string; branch: string; sha256: string }[]; sigma_issues?: string[]; sigma_issues_included?: boolean } };
 function paperModelThinkingLabel(generation: PaperSummary['generation']): string {
   const latest = latestPaperModel(generation);
   return modelThinkingLabel(latest.model, latest.thinking);
@@ -3547,14 +3547,16 @@ function PaperStageSteps({ progress, published, onSelectStep, onSkip }: {
         value === 'editorial_revision' || value === 'proofreading' || value === 'scoring');
       const outcome = stage && progress.optional_stages?.[stage];
       const skipped = outcome === 'skipped';
-      const label = skipped ? (stage === 'editorial_revision' ? 'Revise' : group.label)
+      const failedEditorial = stage === 'editorial_revision' && outcome === 'failed';
+      const markedEditorial = stage === 'editorial_revision' && (skipped || failedEditorial);
+      const label = markedEditorial ? 'Revise'
         : paperStageLabel(step, index, display);
       const canSkip = stage && onSkip && !published && step >= index && !skipped &&
         outcome !== 'complete' && ['active', 'queued'].includes(progress.status) && display.stage !== 'score_failed';
       const undo = outcome === 'pending' && step > index;
       const action = undo ? "Don't skip" : 'Skip';
       return <li key={group.label} data-paper-step={group.label}
-        className={skipped ? 'is-skipped' : next ? 'is-next' : step === index
+        className={markedEditorial || skipped ? 'is-skipped' : next ? 'is-next' : step === index
           ? (display.stage === 'score_failed' ? 'is-upcoming' : progress.status === 'queued'
             ? 'is-queued' : progress.status === 'active' ? 'is-active'
             : progress.status === 'complete' ? 'is-past' : 'is-idle')
@@ -3577,7 +3579,9 @@ function PaperStageSteps({ progress, published, onSelectStep, onSkip }: {
               <strong>{label}</strong>
             </button>
           : <strong>{label}</strong>}
-        {skipped ? <span className="paper-step-outcome">Skipped.</span>
+        {skipped || failedEditorial ? <span className="paper-step-outcome">
+            {failedEditorial ? 'Did not complete.' : 'Skipped.'}
+          </span>
           : outcome === 'pending' ? <span className="paper-step-outcome">Will skip</span>
           : step === index && <PaperActivityLine progress={progress}/>}
       </li>;
@@ -3643,7 +3647,8 @@ function unfinishedPaperTarget(step: number, progress?: Partial<PaperProgress> |
 
 function publishedPaperTarget(step: number, progress?: Partial<PaperProgress> | null): SavedPaperRestartStage {
   if (paperStepIsEditorialRevision(step, progress))
-    return progress?.optional_stages?.editorial_revision === 'skipped'
+    return progress?.optional_stages?.editorial_revision === 'skipped' ||
+      progress?.optional_stages?.editorial_revision === 'failed'
       ? 'editorial_revision' : 'writing';
   const legacyStep = paperUsesEditorialRevision(progress) && step > 5 ? step - 1 : step;
   return legacyStep < 4 ? 'started' : legacyStep === 4 ? 'writing'
@@ -6153,12 +6158,16 @@ function PapersPane({ collaborationRevision, artifactAuthors, viewerEmail, proje
               progress={{
                 status: paper.generation.optional_stages?.scoring === 'skipped' && !scoreState.busy ? 'complete' : autoScoreEnabled ? scoreState.status : scoreState.busy && scoringId !== paper.paper_id ? 'active' : 'complete',
                 optional_stages: paper.generation.optional_stages,
+                detail: paper.editorial_skip_diagnostic
+                  ? `Editorial Revision did not complete: ${paper.editorial_skip_diagnostic}` : undefined,
                 stage: paper.generation.optional_stages?.scoring === 'skipped' && !scoreState.busy ? 'complete' : autoScoreEnabled ? scoreState.stage : scoreState.busy && scoringId !== paper.paper_id ? 'finishing' : 'complete',
                 automatically_score_paper: autoScoreEnabled,
                 editorial_stage_version: paper.generation.editorial_stage_version,
                 current: null, total: null, started_at: paper.created_at,
                 elapsed_seconds: paper.generation.generation_elapsed_seconds ?? 0,
               }}
+              detail={paper.editorial_skip_diagnostic
+                ? `Editorial Revision did not complete: ${paper.editorial_skip_diagnostic}` : null}
               onSelectStep={!guest && !scoringId && !scoreState.busy
                 ? (step, anchor) => {
                   const publishedProgress: Partial<PaperProgress> = {

@@ -2352,7 +2352,10 @@ with sync_playwright() as playwright:
 
     def finish_without_score(route):
         score_skips.append(route.request.post_data_json)
-        stages = {"editorial_revision": "skipped", "scoring": "skipped"}
+        stages = {"editorial_revision": "failed", "scoring": "skipped"}
+        saved_paper["editorial_skip_diagnostic"] = (
+            "Independent editorial assessment rejected local edits."
+        )
         saved_paper["generation"]["optional_stages"] = stages
         scoring_run["status"] = "complete"
         score_progress.update(status="complete", stage="complete", optional_stages=stages)
@@ -2381,6 +2384,10 @@ with sync_playwright() as playwright:
     final_card = page.locator('[data-paper-id="fixture-paper-1"]')
     expect(final_card.locator('[data-paper-step="Finish"]')).to_have_text("Finished")
     expect(final_card.locator('[data-paper-step="Score"]')).to_contain_text("Skipped.")
+    expect(final_card.locator('[data-paper-step="Revise"]')).to_contain_text("Did not complete.")
+    expect(final_card).to_contain_text(
+        "Editorial Revision did not complete: Independent editorial assessment rejected local edits."
+    )
     skipped_score = final_card.locator('[data-paper-step="Score"]')
     assert skipped_score.evaluate(
         """step => {
