@@ -5135,7 +5135,15 @@ def _validate_editorial_checkpoint(
         or checkpoint.get("version") != paper_editorial_revision.VERSION
         or checkpoint.get("status") not in {"running", "accepted", "failed"}
         or checkpoint.get("local_review_scope")
-        not in (None, "reader_prose", "changed_paragraphs", "paragraph_decisions")
+        not in (
+            None,
+            "reader_prose",
+            "changed_paragraphs",
+            "paragraph_decisions",
+            "principal_judgments",
+            "bounded_principal_judgments",
+            "contextual_judgments",
+        )
         or not isinstance(checkpoint.get("phase"), str)
         or len(checkpoint["phase"]) > 40
         or checkpoint.get("synthesis_recovery")
