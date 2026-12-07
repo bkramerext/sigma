@@ -64,7 +64,7 @@ These papers are **proofs of concept**, demonstrating what SIGMA can produce tod
 </tr>
 </table>
 
-**★ Strict Domain Monotonicity.** This was done a few days before Levent Alpöge announced his proof on Nov 20, 2026. I think there is plenty of room for new attacks on the Riemann Hypothesis (by better mathematicians than I am, but we all get to try!). There is also room to keep working on the monotonicity argument and understand what experts have already proven. Within two days of the announcement, ChatGPT wrote a manuscript that I steered. [Unpacking Alpöge's Proof of the Riemann Hypothesis](https://github.com/bkramerext/unpacking-alpoges-proof/blob/main/paper/Unpacking_Alpoges_Proof_Of_the_Riemann_Hypothesis_v1.1-review.pdf).
+**★ Strict Domain Monotonicity.** This was done a few days before Levent Alpöge announced his proof on Nov 20, 2026. I think there is plenty of room for new attacks on the Riemann Hypothesis (by better mathematicians than I am, but we all get to try!). There is also room to keep working on the monotonicity argument and understand what experts have already proven. Within two days of the announcement, ChatGPT wrote a manuscript that I steered. See [Unpacking Alpöge's Proof of the Riemann Hypothesis](https://github.com/bkramerext/unpacking-alpoges-proof/blob/main/paper/Unpacking_Alpoges_Proof_Of_the_Riemann_Hypothesis_v1.1-review.pdf).
 
 ## Screenshots
 
