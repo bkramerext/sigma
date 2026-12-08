@@ -33,6 +33,12 @@ COMMAND_DETAILS = {
         "./sigma score_paper /path/to/paper.pdf",
         "Uses your configured model/Thinking and AI account. This makes one paid/provider call; no SIGMA project is created or modified.",
     ),
+    "revise_paper": (
+        "Run the current Editorial Revision on a saved paper without publishing it.",
+        "./sigma revise_paper projects/demo.sigma 17",
+        "Uses configured AI provider calls. Writes a separate review artifact and checkpoint; "
+        "does not regenerate research, typeset, score, or publish.",
+    ),
     "init": (
         "Create and initialize a project at an explicit path.",
         "./sigma init projects/demo.sigma --title 'Demo' --problem 'What explains this result?'",
@@ -191,6 +197,11 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     score_pdf = add_command(commands, "score_paper")
     score_pdf.add_argument("path", help="Existing PDF to evaluate")
+    revise = add_command(commands, "revise_paper")
+    revise.add_argument("path", help="Existing SIGMA project")
+    revise.add_argument("paper_number", type=int, help="Published paper version number")
+    revise.add_argument("--attention", choices=("local", "document"), default="local")
+    revise.add_argument("--output-dir", help="New directory for review artifacts")
     init = add_command(commands, "init")
     init.add_argument("path")
     init.add_argument("--title", required=True)
@@ -350,6 +361,10 @@ def main() -> None:
         from sigma.standalone_paper_score import run
 
         sys.exit(run(args.path))
+    if args.command == "revise_paper":
+        from sigma.standalone_paper_revision import run
+
+        sys.exit(run(args.path, args.paper_number, args.attention, args.output_dir))
     if args.command == "make_sample":
         from pathlib import Path
 

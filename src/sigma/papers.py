@@ -15595,8 +15595,15 @@ async def _revise_paper_manuscript(
     *,
     browser_presence_required: bool,
     recovery_unit: str | None,
+    save_work: Callable[[dict[str, Any]], None] | None = None,
 ) -> PaperDraft:
     """Connect bounded editorial units to actual provider dispatch and durable work."""
+    def persist() -> None:
+        if save_work is None:
+            _save_work(path, work)
+        else:
+            save_work(work)
+
     project_data = next(
         (source.get("data", {}) for source in package["sources"] if source["kind"] == "project"),
         {},
@@ -15676,7 +15683,7 @@ async def _revise_paper_manuscript(
             work["editorial_document_calls"] = attempted
         work["editorial_provider_calls"] = int(work.get("editorial_provider_calls", 0)) + delta
         work["provider_calls_total"] = int(work.get("provider_calls_total", 0)) + delta
-        _save_work(path, work)
+        persist()
 
     async def call(
         schema_name: str,
@@ -15920,7 +15927,7 @@ async def _revise_paper_manuscript(
                 recorded_attempts(document_state),
                 work["editorial_document_diagnostic"],
             )
-            _save_work(path, work)
+            persist()
     accepted = _editorial_accepted_draft(work)
     if batch is None:
         await report("editorial_revision", None, None, "milestone")
