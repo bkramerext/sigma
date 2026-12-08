@@ -39,6 +39,8 @@ REPLICATES = 2
 PAPER_COUNT = 2
 PAPER_NUMBERS = (16, 17)
 TRANSPORT_BYTES = 18000
+# C8-only allowance for complete reference + candidate + commissioning context.
+PURPOSE_INPUT_BYTES = 52000
 
 RELEVANCE = """The reader is competent and can infer ordinary logical distinctions.
 Say what is worth learning; do not narrate the investigation's entire reasoning
@@ -211,7 +213,10 @@ class TransferCampaign(Campaign):
         _write_json(folder / "blind-key.json", key)
         style, purpose = await asyncio.gather(
             self.call(f"{label}-style", STYLE_WHOLE, sp, StyleVerdicts),
-            self.call(f"{label}-purpose", PURPOSE_WHOLE, pp, PurposeVerdicts),
+            self.call(
+                f"{label}-purpose", PURPOSE_WHOLE, pp, PurposeVerdicts,
+                max_input_bytes=PURPOSE_INPUT_BYTES,
+            ),
         )
         case["style"] = style_result(style if isinstance(style, StyleVerdicts) else None, key)
         case["purpose"] = purpose_result(
@@ -288,6 +293,7 @@ async def campaign(
         "arms": ARMS, "replicates": REPLICATES, "planned_trials": count,
         "planned_calls_max": 3 * count,
         "transport_bytes": TRANSPORT_BYTES,
+        "purpose_input_bytes": PURPOSE_INPUT_BYTES,
         "scope": "fixed ONP 16/17 pair, whole narrative, shared wire ceiling",
         "metric": "C6 frozen calibrated style and purpose; accepted substantial wins vs original",
     }

@@ -302,6 +302,7 @@ class Campaign:
 
     async def call(
         self, label: str, prompt: str, packet: dict[str, Any], model: type[BaseModel],
+        *, max_input_bytes: int = papers.MAX_PROVIDER_INPUT_BYTES,
     ) -> BaseModel | None:
         folder = self.directory / "jobs" / label
         folder.mkdir()
@@ -348,7 +349,7 @@ class Campaign:
             usage: dict[str, Any] = {}
             try:
                 # Check the actual compact wire limit before dispatch.
-                papers._provider_input_text(packet, schema_name, papers.MAX_PROVIDER_INPUT_BYTES)
+                papers._provider_input_text(packet, schema_name, max_input_bytes)
                 trace.event("provider_start", {
                     "call": 1, **request,
                     "deadline_seconds": papers._long_paper_call_timeout(schema_name),
@@ -358,6 +359,7 @@ class Campaign:
                     response, _ = await papers._provider_structured(
                         packet, self.binding, self.config,
                         instructions=prompt, schema_name=schema_name, response_model=model,
+                        max_input_bytes=max_input_bytes,
                         project_id=self.project_id, project_path_value=self.path,
                         usage_sink=usage,
                         on_transport_phase=lambda detail: trace.event(
