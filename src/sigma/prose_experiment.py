@@ -147,6 +147,37 @@ or guess methods. Return one verdict for every supplied pair ID.
 """
 
 
+QUESTION_LED = """
+Act as a substantive editor of strategic analysis, using the question-and-answer
+method of argument revision. The original is evidence to edit, not a template.
+For each target, identify the concrete question the intended reader needs this
+passage to answer. Then write its answer as a coherent paragraph. Put the useful
+answer first; organize necessary qualifications around that answer. Prefer what
+is known, what remains unknown, and why it matters over chains of what one fact
+does not establish about another. Group unknowns sharing an evidentiary basis.
+Use actual actors and events when the supplied text supports them. Do not turn
+uncertainty into fact or infer a new duty or recommendation.
+Do not include the question as a heading, a checklist, or an explanation of your
+editing. Do not begin with generic advice to leaders unless the advice itself
+is the substantive point. Avoid repeated logical scaffolding and meta-language.
+A distinction can be expressed once in a compact synthesis; preserve its full
+scope. Keep citations exactly as supplied, in order. No invented claims.
+Surrounding text establishes the passage's job; do not borrow new substantive
+claims from it or remove claims solely because they appear elsewhere.
+Return each target ID and its revised text.
+
+Illustration (unrelated synthetic material):
+Before: The authorization of an inspection establishes neither the availability of
+inspectors nor their arrival at the site. Evidence of arrival would not establish
+completion of the inspection. The decision and its implementation require
+separate assessment.
+Reader question: What remains to be verified after authorization?
+After: After authorizing the inspection, the agency still needs to verify whether
+inspectors are available, have reached the site, and have completed the work.
+The point is verification of successive stages, not a string of logical denials.
+"""
+
+
 class LedgerRow(Strict):
     id: str
     principal_point: str
@@ -175,21 +206,24 @@ class PairVerdicts(Strict):
 
 
 def prior_versions(
-    directory: str, rows: list[dict[str, Any]]
+    directory: str, rows: list[dict[str, Any]], previous: str = "prose-v1"
 ) -> dict[str, dict[str, str]]:
     root = Path(directory).expanduser()
     metadata = json.loads((root / "metadata.json").read_text(encoding="utf-8"))
     versions = json.loads((root / "versions.json").read_text(encoding="utf-8"))
     original = {row["id"]: row["text"] for row in rows}
+    expected = {"original", "direct", "demonstration"}
+    if previous == "prose-v2":
+        expected.add("reconstruction")
     if (
-        metadata.get("experiment") != "prose-v1"
+        metadata.get("experiment") != previous
         or metadata.get("status") != "complete"
         or metadata.get("baseline_sha256") != BASELINE_SHA
         or not isinstance(versions, dict)
-        or set(versions) != {"original", "direct", "demonstration"}
+        or set(versions) != expected
         or versions["original"] != original
     ):
-        raise ProjectError("Prior experiment is not a complete matching prose-v1 baseline.")
+        raise ProjectError(f"Prior experiment is not a complete matching {previous} baseline.")
     for method, passages in versions.items():
         if (
             not isinstance(passages, dict) or set(passages) != set(original)
@@ -200,17 +234,17 @@ def prior_versions(
 
 
 def pair_packets(
-    rows: list[dict[str, Any]], versions: dict[str, dict[str, str]]
+    rows: list[dict[str, Any]], versions: dict[str, dict[str, str]],
+    challenger: str = "reconstruction",
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
     rng = random.Random(1306)
     packets = []
     key = {}
+    pairs = [("original", challenger), ("demonstration", challenger)]
+    if challenger == "reconstruction":
+        pairs.insert(0, ("original", "demonstration"))
     for row in rows:
-        for left, right in (
-            ("original", "demonstration"),
-            ("original", "reconstruction"),
-            ("demonstration", "reconstruction"),
-        ):
+        for left, right in pairs:
             methods = [left, right]
             rng.shuffle(methods)
             identifier = f"pair-{len(key) + 1:02d}"
@@ -229,6 +263,13 @@ def pair_packets(
         "id": identifier, "heading": row["heading"], "source_reference": row["text"],
         "A": row["text"], "B": row["text"],
     })
+    if challenger == "question_led":
+        identifier = f"pair-{len(key) + 1:02d}"
+        key[identifier] = {"passage": row["id"], "A": "original", "B": "fidelity_control"}
+        packets.append({
+            "id": identifier, "heading": row["heading"], "source_reference": row["text"],
+            "A": row["text"], "B": "All substantive questions have already been resolved.",
+        })
     rng.shuffle(packets)
     return packets, key
 
@@ -246,6 +287,9 @@ def pair_metrics(
     for identifier, mapping in key.items():
         v = verdicts[identifier]
         a, b = mapping["A"], mapping["B"]
+        if b == "fidelity_control":
+            calibration.append(v.fidelity_a == "pass" and v.fidelity_b == "fail")
+            continue
         if a == b:
             calibration.append(
                 v.preference == "tie" and v.magnitude == "tie"
@@ -277,9 +321,13 @@ def pair_metrics(
         text = " ".join(passages.values())
         diagnostics[method] = {
             "words": len(text.split()),
-            "neither": len(re.findall(r"\\bneither\\b", text, re.I)),
-            "nor": len(re.findall(r"\\bnor\\b", text, re.I)),
-            "establish_variants": len(re.findall(r"\\bestablish\\w*\\b", text, re.I)),
+            "citation_labels_preserved": sum(
+                re.findall(r"\bC\d+\b", text) == re.findall(r"\bC\d+\b", versions["original"][pid])
+                for pid, text in passages.items()
+            ),
+            "neither": len(re.findall(r"\bneither\b", text, re.I)),
+            "nor": len(re.findall(r"\bnor\b", text, re.I)),
+            "establish_variants": len(re.findall(r"\bestablish\w*\b", text, re.I)),
         }
     return {
         "calibration_passed": bool(calibration) and all(calibration),
@@ -423,12 +471,13 @@ async def experiment(
         raise ProjectError("prose-v1 requires the exact ONP Paper 17 baseline used in the study.")
     rows = samples(draft)
     versions = {"original": {row["id"]: row["text"] for row in rows}}
-    if study == "prose-v2":
+    if study in {"prose-v2", "prose-v3"}:
+        previous = "prose-v1" if study == "prose-v2" else "prose-v2"
         if not prior_dir:
-            raise ProjectError("prose-v2 requires --prior-dir from completed prose-v1.")
-        versions = prior_versions(prior_dir, rows)
+            raise ProjectError(f"{study} requires --prior-dir from completed {previous}.")
+        versions = prior_versions(prior_dir, rows, previous)
     elif prior_dir:
-        raise ProjectError("--prior-dir is only used with prose-v2.")
+        raise ProjectError("--prior-dir is only used with prose-v2 or prose-v3.")
     project_data = next(
         (item["data"] for item in source["snapshot"]["sources"] if item["kind"] == "project"), {}
     )
@@ -458,7 +507,7 @@ async def experiment(
         "commission": commission,
         "status": "started",
     }
-    if study == "prose-v2":
+    if study in {"prose-v2", "prose-v3"}:
         metadata["prior_dir"] = prior_dir
         metadata["prior_versions_sha256"] = digest(versions)
         metadata.pop("weights")
@@ -521,7 +570,43 @@ async def experiment(
     report = directory / "review.md"
     try:
         async with papers._paper_model_selection_scope():
-            if study == "prose-v2":
+            if study == "prose-v3":
+                write_rows = []
+                for row in rows:
+                    target = dict(row)
+                    if row["path"][0] == "sections":
+                        _, section, _, index = row["path"]
+                        paragraphs = draft["sections"][section]["paragraphs"]
+                        target["preceding"] = paragraphs[index - 1] if index else ""
+                        target["following"] = (
+                            paragraphs[index + 1] if index + 1 < len(paragraphs) else ""
+                        )
+                    write_rows.append(target)
+                response = await call(
+                    "question_led", QUESTION_LED, {"commission": commission, "rows": write_rows},
+                    Alternatives,
+                )
+                if not isinstance(response, Alternatives):
+                    raise ProjectError("Wrong question-led response type.")
+                versions["question_led"] = check_alternatives(response, rows)
+                _write_json(directory / "versions.json", versions)
+                packets, key = pair_packets(rows, versions, "question_led")
+                _write_json(directory / "blind-review.json", packets)
+                _write_json(directory / "blind-key.json", key)
+                response = await call(
+                    "pair_judge", PAIR_JUDGE, {"commission": commission, "rows": packets},
+                    PairVerdicts,
+                )
+                if not isinstance(response, PairVerdicts):
+                    raise ProjectError("Wrong pair judge response type.")
+                _write_json(directory / "ratings.json", response.model_dump(mode="json"))
+                results = pair_metrics(response, key, versions)
+                _write_json(directory / "metrics.json", results)
+                trace.line(
+                    f"PAIR METRICS: {_json(results['substantial_fidelity_gated_comparisons'])}"
+                )
+                trace.line(f"CALIBRATION: {results['calibration_passed']}")
+            elif study == "prose-v2":
                 response = await call("extract", EXTRACT, {"commission": commission, "rows": rows},
                                       Ledgers)
                 if not isinstance(response, Ledgers):
@@ -560,10 +645,14 @@ async def experiment(
                 _write_json(directory / "ratings.json", response.model_dump(mode="json"))
                 results = pair_metrics(response, key, versions)
                 _write_json(directory / "metrics.json", results)
-                trace.line(f"PAIR METRICS: {_json(results['substantial_fidelity_gated_comparisons'])}")
+                trace.line(
+                    f"PAIR METRICS: {_json(results['substantial_fidelity_gated_comparisons'])}"
+                )
                 trace.line(f"CALIBRATION: {results['calibration_passed']}")
             else:
-                for method, prompt in (("direct", DIRECT), ("demonstration", DIRECT + DEMONSTRATIONS)):
+                for method, prompt in (
+                    ("direct", DIRECT), ("demonstration", DIRECT + DEMONSTRATIONS)
+                ):
                     response = await call(method, prompt, {"commission": commission, "rows": rows},
                                           Alternatives)
                     if not isinstance(response, Alternatives):
@@ -590,7 +679,9 @@ async def experiment(
     except Exception as exc:
         metadata["status"] = "failed"
         metadata["error_type"] = type(exc).__name__
-        metadata["error_message"] = str(exc) if isinstance(exc, ProjectError) else type(exc).__name__
+        metadata["error_message"] = (
+            str(exc) if isinstance(exc, ProjectError) else type(exc).__name__
+        )
         trace.line(f"FAILED: {metadata['error_type']}: {metadata['error_message']}")
     finally:
         heartbeat.cancel()

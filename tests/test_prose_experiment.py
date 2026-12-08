@@ -54,6 +54,33 @@ class ProseStudyTests(unittest.TestCase):
             {"original": 1},
         )
 
+    def test_question_led_control_and_word_patterns(self):
+        text = "Neither approval nor arrival establishes completion. [C1]"
+        rows = [{"id": "s1", "heading": "Heading", "text": text}]
+        versions = {
+            "original": {"s1": text},
+            "demonstration": {"s1": text},
+            "question_led": {"s1": text},
+        }
+        packets, key = pair_packets(rows, versions, "question_led")
+        self.assertEqual(len(packets), 4)
+        verdicts = [
+            PairVerdict(
+                id=identifier, fidelity_a="pass",
+                fidelity_b="fail" if pair["B"] == "fidelity_control" else "pass",
+                fidelity_reason_a="fixture", fidelity_reason_b="fixture",
+                preference="tie", magnitude="tie", editorial_reason="fixture",
+            )
+            for identifier, pair in key.items()
+        ]
+        result = pair_metrics(PairVerdicts(verdicts=verdicts), key, versions)
+        self.assertTrue(result["calibration_passed"])
+        counts = result["word_and_marker_counts"]["original"]
+        self.assertEqual(counts["neither"], 1)
+        self.assertEqual(counts["nor"], 1)
+        self.assertEqual(counts["establish_variants"], 1)
+        self.assertEqual(counts["citation_labels_preserved"], 1)
+
     def test_fidelity_gate_and_blind_key(self):
         rows = [{"id": "s1", "heading": "Heading", "text": "Original"}]
         versions = {
