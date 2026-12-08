@@ -207,6 +207,7 @@ def main() -> None:
         help="Run a fixed-sample editorial methods study"
     )
     revise.add_argument("--prior-dir", help="Completed preceding experiment directory")
+    revise.add_argument("--resume-dir", help="Recover saved prose-v5 generation without rewriting")
     init = add_command(commands, "init")
     init.add_argument("path")
     init.add_argument("--title", required=True)
@@ -371,7 +372,8 @@ def main() -> None:
             from sigma.prose_experiment import run as run_experiment
 
             sys.exit(run_experiment(
-                args.path, args.paper_number, args.output_dir, args.experiment, args.prior_dir
+                args.path, args.paper_number, args.output_dir, args.experiment, args.prior_dir,
+                args.resume_dir,
             ))
         from sigma.standalone_paper_revision import run
 

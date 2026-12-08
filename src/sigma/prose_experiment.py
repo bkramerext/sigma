@@ -286,6 +286,53 @@ def section_cluster(
     return "\n\n".join(parts)
 
 
+SECTION_COMPACT_JUDGE = SECTION_JUDGE + """
+The input uses a shared text dictionary to avoid duplicating long passages.
+Each row's A, B and source_reference are keys into texts, not the actual prose.
+Resolve all three keys before making any judgment. Evaluate each pair separately
+and return one verdict for every row ID. The shared text keys are arbitrary
+and convey no authorship, preference or quality information.
+"""
+
+
+def compact_pairs(packets: list[dict[str, Any]]) -> dict[str, Any]:
+    texts: dict[str, str] = {}
+    keys: dict[str, str] = {}
+    compact = []
+    for packet in packets:
+        row = dict(packet)
+        for field in ("source_reference", "A", "B"):
+            text = row[field]
+            if text not in keys:
+                key = f"text-{len(keys) + 1}"
+                keys[text] = key
+                texts[key] = text
+            row[field] = keys[text]
+        compact.append(row)
+    return {"texts": texts, "rows": compact}
+
+
+def recover_section_edit(
+    resume_dir: str, versions: dict[str, dict[str, str]], prior_sha: str,
+) -> str:
+    root = Path(resume_dir)
+    metadata = json.loads((root / "metadata.json").read_text(encoding="utf-8"))
+    saved = json.loads((root / "versions.json").read_text(encoding="utf-8"))
+    if (
+        metadata.get("experiment") != "prose-v5"
+        or metadata.get("baseline_sha256") != BASELINE_SHA
+        or metadata.get("prior_versions_sha256") != prior_sha
+        or set(saved) != {"original", "compression_control", "section_edit"}
+        or any(saved[method] != texts for method, texts in versions.items())
+        or not isinstance(saved["section_edit"], dict)
+        or set(saved["section_edit"]) != {"cluster1"}
+        or not isinstance(saved["section_edit"]["cluster1"], str)
+        or not saved["section_edit"]["cluster1"].strip()
+    ):
+        raise ProjectError("Saved section rewrite does not match the frozen experiment controls.")
+    return saved["section_edit"]["cluster1"]
+
+
 def section_citations(text: str) -> set[str]:
     labels = set(re.findall(r"\bC\d+\b", text))
     if "Exercise stipulations" in text:
@@ -584,7 +631,10 @@ def metrics(
 async def experiment(
     path: str, number: int, output_dir: str | None,
     study: str = "prose-v1", prior_dir: str | None = None,
+    resume_dir: str | None = None,
 ) -> tuple[Path, int]:
+    if resume_dir and study != "prose-v5":
+        raise ProjectError("--resume-dir currently supports only prose-v5.")
     view = inspect_project(path)
     matches = [item for item in papers.list_papers(path) if item.get("paper_version") == number]
     if len(matches) != 1:
@@ -625,6 +675,10 @@ async def experiment(
             ]}
             for section in draft["sections"][:2]
         ]
+    if resume_dir:
+        versions["section_edit"] = {
+            "cluster1": recover_section_edit(resume_dir, versions, prior_sha)
+        }
     project_data = next(
         (item["data"] for item in source["snapshot"]["sources"] if item["kind"] == "project"), {}
     )
@@ -664,6 +718,9 @@ async def experiment(
         metadata["target_paths"] = [["sections", 0], ["sections", 1]]
         metadata["unit"] = "two adjacent sections; not comparable to four-passage totals"
         metadata["control"] = "original sections with only v4 s2 and s3 replacements"
+        if resume_dir:
+            metadata["recovered_from"] = str(Path(resume_dir).resolve())
+            metadata["recovered_versions_sha256"] = digest(versions)
         _write_json(directory / "table-context.json", table_context)
     _write_json(directory / "metadata.json", metadata)
     _write_json(directory / "sample.json", rows)
@@ -723,22 +780,28 @@ async def experiment(
     try:
         async with papers._paper_model_selection_scope():
             if study == "prose-v5":
-                response = await call(
-                    "section_edit", SECTION_EDIT,
-                    {"commission": commission, "rows": rows, "unchanged_tables": table_context},
-                    Alternatives,
-                )
-                if not isinstance(response, Alternatives):
-                    raise ProjectError("Wrong section-edit response type.")
-                versions["section_edit"] = check_alternatives(response, rows)
+                if resume_dir:
+                    trace.line("Recovered existing section rewrite; no generation call needed.")
+                else:
+                    response = await call(
+                        "section_edit", SECTION_EDIT,
+                        {"commission": commission, "rows": rows, "unchanged_tables": table_context},
+                        Alternatives,
+                    )
+                    if not isinstance(response, Alternatives):
+                        raise ProjectError("Wrong section-edit response type.")
+                    versions["section_edit"] = check_alternatives(response, rows)
                 _write_json(directory / "versions.json", versions)
                 packets, key = pair_packets(rows, versions, "section_edit")
                 _write_json(directory / "blind-review.json", packets)
                 _write_json(directory / "blind-key.json", key)
+                judge_packet = {
+                    "commission": commission, **compact_pairs(packets),
+                    "unchanged_tables": table_context,
+                }
+                _write_json(directory / "compact-review.json", judge_packet)
                 response = await call(
-                    "section_judge", SECTION_JUDGE,
-                    {"commission": commission, "rows": packets, "unchanged_tables": table_context},
-                    PairVerdicts,
+                    "section_judge", SECTION_COMPACT_JUDGE, judge_packet, PairVerdicts,
                 )
                 if not isinstance(response, PairVerdicts):
                     raise ProjectError("Wrong section-judge response type.")
@@ -926,12 +989,15 @@ async def experiment(
 def run(
     path: str, number: int, output_dir: str | None,
     study: str = "prose-v1", prior_dir: str | None = None,
+    resume_dir: str | None = None,
 ) -> int:
     from sigma.local_config import load_local_config
 
     try:
         load_local_config()
-        report, code = asyncio.run(experiment(path, number, output_dir, study, prior_dir))
+        report, code = asyncio.run(
+            experiment(path, number, output_dir, study, prior_dir, resume_dir)
+        )
         print(report)
         return code
     except KeyboardInterrupt:

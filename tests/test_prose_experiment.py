@@ -5,7 +5,7 @@ from sigma import papers
 from sigma.projects import ProjectError
 from sigma.prose_experiment import (
     Alternatives, Ledgers, PairVerdict, PairVerdicts, Rating, Ratings, blind, metrics,
-    pair_metrics, pair_packets, section_cluster, section_citations,
+    compact_pairs, pair_metrics, pair_packets, section_cluster, section_citations,
 )
 
 
@@ -80,6 +80,20 @@ class ProseStudyTests(unittest.TestCase):
         self.assertEqual(counts["nor"], 1)
         self.assertEqual(counts["establish_variants"], 1)
         self.assertEqual(counts["citation_labels_preserved"], 1)
+
+    def test_compact_pairs_round_trip_and_deduplication(self):
+        original = "original " * 1000
+        revised = "revised " * 1000
+        packets = [
+            {"id": str(i), "source_reference": original, "A": original, "B": revised}
+            for i in range(5)
+        ]
+        result = compact_pairs(packets)
+        self.assertEqual(len(result["texts"]), 2)
+        for before, after in zip(packets, result["rows"], strict=True):
+            for field in ("source_reference", "A", "B"):
+                self.assertEqual(before[field], result["texts"][after[field]])
+            self.assertEqual(before["id"], after["id"])
 
     def test_section_cluster_control(self):
         draft = {"sections": [
