@@ -48,12 +48,17 @@ class StandaloneRevisionTests(unittest.TestCase):
                 "payload": {"rows": [{"id": "p2", "heading": "Abstract"}]},
                 "instructions": "Fixture prompt",
             })
+            trace.event("provider_raw", {
+                "call": 1, "response": {"partial_output_text": "unfinished JSON"},
+            })
             trace.event("provider_failed", {
                 "call": 1, "elapsed_seconds": 90, "error_type": "TimeoutError",
             })
             self.assertIsNone(trace.pending)
             self.assertIn("TimeoutError", (directory / "run.log").read_text())
             self.assertIn("Fixture prompt", (directory / "provider-trace.jsonl").read_text())
+            self.assertIn("unfinished JSON", (directory / "provider-trace.jsonl").read_text())
+            self.assertNotIn("unfinished JSON", (directory / "run.log").read_text())
             before = {"title": "Title", "abstract": "Before.", "sections": []}
             after = {**before, "abstract": "After."}
             coverage = _coverage(before, after, trace)

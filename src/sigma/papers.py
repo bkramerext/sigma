@@ -11852,6 +11852,7 @@ async def _provider_structured(
     usage_sink: dict[str, Any] | None = None,
     on_output_delta: Callable[[], Awaitable[None]] | None = None,
     on_transport_phase: Callable[[str], None] | None = None,
+    on_editorial_raw: Callable[[dict[str, Any]], None] | None = None,
     section_stall_recovery: bool = False,
 ) -> tuple[BaseModel, str]:
     """One bounded structured provider call for a long-paper stage."""
@@ -11861,7 +11862,9 @@ async def _provider_structured(
 
     def transport_phase(detail: str) -> None:
         if on_transport_phase is not None:
-            on_transport_phase(detail.replace("scoring", "editorial") if editorial_trace else detail)
+            on_transport_phase(
+                detail.replace("scoring", "editorial") if editorial_trace else detail
+            )
 
     if proofread_call:
         logging.getLogger("sigma.lifecycle").info(
@@ -11933,10 +11936,14 @@ async def _provider_structured(
     stream_last_text_at: float | None = None
     stream_last_logged_at = request_started
     editorial_stream_last_reported = request_started
+    editorial_text: list[str] = []
+    editorial_raw_reported = False
     stream_log = logging.getLogger("sigma.lifecycle")
     whitespace_guard = JSONWhitespaceGuard() if schema_name == "sigma_long_paper_section" else None
 
     def observe_section_text(delta: str) -> None:
+        if on_editorial_raw is not None:
+            editorial_text.append(delta)
         if whitespace_guard is None:
             return
         try:
@@ -12072,7 +12079,7 @@ async def _provider_structured(
                         max_text_bytes=MAX_RESPONSE_BYTES,
                         on_output_delta=on_output_delta,
                         on_text_delta=observe_section_text
-                        if whitespace_guard is not None
+                        if whitespace_guard is not None or on_editorial_raw is not None
                         else None,
                         on_event_observed=(
                             observed_stream_event
@@ -12107,6 +12114,12 @@ async def _provider_structured(
                     except ValueError:
                         raw = {}
                     if response.status_code != 200:
+                        if on_editorial_raw is not None:
+                            error = raw.get("error") if isinstance(raw, dict) else None
+                            on_editorial_raw({
+                                "http_status": response.status_code,
+                                "error_code": error.get("code") if isinstance(error, dict) else None,
+                            })
                         try:
                             failure(response.status_code, raw, binding["mode"], guard)
                         except ProjectError as exc:
@@ -12132,11 +12145,36 @@ async def _provider_structured(
                                 ) from exc
                             raise
         transport_phase("Validating scoring response")
+        if on_editorial_raw is not None:
+            # Only public message content; never retain reasoning items or transport credentials.
+            envelope = raw if isinstance(raw, dict) else {}
+            output = envelope.get("output")
+            messages = []
+            for item in output if isinstance(output, list) else []:
+                if not isinstance(item, dict) or item.get("type") != "message":
+                    continue
+                content = item.get("content")
+                for part in content if isinstance(content, list) else []:
+                    if isinstance(part, dict) and part.get("type") in {"output_text", "refusal"}:
+                        messages.append({
+                            "type": part["type"],
+                            "text": part.get("text", part.get("refusal", "")),
+                        })
+            on_editorial_raw({
+                "status": envelope.get("status"),
+                "model": envelope.get("model"),
+                "incomplete_details": envelope.get("incomplete_details"),
+                "usage": envelope.get("usage"),
+                "messages": messages,
+            })
+            editorial_raw_reported = True
         cloud_research.settle_provider_attempt(attempt, raw)
         raw = _validated_stage_response(raw, config["model"], schema_name)
         parsed_response, response_text = _parse_structured_stage(raw, schema_name, response_model)
         if editorial_trace:
-            transport_phase(f"Validated structured response: {len(response_text.encode('utf-8'))} bytes")
+            transport_phase(
+                f"Validated structured response: {len(response_text.encode('utf-8'))} bytes"
+            )
         if proofread_call:
             stream_log.info(
                 "paper.proofread_response_validated project_id=%s elapsed_s=%.1f "
@@ -12219,6 +12257,8 @@ async def _provider_structured(
     except cloud_research.CloudResearchUnavailable as exc:
         raise ProjectError(str(exc)) from exc
     finally:
+        if on_editorial_raw is not None and editorial_text and not editorial_raw_reported:
+            on_editorial_raw({"partial_output_text": "".join(editorial_text)})
         if schema_name == "sigma_long_paper_section" and binding["mode"] == "chatgpt":
             stream_log.info(
                 "paper.provider_stream_finished project_id=%s section=%s "
@@ -15743,10 +15783,14 @@ async def _revise_paper_manuscript(
             deadline_seconds=local_deadline or _long_paper_call_timeout(schema_name),
             payload=payload,
             instructions=instructions,
+            response_schema=response_model.model_json_schema(),
         )
 
         def trace_transport(detail: str) -> None:
             emit("provider_transport", call=attempt, detail=detail)
+
+        def trace_raw(raw: dict[str, Any]) -> None:
+            emit("provider_raw", call=attempt, response=raw)
 
         try:
             async with asyncio.timeout(local_deadline):
@@ -15760,7 +15804,10 @@ async def _revise_paper_manuscript(
                     project_id=project_id,
                     project_path_value=path,
                     usage_sink=usage,
-                    **({"on_transport_phase": trace_transport} if trace is not None else {}),
+                    **(
+                        {"on_transport_phase": trace_transport, "on_editorial_raw": trace_raw}
+                        if trace is not None else {}
+                    ),
                 )
         except asyncio.CancelledError:
             emit("provider_cancelled", call=attempt, elapsed_seconds=monotonic() - started)
@@ -15779,6 +15826,7 @@ async def _revise_paper_manuscript(
                 elapsed_seconds=monotonic() - started,
                 error_type=type(exc).__name__,
                 cause_type=type(exc.__cause__).__name__ if exc.__cause__ else None,
+                diagnosis=exc.diagnosis if isinstance(exc, PaperStageResponseFailure) else None,
                 message=str(exc) if isinstance(exc, ProjectError) else type(exc).__name__,
             )
             log.warning(

@@ -152,6 +152,16 @@ class RunTrace:
         elif name == "provider_transport":
             self.phase = data["detail"]
             self.line(f"CALL {data['call']} {self.phase}")
+        elif name == "provider_raw":
+            response = data["response"]
+            summary = {
+                key: value for key, value in response.items()
+                if key not in {"messages", "partial_output_text"}
+            }
+            summary["message_parts"] = len(response.get("messages", []))
+            if "partial_output_text" in response:
+                summary["partial_output_chars"] = len(response["partial_output_text"])
+            self.line(f"CALL {data['call']} RAW RESPONSE: {_json(summary)}")
         elif name == "provider_response":
             self.pending = None
             response = data["response"]
@@ -344,10 +354,14 @@ async def revise_file(
     _write_json(directory / "original.json", before)
     _write_json(directory / "metadata.json", metadata)
     trace.line(f"Paper {number}: {original.title}")
-    trace.line(f"Model={config['model']} Thinking={config['reasoning_effort']} attention={attention}")
+    trace.line(
+        f"Model={config['model']} Thinking={config['reasoning_effort']} attention={attention}"
+    )
     trace.line(f"Commit={metadata['git_commit']} guide={guide['version']}")
     trace.line(f"Original draft SHA256={metadata['original_draft_sha256']}")
-    trace.line("Detailed prompts and structured responses are saved locally in provider-trace.jsonl.")
+    trace.line(
+        "Detailed prompts and structured responses are saved locally in provider-trace.jsonl."
+    )
 
     def save(state: dict[str, Any]) -> None:
         papers._validate_editorial_work(state)
@@ -401,7 +415,9 @@ async def revise_file(
         # Retain the original and the actual dispatch ledger; never present an
         # unvalidated candidate as accepted or automatically repeat paid work.
         metadata["error_type"] = type(exc).__name__
-        metadata["error_message"] = str(exc) if isinstance(exc, ProjectError) else type(exc).__name__
+        metadata["error_message"] = (
+            str(exc) if isinstance(exc, ProjectError) else type(exc).__name__
+        )
         trace.line(f"FAILED: {metadata['error_type']}: {metadata['error_message']}")
     finally:
         heartbeat.cancel()
@@ -414,12 +430,16 @@ async def revise_file(
             revised_draft_sha256=digest(revised),
             coverage=_coverage(before, revised, trace),
         )
-        trace.line(f"FINAL {status}: {metadata['provider_calls']} calls; coverage={_json(metadata['coverage'])}")
+        trace.line(
+            f"FINAL {status}: {metadata['provider_calls']} calls; "
+            f"coverage={_json(metadata['coverage'])}"
+        )
         _write_json(directory / "metadata.json", metadata)
         _write_json(directory / "revised.json", revised)
         (directory / "review.md").write_text(
             format_review(metadata, before, revised, work)
-            + "\n## Live diagnostic transcript\n\n" + (directory / "run.log").read_text(encoding="utf-8"),
+            + "\n## Live diagnostic transcript\n\n"
+            + (directory / "run.log").read_text(encoding="utf-8"),
             encoding="utf-8",
         )
     return directory / "review.md", exit_code
