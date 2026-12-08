@@ -6,7 +6,7 @@ from sigma.projects import ProjectError
 from sigma.prose_experiment import (
     Alternatives, Ledgers, PairVerdict, PairVerdicts, Rating, Ratings, blind, metrics,
     compact_pairs, pair_metrics, pair_packets, section_cluster, section_citations,
-    Omission, PurposeRevision, TARGETED_EDIT, TRANSFER_EDIT, validate_omissions,
+    Omission, PurposeRevision, STYLE_EXEMPLARS, TARGETED_EDIT, TRANSFER_EDIT, validate_omissions,
 )
 
 
@@ -120,6 +120,23 @@ class ProseStudyTests(unittest.TestCase):
         self.assertEqual(len(packets), 3)
         self.assertEqual(len(key), 3)
         self.assertIn("Keep quoted", TARGETED_EDIT)
+
+    def test_style_exemplars_and_pairs(self):
+        self.assertEqual(len({item["url"] for item in STYLE_EXEMPLARS}), len(STYLE_EXEMPLARS))
+        for item in STYLE_EXEMPLARS:
+            self.assertLessEqual(len(item["text"].split()), 25)
+        rows = [{"id": "cluster1", "heading": "Sections", "text": "Source"}]
+        versions = {
+            "original": {"cluster1": "Source"},
+            "purpose_edit": {"cluster1": "Prior"},
+            "style_edit": {"cluster1": "Candidate"},
+        }
+        packets, key = pair_packets(rows, versions, "style_edit")
+        self.assertEqual(len(packets), 4)
+        self.assertEqual(len(key), 4)
+        self.assertTrue(any(
+            {row["A"], row["B"]} == {"purpose_edit", "style_edit"} for row in key.values()
+        ))
 
     def test_omission_audit_is_grounded(self):
         item = Omission(

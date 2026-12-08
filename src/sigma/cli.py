@@ -205,7 +205,7 @@ def main() -> None:
     revise.add_argument(
         "--experiment", choices=(
             "prose-v1", "prose-v2", "prose-v3", "prose-v4",
-            "prose-v5", "prose-v6", "prose-v7", "prose-v8"
+            "prose-v5", "prose-v6", "prose-v7", "prose-v8", "prose-v9"
         ),
         help="Run a fixed-sample editorial methods study"
     )

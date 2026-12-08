@@ -323,6 +323,89 @@ identify where the retained statement appears. If uncertain, retain the idea.
 Do not use the omissions list as a substitute for substantive content in the prose.
 """
 
+# Brief quotations from published pre-2022 policy analyses, not generated examples.
+# These illustrate style only. None is evidence about the commissioned scenario.
+STYLE_EXEMPLARS = (
+    {
+        "source": "CBO, The 2021 Long-Term Budget Outlook",
+        "url": "https://www.cbo.gov/publication/57038",
+        "text": (
+            "One policy option would be to dramatically cut noninterest spending or increase "
+            "taxes, which could have adverse effects on the economy in the short run."
+        ),
+    },
+    {
+        "source": "CBO, The Decline in CBO’s Projections of GDP for 2020 and 2021",
+        "url": "https://www.cbo.gov/publication/56395",
+        "text": "An unusually high degree of uncertainty surrounds CBO’s May economic projections.",
+    },
+    {
+        "source": "GAO, High-Risk Series, GAO-21-119SP (2021)",
+        "url": "https://www.gao.gov/products/gao-21-119sp",
+        "text": (
+            "Overall ratings in 2021 for 20 of GAO's 2019 high-risk areas remain unchanged, "
+            "and five regressed."
+        ),
+    },
+    {
+        "source": "GAO, COVID-19 Contracting, GAO-21-501 (2021)",
+        "url": "https://www.gao.gov/products/gao-21-501",
+        "text": (
+            "This mechanism is not subject to certain federal contract laws and requirements "
+            "but allowed the agencies to customize the agreements."
+        ),
+    },
+    {
+        "source": "Brookings, US policy toward Afghanistan: Consider the trade-offs (2021)",
+        "url": (
+            "https://www.brookings.edu/articles/"
+            "us-policy-toward-afghanistan-consider-the-trade-offs-including-with-other-policy-areas/"
+        ),
+        "text": (
+            "Treating Afghanistan decisionmaking in isolation artificially inflates its "
+            "significance and heightens the risk of policy choices being influenced "
+            "by the tyranny of sunk costs."
+        ),
+    },
+    {
+        "source": "Brookings, What U.S. Foreign Policy Really Needs Is… (2015)",
+        "url": "https://www.brookings.edu/articles/what-u-s-foreign-policy-really-needs-is/",
+        "text": (
+            "Debate and criticism are more likely to identify flaws in the first place, "
+            "divert us from the wrong path, and make trade-offs clearer."
+        ),
+    },
+)
+STYLE_PROMPT = """
+Use the supplied published analytical excerpts as examples of sentence-level
+voice, cadence, concrete grammatical subjects, direct judgment and calibrated
+uncertainty. They are stylistic references only, not factual evidence. Do not
+copy their phrases, cite them in the revision, borrow their subject matter, or
+imitate any individual author. Preserve the commissioned analysis and all
+material meaning under the preceding instructions.
+"""
+
+
+def load_purpose_control(directory: str, original: str) -> dict[str, dict[str, str]]:
+    root = Path(directory)
+    metadata = json.loads((root / "metadata.json").read_text(encoding="utf-8"))
+    saved = json.loads((root / "versions.json").read_text(encoding="utf-8"))
+    if (
+        metadata.get("experiment") != "prose-v8"
+        or metadata.get("status") != "complete"
+        or metadata.get("baseline_sha256") != BASELINE_SHA
+        or metadata.get("target_paths") != [["sections", 2], ["sections", 3]]
+        or set(saved) != {"original", "purpose_edit"}
+        or saved["original"] != {"cluster1": original}
+        or not isinstance(saved["purpose_edit"], dict)
+        or set(saved["purpose_edit"]) != {"cluster1"}
+        or not isinstance(saved["purpose_edit"]["cluster1"], str)
+        or not saved["purpose_edit"]["cluster1"].strip()
+    ):
+        raise ProjectError("Prior prose-v8 result does not match the frozen control.")
+    return saved
+
+
 PURPOSE_JUDGE = """
 In this purpose-oriented experiment, assess whether a reader gets a more useful
 and natural account of the specific crisis. Unnecessary generic metacommentary
@@ -524,6 +607,8 @@ def pair_packets(
                  ("compression_control", challenger)]
     elif challenger in {"transfer_edit", "targeted_edit", "purpose_edit"}:
         pairs = [("original", challenger)]
+    elif challenger == "style_edit":
+        pairs = [("original", challenger), ("purpose_edit", challenger)]
     for row in rows:
         for left, right in pairs:
             methods = [left, right]
@@ -546,7 +631,7 @@ def pair_packets(
     })
     if challenger in {
         "question_led", "compression", "section_edit", "transfer_edit", "targeted_edit",
-        "purpose_edit"
+        "purpose_edit", "style_edit",
     }:
         identifier = f"pair-{len(key) + 1:02d}"
         key[identifier] = {"passage": row["id"], "A": "original", "B": "fidelity_control"}
@@ -771,11 +856,14 @@ async def experiment(
         if not prior_dir:
             raise ProjectError(f"{study} requires --prior-dir from completed {previous}.")
         versions = prior_versions(prior_dir, rows, previous)
+    elif study == "prose-v9":
+        if not prior_dir:
+            raise ProjectError("prose-v9 requires --prior-dir from completed prose-v8.")
     elif prior_dir:
-        raise ProjectError("--prior-dir is required only for prose-v2 through prose-v5.")
+        raise ProjectError("--prior-dir is required only for prose-v2 through prose-v5 or v9.")
     prior_sha = digest(versions)
     table_context = []
-    if study in {"prose-v5", "prose-v6", "prose-v7", "prose-v8"}:
+    if study in {"prose-v5", "prose-v6", "prose-v7", "prose-v8", "prose-v9"}:
         start = 0 if study == "prose-v5" else 2
         original_cluster = section_cluster(draft, start=start)
         rows = [{
@@ -787,6 +875,10 @@ async def experiment(
             if study == "prose-v5" else {}
         )
         versions = {"original": {"cluster1": original_cluster}, **control}
+        if study == "prose-v9":
+            assert prior_dir is not None
+            versions = load_purpose_control(prior_dir, original_cluster)
+            prior_sha = digest(versions)
         table_context = [
             {"section": section["heading"], "tables": [
                 {key: table[key] for key in ("caption", "headers", "rows", "claim_ids")}
@@ -833,19 +925,24 @@ async def experiment(
         metadata.pop("weights")
         metadata.pop("tie_band_points")
         metadata["metric"] = "substantial pairwise preference, gated by fidelity"
-    if study in {"prose-v5", "prose-v6", "prose-v7", "prose-v8"}:
+    if study in {"prose-v5", "prose-v6", "prose-v7", "prose-v8", "prose-v9"}:
         metadata["target_paths"] = [["sections", start], ["sections", start + 1]]
         metadata["unit"] = "two adjacent sections; not comparable to four-passage totals"
         metadata["control"] = (
             "original sections with only v4 s2 and s3 replacements"
             if study == "prose-v5" else "previously reserved sections, unchanged original"
         )
-        if study in {"prose-v6", "prose-v7", "prose-v8"}:
+        if study in {"prose-v6", "prose-v7", "prose-v8", "prose-v9"}:
             metadata["reserved_paths"] = []
             metadata["transfer_test"] = study == "prose-v6"
             metadata["metric"] = "substantial pairwise preference, gated by fidelity"
             metadata.pop("weights")
             metadata.pop("tie_band_points")
+        if study == "prose-v9":
+            metadata["prior_dir"] = prior_dir
+            metadata["prior_versions_sha256"] = prior_sha
+            metadata["control"] = "frozen prose-v8 purpose edit and unchanged original"
+            _write_json(directory / "style-exemplars.json", STYLE_EXEMPLARS)
         if resume_dir:
             metadata["recovered_from"] = str(Path(resume_dir).resolve())
             metadata["recovered_versions_sha256"] = digest(versions)
@@ -907,27 +1004,33 @@ async def experiment(
     report = directory / "review.md"
     try:
         async with papers._paper_model_selection_scope():
-            if study in {"prose-v5", "prose-v6", "prose-v7", "prose-v8"}:
+            if study in {"prose-v5", "prose-v6", "prose-v7", "prose-v8", "prose-v9"}:
                 challenger, prompt = {
                     "prose-v5": ("section_edit", SECTION_EDIT),
                     "prose-v6": ("transfer_edit", TRANSFER_EDIT),
                     "prose-v7": ("targeted_edit", TARGETED_EDIT),
                     "prose-v8": ("purpose_edit", PURPOSE_EDIT),
+                    "prose-v9": ("style_edit", PURPOSE_EDIT + STYLE_PROMPT),
                 }[study]
                 if resume_dir:
                     trace.line("Recovered existing section rewrite; no generation call needed.")
                 else:
+                    generation_packet = {
+                        "commission": commission, "rows": rows, "unchanged_tables": table_context,
+                    }
+                    if study == "prose-v9":
+                        generation_packet["style_exemplars"] = list(STYLE_EXEMPLARS)
+                    audited = study in {"prose-v8", "prose-v9"}
                     response = await call(
-                        challenger, prompt,
-                        {"commission": commission, "rows": rows, "unchanged_tables": table_context},
-                        PurposeRevision if study == "prose-v8" else Alternatives,
+                        challenger, prompt, generation_packet,
+                        PurposeRevision if audited else Alternatives,
                     )
-                    if isinstance(response, PurposeRevision) and study == "prose-v8":
+                    if isinstance(response, PurposeRevision) and audited:
                         # Keep the raw audit even if excerpt validation fails.
                         _write_json(directory / "omissions.json", response.model_dump(mode="json"))
                         validate_omissions(response.omissions, rows[0]["text"])
                         alternatives = Alternatives(alternatives=[response.alternative])
-                    elif isinstance(response, Alternatives) and study != "prose-v8":
+                    elif isinstance(response, Alternatives) and not audited:
                         alternatives = response
                     else:
                         raise ProjectError("Wrong section-edit response type.")
@@ -944,7 +1047,7 @@ async def experiment(
                 judge_prompt = SECTION_COMPACT_JUDGE
                 if study == "prose-v7":
                     judge_prompt += TARGETED_JUDGE
-                elif study == "prose-v8":
+                elif study in {"prose-v8", "prose-v9"}:
                     judge_prompt += PURPOSE_JUDGE
                 response = await call(
                     "section_judge", judge_prompt, judge_packet, PairVerdicts,
