@@ -5,7 +5,7 @@ from sigma import papers
 from sigma.projects import ProjectError
 from sigma.prose_experiment import (
     Alternatives, Ledgers, PairVerdict, PairVerdicts, Rating, Ratings, blind, metrics,
-    pair_metrics, pair_packets,
+    pair_metrics, pair_packets, section_cluster, section_citations,
 )
 
 
@@ -80,6 +80,29 @@ class ProseStudyTests(unittest.TestCase):
         self.assertEqual(counts["nor"], 1)
         self.assertEqual(counts["establish_variants"], 1)
         self.assertEqual(counts["citation_labels_preserved"], 1)
+
+    def test_section_cluster_control(self):
+        draft = {"sections": [
+            {"heading": "First", "paragraphs": ["one", "two", "three", "four", "five [C1]"]},
+            {"heading": "Second", "paragraphs": ["a", "b", "c", "d", "e", "f [C2]"]},
+        ]}
+        before = section_cluster(draft)
+        after = section_cluster(draft, {"s2": "revised [C1]", "s3": "edited [C2]"})
+        self.assertIn("## First", before)
+        self.assertIn("## Second", after)
+        self.assertIn("revised [C1]", after)
+        self.assertIn("edited [C2]", after)
+        self.assertNotIn("five [C1]", after)
+        self.assertEqual(section_citations(before), section_citations(after))
+        rows = [{"id": "cluster1", "heading": "Sections", "text": before}]
+        versions = {
+            "original": {"cluster1": before},
+            "compression_control": {"cluster1": after},
+            "section_edit": {"cluster1": after},
+        }
+        packets, key = pair_packets(rows, versions, "section_edit")
+        self.assertEqual(len(packets), 5)
+        self.assertEqual(len(key), 5)
 
     def test_fidelity_gate_and_blind_key(self):
         rows = [{"id": "s1", "heading": "Heading", "text": "Original"}]

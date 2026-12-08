@@ -236,6 +236,63 @@ Return each target ID exactly once. No editorial commentary.
 """
 
 
+SECTION_EDIT = """
+Edit the two adjacent sections as a single argument for the commissioned reader.
+This is a substantive structural edit, not paragraph-by-paragraph polishing.
+The two sections repeatedly discuss the limits of Beijing's conditional offer,
+the meaning of Manila's refusal, and evidence of attainable and delivered care.
+Find the actual repeated propositions. State each substantive distinction once,
+in the part of the argument where it does the most work. Lead with consequential
+judgments and explain their basis. Move, combine, split or remove redundant
+paragraphs across either section. You may improve both headings. Do not impose
+the original paragraph structure or a fixed compression target. Preserve all
+distinct material findings, evidentiary limits, legal conditions and uncertainties
+across the combined text. No new operational proposals, facts, or recommendations.
+Retain every distinct citation label and associate it with the claims it supports;
+repeated occurrences of a citation may be consolidated. Keep the exercise
+stipulations reference. The unchanged tables are supplied for context; the
+revised narrative must still communicate each distinct substantive point rather
+than relying on the tables to compensate for omissions. Output exactly one
+alternative with ID cluster1, containing both headings and their prose in
+Markdown. No tables, editing notes, or explanations in the alternative.
+"""
+
+SECTION_JUDGE = PAIR_JUDGE + """
+For this two-section experiment, assess the entire combined argument. Do not
+require each original paragraph or sentence to have a one-to-one replacement.
+Reordering, consolidation and removal of duplicated propositions are permissible.
+A repeated citation label need not occur the same number of times, but every
+distinct label must remain attached to the claims it supports. The unchanged
+tables are contextual only: do not excuse omitted narrative content because it
+appears in a table. Evaluate whether a senior reader can grasp the principal
+judgments and their implications more readily, and whether unnecessary repeated
+logical scaffolding is actually gone. Judge the prose, not the formatting.
+Identify specific lost distinctions, rather than simply saying fidelity is
+uncertain. Treat the same text as identical even when paragraph formatting varies.
+"""
+
+
+def section_cluster(
+    draft: dict[str, Any], replacements: dict[str, str] | None = None,
+) -> str:
+    parts = []
+    for index, section in enumerate(draft["sections"][:2]):
+        paragraphs = list(section["paragraphs"])
+        if replacements is not None:
+            target = "s2" if index == 0 else "s3"
+            path = TARGETS[1] if index == 0 else TARGETS[2]
+            paragraphs[path[-1]] = replacements[target]
+        parts.append("## " + section["heading"] + "\n\n" + "\n\n".join(paragraphs))
+    return "\n\n".join(parts)
+
+
+def section_citations(text: str) -> set[str]:
+    labels = set(re.findall(r"\bC\d+\b", text))
+    if "Exercise stipulations" in text:
+        labels.add("Exercise stipulations")
+    return labels
+
+
 class LedgerRow(Strict):
     id: str
     principal_point: str
@@ -271,10 +328,12 @@ def prior_versions(
     versions = json.loads((root / "versions.json").read_text(encoding="utf-8"))
     original = {row["id"]: row["text"] for row in rows}
     expected = {"original", "direct", "demonstration"}
-    if previous in {"prose-v2", "prose-v3"}:
+    if previous in {"prose-v2", "prose-v3", "prose-v4"}:
         expected.add("reconstruction")
-    if previous == "prose-v3":
+    if previous in {"prose-v3", "prose-v4"}:
         expected.add("question_led")
+    if previous == "prose-v4":
+        expected.update(("reference", "compression"))
     if (
         metadata.get("experiment") != previous
         or metadata.get("status") != "complete"
@@ -305,6 +364,9 @@ def pair_packets(
         pairs.insert(0, ("original", "demonstration"))
     elif challenger == "compression":
         pairs.extend([("original", "reference"), ("reference", challenger)])
+    elif challenger == "section_edit":
+        pairs = [("original", "compression_control"), ("original", challenger),
+                 ("compression_control", challenger)]
     for row in rows:
         for left, right in pairs:
             methods = [left, right]
@@ -325,7 +387,7 @@ def pair_packets(
         "id": identifier, "heading": row["heading"], "source_reference": row["text"],
         "A": row["text"], "B": row["text"],
     })
-    if challenger in {"question_led", "compression"}:
+    if challenger in {"question_led", "compression", "section_edit"}:
         identifier = f"pair-{len(key) + 1:02d}"
         key[identifier] = {"passage": row["id"], "A": "original", "B": "fidelity_control"}
         packets.append({
@@ -533,14 +595,36 @@ async def experiment(
         raise ProjectError("prose-v1 requires the exact ONP Paper 17 baseline used in the study.")
     rows = samples(draft)
     versions = {"original": {row["id"]: row["text"] for row in rows}}
-    if study in {"prose-v2", "prose-v3", "prose-v4"}:
-        previous = {"prose-v2": "prose-v1", "prose-v3": "prose-v2",
-                    "prose-v4": "prose-v3"}[study]
+    if study in {"prose-v2", "prose-v3", "prose-v4", "prose-v5"}:
+        previous = {
+            "prose-v2": "prose-v1", "prose-v3": "prose-v2",
+            "prose-v4": "prose-v3", "prose-v5": "prose-v4",
+        }[study]
         if not prior_dir:
             raise ProjectError(f"{study} requires --prior-dir from completed {previous}.")
         versions = prior_versions(prior_dir, rows, previous)
     elif prior_dir:
         raise ProjectError("--prior-dir requires prose-v2 or a later experiment.")
+    prior_sha = digest(versions)
+    table_context = []
+    if study == "prose-v5":
+        original_cluster = section_cluster(draft)
+        control_cluster = section_cluster(draft, versions["compression"])
+        rows = [{
+            "id": "cluster1", "heading": "Adjacent sections 1 and 2",
+            "path": ["sections", 0, 1], "text": original_cluster,
+        }]
+        versions = {
+            "original": {"cluster1": original_cluster},
+            "compression_control": {"cluster1": control_cluster},
+        }
+        table_context = [
+            {"section": section["heading"], "tables": [
+                {key: table[key] for key in ("caption", "headers", "rows", "claim_ids")}
+                for table in section.get("tables", [])
+            ]}
+            for section in draft["sections"][:2]
+        ]
     project_data = next(
         (item["data"] for item in source["snapshot"]["sources"] if item["kind"] == "project"), {}
     )
@@ -570,12 +654,17 @@ async def experiment(
         "commission": commission,
         "status": "started",
     }
-    if study in {"prose-v2", "prose-v3", "prose-v4"}:
+    if study in {"prose-v2", "prose-v3", "prose-v4", "prose-v5"}:
         metadata["prior_dir"] = prior_dir
-        metadata["prior_versions_sha256"] = digest(versions)
+        metadata["prior_versions_sha256"] = prior_sha
         metadata.pop("weights")
         metadata.pop("tie_band_points")
         metadata["metric"] = "substantial pairwise preference, gated by fidelity"
+    if study == "prose-v5":
+        metadata["target_paths"] = [["sections", 0], ["sections", 1]]
+        metadata["unit"] = "two adjacent sections; not comparable to four-passage totals"
+        metadata["control"] = "original sections with only v4 s2 and s3 replacements"
+        _write_json(directory / "table-context.json", table_context)
     _write_json(directory / "metadata.json", metadata)
     _write_json(directory / "sample.json", rows)
     trace.line(f"CONFIG: {_json(metadata)}")
@@ -633,7 +722,46 @@ async def experiment(
     report = directory / "review.md"
     try:
         async with papers._paper_model_selection_scope():
-            if study == "prose-v4":
+            if study == "prose-v5":
+                response = await call(
+                    "section_edit", SECTION_EDIT,
+                    {"commission": commission, "rows": rows, "unchanged_tables": table_context},
+                    Alternatives,
+                )
+                if not isinstance(response, Alternatives):
+                    raise ProjectError("Wrong section-edit response type.")
+                versions["section_edit"] = check_alternatives(response, rows)
+                _write_json(directory / "versions.json", versions)
+                packets, key = pair_packets(rows, versions, "section_edit")
+                _write_json(directory / "blind-review.json", packets)
+                _write_json(directory / "blind-key.json", key)
+                response = await call(
+                    "section_judge", SECTION_JUDGE,
+                    {"commission": commission, "rows": packets, "unchanged_tables": table_context},
+                    PairVerdicts,
+                )
+                if not isinstance(response, PairVerdicts):
+                    raise ProjectError("Wrong section-judge response type.")
+                _write_json(directory / "ratings.json", response.model_dump(mode="json"))
+                results = pair_metrics(response, key, versions)
+                labels = section_citations(rows[0]["text"])
+                results["citation_coverage"] = {
+                    method: {
+                        "missing": sorted(labels - section_citations(texts["cluster1"])),
+                        "added": sorted(section_citations(texts["cluster1"]) - labels),
+                    }
+                    for method, texts in versions.items()
+                }
+                # Sequence preservation is not required for cross-paragraph consolidation.
+                for counts in results["word_and_marker_counts"].values():
+                    counts.pop("citation_labels_preserved", None)
+                _write_json(directory / "metrics.json", results)
+                trace.line(
+                    f"PAIR METRICS: {_json(results['substantial_fidelity_gated_comparisons'])}"
+                )
+                trace.line(f"CALIBRATION: {results['calibration_passed']}")
+                trace.line(f"CITATION COVERAGE: {_json(results['citation_coverage'])}")
+            elif study == "prose-v4":
                 versions["reference"] = dict(REFERENCE_CANDIDATES)
                 if set(versions["reference"]) != {row["id"] for row in rows}:
                     raise ProjectError("Reference control does not match the development sample.")
