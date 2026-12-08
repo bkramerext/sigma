@@ -208,6 +208,7 @@ def main() -> None:
             "prose-v5", "prose-v6", "prose-v7", "prose-v8", "prose-v9",
             "prose-campaign-1", "prose-campaign-2", "prose-campaign-3", "prose-campaign-4",
             "prose-campaign-5", "prose-campaign-6", "prose-campaign-7", "prose-campaign-8",
+            "prose-campaign-9",
         ),
         help="Run a fixed-sample editorial methods study"
     )
@@ -376,6 +377,14 @@ def main() -> None:
 
         sys.exit(run(args.path))
     if args.command == "revise_paper":
+        if args.experiment == "prose-campaign-9":
+            from sigma.prose_campaign_nine import run as run_campaign_nine
+
+            if args.prior_dir:
+                sys.exit("prose-campaign-9 does not need --prior-dir")
+            sys.exit(run_campaign_nine(
+                args.path, args.paper_number, args.output_dir, args.parallel, args.resume_dir,
+            ))
         if args.experiment == "prose-campaign-8":
             from sigma.prose_campaign_eight import run as run_campaign_eight
 
