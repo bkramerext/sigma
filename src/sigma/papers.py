@@ -11857,10 +11857,11 @@ async def _provider_structured(
     """One bounded structured provider call for a long-paper stage."""
     proofread_call = schema_name == "sigma_tex_proofread_patches"
     score_call = schema_name == "sigma_paper_score_v4"
+    editorial_trace = on_transport_phase is not None and schema_name.startswith("sigma_editorial_")
 
     def transport_phase(detail: str) -> None:
         if on_transport_phase is not None:
-            on_transport_phase(detail)
+            on_transport_phase(detail.replace("scoring", "editorial") if editorial_trace else detail)
 
     if proofread_call:
         logging.getLogger("sigma.lifecycle").info(
@@ -11931,6 +11932,7 @@ async def _provider_structured(
     stream_reasoning_events = 0
     stream_last_text_at: float | None = None
     stream_last_logged_at = request_started
+    editorial_stream_last_reported = request_started
     stream_log = logging.getLogger("sigma.lifecycle")
     whitespace_guard = JSONWhitespaceGuard() if schema_name == "sigma_long_paper_section" else None
 
@@ -11955,6 +11957,7 @@ async def _provider_structured(
     def observed_stream_event(kind: str, text_bytes: int) -> None:
         nonlocal stream_events, stream_text_events, stream_text_bytes
         nonlocal stream_reasoning_events, stream_last_text_at, stream_last_logged_at
+        nonlocal editorial_stream_last_reported
         stream_events += 1
         if kind == "response.output_text.delta":
             stream_text_events += 1
@@ -11965,6 +11968,17 @@ async def _provider_structured(
             if score_call and stream_reasoning_events == 1 and not stream_text_events:
                 transport_phase("Provider reasoning activity")
         now = monotonic()
+        if editorial_trace and (
+            stream_events == 1
+            or (kind == "response.output_text.delta" and stream_text_events == 1)
+            or (kind.startswith("response.reasoning") and stream_reasoning_events == 1)
+            or now - editorial_stream_last_reported >= 10
+        ):
+            editorial_stream_last_reported = now
+            transport_phase(
+                f"Stream: {stream_events} events, {stream_reasoning_events} reasoning events, "
+                f"{stream_text_events} text events, {stream_text_bytes} text bytes"
+            )
         if _PAPER_VERBOSE_DIAGNOSTICS and (
             now - stream_last_logged_at >= 30.0 or stream_events % 10_000 == 0
         ):
@@ -12026,6 +12040,8 @@ async def _provider_structured(
                     "POST", "https://api.openai.com/v1/responses", headers=headers, json=payload
                 ) as response,
             ):
+                if editorial_trace:
+                    transport_phase(f"HTTP response headers: {response.status_code}")
                 if response.status_code == 200:
                     transport_phase("Waiting for scoring response")
                 if proofread_call:
@@ -12063,6 +12079,7 @@ async def _provider_structured(
                             if schema_name == "sigma_long_paper_section"
                             or proofread_call
                             or score_call
+                            or editorial_trace
                             else None
                         ),
                         incomplete_message=(
@@ -12118,6 +12135,8 @@ async def _provider_structured(
         cloud_research.settle_provider_attempt(attempt, raw)
         raw = _validated_stage_response(raw, config["model"], schema_name)
         parsed_response, response_text = _parse_structured_stage(raw, schema_name, response_model)
+        if editorial_trace:
+            transport_phase(f"Validated structured response: {len(response_text.encode('utf-8'))} bytes")
         if proofread_call:
             stream_log.info(
                 "paper.proofread_response_validated project_id=%s elapsed_s=%.1f "
@@ -15596,8 +15615,10 @@ async def _revise_paper_manuscript(
     browser_presence_required: bool,
     recovery_unit: str | None,
     save_work: Callable[[dict[str, Any]], None] | None = None,
+    trace: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> PaperDraft:
     """Connect bounded editorial units to actual provider dispatch and durable work."""
+
     def persist() -> None:
         if save_work is None:
             _save_work(path, work)
@@ -15661,6 +15682,15 @@ async def _revise_paper_manuscript(
     elif work.get("editorial_disclosures") != disclosures:
         raise ProjectError("Editorial disclosure facts changed since admission.")
 
+    def emit(event: str, **data: Any) -> None:
+        if trace is not None:
+            trace(event, data)
+
+    emit(
+        "editorial_context", attention=attention, two_pass=two_pass,
+        sections=len(draft.sections), paragraphs=paragraph_count, disclosures=disclosures,
+    )
+
     def recorded_attempts(state: Any) -> int:
         return (
             _editorial_attempt_count(state)
@@ -15704,6 +15734,20 @@ async def _revise_paper_manuscript(
             attempt,
         )
         local_deadline = paper_editorial_revision.LOCAL_CALL_LIMITS.get(schema_name)
+        emit(
+            "provider_start",
+            call=attempt,
+            schema=schema_name,
+            model=config["model"],
+            thinking=config["reasoning_effort"],
+            deadline_seconds=local_deadline or _long_paper_call_timeout(schema_name),
+            payload=payload,
+            instructions=instructions,
+        )
+
+        def trace_transport(detail: str) -> None:
+            emit("provider_transport", call=attempt, detail=detail)
+
         try:
             async with asyncio.timeout(local_deadline):
                 response, _ = await _provider_structured(
@@ -15716,8 +15760,10 @@ async def _revise_paper_manuscript(
                     project_id=project_id,
                     project_path_value=path,
                     usage_sink=usage,
+                    **({"on_transport_phase": trace_transport} if trace is not None else {}),
                 )
         except asyncio.CancelledError:
+            emit("provider_cancelled", call=attempt, elapsed_seconds=monotonic() - started)
             log.info(
                 "paper.editorial_provider_cancelled project_id=%s schema=%s call=%d elapsed_s=%.1f",
                 project_id,
@@ -15727,6 +15773,14 @@ async def _revise_paper_manuscript(
             )
             raise
         except Exception as exc:
+            emit(
+                "provider_failed",
+                call=attempt,
+                elapsed_seconds=monotonic() - started,
+                error_type=type(exc).__name__,
+                cause_type=type(exc.__cause__).__name__ if exc.__cause__ else None,
+                message=str(exc) if isinstance(exc, ProjectError) else type(exc).__name__,
+            )
             log.warning(
                 "paper.editorial_provider_failed project_id=%s attention=%s schema=%s call=%d error_type=%s elapsed_s=%.1f",
                 project_id,
@@ -15750,6 +15804,10 @@ async def _revise_paper_manuscript(
                     raise asyncio.CancelledError from exc
                 raise paper_editorial_revision.LocalBatchUnavailable from exc
             raise
+        emit(
+            "provider_response", call=attempt, elapsed_seconds=monotonic() - started,
+            usage=usage, response=response.model_dump(mode="json"),
+        )
         log.info(
             "paper.editorial_provider_completed project_id=%s attention=%s schema=%s call=%d elapsed_s=%.1f",
             project_id,
@@ -15822,6 +15880,7 @@ async def _revise_paper_manuscript(
         max_attempts: int | None = None,
     ) -> dict:
         state = work.get(field) or {}
+        emit("pass_start", field=field, local=local, max_attempts=max_attempts)
         log.info(
             "paper.editorial_pass_started project_id=%s attention=%s pass=%s local=%s phase=%s checkpoint_status=%s calls=%d",
             project_id,
@@ -15851,6 +15910,10 @@ async def _revise_paper_manuscript(
             )
         except Exception as exc:
             state = work.get(field) or {}
+            emit(
+                "pass_failed", field=field, error_type=type(exc).__name__,
+                reason=str(state.get("failure") or type(exc).__name__),
+            )
             log.warning(
                 "paper.editorial_pass_failed project_id=%s attention=%s pass=%s error_type=%s phase=%s checkpoint_status=%s calls=%d reason=%s",
                 project_id,
@@ -15864,6 +15927,10 @@ async def _revise_paper_manuscript(
             )
             raise
         state = work.get(field) or {}
+        emit(
+            "pass_complete", field=field, acceptance=state.get("acceptance"),
+            attempts=recorded_attempts(state), diagnostics=state.get("patch_diagnostics", []),
+        )
         log.info(
             "paper.editorial_pass_completed project_id=%s attention=%s pass=%s status=%s calls=%d",
             project_id,

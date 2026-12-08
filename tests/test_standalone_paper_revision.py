@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from sigma.projects import ProjectError
-from sigma.standalone_paper_revision import _output_directory, format_review
+from sigma.standalone_paper_revision import RunTrace, _coverage, _output_directory, format_review
 
 
 class StandaloneRevisionTests(unittest.TestCase):
@@ -37,6 +37,28 @@ class StandaloneRevisionTests(unittest.TestCase):
         self.assertIn("+Improved paragraph.", result)
         self.assertIn('"outcome": "approve"', result)
         self.assertIn('"input_tokens": 10', result)
+
+    def test_trace_records_provider_failure_and_passage_coverage(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            trace = RunTrace(directory)
+            trace.event("provider_start", {
+                "call": 1, "schema": "sigma_editorial_localproseedits",
+                "model": "fixture", "thinking": "high", "deadline_seconds": 90,
+                "payload": {"rows": [{"id": "p2", "heading": "Abstract"}]},
+                "instructions": "Fixture prompt",
+            })
+            trace.event("provider_failed", {
+                "call": 1, "elapsed_seconds": 90, "error_type": "TimeoutError",
+            })
+            self.assertIsNone(trace.pending)
+            self.assertIn("TimeoutError", (directory / "run.log").read_text())
+            self.assertIn("Fixture prompt", (directory / "provider-trace.jsonl").read_text())
+            before = {"title": "Title", "abstract": "Before.", "sections": []}
+            after = {**before, "abstract": "After."}
+            coverage = _coverage(before, after, trace)
+            self.assertEqual(coverage["local_attempted_passages"], 1)
+            self.assertEqual(coverage["changed_local_eligible_passages"], 1)
 
     def test_output_is_exclusive_and_outside_project(self):
         with TemporaryDirectory() as tmp:

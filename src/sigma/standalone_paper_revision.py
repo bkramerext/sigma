@@ -8,6 +8,8 @@ import json
 import subprocess
 import sys
 import tempfile
+from collections import Counter
+from datetime import UTC, datetime
 from difflib import unified_diff
 from pathlib import Path
 from time import monotonic
@@ -15,7 +17,7 @@ from typing import Any
 
 from sigma import editorial_guide, memory_guard, paper_rewind, papers
 from sigma.openai_connection import auth_context
-from sigma.paper_editorial_revision import EditorialAttention, digest
+from sigma.paper_editorial_revision import EditorialAttention, digest, manifest
 from sigma.projects import ProjectError, inspect_project
 from sigma.proposals import configuration
 
@@ -99,6 +101,129 @@ def manuscript_text(draft: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+class RunTrace:
+    """Private experiment telemetry; no credentials, raw HTTP headers or hidden reasoning."""
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        self.started = monotonic()
+        self.pending: int | None = None
+        self.pending_since = 0.0
+        self.phase = ""
+        self.attempted_ids: set[str] = set()
+        self.proposed_ids: set[str] = set()
+        self.decisions: Counter[str] = Counter()
+        self.diagnostics: set[str] = set()
+
+    def line(self, message: str) -> None:
+        line = f"[+{monotonic() - self.started:7.1f}s] {message}"
+        print(line, file=sys.stderr, flush=True)
+        with (self.directory / "run.log").open("a", encoding="utf-8") as target:
+            target.write(line + "\n")
+
+    def event(self, name: str, data: dict[str, Any]) -> None:
+        entry = {
+            "event": name,
+            "time": datetime.now(UTC).isoformat(),
+            "elapsed_seconds": round(monotonic() - self.started, 3),
+            **data,
+        }
+        with (self.directory / "provider-trace.jsonl").open("a", encoding="utf-8") as target:
+            target.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+        if name == "provider_start":
+            self.pending = data["call"]
+            self.pending_since = monotonic()
+            self.phase = "dispatching"
+            payload = data["payload"]
+            rows = payload.get("rows", [])
+            if "localproseedits" in data["schema"] or "localrevision" in data["schema"]:
+                self.attempted_ids.update(row["id"] for row in rows if "id" in row)
+            self.line(
+                f"CALL {self.pending} START {data['schema']} "
+                f"model={data['model']} thinking={data['thinking']} "
+                f"timeout={data['deadline_seconds']}s rows={len(rows)} "
+                f"payload={len(_json(payload).encode('utf-8'))}B "
+                f"prompt={len(data['instructions'].encode('utf-8'))}B"
+            )
+            for row in rows:
+                self.line(
+                    f"  target {row.get('id', '?')}: {row.get('heading', row.get('path', ''))}"
+                )
+        elif name == "provider_transport":
+            self.phase = data["detail"]
+            self.line(f"CALL {data['call']} {self.phase}")
+        elif name == "provider_response":
+            self.pending = None
+            response = data["response"]
+            edits = response.get("edits", response.get("patches", []))
+            decisions = response.get("decisions", [])
+            self.proposed_ids.update(edit["id"] for edit in edits if "id" in edit)
+            self.decisions.update(row["outcome"] for row in decisions)
+            self.line(
+                f"CALL {data['call']} RESPONSE {data['elapsed_seconds']:.1f}s "
+                f"proposed_edits={len(edits)} decisions={len(decisions)} usage={data['usage']}"
+            )
+            for edit in edits:
+                self.line(f"  proposed {edit.get('id')}: {len(edit.get('replacement', ''))} chars")
+            for row in decisions:
+                self.line(f"  review {row.get('id')}: {row.get('outcome')}")
+        elif name in {"provider_failed", "provider_cancelled"}:
+            self.pending = None
+            self.line(f"CALL {data['call']} {name}: {_json(data)}")
+        else:
+            self.line(f"{name}: {_json(data)}")
+
+    async def heartbeat(self) -> None:
+        while True:
+            await asyncio.sleep(10)
+            if self.pending is not None:
+                self.line(
+                    f"CALL {self.pending} still active "
+                    f"({monotonic() - self.pending_since:.1f}s): {self.phase}"
+                )
+
+    def checkpoint(self, work: dict[str, Any]) -> None:
+        for message in papers._editorial_generation_diagnostics(work):
+            if message not in self.diagnostics:
+                self.diagnostics.add(message)
+                self.line(f"DIAGNOSTIC: {message}")
+
+
+def _coverage(
+    original: dict[str, Any], revised: dict[str, Any], trace: RunTrace
+) -> dict[str, Any]:
+    rows = manifest(original, whole_abstract=True)
+    eligible = [
+        row for row in rows
+        if row["whole"] and row["editable"] and (
+            row["path"][0] in {"abstract", "problem_framing", "methods", "conclusions"}
+            or (row["path"][0] == "sections" and row["path"][2] == "paragraphs")
+        )
+    ]
+    changes = []
+    for row in eligible:
+        after: Any = revised
+        try:
+            for part in row["path"]:
+                after = after[part]
+        except (IndexError, KeyError, TypeError):
+            after = ""
+        if after != row["value"]:
+            changes.append({
+                "id": row["id"], "path": row["path"],
+                "original_words": len(row["value"].split()),
+                "revised_words": len(str(after).split()),
+            })
+    return {
+        "local_eligible_passages": len(eligible),
+        "local_attempted_passages": len(trace.attempted_ids),
+        "unique_raw_proposal_ids": len(trace.proposed_ids),
+        "review_decisions_across_calls_including_retries": dict(trace.decisions),
+        "changed_local_eligible_passages": len(changes),
+        "changes": changes,
+    }
+
+
 def _receipt_summary(work: dict[str, Any]) -> dict[str, Any]:
     passes = {}
     for field in ("editorial_revision", "editorial_document"):
@@ -114,6 +239,7 @@ def _receipt_summary(work: dict[str, Any]) -> dict[str, Any]:
                     "attempts": unit.get("attempts", []),
                     "decisions": result.get("decisions", []),
                     "proposed_edits": result.get("edits", result.get("patches", [])),
+                    "structured_response": result,
                 }
             )
         passes[field] = {
@@ -188,6 +314,7 @@ async def revise_file(
     fingerprint = hashlib.sha256(
         (binding["mode"] + "\0" + binding["identity"]).encode()
     ).hexdigest()
+    trace = RunTrace(directory)
     work = papers._new_work(
         snapshot_sha, view.project.id, fingerprint, config["model"], config["reasoning_effort"]
     )
@@ -216,19 +343,26 @@ async def revise_file(
     }
     _write_json(directory / "original.json", before)
     _write_json(directory / "metadata.json", metadata)
+    trace.line(f"Paper {number}: {original.title}")
+    trace.line(f"Model={config['model']} Thinking={config['reasoning_effort']} attention={attention}")
+    trace.line(f"Commit={metadata['git_commit']} guide={guide['version']}")
+    trace.line(f"Original draft SHA256={metadata['original_draft_sha256']}")
+    trace.line("Detailed prompts and structured responses are saved locally in provider-trace.jsonl.")
 
     def save(state: dict[str, Any]) -> None:
         papers._validate_editorial_work(state)
         _write_json(directory / "checkpoint.json", state)
+        trace.checkpoint(state)
 
     async def progress(stage, current, total, state="active", *, detail=None) -> None:
         count = f" {current}/{total}" if total is not None else ""
-        print(f"{stage}{count}: {detail or state}", file=sys.stderr, flush=True)
+        trace.line(f"{stage}{count}: {detail or state}")
 
     started = monotonic()
     revised = before
     status = "failed"
     exit_code = 2
+    heartbeat = asyncio.create_task(trace.heartbeat())
     try:
         save(work)
         omissions = source["generation"].get("material_evidence_omissions", [])
@@ -246,6 +380,7 @@ async def revise_file(
                 browser_presence_required=False,
                 recovery_unit=None,
                 save_work=save,
+                trace=trace.event,
             )
         metadata["validation_warnings"] = papers._validate(candidate, package)
         revised = candidate.model_dump(mode="json")
@@ -266,18 +401,26 @@ async def revise_file(
         # Retain the original and the actual dispatch ledger; never present an
         # unvalidated candidate as accepted or automatically repeat paid work.
         metadata["error_type"] = type(exc).__name__
+        metadata["error_message"] = str(exc) if isinstance(exc, ProjectError) else type(exc).__name__
+        trace.line(f"FAILED: {metadata['error_type']}: {metadata['error_message']}")
     finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
         metadata.update(
             status=status,
             elapsed_seconds=round(monotonic() - started, 2),
             provider_calls=work.get("editorial_provider_calls", 0),
             diagnostics=papers._editorial_generation_diagnostics(work),
             revised_draft_sha256=digest(revised),
+            coverage=_coverage(before, revised, trace),
         )
+        trace.line(f"FINAL {status}: {metadata['provider_calls']} calls; coverage={_json(metadata['coverage'])}")
         _write_json(directory / "metadata.json", metadata)
         _write_json(directory / "revised.json", revised)
         (directory / "review.md").write_text(
-            format_review(metadata, before, revised, work), encoding="utf-8"
+            format_review(metadata, before, revised, work)
+            + "\n## Live diagnostic transcript\n\n" + (directory / "run.log").read_text(encoding="utf-8"),
+            encoding="utf-8",
         )
     return directory / "review.md", exit_code
 
