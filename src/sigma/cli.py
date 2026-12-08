@@ -207,7 +207,7 @@ def main() -> None:
             "prose-v1", "prose-v2", "prose-v3", "prose-v4",
             "prose-v5", "prose-v6", "prose-v7", "prose-v8", "prose-v9",
             "prose-campaign-1", "prose-campaign-2", "prose-campaign-3", "prose-campaign-4",
-            "prose-campaign-5",
+            "prose-campaign-5", "prose-campaign-6",
         ),
         help="Run a fixed-sample editorial methods study"
     )
@@ -376,6 +376,13 @@ def main() -> None:
 
         sys.exit(run(args.path))
     if args.command == "revise_paper":
+        if args.experiment == "prose-campaign-6":
+            from sigma.prose_campaign_six import run as run_campaign_six
+
+            sys.exit(run_campaign_six(
+                args.path, args.paper_number, args.output_dir, args.parallel,
+                args.prior_dir, args.resume_dir,
+            ))
         if args.experiment == "prose-campaign-5":
             from sigma.prose_campaign_five import run as run_campaign_five
 
