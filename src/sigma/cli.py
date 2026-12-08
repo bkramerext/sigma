@@ -203,7 +203,9 @@ def main() -> None:
     revise.add_argument("--attention", choices=("local", "document"), default="local")
     revise.add_argument("--output-dir", help="New directory for review artifacts")
     revise.add_argument(
-        "--experiment", choices=("prose-v1", "prose-v2", "prose-v3", "prose-v4", "prose-v5", "prose-v6"),
+        "--experiment", choices=(
+            "prose-v1", "prose-v2", "prose-v3", "prose-v4", "prose-v5", "prose-v6", "prose-v7"
+        ),
         help="Run a fixed-sample editorial methods study"
     )
     revise.add_argument("--prior-dir", help="Completed preceding experiment directory")

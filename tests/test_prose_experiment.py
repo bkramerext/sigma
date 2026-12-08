@@ -6,7 +6,7 @@ from sigma.projects import ProjectError
 from sigma.prose_experiment import (
     Alternatives, Ledgers, PairVerdict, PairVerdicts, Rating, Ratings, blind, metrics,
     compact_pairs, pair_metrics, pair_packets, section_cluster, section_citations,
-    TRANSFER_EDIT,
+    TARGETED_EDIT, TRANSFER_EDIT,
 )
 
 
@@ -115,6 +115,11 @@ class ProseStudyTests(unittest.TestCase):
         packets, key = pair_packets(rows, versions, "transfer_edit")
         self.assertEqual(len(packets), 3)
         self.assertEqual(len(key), 3)
+        versions["targeted_edit"] = versions["transfer_edit"]
+        packets, key = pair_packets(rows, versions, "targeted_edit")
+        self.assertEqual(len(packets), 3)
+        self.assertEqual(len(key), 3)
+        self.assertIn("Keep quoted", TARGETED_EDIT)
 
     def test_section_cluster_control(self):
         draft = {"sections": [

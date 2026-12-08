@@ -268,6 +268,46 @@ TRANSFER_EDIT = SECTION_EDIT.replace(
 )
 
 
+TARGETED_EDIT = """
+Make a narrowly targeted editorial edit of both supplied sections. The defect
+under study is repetitive negative-inference scaffolding: repeated uses of
+"neither ... nor", "does not establish", and analogous constructions that
+tell the reader what one observation fails to prove. Do not perform another
+general rewrite, change the headings, move paragraphs, or alter the argument.
+For each affected sentence, identify exactly which observation is insufficient
+and which conclusion(s) it cannot justify. Preserve that scope. If distinct
+observations have distinct limits, keep their subjects distinct. Keep quoted
+legal text verbatim. Where several conclusions share one evidentiary limit,
+express that limit once, using concrete subjects and ordinary language. Prefer
+a natural statement of what the evidence covers and what needs separate
+evidence, only where logically equivalent. A necessary negation may remain.
+Do not replace lack of proof with a claim of falsity, global ignorance, a new
+obligation, or a new causal inference. Do not merely substitute synonyms for
+"establish" or replace "neither ... nor" with repeated "does not" clauses.
+Preserve every distinct substantive claim and every citation, including the
+exact source to which it belongs. Retain the original headings and paragraph
+order. Leave unaffected prose unchanged. Return one alternative with ID
+cluster1, containing both headings and all paragraphs in Markdown.
+Illustrations (synthetic):
+Before: The signed receipt establishes neither payment nor delivery.
+After: The signed receipt alone is insufficient evidence of payment or delivery.
+Before: Approval does not establish execution. Nor does it establish success.
+After: Approval alone cannot show whether the work was carried out successfully.
+Use that second compression only if it preserves the separate questions of
+execution and success in context; otherwise say "whether the work occurred
+or succeeded". Do not sacrifice a distinction merely to improve the count.
+"""
+
+TARGETED_JUDGE = """
+Additional editorial criterion for the targeted-edit study: compare the actual
+sentence-level reading experience. A decrease in particular words alone is
+not a gain; substitution with equally repetitive negative scaffolding is a
+defect. Credit genuine simplification and more concrete phrasing that preserve
+the precise scope of evidence. Retaining necessary qualifications is not a
+defect. Assess whether the improvements are substantial across both sections.
+"""
+
+
 SECTION_JUDGE = PAIR_JUDGE + """
 For this two-section experiment, assess the entire combined argument. Do not
 require each original paragraph or sentence to have a one-to-one replacement.
@@ -430,7 +470,7 @@ def pair_packets(
     elif challenger == "section_edit":
         pairs = [("original", "compression_control"), ("original", challenger),
                  ("compression_control", challenger)]
-    elif challenger == "transfer_edit":
+    elif challenger in {"transfer_edit", "targeted_edit"}:
         pairs = [("original", challenger)]
     for row in rows:
         for left, right in pairs:
@@ -452,7 +492,9 @@ def pair_packets(
         "id": identifier, "heading": row["heading"], "source_reference": row["text"],
         "A": row["text"], "B": row["text"],
     })
-    if challenger in {"question_led", "compression", "section_edit", "transfer_edit"}:
+    if challenger in {
+        "question_led", "compression", "section_edit", "transfer_edit", "targeted_edit"
+    }:
         identifier = f"pair-{len(key) + 1:02d}"
         key[identifier] = {"passage": row["id"], "A": "original", "B": "fidelity_control"}
         packets.append({
@@ -675,7 +717,7 @@ async def experiment(
         raise ProjectError("--prior-dir is required only for prose-v2 through prose-v5.")
     prior_sha = digest(versions)
     table_context = []
-    if study in {"prose-v5", "prose-v6"}:
+    if study in {"prose-v5", "prose-v6", "prose-v7"}:
         start = 0 if study == "prose-v5" else 2
         original_cluster = section_cluster(draft, start=start)
         rows = [{
@@ -733,16 +775,16 @@ async def experiment(
         metadata.pop("weights")
         metadata.pop("tie_band_points")
         metadata["metric"] = "substantial pairwise preference, gated by fidelity"
-    if study in {"prose-v5", "prose-v6"}:
+    if study in {"prose-v5", "prose-v6", "prose-v7"}:
         metadata["target_paths"] = [["sections", start], ["sections", start + 1]]
         metadata["unit"] = "two adjacent sections; not comparable to four-passage totals"
         metadata["control"] = (
             "original sections with only v4 s2 and s3 replacements"
             if study == "prose-v5" else "previously reserved sections, unchanged original"
         )
-        if study == "prose-v6":
+        if study in {"prose-v6", "prose-v7"}:
             metadata["reserved_paths"] = []
-            metadata["transfer_test"] = True
+            metadata["transfer_test"] = study == "prose-v6"
             metadata["metric"] = "substantial pairwise preference, gated by fidelity"
             metadata.pop("weights")
             metadata.pop("tie_band_points")
@@ -807,9 +849,12 @@ async def experiment(
     report = directory / "review.md"
     try:
         async with papers._paper_model_selection_scope():
-            if study in {"prose-v5", "prose-v6"}:
-                challenger = "section_edit" if study == "prose-v5" else "transfer_edit"
-                prompt = SECTION_EDIT if study == "prose-v5" else TRANSFER_EDIT
+            if study in {"prose-v5", "prose-v6", "prose-v7"}:
+                challenger, prompt = {
+                    "prose-v5": ("section_edit", SECTION_EDIT),
+                    "prose-v6": ("transfer_edit", TRANSFER_EDIT),
+                    "prose-v7": ("targeted_edit", TARGETED_EDIT),
+                }[study]
                 if resume_dir:
                     trace.line("Recovered existing section rewrite; no generation call needed.")
                 else:
@@ -830,8 +875,11 @@ async def experiment(
                     "unchanged_tables": table_context,
                 }
                 _write_json(directory / "compact-review.json", judge_packet)
+                judge_prompt = SECTION_COMPACT_JUDGE
+                if study == "prose-v7":
+                    judge_prompt += TARGETED_JUDGE
                 response = await call(
-                    "section_judge", SECTION_COMPACT_JUDGE, judge_packet, PairVerdicts,
+                    "section_judge", judge_prompt, judge_packet, PairVerdicts,
                 )
                 if not isinstance(response, PairVerdicts):
                     raise ProjectError("Wrong section-judge response type.")
@@ -848,6 +896,21 @@ async def experiment(
                 # Sequence preservation is not required for cross-paragraph consolidation.
                 for counts in results["word_and_marker_counts"].values():
                     counts.pop("citation_labels_preserved", None)
+                    counts["neither_nor_per_1000_words"] = round(
+                        1000 * (counts["neither"] + counts["nor"]) / max(counts["words"], 1), 2
+                    )
+                if study == "prose-v7":
+                    results["targeted_edit_structure"] = {
+                        method: {
+                            "headings": [line for line in texts["cluster1"].splitlines()
+                                         if line.startswith("## ")],
+                            "paragraphs": sum(
+                                bool(block.strip()) and not block.lstrip().startswith("## ")
+                                for block in texts["cluster1"].split("\n\n")
+                            ),
+                        }
+                        for method, texts in versions.items()
+                    }
                 _write_json(directory / "metrics.json", results)
                 trace.line(
                     f"PAIR METRICS: {_json(results['substantial_fidelity_gated_comparisons'])}"
