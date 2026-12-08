@@ -6,6 +6,7 @@ from sigma.projects import ProjectError
 from sigma.prose_experiment import (
     Alternatives, Ledgers, PairVerdict, PairVerdicts, Rating, Ratings, blind, metrics,
     compact_pairs, pair_metrics, pair_packets, section_cluster, section_citations,
+    TRANSFER_EDIT,
 )
 
 
@@ -94,6 +95,26 @@ class ProseStudyTests(unittest.TestCase):
             for field in ("source_reference", "A", "B"):
                 self.assertEqual(before[field], result["texts"][after[field]])
             self.assertEqual(before["id"], after["id"])
+
+    def test_transfer_cluster_and_control(self):
+        draft = {"sections": [
+            {"heading": str(i), "paragraphs": [f"Text {i} [C{i}]"]}
+            for i in range(4)
+        ]}
+        cluster = section_cluster(draft, start=2)
+        self.assertNotIn("Text 0", cluster)
+        self.assertIn("Text 2", cluster)
+        self.assertIn("Text 3", cluster)
+        self.assertEqual(section_citations(cluster), {"C2", "C3"})
+        self.assertNotIn("Beijing", TRANSFER_EDIT)
+        rows = [{"id": "cluster1", "heading": "Sections", "text": cluster}]
+        versions = {
+            "original": {"cluster1": cluster},
+            "transfer_edit": {"cluster1": "Revised [C2] [C3]"},
+        }
+        packets, key = pair_packets(rows, versions, "transfer_edit")
+        self.assertEqual(len(packets), 3)
+        self.assertEqual(len(key), 3)
 
     def test_section_cluster_control(self):
         draft = {"sections": [

@@ -257,6 +257,17 @@ alternative with ID cluster1, containing both headings and their prose in
 Markdown. No tables, editing notes, or explanations in the alternative.
 """
 
+# Freeze the structural method, removing only the topic-specific hint for transfer.
+TRANSFER_EDIT = SECTION_EDIT.replace(
+    "The two sections repeatedly discuss the limits of Beijing's conditional offer,\n"
+    "the meaning of Manila's refusal, and evidence of attainable and delivered care.\n",
+    "",
+).replace(
+    "Keep the exercise\nstipulations reference.",
+    "Retain the exercise stipulations reference if present.",
+)
+
+
 SECTION_JUDGE = PAIR_JUDGE + """
 For this two-section experiment, assess the entire combined argument. Do not
 require each original paragraph or sentence to have a one-to-one replacement.
@@ -274,9 +285,14 @@ uncertain. Treat the same text as identical even when paragraph formatting varie
 
 def section_cluster(
     draft: dict[str, Any], replacements: dict[str, str] | None = None,
+    *, start: int = 0,
 ) -> str:
+    if start != 0 and replacements is not None:
+        raise ProjectError("Local compression control is defined only for sections 1 and 2.")
+    if len(draft["sections"]) < start + 2:
+        raise ProjectError("The required two-section cluster is unavailable.")
     parts = []
-    for index, section in enumerate(draft["sections"][:2]):
+    for index, section in enumerate(draft["sections"][start:start + 2]):
         paragraphs = list(section["paragraphs"])
         if replacements is not None:
             target = "s2" if index == 0 else "s3"
@@ -414,6 +430,8 @@ def pair_packets(
     elif challenger == "section_edit":
         pairs = [("original", "compression_control"), ("original", challenger),
                  ("compression_control", challenger)]
+    elif challenger == "transfer_edit":
+        pairs = [("original", challenger)]
     for row in rows:
         for left, right in pairs:
             methods = [left, right]
@@ -434,7 +452,7 @@ def pair_packets(
         "id": identifier, "heading": row["heading"], "source_reference": row["text"],
         "A": row["text"], "B": row["text"],
     })
-    if challenger in {"question_led", "compression", "section_edit"}:
+    if challenger in {"question_led", "compression", "section_edit", "transfer_edit"}:
         identifier = f"pair-{len(key) + 1:02d}"
         key[identifier] = {"passage": row["id"], "A": "original", "B": "fidelity_control"}
         packets.append({
@@ -654,26 +672,27 @@ async def experiment(
             raise ProjectError(f"{study} requires --prior-dir from completed {previous}.")
         versions = prior_versions(prior_dir, rows, previous)
     elif prior_dir:
-        raise ProjectError("--prior-dir requires prose-v2 or a later experiment.")
+        raise ProjectError("--prior-dir is required only for prose-v2 through prose-v5.")
     prior_sha = digest(versions)
     table_context = []
-    if study == "prose-v5":
-        original_cluster = section_cluster(draft)
-        control_cluster = section_cluster(draft, versions["compression"])
+    if study in {"prose-v5", "prose-v6"}:
+        start = 0 if study == "prose-v5" else 2
+        original_cluster = section_cluster(draft, start=start)
         rows = [{
-            "id": "cluster1", "heading": "Adjacent sections 1 and 2",
-            "path": ["sections", 0, 1], "text": original_cluster,
+            "id": "cluster1", "heading": f"Adjacent sections {start + 1} and {start + 2}",
+            "path": ["sections", start, start + 1], "text": original_cluster,
         }]
-        versions = {
-            "original": {"cluster1": original_cluster},
-            "compression_control": {"cluster1": control_cluster},
-        }
+        control = (
+            {"compression_control": {"cluster1": section_cluster(draft, versions["compression"])}}
+            if study == "prose-v5" else {}
+        )
+        versions = {"original": {"cluster1": original_cluster}, **control}
         table_context = [
             {"section": section["heading"], "tables": [
                 {key: table[key] for key in ("caption", "headers", "rows", "claim_ids")}
                 for table in section.get("tables", [])
             ]}
-            for section in draft["sections"][:2]
+            for section in draft["sections"][start:start + 2]
         ]
     if resume_dir:
         versions["section_edit"] = {
@@ -714,10 +733,19 @@ async def experiment(
         metadata.pop("weights")
         metadata.pop("tie_band_points")
         metadata["metric"] = "substantial pairwise preference, gated by fidelity"
-    if study == "prose-v5":
-        metadata["target_paths"] = [["sections", 0], ["sections", 1]]
+    if study in {"prose-v5", "prose-v6"}:
+        metadata["target_paths"] = [["sections", start], ["sections", start + 1]]
         metadata["unit"] = "two adjacent sections; not comparable to four-passage totals"
-        metadata["control"] = "original sections with only v4 s2 and s3 replacements"
+        metadata["control"] = (
+            "original sections with only v4 s2 and s3 replacements"
+            if study == "prose-v5" else "previously reserved sections, unchanged original"
+        )
+        if study == "prose-v6":
+            metadata["reserved_paths"] = []
+            metadata["transfer_test"] = True
+            metadata["metric"] = "substantial pairwise preference, gated by fidelity"
+            metadata.pop("weights")
+            metadata.pop("tie_band_points")
         if resume_dir:
             metadata["recovered_from"] = str(Path(resume_dir).resolve())
             metadata["recovered_versions_sha256"] = digest(versions)
@@ -779,20 +807,22 @@ async def experiment(
     report = directory / "review.md"
     try:
         async with papers._paper_model_selection_scope():
-            if study == "prose-v5":
+            if study in {"prose-v5", "prose-v6"}:
+                challenger = "section_edit" if study == "prose-v5" else "transfer_edit"
+                prompt = SECTION_EDIT if study == "prose-v5" else TRANSFER_EDIT
                 if resume_dir:
                     trace.line("Recovered existing section rewrite; no generation call needed.")
                 else:
                     response = await call(
-                        "section_edit", SECTION_EDIT,
+                        challenger, prompt,
                         {"commission": commission, "rows": rows, "unchanged_tables": table_context},
                         Alternatives,
                     )
                     if not isinstance(response, Alternatives):
                         raise ProjectError("Wrong section-edit response type.")
-                    versions["section_edit"] = check_alternatives(response, rows)
+                    versions[challenger] = check_alternatives(response, rows)
                 _write_json(directory / "versions.json", versions)
-                packets, key = pair_packets(rows, versions, "section_edit")
+                packets, key = pair_packets(rows, versions, challenger)
                 _write_json(directory / "blind-review.json", packets)
                 _write_json(directory / "blind-key.json", key)
                 judge_packet = {

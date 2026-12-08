@@ -203,7 +203,7 @@ def main() -> None:
     revise.add_argument("--attention", choices=("local", "document"), default="local")
     revise.add_argument("--output-dir", help="New directory for review artifacts")
     revise.add_argument(
-        "--experiment", choices=("prose-v1", "prose-v2", "prose-v3", "prose-v4", "prose-v5"),
+        "--experiment", choices=("prose-v1", "prose-v2", "prose-v3", "prose-v4", "prose-v5", "prose-v6"),
         help="Run a fixed-sample editorial methods study"
     )
     revise.add_argument("--prior-dir", help="Completed preceding experiment directory")
@@ -368,7 +368,7 @@ def main() -> None:
 
         sys.exit(run(args.path))
     if args.command == "revise_paper":
-        if args.experiment in {"prose-v1", "prose-v2", "prose-v3", "prose-v4", "prose-v5"}:
+        if args.experiment is not None:
             from sigma.prose_experiment import run as run_experiment
 
             sys.exit(run_experiment(
