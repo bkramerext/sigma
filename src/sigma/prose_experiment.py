@@ -298,6 +298,58 @@ execution and success in context; otherwise say "whether the work occurred
 or succeeded". Do not sacrifice a distinction merely to improve the count.
 """
 
+PURPOSE_EDIT = """
+Act as a substantive editor commissioned to deliver useful strategic analysis
+to a senior reader. The source is an overqualified draft, not a list of equally
+important sentences. Preserve every material finding, specific legal condition,
+consequential uncertainty, distinction between actors and evidentiary limits.
+Keep verbatim quotations and the citations supporting the retained claims.
+Organize the argument around what the reader learns about this particular crisis.
+Distinguish a necessary qualification from a generic warning against an inference
+that the text does not invite. Remove generic metacommentary, repetitions and
+tautological reminders only if a reasonable reader can still recover every
+material conclusion and limitation from the revised text. Do not remove a
+qualification merely because it is negative, inconvenient or difficult to phrase.
+Use the purpose of the commissioned work to determine emphasis and information
+order, not to invent new facts or to change the strength of existing conclusions.
+Prefer concise explanatory prose to injunctions about how to reason. Do not
+simply replace the original constructions with equally verbose synonyms.
+You may reorganize paragraphs and improve headings. No new operational proposals.
+Return the two sections in Markdown, with ID cluster1. In the separate omissions
+list, quote the exact original fragment for each deliberate deletion of an idea
+rather than mere rewording; classify it as redundant, generic scaffolding, or
+tautological and explain precisely why no material meaning is lost. For repetition,
+identify where the retained statement appears. If uncertain, retain the idea.
+Do not use the omissions list as a substitute for substantive content in the prose.
+"""
+
+PURPOSE_JUDGE = """
+In this purpose-oriented experiment, assess whether a reader gets a more useful
+and natural account of the specific crisis. Unnecessary generic metacommentary
+or a tautological reminder is not a material finding if its removal leaves the
+same substantive conclusions and consequential qualifications recoverable.
+Do not waive the fidelity requirements for a distinct legal, evidentiary,
+humanitarian or strategic constraint. Independently look for actual omissions,
+including implicit changes in scope or force, even when the prose sounds better.
+Check whether the argument is more useful to the commissioned reader, not simply
+shorter. The editor's omissions audit is deliberately not provided to you.
+"""
+
+
+class Omission(Strict):
+    source_excerpt: str
+    category: Literal["redundant", "generic_scaffolding", "tautological"]
+    rationale: str
+
+
+def validate_omissions(omissions: list[Omission], source: str) -> None:
+    normalized_source = " ".join(source.split())
+    for omission in omissions:
+        excerpt = " ".join(omission.source_excerpt.split())
+        if not excerpt or excerpt not in normalized_source or not omission.rationale.strip():
+            raise ProjectError("Omission audit contains an ungrounded excerpt or blank rationale.")
+
+
 TARGETED_JUDGE = """
 Additional editorial criterion for the targeted-edit study: compare the actual
 sentence-level reading experience. A decrease in particular words alone is
@@ -470,7 +522,7 @@ def pair_packets(
     elif challenger == "section_edit":
         pairs = [("original", "compression_control"), ("original", challenger),
                  ("compression_control", challenger)]
-    elif challenger in {"transfer_edit", "targeted_edit"}:
+    elif challenger in {"transfer_edit", "targeted_edit", "purpose_edit"}:
         pairs = [("original", challenger)]
     for row in rows:
         for left, right in pairs:
@@ -493,7 +545,8 @@ def pair_packets(
         "A": row["text"], "B": row["text"],
     })
     if challenger in {
-        "question_led", "compression", "section_edit", "transfer_edit", "targeted_edit"
+        "question_led", "compression", "section_edit", "transfer_edit", "targeted_edit",
+        "purpose_edit"
     }:
         identifier = f"pair-{len(key) + 1:02d}"
         key[identifier] = {"passage": row["id"], "A": "original", "B": "fidelity_control"}
@@ -575,6 +628,11 @@ class Alternative(Strict):
 
 class Alternatives(Strict):
     alternatives: list[Alternative]
+
+
+class PurposeRevision(Strict):
+    alternative: Alternative
+    omissions: list[Omission]
 
 
 class Rating(Strict):
@@ -717,7 +775,7 @@ async def experiment(
         raise ProjectError("--prior-dir is required only for prose-v2 through prose-v5.")
     prior_sha = digest(versions)
     table_context = []
-    if study in {"prose-v5", "prose-v6", "prose-v7"}:
+    if study in {"prose-v5", "prose-v6", "prose-v7", "prose-v8"}:
         start = 0 if study == "prose-v5" else 2
         original_cluster = section_cluster(draft, start=start)
         rows = [{
@@ -775,14 +833,14 @@ async def experiment(
         metadata.pop("weights")
         metadata.pop("tie_band_points")
         metadata["metric"] = "substantial pairwise preference, gated by fidelity"
-    if study in {"prose-v5", "prose-v6", "prose-v7"}:
+    if study in {"prose-v5", "prose-v6", "prose-v7", "prose-v8"}:
         metadata["target_paths"] = [["sections", start], ["sections", start + 1]]
         metadata["unit"] = "two adjacent sections; not comparable to four-passage totals"
         metadata["control"] = (
             "original sections with only v4 s2 and s3 replacements"
             if study == "prose-v5" else "previously reserved sections, unchanged original"
         )
-        if study in {"prose-v6", "prose-v7"}:
+        if study in {"prose-v6", "prose-v7", "prose-v8"}:
             metadata["reserved_paths"] = []
             metadata["transfer_test"] = study == "prose-v6"
             metadata["metric"] = "substantial pairwise preference, gated by fidelity"
@@ -849,11 +907,12 @@ async def experiment(
     report = directory / "review.md"
     try:
         async with papers._paper_model_selection_scope():
-            if study in {"prose-v5", "prose-v6", "prose-v7"}:
+            if study in {"prose-v5", "prose-v6", "prose-v7", "prose-v8"}:
                 challenger, prompt = {
                     "prose-v5": ("section_edit", SECTION_EDIT),
                     "prose-v6": ("transfer_edit", TRANSFER_EDIT),
                     "prose-v7": ("targeted_edit", TARGETED_EDIT),
+                    "prose-v8": ("purpose_edit", PURPOSE_EDIT),
                 }[study]
                 if resume_dir:
                     trace.line("Recovered existing section rewrite; no generation call needed.")
@@ -861,11 +920,18 @@ async def experiment(
                     response = await call(
                         challenger, prompt,
                         {"commission": commission, "rows": rows, "unchanged_tables": table_context},
-                        Alternatives,
+                        PurposeRevision if study == "prose-v8" else Alternatives,
                     )
-                    if not isinstance(response, Alternatives):
+                    if isinstance(response, PurposeRevision) and study == "prose-v8":
+                        # Keep the raw audit even if excerpt validation fails.
+                        _write_json(directory / "omissions.json", response.model_dump(mode="json"))
+                        validate_omissions(response.omissions, rows[0]["text"])
+                        alternatives = Alternatives(alternatives=[response.alternative])
+                    elif isinstance(response, Alternatives) and study != "prose-v8":
+                        alternatives = response
+                    else:
                         raise ProjectError("Wrong section-edit response type.")
-                    versions[challenger] = check_alternatives(response, rows)
+                    versions[challenger] = check_alternatives(alternatives, rows)
                 _write_json(directory / "versions.json", versions)
                 packets, key = pair_packets(rows, versions, challenger)
                 _write_json(directory / "blind-review.json", packets)
@@ -878,6 +944,8 @@ async def experiment(
                 judge_prompt = SECTION_COMPACT_JUDGE
                 if study == "prose-v7":
                     judge_prompt += TARGETED_JUDGE
+                elif study == "prose-v8":
+                    judge_prompt += PURPOSE_JUDGE
                 response = await call(
                     "section_judge", judge_prompt, judge_packet, PairVerdicts,
                 )

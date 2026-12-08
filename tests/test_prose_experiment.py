@@ -6,7 +6,7 @@ from sigma.projects import ProjectError
 from sigma.prose_experiment import (
     Alternatives, Ledgers, PairVerdict, PairVerdicts, Rating, Ratings, blind, metrics,
     compact_pairs, pair_metrics, pair_packets, section_cluster, section_citations,
-    TARGETED_EDIT, TRANSFER_EDIT,
+    Omission, PurposeRevision, TARGETED_EDIT, TRANSFER_EDIT, validate_omissions,
 )
 
 
@@ -23,7 +23,7 @@ class ProseStudyTests(unittest.TestCase):
                 for value in node:
                     check(value)
 
-        for model in (Alternatives, Ratings, Ledgers, PairVerdicts):
+        for model in (Alternatives, Ratings, Ledgers, PairVerdicts, PurposeRevision):
             with self.subTest(model=model.__name__):
                 check(papers._paper_response_schema(model))
 
@@ -120,6 +120,14 @@ class ProseStudyTests(unittest.TestCase):
         self.assertEqual(len(packets), 3)
         self.assertEqual(len(key), 3)
         self.assertIn("Keep quoted", TARGETED_EDIT)
+
+    def test_omission_audit_is_grounded(self):
+        item = Omission(
+            source_excerpt="Repeat the finding.", category="redundant", rationale="Already stated."
+        )
+        validate_omissions([item], "Repeat the\nfinding.")
+        with self.assertRaises(ProjectError):
+            validate_omissions([item], "Different source.")
 
     def test_section_cluster_control(self):
         draft = {"sections": [
