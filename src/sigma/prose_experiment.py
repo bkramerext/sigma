@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from sigma import memory_guard, paper_rewind, papers
 from sigma.openai_connection import auth_context
-from sigma.paper_editorial_revision import digest
+from sigma.paper_editorial_revision import Strict, digest
 from sigma.projects import ProjectError, inspect_project
 from sigma.proposals import configuration
 from sigma.standalone_paper_revision import RunTrace, _git_revision, _json
@@ -102,16 +102,16 @@ reason; judge editorial quality, not research correctness beyond the source.
 """
 
 
-class Alternative(BaseModel):
+class Alternative(Strict):
     id: str
     text: str
 
 
-class Alternatives(BaseModel):
+class Alternatives(Strict):
     alternatives: list[Alternative]
 
 
-class Rating(BaseModel):
+class Rating(Strict):
     id: str
     option: str
     fidelity: Literal["pass", "fail", "uncertain"]
@@ -123,7 +123,7 @@ class Rating(BaseModel):
     editorial_reason: str
 
 
-class Ratings(BaseModel):
+class Ratings(Strict):
     ratings: list[Rating]
 
 
@@ -286,7 +286,7 @@ async def experiment(path: str, number: int, output_dir: str | None) -> tuple[Pa
             "deadline_seconds": papers._long_paper_call_timeout(schema),
             "payload": packet,
             "instructions": prompt,
-            "response_schema": model.model_json_schema(),
+            "response_schema": papers._paper_response_schema(model),
         })
         try:
             response, _ = await papers._provider_structured(

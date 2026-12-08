@@ -1,11 +1,28 @@
 """Provider-free tests of the preregistered prose experiment metric."""
 import unittest
 
-from sigma.prose_experiment import Rating, Ratings, blind, metrics
+from sigma import papers
 from sigma.projects import ProjectError
+from sigma.prose_experiment import Alternatives, Rating, Ratings, blind, metrics
 
 
 class ProseStudyTests(unittest.TestCase):
+    def test_provider_wire_schema_is_closed_and_required(self):
+        def check(node):
+            if isinstance(node, dict):
+                if node.get("type") == "object":
+                    self.assertIs(node.get("additionalProperties"), False)
+                    self.assertEqual(set(node["required"]), set(node["properties"]))
+                for value in node.values():
+                    check(value)
+            elif isinstance(node, list):
+                for value in node:
+                    check(value)
+
+        for model in (Alternatives, Ratings):
+            with self.subTest(model=model.__name__):
+                check(papers._paper_response_schema(model))
+
     def test_fidelity_gate_and_blind_key(self):
         rows = [{"id": "s1", "heading": "Heading", "text": "Original"}]
         versions = {
