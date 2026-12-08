@@ -178,6 +178,64 @@ The point is verification of successive stages, not a string of logical denials.
 """
 
 
+# Assistant-authored candidate controls, frozen before the new provider call.
+# These are not human gold references; fidelity and preference must be tested.
+REFERENCE_CANDIDATES = {
+    "s1": (
+        "Protecting the wounded may conflict with Manila’s refusal to abandon the shoal. "
+        "Beijing’s conditional offer alone cannot tell us whether abandonment is necessary "
+        "for adequate care or would secure it. The stipulated facts do not establish a choice "
+        "between abandonment and death. The wounded need attention while blame remains "
+        "unsettled. Alliance consultation need not await mutually agreed attribution of a "
+        "completed armed attack; the armed-attack response commitment has separate conditions "
+        "and does not prescribe automatic military action. Leaders must distinguish medical "
+        "welfare, sovereign decisions, applicable duties and attainable outcomes while weighing "
+        "their interaction. They should explain consequential choices, identify who bears the "
+        "costs and verify the protection delivered. A justified position or an agreement is "
+        "insufficient evidence of effective protection."
+    ),
+    "s2": (
+        "Manila’s refusal alone tells us nothing conclusive about its willingness to accept "
+        "medical care, concern for patients, the effectiveness of its alternatives or the "
+        "protection achieved. These medical questions require evidence distinct from its "
+        "political decision. [C27]"
+    ),
+    "s3": (
+        "To judge whether a political concession served its humanitarian purpose, leaders "
+        "must establish the concession required, whether the proposed benefit was attainable "
+        "and whether patients received adequate treatment in time. An agreement, an announcement "
+        "of assistance or evidence that care could be provided cannot establish timely "
+        "delivery. Even adequate care offers no guarantee of survival or recovery. "
+        "[C21, C24, C25]"
+    ),
+    "s4": (
+        "Leaders must explain applicable duties, substantiate attainable benefits and assess "
+        "protection achieved, including what remains unprotected. They should update factual "
+        "judgments as evidence changes and assess reasons independently of results. Better "
+        "attribution evidence alone cannot establish available care or required cooperation. "
+        "Harm demands attention; a bad outcome alone proves no breach, unreasonable judgment "
+        "or available better alternative. This discipline offers no guarantee that every "
+        "objective can be reconciled, but requires judgments that principled language, "
+        "institutional reassurance and uncertainty cannot replace. [C15, C16]"
+    ),
+}
+COMPRESSION = """
+Perform substantive compression, not copyediting. Write a new version that preserves
+all material information in the source, including evidentiary scope and citations,
+while using significantly fewer words wherever feasible. Aim for 75 to 85 percent
+of the original length, but never omit a material distinction to meet that target.
+First find repeated logical premises and conclusions: when several facts share
+one evidentiary limit, state the shared limit once and enumerate what is at issue.
+Use positive concrete statements about the decision and its consequences when
+supported. Do not turn a particular piece of evidence's limits into a claim about
+all available evidence. Retain essential negations but eliminate repeated
+negation scaffolding, redundant restatements, metacommentary and nominalizations.
+Each sentence must add information. Reconstruct the paragraph's sequence around
+its principal conclusion. Preserve every citation in its original order.
+Return each target ID exactly once. No editorial commentary.
+"""
+
+
 class LedgerRow(Strict):
     id: str
     principal_point: str
@@ -213,8 +271,10 @@ def prior_versions(
     versions = json.loads((root / "versions.json").read_text(encoding="utf-8"))
     original = {row["id"]: row["text"] for row in rows}
     expected = {"original", "direct", "demonstration"}
-    if previous == "prose-v2":
+    if previous in {"prose-v2", "prose-v3"}:
         expected.add("reconstruction")
+    if previous == "prose-v3":
+        expected.add("question_led")
     if (
         metadata.get("experiment") != previous
         or metadata.get("status") != "complete"
@@ -243,6 +303,8 @@ def pair_packets(
     pairs = [("original", challenger), ("demonstration", challenger)]
     if challenger == "reconstruction":
         pairs.insert(0, ("original", "demonstration"))
+    elif challenger == "compression":
+        pairs.extend([("original", "reference"), ("reference", challenger)])
     for row in rows:
         for left, right in pairs:
             methods = [left, right]
@@ -263,7 +325,7 @@ def pair_packets(
         "id": identifier, "heading": row["heading"], "source_reference": row["text"],
         "A": row["text"], "B": row["text"],
     })
-    if challenger == "question_led":
+    if challenger in {"question_led", "compression"}:
         identifier = f"pair-{len(key) + 1:02d}"
         key[identifier] = {"passage": row["id"], "A": "original", "B": "fidelity_control"}
         packets.append({
@@ -471,13 +533,14 @@ async def experiment(
         raise ProjectError("prose-v1 requires the exact ONP Paper 17 baseline used in the study.")
     rows = samples(draft)
     versions = {"original": {row["id"]: row["text"] for row in rows}}
-    if study in {"prose-v2", "prose-v3"}:
-        previous = "prose-v1" if study == "prose-v2" else "prose-v2"
+    if study in {"prose-v2", "prose-v3", "prose-v4"}:
+        previous = {"prose-v2": "prose-v1", "prose-v3": "prose-v2",
+                    "prose-v4": "prose-v3"}[study]
         if not prior_dir:
             raise ProjectError(f"{study} requires --prior-dir from completed {previous}.")
         versions = prior_versions(prior_dir, rows, previous)
     elif prior_dir:
-        raise ProjectError("--prior-dir is only used with prose-v2 or prose-v3.")
+        raise ProjectError("--prior-dir requires prose-v2 or a later experiment.")
     project_data = next(
         (item["data"] for item in source["snapshot"]["sources"] if item["kind"] == "project"), {}
     )
@@ -507,7 +570,7 @@ async def experiment(
         "commission": commission,
         "status": "started",
     }
-    if study in {"prose-v2", "prose-v3"}:
+    if study in {"prose-v2", "prose-v3", "prose-v4"}:
         metadata["prior_dir"] = prior_dir
         metadata["prior_versions_sha256"] = digest(versions)
         metadata.pop("weights")
@@ -570,7 +633,36 @@ async def experiment(
     report = directory / "review.md"
     try:
         async with papers._paper_model_selection_scope():
-            if study == "prose-v3":
+            if study == "prose-v4":
+                versions["reference"] = dict(REFERENCE_CANDIDATES)
+                if set(versions["reference"]) != {row["id"] for row in rows}:
+                    raise ProjectError("Reference control does not match the development sample.")
+                _write_json(directory / "versions.json", versions)
+                response = await call(
+                    "compression", COMPRESSION, {"commission": commission, "rows": rows},
+                    Alternatives,
+                )
+                if not isinstance(response, Alternatives):
+                    raise ProjectError("Wrong compression response type.")
+                versions["compression"] = check_alternatives(response, rows)
+                _write_json(directory / "versions.json", versions)
+                packets, key = pair_packets(rows, versions, "compression")
+                _write_json(directory / "blind-review.json", packets)
+                _write_json(directory / "blind-key.json", key)
+                response = await call(
+                    "pair_judge", PAIR_JUDGE, {"commission": commission, "rows": packets},
+                    PairVerdicts,
+                )
+                if not isinstance(response, PairVerdicts):
+                    raise ProjectError("Wrong pair judge response type.")
+                _write_json(directory / "ratings.json", response.model_dump(mode="json"))
+                results = pair_metrics(response, key, versions)
+                _write_json(directory / "metrics.json", results)
+                trace.line(
+                    f"PAIR METRICS: {_json(results['substantial_fidelity_gated_comparisons'])}"
+                )
+                trace.line(f"CALIBRATION: {results['calibration_passed']}")
+            elif study == "prose-v3":
                 write_rows = []
                 for row in rows:
                     target = dict(row)
