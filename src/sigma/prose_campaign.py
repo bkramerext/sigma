@@ -307,7 +307,7 @@ class Campaign:
         folder.mkdir()
         schema_name = "sigma_editorial_campaign_" + (
             "prepare" if model is Representation else
-            "author" if model is AuthoredSection else "judge"
+            "author" if issubclass(model, AuthoredSection) else "judge"
         )
         request = {
             "schema": schema_name,
