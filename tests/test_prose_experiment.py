@@ -3,7 +3,10 @@ import unittest
 
 from sigma import papers
 from sigma.projects import ProjectError
-from sigma.prose_experiment import Alternatives, Rating, Ratings, blind, metrics
+from sigma.prose_experiment import (
+    Alternatives, Ledgers, PairVerdict, PairVerdicts, Rating, Ratings, blind, metrics,
+    pair_metrics, pair_packets,
+)
 
 
 class ProseStudyTests(unittest.TestCase):
@@ -19,9 +22,37 @@ class ProseStudyTests(unittest.TestCase):
                 for value in node:
                     check(value)
 
-        for model in (Alternatives, Ratings):
+        for model in (Alternatives, Ratings, Ledgers, PairVerdicts):
             with self.subTest(model=model.__name__):
                 check(papers._paper_response_schema(model))
+
+    def test_pairwise_metric_and_identical_control(self):
+        rows = [{"id": "s1", "heading": "Heading", "text": "Original"}]
+        versions = {
+            "original": {"s1": "Original"},
+            "demonstration": {"s1": "Better"},
+            "reconstruction": {"s1": "Misleading"},
+        }
+        packets, key = pair_packets(rows, versions)
+        self.assertEqual(len(packets), 4)
+        verdicts = []
+        for identifier, pair in key.items():
+            a, b = pair["A"], pair["B"]
+            verdicts.append(PairVerdict(
+                id=identifier,
+                fidelity_a="fail" if a == "reconstruction" else "pass",
+                fidelity_b="fail" if b == "reconstruction" else "pass",
+                fidelity_reason_a="fixture", fidelity_reason_b="fixture",
+                preference="tie" if a == b else "A",
+                magnitude="tie" if a == b else "substantial",
+                editorial_reason="fixture",
+            ))
+        result = pair_metrics(PairVerdicts(verdicts=verdicts), key, versions)
+        self.assertTrue(result["calibration_passed"])
+        self.assertEqual(
+            result["substantial_fidelity_gated_comparisons"]["original vs reconstruction"],
+            {"original": 1},
+        )
 
     def test_fidelity_gate_and_blind_key(self):
         rows = [{"id": "s1", "heading": "Heading", "text": "Original"}]

@@ -203,8 +203,10 @@ def main() -> None:
     revise.add_argument("--attention", choices=("local", "document"), default="local")
     revise.add_argument("--output-dir", help="New directory for review artifacts")
     revise.add_argument(
-        "--experiment", choices=("prose-v1",), help="Run a fixed-sample editorial methods study"
+        "--experiment", choices=("prose-v1", "prose-v2"),
+        help="Run a fixed-sample editorial methods study"
     )
+    revise.add_argument("--prior-dir", help="Completed prose-v1 experiment directory for prose-v2")
     init = add_command(commands, "init")
     init.add_argument("path")
     init.add_argument("--title", required=True)
@@ -365,10 +367,12 @@ def main() -> None:
 
         sys.exit(run(args.path))
     if args.command == "revise_paper":
-        if args.experiment == "prose-v1":
+        if args.experiment in {"prose-v1", "prose-v2"}:
             from sigma.prose_experiment import run as run_experiment
 
-            sys.exit(run_experiment(args.path, args.paper_number, args.output_dir))
+            sys.exit(run_experiment(
+                args.path, args.paper_number, args.output_dir, args.experiment, args.prior_dir
+            ))
         from sigma.standalone_paper_revision import run
 
         sys.exit(run(args.path, args.paper_number, args.attention, args.output_dir))

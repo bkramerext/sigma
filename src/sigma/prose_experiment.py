@@ -6,7 +6,9 @@ The judge sees anonymized alternatives, including the original, and a fidelity r
 from __future__ import annotations
 
 import asyncio
+import json
 import random
+import re
 import sys
 from pathlib import Path
 from time import monotonic
@@ -100,6 +102,191 @@ Coherence: logical progression and information flow within the passage.
 Return a rating for each target and option exactly once, with a short concrete
 reason; judge editorial quality, not research correctness beyond the source.
 """
+
+
+EXTRACT = """
+Extract the intellectual content of each passage as a semantic ledger, not prose.
+Make each material claim, constraint, uncertainty, or inference a separate item.
+Preserve its strength (possible, necessary, established, unknown, conditional) and
+the precise scope of any negation. Do not turn absence of evidence into evidence of
+absence. Record exactly which citations support the passage. Distinguish factual
+claims from the writer's recommendations. Put the main insight first, then the
+supporting content. Use compact semantic fragments, not sentences copied from
+the source. Do not add or resolve anything that the source leaves uncertain.
+Return each target ID exactly once.
+"""
+RECONSTRUCT = """
+Write a new passage from each semantic ledger, for the commissioned reader.
+You do not have the original wording. Treat every ledger item as a content
+requirement. Express the argument as a reader-facing conclusion and its reasons,
+rather than a sequence of warnings about what cannot be inferred. Where a
+negative claim is essential, preserve its exact logical scope; an unknown is
+not a negative fact. Combine related qualifications once. Prefer concrete
+actors, decisions and consequences to generic instructions about how to assess.
+Do not add facts, duties, or recommendations beyond the ledger. Do not make
+up citations or drop citation labels. No padding, slogans, metacommentary, or
+new headings. Preserve the role of the passage. Use the shortest natural prose
+that communicates all the content; the supplied word count is a soft reference,
+not a hard maximum. Return each target ID once.
+"""
+PAIR_JUDGE = """
+For each pair, independently check A and B against the source reference for
+material fidelity: all propositions, scope of negations, uncertainty, legal
+conditions, conclusions, and citations. Pass only if preserved; use uncertain
+if you cannot establish fidelity. Explain concrete omissions or additions.
+Then compare editorial quality independently of fidelity. Which version would
+a demanding senior reader prefer for clarity, naturalness, density and flow?
+Give a tie when differences are cosmetic or offsetting. Use substantial only
+when the reading experience is clearly improved, not for synonym substitutions
+or small rearrangements. Repeated stock negation, convoluted abstract subjects,
+redundant qualifications and generic instructions about reasoning are defects.
+Preserve necessary distinctions: fewer negatives or fewer words alone do not
+make a version better. Quote a short actual phrase as evidence where possible.
+Identical text must tie. Do not award absolute grades, assume newer is better,
+or guess methods. Return one verdict for every supplied pair ID.
+"""
+
+
+class LedgerRow(Strict):
+    id: str
+    principal_point: str
+    propositions: list[str]
+    qualifications: list[str]
+    citations: list[str]
+
+
+class Ledgers(Strict):
+    ledgers: list[LedgerRow]
+
+
+class PairVerdict(Strict):
+    id: str
+    fidelity_a: Literal["pass", "fail", "uncertain"]
+    fidelity_b: Literal["pass", "fail", "uncertain"]
+    fidelity_reason_a: str
+    fidelity_reason_b: str
+    preference: Literal["A", "B", "tie"]
+    magnitude: Literal["marginal", "substantial", "tie"]
+    editorial_reason: str
+
+
+class PairVerdicts(Strict):
+    verdicts: list[PairVerdict]
+
+
+def prior_versions(
+    directory: str, rows: list[dict[str, Any]]
+) -> dict[str, dict[str, str]]:
+    root = Path(directory).expanduser()
+    metadata = json.loads((root / "metadata.json").read_text(encoding="utf-8"))
+    versions = json.loads((root / "versions.json").read_text(encoding="utf-8"))
+    original = {row["id"]: row["text"] for row in rows}
+    if (
+        metadata.get("experiment") != "prose-v1"
+        or metadata.get("status") != "complete"
+        or metadata.get("baseline_sha256") != BASELINE_SHA
+        or not isinstance(versions, dict)
+        or set(versions) != {"original", "direct", "demonstration"}
+        or versions["original"] != original
+    ):
+        raise ProjectError("Prior experiment is not a complete matching prose-v1 baseline.")
+    for method, passages in versions.items():
+        if (
+            not isinstance(passages, dict) or set(passages) != set(original)
+            or any(not isinstance(text, str) or not text.strip() for text in passages.values())
+        ):
+            raise ProjectError(f"Invalid prior passages for {method}.")
+    return versions
+
+
+def pair_packets(
+    rows: list[dict[str, Any]], versions: dict[str, dict[str, str]]
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
+    rng = random.Random(1306)
+    packets = []
+    key = {}
+    for row in rows:
+        for left, right in (
+            ("original", "demonstration"),
+            ("original", "reconstruction"),
+            ("demonstration", "reconstruction"),
+        ):
+            methods = [left, right]
+            rng.shuffle(methods)
+            identifier = f"pair-{len(key) + 1:02d}"
+            key[identifier] = {"passage": row["id"], "A": methods[0], "B": methods[1]}
+            packets.append({
+                "id": identifier,
+                "heading": row["heading"],
+                "source_reference": row["text"],
+                "A": versions[methods[0]][row["id"]],
+                "B": versions[methods[1]][row["id"]],
+            })
+    row = rows[0]
+    identifier = f"pair-{len(key) + 1:02d}"
+    key[identifier] = {"passage": row["id"], "A": "original", "B": "original"}
+    packets.append({
+        "id": identifier, "heading": row["heading"], "source_reference": row["text"],
+        "A": row["text"], "B": row["text"],
+    })
+    rng.shuffle(packets)
+    return packets, key
+
+
+def pair_metrics(
+    response: PairVerdicts, key: dict[str, dict[str, str]],
+    versions: dict[str, dict[str, str]],
+) -> dict[str, Any]:
+    verdicts = {v.id: v for v in response.verdicts}
+    if set(verdicts) != set(key) or len(verdicts) != len(response.verdicts):
+        raise ProjectError("Pair judge returned missing or duplicate IDs.")
+    comparisons = {}
+    calibration = []
+    counts: dict[str, dict[str, int]] = {}
+    for identifier, mapping in key.items():
+        v = verdicts[identifier]
+        a, b = mapping["A"], mapping["B"]
+        if a == b:
+            calibration.append(
+                v.preference == "tie" and v.magnitude == "tie"
+                and v.fidelity_a == v.fidelity_b == "pass"
+            )
+            continue
+        if (v.preference == "tie") != (v.magnitude == "tie"):
+            raise ProjectError("Inconsistent pair preference and magnitude.")
+        if (a == "original" and v.fidelity_a != "pass") or (
+            b == "original" and v.fidelity_b != "pass"
+        ):
+            calibration.append(False)
+        winner = (
+            "blocked" if "uncertain" in (v.fidelity_a, v.fidelity_b)
+            else "blocked" if v.fidelity_a == v.fidelity_b == "fail"
+            else b if v.fidelity_a == "fail"
+            else a if v.fidelity_b == "fail"
+            else "tie" if v.preference == "tie" or v.magnitude == "marginal"
+            else mapping[v.preference]
+        )
+        comparison = " vs ".join(sorted((a, b)))
+        bucket = counts.setdefault(comparison, {})
+        bucket[winner] = bucket.get(winner, 0) + 1
+        comparisons[identifier] = {
+            **v.model_dump(mode="json"), **mapping, "gated_winner": winner,
+        }
+    diagnostics = {}
+    for method, passages in versions.items():
+        text = " ".join(passages.values())
+        diagnostics[method] = {
+            "words": len(text.split()),
+            "neither": len(re.findall(r"\\bneither\\b", text, re.I)),
+            "nor": len(re.findall(r"\\bnor\\b", text, re.I)),
+            "establish_variants": len(re.findall(r"\\bestablish\\w*\\b", text, re.I)),
+        }
+    return {
+        "calibration_passed": bool(calibration) and all(calibration),
+        "substantial_fidelity_gated_comparisons": counts,
+        "details": comparisons,
+        "word_and_marker_counts": diagnostics,
+    }
 
 
 class Alternative(Strict):
@@ -222,7 +409,10 @@ def metrics(
     return {"summary": summary, "passage_ratings": scores}
 
 
-async def experiment(path: str, number: int, output_dir: str | None) -> tuple[Path, int]:
+async def experiment(
+    path: str, number: int, output_dir: str | None,
+    study: str = "prose-v1", prior_dir: str | None = None,
+) -> tuple[Path, int]:
     view = inspect_project(path)
     matches = [item for item in papers.list_papers(path) if item.get("paper_version") == number]
     if len(matches) != 1:
@@ -232,6 +422,13 @@ async def experiment(path: str, number: int, output_dir: str | None) -> tuple[Pa
     if number != 17 or digest(draft) != BASELINE_SHA:
         raise ProjectError("prose-v1 requires the exact ONP Paper 17 baseline used in the study.")
     rows = samples(draft)
+    versions = {"original": {row["id"]: row["text"] for row in rows}}
+    if study == "prose-v2":
+        if not prior_dir:
+            raise ProjectError("prose-v2 requires --prior-dir from completed prose-v1.")
+        versions = prior_versions(prior_dir, rows)
+    elif prior_dir:
+        raise ProjectError("--prior-dir is only used with prose-v2.")
     project_data = next(
         (item["data"] for item in source["snapshot"]["sources"] if item["kind"] == "project"), {}
     )
@@ -246,9 +443,9 @@ async def experiment(path: str, number: int, output_dir: str | None) -> tuple[Pa
         raise ProjectError(config["message"])
     directory = _output_directory(path, number, output_dir)
     trace = RunTrace(directory)
-    trace.line(f"PROSE-V1: {directory}")
+    trace.line(f"{study.upper()}: {directory}")
     metadata = {
-        "experiment": "prose-v1",
+        "experiment": study,
         "baseline_sha256": BASELINE_SHA,
         "paper_number": number,
         "model": config["model"],
@@ -261,10 +458,15 @@ async def experiment(path: str, number: int, output_dir: str | None) -> tuple[Pa
         "commission": commission,
         "status": "started",
     }
+    if study == "prose-v2":
+        metadata["prior_dir"] = prior_dir
+        metadata["prior_versions_sha256"] = digest(versions)
+        metadata.pop("weights")
+        metadata.pop("tie_band_points")
+        metadata["metric"] = "substantial pairwise preference, gated by fidelity"
     _write_json(directory / "metadata.json", metadata)
     _write_json(directory / "sample.json", rows)
     trace.line(f"CONFIG: {_json(metadata)}")
-    versions = {"original": {row["id"]: row["text"] for row in rows}}
     calls = 0
     usage_records = []
     heartbeat = asyncio.create_task(trace.heartbeat())
@@ -319,25 +521,67 @@ async def experiment(path: str, number: int, output_dir: str | None) -> tuple[Pa
     report = directory / "review.md"
     try:
         async with papers._paper_model_selection_scope():
-            for method, prompt in (("direct", DIRECT), ("demonstration", DIRECT + DEMONSTRATIONS)):
-                response = await call(method, prompt, {"commission": commission, "rows": rows},
-                                      Alternatives)
+            if study == "prose-v2":
+                response = await call("extract", EXTRACT, {"commission": commission, "rows": rows},
+                                      Ledgers)
+                if not isinstance(response, Ledgers):
+                    raise ProjectError("Wrong ledger response type.")
+                ledgers = {row.id: row for row in response.ledgers}
+                if set(ledgers) != {row["id"] for row in rows} or (
+                    len(ledgers) != len(response.ledgers)
+                ):
+                    raise ProjectError("Ledger missing or duplicating target IDs.")
+                _write_json(directory / "ledgers.json", response.model_dump(mode="json"))
+                write_rows = [
+                    {
+                        **ledgers[row["id"]].model_dump(mode="json"),
+                        "heading": row["heading"],
+                        "source_word_count": len(row["text"].split()),
+                    }
+                    for row in rows
+                ]
+                response = await call(
+                    "reconstruct", RECONSTRUCT, {"commission": commission, "rows": write_rows},
+                    Alternatives,
+                )
                 if not isinstance(response, Alternatives):
-                    raise ProjectError("Wrong experiment response type.")
-                versions[method] = check_alternatives(response, rows)
+                    raise ProjectError("Wrong reconstruction response type.")
+                versions["reconstruction"] = check_alternatives(response, rows)
                 _write_json(directory / "versions.json", versions)
-                trace.line(f"METHOD {method}: {len(versions[method])} passages completed")
-            packets, key = blind(rows, versions)
-            _write_json(directory / "blind-review.json", packets)
-            _write_json(directory / "blind-key.json", key)
-            response = await call("judge", JUDGE, {"commission": commission, "rows": packets},
-                                  Ratings)
-            if not isinstance(response, Ratings):
-                raise ProjectError("Wrong judge response type.")
-            _write_json(directory / "ratings.json", response.model_dump(mode="json"))
-            results = metrics(response, key, versions)
-            _write_json(directory / "metrics.json", results)
-            trace.line(f"METRICS: {_json(results['summary'])}")
+                packets, key = pair_packets(rows, versions)
+                _write_json(directory / "blind-review.json", packets)
+                _write_json(directory / "blind-key.json", key)
+                response = await call(
+                    "pair_judge", PAIR_JUDGE, {"commission": commission, "rows": packets},
+                    PairVerdicts,
+                )
+                if not isinstance(response, PairVerdicts):
+                    raise ProjectError("Wrong pair judge response type.")
+                _write_json(directory / "ratings.json", response.model_dump(mode="json"))
+                results = pair_metrics(response, key, versions)
+                _write_json(directory / "metrics.json", results)
+                trace.line(f"PAIR METRICS: {_json(results['substantial_fidelity_gated_comparisons'])}")
+                trace.line(f"CALIBRATION: {results['calibration_passed']}")
+            else:
+                for method, prompt in (("direct", DIRECT), ("demonstration", DIRECT + DEMONSTRATIONS)):
+                    response = await call(method, prompt, {"commission": commission, "rows": rows},
+                                          Alternatives)
+                    if not isinstance(response, Alternatives):
+                        raise ProjectError("Wrong experiment response type.")
+                    versions[method] = check_alternatives(response, rows)
+                    _write_json(directory / "versions.json", versions)
+                    trace.line(f"METHOD {method}: {len(versions[method])} passages completed")
+                packets, key = blind(rows, versions)
+                _write_json(directory / "blind-review.json", packets)
+                _write_json(directory / "blind-key.json", key)
+                response = await call("judge", JUDGE, {"commission": commission, "rows": packets},
+                                      Ratings)
+                if not isinstance(response, Ratings):
+                    raise ProjectError("Wrong judge response type.")
+                _write_json(directory / "ratings.json", response.model_dump(mode="json"))
+                results = metrics(response, key, versions)
+                _write_json(directory / "metrics.json", results)
+                trace.line(f"METRICS: {_json(results['summary'])}")
             metadata["status"] = "complete"
             code = 0
     except asyncio.CancelledError:
@@ -355,7 +599,7 @@ async def experiment(path: str, number: int, output_dir: str | None) -> tuple[Pa
         metadata["usage"] = usage_records
         _write_json(directory / "metadata.json", metadata)
         _write_json(directory / "versions.json", versions)
-        lines = ["# Prose methodology experiment v1", "", _json(metadata)]
+        lines = [f"# Prose methodology experiment {study}", "", _json(metadata)]
         for row in rows:
             lines.extend(["", f"## {row['id']} — {row['heading']}"])
             for method, passages in versions.items():
@@ -368,12 +612,15 @@ async def experiment(path: str, number: int, output_dir: str | None) -> tuple[Pa
     return report, code
 
 
-def run(path: str, number: int, output_dir: str | None) -> int:
+def run(
+    path: str, number: int, output_dir: str | None,
+    study: str = "prose-v1", prior_dir: str | None = None,
+) -> int:
     from sigma.local_config import load_local_config
 
     try:
         load_local_config()
-        report, code = asyncio.run(experiment(path, number, output_dir))
+        report, code = asyncio.run(experiment(path, number, output_dir, study, prior_dir))
         print(report)
         return code
     except KeyboardInterrupt:
