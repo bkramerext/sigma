@@ -205,12 +205,16 @@ def main() -> None:
     revise.add_argument(
         "--experiment", choices=(
             "prose-v1", "prose-v2", "prose-v3", "prose-v4",
-            "prose-v5", "prose-v6", "prose-v7", "prose-v8", "prose-v9"
+            "prose-v5", "prose-v6", "prose-v7", "prose-v8", "prose-v9",
+            "prose-campaign-1",
         ),
         help="Run a fixed-sample editorial methods study"
     )
     revise.add_argument("--prior-dir", help="Completed preceding experiment directory")
-    revise.add_argument("--resume-dir", help="Recover saved prose-v5 generation without rewriting")
+    revise.add_argument("--resume-dir", help="Reuse saved experiment responses")
+    revise.add_argument(
+        "--parallel", type=int, default=4, help="Maximum concurrent campaign calls (1–8)"
+    )
     init = add_command(commands, "init")
     init.add_argument("path")
     init.add_argument("--title", required=True)
@@ -371,6 +375,14 @@ def main() -> None:
 
         sys.exit(run(args.path))
     if args.command == "revise_paper":
+        if args.experiment == "prose-campaign-1":
+            from sigma.prose_campaign import run as run_campaign
+
+            if args.prior_dir:
+                sys.exit("prose-campaign-1 uses --resume-dir rather than --prior-dir")
+            sys.exit(run_campaign(
+                args.path, args.paper_number, args.output_dir, args.parallel, args.resume_dir,
+            ))
         if args.experiment is not None:
             from sigma.prose_experiment import run as run_experiment
 
