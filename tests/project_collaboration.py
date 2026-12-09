@@ -1817,6 +1817,59 @@ class CollaborationTests(TestCase):
             self.assertEqual(collaborator_runs[0]["creator"], self.owner.email)
             self.assertEqual(collaborator_runs[0]["model"], "gpt-paper")
 
+    def test_deterministic_restyle_reservation_fence(self) -> None:
+        from sigma import paper_restyle, papers
+
+        Path(self.path).write_text("{}", encoding="utf-8")
+        first, second = uuid4().hex, uuid4().hex
+        owner = shared.reserve_execution_run(
+            self.path, "paper", first, 0, model="deterministic-render", thinking="none"
+        )
+        assert owner is not None
+        with papers.paper_run_scope(first, number=owner["number"] + 1):
+            with self.assertRaisesRegex(ProjectError, "reservation changed"):
+                paper_restyle._fence_reservation(self.path, first)
+        collaborator = Workspace(
+            workspace_id="collaborator-workspace",
+            subject_hash="collaborator-hash",
+            path=self.root,
+            email=self.other.email,
+            verified_subject=self.other.subject,
+        )
+        with (
+            patch(
+                "sigma.project_collaboration.cloud_workspaces.current", return_value=collaborator
+            ),
+            patch(
+                "sigma.project_collaboration.cloud_auth.current_principal", return_value=self.other
+            ),
+        ):
+            other = shared.reserve_execution_run(
+                self.path, "paper", second, 0, model="deterministic-render", thinking="none"
+            )
+            assert other is not None
+            self.assertNotEqual(owner["number"], other["number"])
+            with papers.paper_run_scope(first, number=owner["number"]):
+                with self.assertRaisesRegex(ProjectError, "another executor"):
+                    paper_restyle._fence_reservation(self.path, first)
+            shared.discard_execution_run(self.path, "paper", second)
+            with papers.paper_run_scope(second, number=other["number"]):
+                with self.assertRaisesRegex(ProjectError, "discarded"):
+                    paper_restyle._fence_reservation(self.path, second)
+        with papers.paper_run_scope(first, number=owner["number"]):
+            with shared.write_guard(self.path):
+                paper_restyle._fence_reservation(self.path, first)
+                paper_restyle._fence_reservation(self.path, first, published=True)
+            with shared.write_guard(self.path):
+                paper_restyle._fence_reservation(self.path, first, published=True)
+        receipt = shared.reserve_execution_run(
+            self.path, "paper", first, 0, model="deterministic-render", thinking="none"
+        )
+        assert receipt is not None
+        self.assertEqual(receipt["artifact_id"], first)
+        self.assertEqual(receipt["status"], "complete")
+        self.assertEqual(receipt["number"], owner["number"])
+
     def test_scoped_paper_creator_fence_and_discard_does_not_resurrect(self) -> None:
         """A verified collaborator cannot write the other creator's checkpoint."""
         from sigma import papers

@@ -177,6 +177,28 @@ class SavedPaperRewindTests(TestCase):
         self.assertEqual(papers._read_one(self.path, source_id), original)
         self.assertEqual(papers.get_pdf(self.path, source_id), self.pdf)
 
+    def test_presentation_default_is_not_frozen_evidence(self) -> None:
+        from sigma import project_types
+
+        exported = api.export_project_view(self.path)
+        original = dict(exported["project"])
+        builtin = project_types.get_type("physics")
+        assert builtin is not None
+        metadata = builtin.record()
+        metadata.pop("publication_style_default", None)
+        original.update(investigation_type="physics", project_type_snapshot=metadata)
+        with patch.object(api, "export_project_view", return_value={**exported, "project": original}):
+            before = papers._snapshot(self.path)
+        for style in ("academic", "report"):
+            changed = {
+                **original,
+                "project_type_snapshot": {**metadata, "publication_style_default": style},
+            }
+            with patch.object(
+                api, "export_project_view", return_value={**exported, "project": changed}
+            ):
+                self.assertEqual(papers._snapshot(self.path), before)
+
     def test_restyle_rejects_missing_glyph_diagnostic(self) -> None:
         def compiler(tex: str, **kwargs: object) -> bytes:
             diagnostics = kwargs["diagnostics"]

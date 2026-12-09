@@ -78,7 +78,7 @@ jobs:
               for style in ("academic", "report"):
                   _, pdf, receipt = await compile_style(canonical, style)
                   assert receipt["page_count"] >= 1
-                  Path(f"/tmp/sigma-style-smoke/{style}.pdf").write_bytes(pdf)
+                  Path(f"/tmp/sigma-style-smoke/production-{style}.pdf").write_bytes(pdf)
           asyncio.run(main())
           PY
       - name: Retain synthetic visual acceptance evidence
