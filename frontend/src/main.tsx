@@ -3424,11 +3424,13 @@ function paperActivityLabel(progress: PaperProgress, now: number): string {
   if (['compile', 'pdf_check'].includes(progress.stage)) {
     const start = Date.parse(progress.substep_started_at ?? progress.started_at);
     const elapsed = Number.isFinite(start) ? Math.max(0, Math.floor((now - start) / 1000)) : null;
-    const duration = elapsed === null ? '' : elapsed < 60 ? ` · ${elapsed}s` : ` · ${Math.floor(elapsed / 60)}m`;
-    const pass = progress.current !== null && progress.total !== null && progress.total > 0
-      ? ` · Pass ${progress.current} of ${progress.total}` : '';
-    const fallback = progress.stage === 'compile' ? 'Compiling TeX' + pass : 'Checking PDF' + pass;
-    return (progress.detail || fallback) + duration;
+    const duration = elapsed === null ? '' : elapsed < 60 ? `${elapsed}s` : `${Math.floor(elapsed / 60)}m`;
+    const pass = progress.current !== null && progress.total !== null && progress.total > 0 &&
+      progress.current > 0 && progress.current <= progress.total
+      ? `Pass ${progress.current} of ${progress.total}` : '';
+    // The step already says Generating PDF. Show only real progress;
+    // compiler diagnostics belong in the backend and explicit error notice.
+    return [pass, duration].filter(Boolean).join(' · ') || 'In progress';
   }
   if (progress.stage === 'editorial_revision') {
     return progress.detail === 'Editing paragraphs' || progress.detail === 'Reviewing edits'
@@ -3624,14 +3626,18 @@ function PaperTimeline({ metadata, progress, expanded, published = false, onSele
     // The execution stage and the last streamed activity are distinct.
     ...(stopped && progress?.resume_stage ? { stage: progress.resume_stage } : {}),
   };
+  // Routine PDF compiler detail is not action feedback. Keep terminal errors
+  // and explicit notices, while the active step displays the actual pass/timer.
+  const visibleDetail = ['compile', 'pdf_check'].includes(visible.stage) &&
+    ['active', 'queued'].includes(visible.status) ? null : detail;
   // Running state and elapsed time already appear in paper metadata. Reserve
   // this line for explicit action feedback, not a duplicate live timer.
   return <div className="paper-unified-timeline">
     <p className="saved-paper-meta">{metadata}</p>
-    {(message != null && message !== '' || detail) &&
+    {(message != null && message !== '' || visibleDetail) &&
       <div className="ai-paper-status ai-paper-progress paper-timeline-message" role="status" aria-live="polite">
         {message}
-        {detail && <span className="paper-progress-substep">{visible.stage === 'scoring' && visible.status === 'active' ? scoringActivityLabel(detail) : paperUserMessage(detail)}</span>}
+        {visibleDetail && <span className="paper-progress-substep">{visible.stage === 'scoring' && visible.status === 'active' ? scoringActivityLabel(visibleDetail) : paperUserMessage(visibleDetail)}</span>}
       </div>}
     <div className="ai-paper-status ai-paper-progress" role="status" hidden={!expanded}>
       <PaperStageSteps progress={visible} published={published} onSelectStep={onSelectStep} onSkip={onSkip}/>

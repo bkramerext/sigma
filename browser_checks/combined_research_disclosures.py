@@ -1090,7 +1090,20 @@ def main():
                             "progress": {
                                 "run_id": run_id,
                                 "status": status,
-                                "stage": "queued" if status == "queued" else "writing",
+                                "stage": (
+                                    "pdf_check"
+                                    if status == "active"
+                                    else "queued"
+                                    if status == "queued"
+                                    else "writing"
+                                ),
+                                "current": 2 if status == "active" else None,
+                                "total": 3 if status == "active" else None,
+                                "detail": (
+                                    "Checking PDF; correcting layout warnings in TeX"
+                                    if status == "active"
+                                    else None
+                                ),
                                 "started_at": "2026-01-01T00:00:00Z",
                                 "updated_at": "2026-01-01T00:00:00Z",
                                 "elapsed_seconds": 0,
@@ -1121,6 +1134,18 @@ def main():
                         expect(attention).to_be_disabled()
                     page.keyboard.press("Escape")
                     expect(modal).to_have_count(0)
+                pdf_row = page.locator(f'[data-paper-run="{3:032x}"]')
+                expect(pdf_row).to_be_visible()
+                disclosure = pdf_row.locator(".saved-paper-expand")
+                if disclosure.get_attribute("aria-expanded") == "false":
+                    disclosure.click()
+                pdf_step = pdf_row.locator('[data-paper-step="Generate PDF"]')
+                expect(pdf_step).to_contain_text("Generating PDF")
+                expect(pdf_step.locator(".paper-activity-line")).to_have_text(
+                    re.compile(r"^Pass 2 of 3 · \d+[sm]$")
+                )
+                expect(pdf_row).not_to_contain_text("correcting layout warnings")
+                expect(pdf_row).not_to_contain_text("Checking PDF;")
                 assert session_file.read_bytes() == baseline, "Disclosure mutated saved session"
                 assert not prohibited, prohibited
                 assert not errors, errors
