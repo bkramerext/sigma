@@ -934,12 +934,15 @@ with sync_playwright() as playwright:
     expect(source_section).to_have_attribute("aria-expanded", "true")
     header = page.locator(".project-art-header")
     expect(header.get_by_role("button", name="About SIGMA")).to_have_text("About SIGMA")
-    # New Paper offers two side-by-side underline actions (not an X), with
+    # New Paper offers three side-by-side underline actions (not an X), with
     # both controls vertically centered against the Paper heading.
     paper_header = page.locator(".papers-pane-heading")
     new_paper = paper_header.get_by_role("button", name="New paper")
     expect(new_paper).to_be_visible()
+    expect(paper_header.get_by_role("button", name="Include in paper")).to_have_count(0)
     new_paper.click()
+    settings_paper = paper_header.get_by_role("button", name="Paper settings", exact=True)
+    expect(settings_paper).to_have_text("Settings")
     start_paper = paper_header.get_by_role("button", name="Start Paper", exact=False)
     cancel_paper = paper_header.get_by_role("button", name="Cancel", exact=True)
     expect(start_paper).to_be_visible()
@@ -953,7 +956,7 @@ with sync_playwright() as playwright:
         abs(first_box["y"] + first_box["height"] / 2 - (second_box["y"] + second_box["height"] / 2))
         <= 2
     )
-    for action in (start_paper, cancel_paper):
+    for action in (settings_paper, start_paper, cancel_paper):
         assert (
             action.evaluate("(button) => getComputedStyle(button).textDecorationLine")
             == "underline"
@@ -963,10 +966,16 @@ with sync_playwright() as playwright:
 
     # Include popup's dismiss X aligns to the actual outer popup corner,
     # not to the padded title row (which used to move it down and inward).
-    page.get_by_role("button", name="Include in paper").click()
+    new_paper.click()
+    settings_paper.click()
     paper_options = page.get_by_role("dialog", name="Paper settings", exact=True)
     expect(paper_options).to_be_visible()
-    paper_close = paper_options.get_by_role("button", name="Close paper inclusion options")
+    paper_close = paper_options.get_by_role("button", name="Close paper settings")
+    style = paper_options.get_by_role("combobox", name="Publication style")
+    expect(style).to_be_visible()
+    style.click()
+    page.get_by_role("option", name="Report", exact=True).click()
+    expect(style).to_have_text("Report")
     popup_box = paper_options.bounding_box()
     close_box = paper_close.bounding_box()
     assert popup_box and close_box
@@ -987,6 +996,11 @@ with sync_playwright() as playwright:
     expect(paper_options.get_by_role("checkbox", name="Automatically score paper")).to_be_checked()
     paper_close.click()
     expect(paper_options).to_have_count(0)
+    expect(settings_paper).to_be_focused()
+    settings_paper.click()
+    expect(style).to_have_text("Report")
+    paper_close.click()
+    cancel_paper.click()
     # Regression: editing the Project description swaps the toolbar pencil for
     # Save / Cancel and keeps those actions mounted after React re-renders.
     project_edit = page.locator(".project-pane-actions").get_by_role(
@@ -2320,10 +2334,10 @@ with sync_playwright() as playwright:
     expect(notice).to_have_count(0)
 
     # A new attempt can pass preflight and reach the existing POST fixture.
-    page.get_by_role("button", name="Include in paper").click()
+    new_paper.click()
+    settings_paper.click()
     paper_options.get_by_role("checkbox", name="Automatically score paper").uncheck()
     paper_close.click()
-    new_paper.click()
     page.get_by_role("button", name="Start Paper", exact=True).click()
     expect(notice).to_contain_text("Fixture paper dispatch intercepted")
     assert len(dispatched) == before_dispatch + 1, dispatched

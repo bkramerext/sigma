@@ -4716,9 +4716,38 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       }
     }
   }
+  function styleOnlyRestart(paper: PaperSummary, stage: SavedPaperRestartStage): boolean {
+    if (stage !== 'typesetting') return false;
+    const stored = storedPaperSettings(paper.paper_id);
+    if (!stored.publication_style || stored.publication_style === (paper.generation.publication_style ?? 'academic')) return false;
+    return Object.keys(stored).every(key => key === 'publication_style' ||
+      stored[key as keyof PaperSettingsValues] === paper.generation[key as keyof PaperSettingsValues]);
+  }
   async function confirmPaperStepRestart() {
     const proposed = paperStepRestart;
     if (!proposed?.options || paperStepRestartBusy) return;
+    if (styleOnlyRestart(proposed.paper, proposed.stage)) {
+      const settings = nextPaperSettings(proposed.paper.paper_id);
+      const key = 'sigma.paper.restyle:' + projectId + ':' + proposed.paper.paper_id + ':' + settings.publication_style + ':' + proposed.options.source_pdf_sha256;
+      const requestId = window.localStorage.getItem(key) || crypto.randomUUID().replaceAll('-', '');
+      window.localStorage.setItem(key, requestId);
+      setPaperStepRestart(null);
+      setPaperStepCheckError(null);
+      setPaperStepRestartBusy(true);
+      try {
+        const response = await fetch(`/api/projects/papers/${encodeURIComponent(proposed.paper.paper_id)}/restyle`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Sigma-Error-Handled': 'true' },
+          body: JSON.stringify({ path, expected_project_id: projectId, source_pdf_sha256: proposed.options.source_pdf_sha256,
+            expected_snapshot_sha256: proposed.options.snapshot_sha256, publication_style: settings.publication_style, request_id: requestId, confirm_restart: true }),
+        });
+        await readPaperResponse(response, 'Rendering publication style');
+        window.localStorage.removeItem(key);
+        await refresh(undefined, true);
+      } catch (cause) {
+        setPaperStepCheckError({ id: proposed.paper.paper_id, message: errorMessage(cause) });
+      } finally { setPaperStepRestartBusy(false); }
+      return;
+    }
     paperActionEpoch.current++;
     if (!binding) {
       setPaperStepCheckError({ id: proposed.paper.paper_id, message: 'Connect an AI provider before restarting this paper.' });
@@ -6267,12 +6296,14 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
               style={paperStepRestartPlacement
                 ? { left: paperStepRestartPlacement.left, top: paperStepRestartPlacement.top }
                 : { left: 12, top: 12, visibility: 'hidden' }}>
-              <p>{paperStepRestart.stage === 'started'
+              <p>{styleOnlyRestart(paper, paperStepRestart.stage)
+                ? 'Render a new PDF in the selected publication style without AI calls?'
+                : paperStepRestart.stage === 'started'
                 ? 'Restart paper from beginning?'
                 : `Restart paper ${paper.paper_version} at ${paperRestartStepName(paperStepRestart.stage)}?`}</p>
               {paperStepRestart.error && <p role="alert" className="ai-paper-warning">{paperUserMessage(paperStepRestart.error)}</p>}
               <div className="session-remove-confirm-actions">
-                <button type="button" className="text-view-link" disabled={!paperStepRestart.options || paperStepRestartBusy || !binding} onClick={() => void confirmPaperStepRestart()}>Confirm</button>
+                <button type="button" className="text-view-link" disabled={!paperStepRestart.options || paperStepRestartBusy || (!binding && !styleOnlyRestart(paper, paperStepRestart.stage))} onClick={() => void confirmPaperStepRestart()}>Confirm</button>
                 <button type="button" className="text-view-link" onClick={dismissPaperStepRestart}>Cancel</button>
               </div>
             </div>, document.body

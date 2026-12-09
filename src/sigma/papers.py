@@ -16169,11 +16169,11 @@ async def _apply_publication_style(
     generation["publication_render_key"] = paper_publication_template.render_key(tex, style)
     generation["canonical_tex_sha256"] = hashlib.sha256(tex.encode()).hexdigest()
     if style == "report":
-        from sigma.paper_restyle import compile_style
+        from sigma.paper_restyle import compile_style, record_styled_layout
 
         tex, pdf, diagnostics = await compile_style(tex, style)
         _abort_stopping_generation(path)
-        generation["publication_style_diagnostics"] = diagnostics
+        record_styled_layout(generation, diagnostics)
     return tex, pdf
 
 

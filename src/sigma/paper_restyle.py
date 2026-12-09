@@ -8,7 +8,7 @@ from copy import deepcopy
 from typing import Any
 
 from sigma import paper_publication_template, paper_rewind, papers
-from sigma.projects import ProjectError, inspect_project
+from sigma.projects import ProjectError, project_write_lock
 from sigma.publication_styles import PublicationStyle
 
 
@@ -48,6 +48,19 @@ async def compile_style(
             "The accepted source remains unchanged."
         )
     return tex, pdf, {"page_count": pages, "compiler_diagnostics": diagnostics[:100]}
+
+
+def record_styled_layout(generation: dict[str, Any], diagnostics: dict[str, Any]) -> None:
+    """Separate final styled-PDF checks from canonical authoring history."""
+    previous = {
+        key: generation.pop(key)
+        for key in ("layout_status", "layout_warnings", "pdf_check_passes", "pdf_check_final_pass")
+        if key in generation
+    }
+    generation.setdefault("canonical_layout", previous)
+    generation["layout_status"] = "no_severe_box_warnings_reported"
+    generation["layout_warnings"] = []
+    generation["publication_style_diagnostics"] = diagnostics
 
 
 async def create(
@@ -106,14 +119,15 @@ async def create(
                 prior["generation"].get("restyle_origin") != origin
                 or prior["generation"].get("publication_render_key") != key
                 or prior["draft"] != original["draft"]
+                or prior["generation"].get("publication_style") != style
+                or prior.get("tex_source") != paper_publication_template.render_tex(canonical, style)
             ):
                 raise ProjectError("Restyle request identity was reused for different work.")
-            papers.get_pdf(path, request_id)
+            if hashlib.sha256(papers.get_pdf(path, request_id)).hexdigest() != prior["pdf_sha256"]:
+                raise ProjectError("Restyled PDF checksum changed.")
             return {"paper_id": request_id, "created": False, "generation": prior["generation"]}
 
         tex, pdf, diagnostics = await compile_style(canonical, style)
-        if inspect_project(path).project.id != project_id:
-            raise ProjectError("Project changed while restyling.")
         # Copy immutable research/editorial provenance, not PDF-specific score
         # or interpretation caches. The prior assessment remains in its source.
         record = deepcopy(original)
@@ -134,6 +148,7 @@ async def create(
             tex_source=tex,
         )
         generation = record["generation"]
+        record_styled_layout(generation, diagnostics)
         generation.update(
             publication_style=style,
             publication_template_revision=(
@@ -155,5 +170,14 @@ async def create(
         }
         # Historical proofread and generation counters describe authorship,
         # not this local render. Never replace their original source hashes.
-        papers._save(path, record, pdf)
+        with project_write_lock(path):
+            current = paper_rewind.source_checkpoint(path, paper_id, project_id)
+            if (
+                current["paper"]["pdf_sha256"] != source_pdf_sha256
+                or current["paper"]["snapshot_sha256"] != snapshot_sha256
+                or current["paper"]["draft"] != original["draft"]
+                or papers.get_paper(path, paper_id).get("tex_source") != archived_tex
+            ):
+                raise ProjectError("Published Paper changed during restyling.")
+            papers._save(path, record, pdf)
         return {"paper_id": request_id, "created": True, "generation": generation}

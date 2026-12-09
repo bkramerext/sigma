@@ -830,6 +830,15 @@ class PaperRewindRequest(OpenRequest):
     editorial_attention: Literal["none", "local", "document"] | None = None
 
 
+class PaperRestyleRequest(OpenRequest):
+    expected_project_id: str = Field(min_length=1, max_length=100)
+    source_pdf_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expected_snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    publication_style: Literal["academic", "report"]
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    confirm_restart: Literal[True]
+
+
 class ResearchQARequest(OpenRequest):
     expected_project_id: str = Field(min_length=1, max_length=100)
     expected_binding: str = Field(min_length=1, max_length=512)
@@ -1371,6 +1380,63 @@ async def paper_rewind_view(paper_id: str, body: PaperRewindRequest):
         "run_id": run_id,
         "number": reservation["number"] if reservation is not None else None,
     }
+
+
+@app.post("/api/projects/papers/{paper_id}/restyle")
+async def paper_restyle_view(paper_id: str, body: PaperRestyleRequest):
+    from sigma import paper_restyle
+
+    memory_guard.require_capacity()
+    principal = cloud_auth.current_principal()
+    if principal is not None and principal.role == "guest":
+        raise HTTPException(403, "Guest access is read-only.")
+    view = inspect_project(body.path)
+    if view.project.id != body.expected_project_id:
+        raise HTTPException(404, "Project not found or access denied.")
+    if body.request_id == paper_id:
+        raise ProjectError("Restyling requires a distinct Paper identity.")
+    source = await run_in_threadpool(paper_rewind_options, paper_id, body.path)
+    if (
+        source["source_pdf_sha256"] != body.source_pdf_sha256
+        or source["snapshot_sha256"] != body.expected_snapshot_sha256
+    ):
+        raise ProjectError("Published Paper changed; reopen before restyling.")
+    reservation = None
+    if cloud_workspaces.current() is not None:
+        project_collaboration.register_owner(view)
+        reservation = project_collaboration.reserve_execution_run(
+            body.path,
+            "paper",
+            body.request_id,
+            papers.next_paper_number_for_activity(body.path, include_reserved=False) - 1,
+            model="deterministic-render",
+            thinking="none",
+        )
+        if reservation is None:
+            raise ProjectError("Paper reservation is unavailable.")
+        if reservation["model"] != "deterministic-render" or reservation.get(
+            "artifact_id"
+        ) not in (None, body.request_id):
+            raise ProjectError("Restyle identity already belongs to another operation.")
+    with papers.paper_run_scope(
+        body.request_id, number=reservation["number"] if reservation is not None else None
+    ):
+        # Independent numbered runs remain isolated. Final publication is
+        # fenced by the project write lock and durable executor reservation.
+        result = await paper_restyle.create(
+            body.path,
+            paper_id,
+            body.expected_project_id,
+            body.source_pdf_sha256,
+            body.expected_snapshot_sha256,
+            body.publication_style,
+            body.request_id,
+        )
+    if reservation is not None:
+        project_collaboration.note_execution_artifact_author(
+            body.path, "paper", body.request_id, body.request_id
+        )
+    return result
 
 
 @app.get("/api/projects/papers/{paper_id}")

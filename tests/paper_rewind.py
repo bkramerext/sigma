@@ -177,6 +177,20 @@ class SavedPaperRewindTests(TestCase):
         self.assertEqual(papers._read_one(self.path, source_id), original)
         self.assertEqual(papers.get_pdf(self.path, source_id), self.pdf)
 
+    def test_restyle_rejects_missing_glyph_diagnostic(self) -> None:
+        def compiler(tex: str, **kwargs: object) -> bytes:
+            diagnostics = kwargs["diagnostics"]
+            assert isinstance(diagnostics, list)
+            diagnostics.append("Missing character: fixture")
+            return self.pdf
+
+        with (
+            patch.object(papers, "_compile_pdf", side_effect=compiler),
+            patch.object(papers, "_pdf_text_bounds_diagnostics", return_value=(1, [])),
+        ):
+            with self.assertRaisesRegex(ProjectError, "glyph warnings"):
+                asyncio.run(paper_restyle.compile_style("canonical", "academic"))
+
     def test_publication_style_checkpoint_roundtrip_and_restart(self) -> None:
         with papers.paper_run_scope(uuid4().hex):
             self._new("typesetting")
