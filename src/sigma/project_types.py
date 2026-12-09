@@ -17,6 +17,7 @@ from typing import Any
 from uuid import uuid4
 
 from sigma.projects import ProjectError, projects_root
+from sigma.publication_styles import PublicationStyle, default_for_type
 
 MAX_ICON_BYTES = 512_000
 MAX_REFERENCES = 100
@@ -46,6 +47,7 @@ class ProjectType:
     research_standards_references: tuple[dict[str, str], ...] = ()
     publication_standards_references: tuple[dict[str, str], ...] = ()
     behavior: dict[str, bool] | None = None
+    publication_style_default: PublicationStyle | None = None
 
     def record(self) -> dict[str, Any]:
         result = dict(self.__dict__)
@@ -53,6 +55,8 @@ class ProjectType:
         result["publication_standards_references"] = list(self.publication_standards_references)
         result["icon"] = self.icon
         result["behavior"] = dict(self.behavior or {})
+        if self.publication_style_default is None:
+            result.pop("publication_style_default", None)
         return result
 
 
@@ -496,6 +500,9 @@ def resolve_type_metadata(
         icon=icon,
         research_standards_references=tuple(research),
         publication_standards_references=tuple(publication),
+        publication_style_default=default_for_type(
+            identifier, {key: value.based_on for key, value in definitions.items()}
+        ),
     )
 
 
@@ -625,6 +632,11 @@ def normalize_project_snapshot(value: Any, identifier: str) -> dict[str, Any] | 
             "user_defined": value["user_defined"],
             "based_on": value.get("based_on"),
             "origin": value.get("origin"),
+            **(
+                {"publication_style_default": value["publication_style_default"]}
+                if value.get("publication_style_default") in ("academic", "report")
+                else {}
+            ),
             "icon": _validate_icon(value.get("icon")),
             "research_standards_references": list(
                 _validate_references(value["research_standards_references"], "Research references")
