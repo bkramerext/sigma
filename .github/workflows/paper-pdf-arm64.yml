@@ -46,6 +46,7 @@ jobs:
           from pathlib import Path
           from sigma.paper_publication_template import canonical_tex, render_tex
           from sigma.paper_restyle import compile_style
+          from sigma.projects import ProjectError
           canonical = Path("tests/fixtures/report-style-smoke.tex").read_text()
           assert canonical_tex(render_tex(canonical, "report"), "report") == canonical
           async def main():
@@ -55,6 +56,17 @@ jobs:
                   assert receipt["page_count"] >= 1
                   Path(f"/tmp/sigma-style-smoke/production-{style}.pdf").write_bytes(pdf)
                   print(f"{style}: {receipt['page_count']} pages, layout checks passed", flush=True)
+              bad = canonical.replace(
+                  r"\texttt{\textbackslash{}frac\{1\}\{2\}}",
+                  r"\textbackslash{}frac\{1\}\{2\}",
+              )
+              assert bad != canonical
+              try:
+                  await compile_style(bad, "report")
+              except ProjectError as exc:
+                  assert "possible printed math commands" in str(exc), str(exc)
+              else:
+                  raise AssertionError("Literal unrendered math was accepted")
           asyncio.run(main())
           PY
       - name: Retain synthetic visual acceptance evidence
