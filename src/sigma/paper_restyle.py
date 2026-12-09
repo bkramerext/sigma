@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import hashlib
+import logging
+import re
 import time
 from copy import deepcopy
 from typing import Any
@@ -50,6 +53,69 @@ def _fence_reservation(path: str, request_id: str, *, published: bool = False) -
             )
 
 
+def _safe_layout_categories(
+    pages: int, box_warnings: list[str], pdf_warnings: list[str], missing: list[str]
+) -> list[str]:
+    """Return only controlled categories, bounded counts and numeric locations.
+
+    Compiler messages can contain TeX excerpts and PDFium overlap warnings
+    include actual glyph pairs. Never copy either into logs or error metadata.
+    """
+    groups: dict[str, list[str]] = {}
+
+    def add(category: str, location: str = "") -> None:
+        groups.setdefault(category, []).append(location)
+
+    if pages < 1:
+        add("no PDF pages")
+    for line in box_warnings:
+        box = re.search(r"\b(Overfull|Underfull)\s+\\([hv])box\b", line, re.IGNORECASE)
+        if box is None:
+            add("unclassified TeX layout warning")
+            continue
+        kind = box.group(1).lower()
+        axis = "horizontal" if box.group(2).lower() == "h" else "vertical"
+        location = ""
+        if kind == "overfull":
+            amount = re.search(r"\(([0-9]{1,7}(?:\.[0-9]{1,6})?)pt too (?:wide|high)\)", line)
+            if amount:
+                location = f"{amount.group(1)} pt"
+        else:
+            badness = re.search(r"\bbadness\s+([0-9]{1,5})\b", line, re.IGNORECASE)
+            if badness:
+                location = f"badness {badness.group(1)}"
+        add(f"{kind} {axis} box", location)
+
+    geometry_categories = (
+        ("Potential obscured text", "overlapping glyphs"),
+        ("extends beyond horizontal page bounds", "horizontal page overflow"),
+        ("extends beyond vertical page bounds", "vertical page overflow"),
+        ("has no inspectable glyph bounds", "uninspectable glyph bounds"),
+        ("Potential unrendered mathematical TeX", "possible printed math commands"),
+        ("Rendered math inspection reached", "math inspection limit"),
+        ("PDF geometry inspection reached", "geometry inspection limit"),
+        ("Text overlap inspection reached", "overlap inspection limit"),
+    )
+    for line in pdf_warnings:
+        category = next(
+            (label for fragment, label in geometry_categories if fragment in line),
+            "unclassified PDF inspection warning",
+        )
+        page = re.search(r"\bPDF page ([0-9]{1,7})\b", line)
+        add(category, f"page {int(page.group(1))}" if page else "")
+    for _ in missing:
+        add("missing glyph")
+
+    # Counts describe the warnings actually returned by the bounded inspections.
+    # Only the first three distinct numeric locations per category are exposed.
+    result: list[str] = []
+    for category, locations in groups.items():
+        examples = list(dict.fromkeys(value for value in locations if value))[:3]
+        detail = f"; {', '.join(examples)}" if examples else ""
+        result.append(f"{category} ({len(locations)}{detail})")
+    return result
+
+
 async def compile_style(
     canonical: str, style: PublicationStyle
 ) -> tuple[str, bytes, dict[str, Any]]:
@@ -82,15 +148,24 @@ async def compile_style(
     if not pdf.startswith(b"%PDF-"):
         raise ProjectError("Publication style produced an invalid PDF.")
     pages, pdf_warnings = await asyncio.to_thread(papers._pdf_text_bounds_diagnostics, pdf)
-    warnings = list(
-        dict.fromkeys([*papers._publication_layout_warnings(diagnostics), *pdf_warnings])
-    )
+    box_warnings = papers._publication_layout_warnings(diagnostics)
+    warnings = list(dict.fromkeys([*box_warnings, *pdf_warnings]))
     # Missing glyphs are content loss even if the engine exits successfully.
     missing = [line for line in diagnostics if "missing character" in line.casefold()]
     if pages < 1 or warnings or missing:
+        categories = _safe_layout_categories(pages, box_warnings, pdf_warnings, missing)
+        logging.getLogger("sigma.lifecycle").warning(
+            "paper.publication_style_validation_failed style=%s pages=%d categories=%s",
+            style,
+            pages,
+            "; ".join(categories),
+        )
+        detail = "; ".join(categories[:3])
+        if len(categories) > 3:
+            detail += f"; {len(categories) - 3} more categories"
         raise ProjectError(
-            "Publication style has unresolved PDF layout or glyph warnings. "
-            "The accepted source remains unchanged."
+            "Publication style has unresolved PDF layout or glyph warnings: "
+            f"{detail}. The accepted source remains unchanged."
         )
     return tex, pdf, {"page_count": pages, "compiler_diagnostics": diagnostics[:100]}
 
@@ -240,3 +315,40 @@ async def create(
             papers._save(path, record, pdf)
             _fence_reservation(path, request_id, published=True)
         return {"paper_id": request_id, "created": True, "generation": generation}
+
+
+
+async def diagnose_checkpoint(path: str, run_id: str) -> dict[str, Any]:
+    """Compile a verified ready canonical checkpoint without publishing or AI."""
+    with papers.paper_run_scope(run_id):
+        work = papers._load_work(path)
+        checkpoint = (work or {}).get("pdf_checkpoint")
+        if not isinstance(checkpoint, dict) or checkpoint.get("ready") is not True:
+            raise ProjectError("No ready canonical PDF checkpoint; do not restart earlier stages.")
+        # Check the existing canonical PDF identity before using its saved TeX.
+        papers._load_pdf_pass(path, checkpoint)
+        _, _, receipt = await compile_style(checkpoint["tex"], "report")
+        return {"page_count": receipt["page_count"]}
+
+
+def _main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Provider-free Report diagnostic from a stopped canonical PDF checkpoint."
+    )
+    parser.add_argument("project", help="Local project path")
+    parser.add_argument("run_id", help="Exact stopped Paper run ID (32 lowercase hex digits)")
+    args = parser.parse_args()
+    try:
+        receipt = asyncio.run(diagnose_checkpoint(args.project, args.run_id))
+    except ProjectError as exc:
+        print(str(exc))
+        return 1
+    except ValueError:
+        print("Checkpoint or run identity is invalid; no publication was created.")
+        return 1
+    print(f"Report validation passed: {receipt['page_count']} pages. No publication was created.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

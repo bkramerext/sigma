@@ -183,6 +183,67 @@ def test_linux_report_fonts_reject_missing_corrupt_and_wrong_faces() -> None:
                 assert not report_fonts._valid_linux_face(regular)
 
 
+def test_report_layout_failure_categories_are_private_and_checkpoint_retry_is_local() -> None:
+    import asyncio
+
+    from sigma import paper_restyle, papers
+    from sigma.projects import ProjectError
+
+    canonical = "\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n"
+    checkpoint = {"ready": True, "tex": canonical}
+    work = {"pdf_checkpoint": checkpoint}
+    raw_box = r"Overfull \hbox (12.345pt too wide) in paragraph PRIVATE MANUSCRIPT"
+    raw_glyph = "Missing character: PRIVATE GLYPH"
+    raw_overlap = "Potential obscured text on PDF page 7: glyphs 'PRIVATE' and 'SECRET'"
+    categories = paper_restyle._safe_layout_categories(8, [raw_box], [raw_overlap], [raw_glyph])
+    assert categories == [
+        "overfull horizontal box (1; 12.345 pt)",
+        "overlapping glyphs (1; page 7)",
+        "missing glyph (1)",
+    ]
+
+    def compile_fixture(tex, **kwargs):
+        assert "SIGMA REPORT STYLE" in tex
+        kwargs["diagnostics"].extend([raw_box, raw_glyph])
+        return b"%PDF-fixture"
+
+    with (
+        patch.object(papers, "_load_work", return_value=work),
+        patch.object(papers, "_load_pdf_pass", return_value=b"%PDF-canonical") as verified,
+        patch.object(papers, "_compile_pdf", side_effect=compile_fixture),
+        patch.object(papers, "_pdf_text_bounds_diagnostics", return_value=(8, [raw_overlap])),
+        patch.object(papers, "_save_work", side_effect=AssertionError("checkpoint write")),
+        patch.object(papers, "_provider_structured", side_effect=AssertionError("paid call")),
+        patch.object(paper_restyle.logging, "getLogger") as logger,
+    ):
+        try:
+            asyncio.run(paper_restyle.diagnose_checkpoint("fixture", "a" * 32))
+        except ProjectError as exc:
+            message = str(exc)
+            for category in categories:
+                assert category in message
+            assert "accepted source remains unchanged" in message
+            assert "PRIVATE" not in message and "SECRET" not in message
+        else:
+            raise AssertionError("Layout and glyph failures must prevent publication")
+        verified.assert_called_once_with("fixture", checkpoint)
+        logged = str(logger.return_value.warning.call_args)
+        assert "PRIVATE" not in logged and "SECRET" not in logged
+        assert "overlapping glyphs" in logged
+    assert work == {"pdf_checkpoint": {"ready": True, "tex": canonical}}
+
+    with (
+        patch.object(papers, "_load_work", return_value={"pdf_checkpoint": {"ready": False}}),
+        patch.object(papers, "_compile_pdf", side_effect=AssertionError("unexpected compile")),
+    ):
+        try:
+            asyncio.run(paper_restyle.diagnose_checkpoint("fixture", "a" * 32))
+        except ProjectError as exc:
+            assert "No ready canonical PDF checkpoint" in str(exc)
+        else:
+            raise AssertionError("An incomplete checkpoint must not trigger authoring")
+
+
 def test_report_font_failure_and_revision_roundtrip() -> None:
     from sigma import paper_publication_template as template
     from sigma.project_reports import _safe_tectonic_failure_summary
@@ -617,6 +678,7 @@ def main() -> None:
     test_tectonic_failure_hides_raw_output_but_records_backend_diagnostics()
     test_macos_report_fonts_verified_setup_and_read_only_staging()
     test_linux_report_fonts_reject_missing_corrupt_and_wrong_faces()
+    test_report_layout_failure_categories_are_private_and_checkpoint_retry_is_local()
     test_report_font_failure_and_revision_roundtrip()
     test_pdf_compiler_unrecognized_error_never_echoes_manuscript()
     test_pdf_compiler_architecture_failure_is_classified_without_source_leak()
