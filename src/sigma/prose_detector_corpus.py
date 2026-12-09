@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
+
 from sigma.prose_detector import Field, Span
 
 # Each tuple: category, stipulated facts/context, defect, meaningful alternative.
@@ -100,19 +102,18 @@ def development_seed() -> tuple[tuple[Field, ...], tuple[Span, ...], tuple[Span,
     controls: list[Span] = []
     for index, (category, context, defect, control) in enumerate(CASES):
         family = f"synthetic-{index:02d}"
-        # Context is part of the input, not an extra scored span. The prefix
-        # keeps the judgments grounded; only the excerpt is annotated.
+        # Context is supplied separately and is not eligible for detection.
         for excerpt, labels in ((defect, positives), (control, controls)):
-            text = f"{context}\n\n{excerpt}"
-            field = Field(f"m{len(fields):03d}", family, "development", "body", text)
+            opaque = sha256(f"{family}:{excerpt}".encode()).hexdigest()[:20]
+            field = Field(opaque, family, "development", "body", excerpt, context)
             fields.append(field)
             labels.append(
                 Span(
                     field.manuscript,
                     field.path,
                     category,
-                    len(context) + 2,
-                    len(text),
+                    0,
+                    len(excerpt),
                     excerpt,
                 )
             )

@@ -7,7 +7,7 @@ fidelity or independently established editorial quality.
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass
 from hashlib import sha256
 from itertools import groupby
@@ -27,6 +27,7 @@ class Field:
     split: Split
     path: str
     text: str
+    context: str = ""
 
     @property
     def key(self) -> FieldKey:
@@ -103,7 +104,12 @@ def inventory(fields: tuple[Field, ...]) -> dict[FieldKey, Field]:
 def detector_packet(fields: tuple[Field, ...]) -> list[dict[str, str]]:
     """Only expose text and stable field identities, never labels or split membership."""
     return [
-        {"manuscript": field.manuscript, "path": field.path, "text": field.text}
+        {
+            "manuscript": field.manuscript,
+            "path": field.path,
+            "text": field.text,
+            "context": field.context,
+        }
         for _, field in sorted(inventory(fields).items())
     ]
 
@@ -151,24 +157,45 @@ def _match_count(gold: tuple[Span, ...], predicted: tuple[Span, ...], *, exact: 
     """
     left = sorted(gold)
     right = sorted(predicted)
+    # Bound comparisons per field/category; overflow is a visible unavailable
+    # result, not a partial score. Traverse augmenting paths iteratively.
+    if len(left) * len(right) > 2_000_000:
+        raise ValueError("Span matching comparison budget exceeded")
     neighbors = [
         [j for j, candidate in enumerate(right) if _matches(label, candidate, exact=exact)]
         for label in left
     ]
     owner: dict[int, int] = {}
-
-    def augment(i: int, visited: set[int]) -> bool:
-        for j in neighbors[i]:
-            if j in visited:
+    assigned: dict[int, int] = {}
+    for root in range(len(left)):
+        queue = deque([root])
+        parents: dict[int, int] = {}
+        seen_left = {root}
+        while queue:
+            i = queue.popleft()
+            for j in neighbors[i]:
+                if j in parents:
+                    continue
+                parents[j] = i
+                if j not in owner:
+                    # Reverse the alternating path.
+                    while True:
+                        i = parents[j]
+                        previous = assigned.get(i)
+                        owner[j] = i
+                        assigned[i] = j
+                        if previous is None:
+                            break
+                        j = previous
+                    queue.clear()
+                    break
+                next_left = owner[j]
+                if next_left not in seen_left:
+                    seen_left.add(next_left)
+                    queue.append(next_left)
+            else:
                 continue
-            visited.add(j)
-            if j not in owner or augment(owner[j], visited):
-                owner[j] = i
-                return True
-        return False
-
-    for i in range(len(left)):
-        augment(i, set())
+            break
     return len(owner)
 
 
@@ -181,7 +208,12 @@ def score(
     scanned_fields: tuple[FieldKey, ...],
     exact: bool = False,
 ) -> dict[str, Counts]:
-    """Score one completely scanned split; malformed or incomplete runs fail closed."""
+    """Score editable text only; context is never an eligible span.
+
+    Control alarms count any matching detection, independently of whether that
+    detection also matches gold. Strict and relaxed modes apply to both.
+    Malformed or incomplete runs fail closed.
+    """
     by_key = inventory(fields)
     if len({field.split for field in fields}) != 1:
         raise ValueError("Score one corpus split at a time")

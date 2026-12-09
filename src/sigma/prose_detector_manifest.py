@@ -73,9 +73,7 @@ def _verdict(value: str) -> bool:
     return value in ("positive", "negative", "ambiguous")
 
 
-def adjudicated_gold(
-    fields: tuple[Field, ...], annotations: tuple[Annotation, ...]
-) -> Gold:
+def adjudicated_gold(fields: tuple[Field, ...], annotations: tuple[Annotation, ...]) -> Gold:
     """Only designated anchors count as occurrences; support spans are evidence.
 
     Disagreements require a distinct adjudicator. Ambiguous anchors remain
@@ -112,9 +110,9 @@ def adjudicated_gold(
             raise ValueError("Final verdict contradicts unanimous votes")
         if len(agreed) > 1 and row.adjudicator in reviewers:
             raise ValueError("Disagreement requires an independent adjudicator")
-        {"positive": positive, "negative": negative, "ambiguous": ambiguous}[
-            row.verdict
-        ].append(row.anchor)
+        {"positive": positive, "negative": negative, "ambiguous": ambiguous}[row.verdict].append(
+            row.anchor
+        )
     return Gold(tuple(sorted(positive)), tuple(sorted(negative)), tuple(sorted(ambiguous)))
 
 
@@ -138,15 +136,29 @@ def seal(
             or source.kind not in ("natural", "synthetic")
         ):
             raise ValueError("Invalid source provenance")
-    if not _nonblank(
-        protocol.detector_prompt,
-        protocol.author_prompt,
-        protocol.review_prompt,
-        protocol.model_configuration,
-        protocol.measurement_rules,
-        protocol.gate_rules,
-    ) or type(protocol.order_seed) is not int:
+    if (
+        not _nonblank(
+            protocol.detector_prompt,
+            protocol.author_prompt,
+            protocol.review_prompt,
+            protocol.model_configuration,
+            protocol.measurement_rules,
+            protocol.gate_rules,
+        )
+        or type(protocol.order_seed) is not int
+    ):
         raise ValueError("Incomplete frozen protocol")
+    # Fail closed on exact nonempty duplicate editable text across splits.
+    # A future reviewed boilerplate exception must be explicit and sealed.
+    text_splits: dict[str, str] = {}
+    for field in fields:
+        if field.text.strip() and text_splits.setdefault(field.text, field.split) != field.split:
+            raise ValueError("Exact text leaks across corpus splits")
+    reference_families: dict[str, str] = {}
+    for source in sources:
+        family = next(field.family for field in fields if field.manuscript == source.manuscript)
+        if reference_families.setdefault(source.reference, family) != family:
+            raise ValueError("Source reference assigned to multiple families")
     adjudicated_gold(fields, annotations)
 
     # Normalize input ordering without normalizing text or Unicode. Changes to

@@ -85,7 +85,10 @@ class DetectorTests(unittest.TestCase):
 
     def test_label_free_packet_and_digests(self):
         self.assertTrue(
-            all(set(row) == {"manuscript", "path", "text"} for row in detector_packet(self.fields))
+            all(
+                set(row) == {"manuscript", "path", "text", "context"}
+                for row in detector_packet(self.fields)
+            )
         )
         self.assertEqual(field_digests(self.fields), field_digests(tuple(reversed(self.fields))))
         first = self.fields[0]
@@ -102,8 +105,8 @@ class DetectorTests(unittest.TestCase):
 
         # G0 matches both P0 and P1; G1 matches only P0. A greedy
         # first-choice algorithm can lose a match.
-        gold = (span(0, 4), span(2, 6))
-        predictions = (span(0, 6), span(0, 2))
+        gold = (span(0, 2), span(0, 3))
+        predictions = (span(0, 2), span(1, 2))
         result = score((field,), gold, predictions, (), scanned_fields=(field.key,))
         reversed_result = score(
             (field,),
@@ -115,7 +118,37 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual(result[category].tp, 2)
         self.assertEqual(result, reversed_result)
         exact = score((field,), gold, predictions, (), scanned_fields=(field.key,), exact=True)
-        self.assertEqual(exact[category].tp, 0)
+        self.assertEqual(exact[category].tp, 1)
+
+    def test_context_is_not_scored(self):
+        field = Field("m", "f", "development", "body", "A result.", "An empty phrase.")
+        self.assertEqual(detector_packet((field,))[0]["context"], field.context)
+        hit = Span("m", "body", "empty_ending", 0, 16, field.context)
+        with self.assertRaisesRegex(ValueError, "quotation"):
+            score((field,), (), (hit,), (), scanned_fields=(field.key,))
+
+    def test_control_alarm_independent_of_false_positive(self):
+        field = Field("m", "f", "development", "body", "abcdefgh")
+        category = "forced_contrast"
+
+        def span(start: int, end: int) -> Span:
+            return Span("m", "body", category, start, end, field.text[start:end])
+
+        result = score(
+            (field,), (span(0, 4),), (span(0, 8),), (span(4, 8),), scanned_fields=(field.key,)
+        )[category]
+        self.assertEqual((result.tp, result.fp, result.false_alarms), (1, 0, 1))
+
+    def test_dense_matching_and_budget(self):
+        field = Field("m", "f", "development", "body", "x" * 3500)
+        category = "forced_contrast"
+        gold = tuple(
+            Span("m", "body", category, 0, end, field.text[:end]) for end in range(2000, 3001)
+        )
+        result = score((field,), gold, gold, (), scanned_fields=(field.key,))
+        self.assertEqual(result[category].tp, len(gold))
+        with self.assertRaisesRegex(ValueError, "comparison budget"):
+            score((field,), gold, gold * 2, (), scanned_fields=(field.key,))
 
     def test_unicode_code_point_offsets(self):
         field = Field("m", "f", "development", "body", "é🙂 test")

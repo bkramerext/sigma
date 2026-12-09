@@ -21,7 +21,9 @@ class ManifestTests(unittest.TestCase):
             Field("m1", "source1", "holdout", "p1", "An empty ending."),
             Field("m1", "source1", "holdout", "p2", "An earlier claim."),
         )
-        self.source = Source("m1", "fictional fixture", "original", "science", "synthetic", "reader")
+        self.source = Source(
+            "m1", "fictional fixture", "original", "science", "synthetic", "reader"
+        )
         self.anchor = Span("m1", "p1", "empty_ending", 0, 16, "An empty ending.")
         self.support = Span("m1", "p2", "empty_ending", 0, 17, "An earlier claim.")
         self.row = Annotation(
@@ -55,9 +57,7 @@ class ManifestTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "independent adjudicator"):
             adjudicated_gold(self.fields, (row,))
-        gold = adjudicated_gold(
-            self.fields, (replace(row, adjudicator="r3", verdict="ambiguous"),)
-        )
+        gold = adjudicated_gold(self.fields, (replace(row, adjudicator="r3", verdict="ambiguous"),))
         self.assertEqual(gold.ambiguous, (self.anchor,))
         self.assertEqual(gold.positive, ())
 
@@ -104,6 +104,19 @@ class ManifestTests(unittest.TestCase):
                 digest,
                 self.fields,
                 (replace(self.source, commission="different reader"),),
+                (self.row,),
+                self.protocol,
+            )
+
+    def test_cross_split_duplicate_text_and_reference_rejected(self):
+        field = replace(self.fields[0], manuscript="m2", family="source2", split="development")
+        source = replace(self.source, manuscript="m2", reference="other source")
+        with self.assertRaisesRegex(ValueError, "Exact text leaks"):
+            seal((*self.fields, field), (self.source, source), (self.row,), self.protocol)
+        with self.assertRaisesRegex(ValueError, "multiple families"):
+            seal(
+                (*self.fields, replace(field, text="Different text")),
+                (self.source, replace(source, reference=self.source.reference)),
                 (self.row,),
                 self.protocol,
             )
