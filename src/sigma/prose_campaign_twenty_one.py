@@ -50,13 +50,17 @@ REPAIRS = (
     (("limitations", 0), LIMITATION),
     (
         ("sections", 2, "paragraphs", 2),
-        "The response commitment still depends on an armed attack against a covered "
-        "target in the covered area.",
+        (
+            "The response commitment still depends on an armed attack against a covered "
+            "target in the covered area."
+        ),
     ),
     (
         ("sections", 2, "paragraphs", 4),
-        "These institutional duties differ from those of individual shipmasters "
-        "and do not guarantee treatment.",
+        (
+            "These institutional duties differ from those of individual shipmasters "
+            "and do not guarantee treatment."
+        ),
     ),
 )
 

@@ -8,8 +8,8 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from hashlib import sha256
 from copy import deepcopy
+from hashlib import sha256
 from pathlib import Path
 from time import monotonic
 
@@ -70,94 +70,110 @@ REPAIRS = (
         1,
         1,
         "b4ba3dfcbbd461d54972a01d6db1ad8c678497a066bbdd48e19c67448942aae3",
-        "The wounded need urgent care. The facts of this fictional crisis do not show that "
-        "the Philippines must abandon the shoal to obtain adequate treatment. Beijing has "
-        "attached abandonment to its offer, and accepting the condition might still leave "
-        "patients without adequate treatment. Manila’s reasons for refusal and the medical "
-        "consequences of its choice require separate assessment. [C27; C24]",
+        (
+            "The wounded need urgent care. The facts of this fictional crisis do not show that "
+            "the Philippines must abandon the shoal to obtain adequate treatment. Beijing has "
+            "attached abandonment to its offer, and accepting the condition might still leave "
+            "patients without adequate treatment. Manila’s reasons for refusal and the medical "
+            "consequences of its choice require separate assessment. [C27; C24]"
+        ),
         "Restore the principal judgment at the opening.",
     ),
     (
         1,
         4,
         "d0a649814540c415fca421e0a019cab23d718b82a2a0ed98a6b7857ca4f6d8a3",
-        "The available evidence does not demonstrate that either Beijing’s offer or an "
-        "alternative can deliver medically adequate treatment in time through practicable, "
-        "lawfully authorized means. [C27; C24]",
+        (
+            "The available evidence does not demonstrate that either Beijing’s offer or an "
+            "alternative can deliver medically adequate treatment in time through practicable, "
+            "lawfully authorized means. [C27; C24]"
+        ),
         "Retain the finding about care feasibility without repeating the opening.",
     ),
     (
         2,
         2,
         "3fd13f45819eadbfd7b2809b8f675ca628606b66c99f0db5fbba50c2d0993716",
-        "The exercise leaves three possibilities open: qualifying care could be obtained "
-        "without abandonment, could be obtained only with abandonment, or could be "
-        "unavailable under the relevant constraints. Any proposed alternative requires "
-        "evidence that it meets the conditions for qualifying care. [C24; C26]",
+        (
+            "The exercise leaves three possibilities open: qualifying care could be obtained "
+            "without abandonment, could be obtained only with abandonment, or could be "
+            "unavailable under the relevant constraints. Any proposed alternative requires "
+            "evidence that it meets the conditions for qualifying care. [C24; C26]"
+        ),
         "Let the reader infer that an unproven possibility remains open.",
     ),
     (
         2,
         3,
         "f1c86fcf3016d1fc69558c09b1ed1d05b49b3a3f72acb01758fbc205c713ed4c",
-        "Evidence that one proposal would provide adequate and timely treatment for "
-        "particular patients cannot be combined with evidence of authority or cooperation for "
-        "a proposal with incompatible terms. Leaders must distinguish political opposition, "
-        "indispensable participation and legal authorization. A proposal fails as specified "
-        "if it depends on a contribution that cannot be secured. Political opposition alone "
-        "cannot show that an actor has legal authority or that its participation is "
-        "indispensable. Whether an actor may lawfully withhold a required contribution or can "
-        "obstruct other options requires separate assessment. [C20; C21]",
+        (
+            "Evidence that one proposal would provide adequate and timely treatment for "
+            "particular patients cannot be combined with evidence of authority or cooperation for "
+            "a proposal with incompatible terms. Leaders must distinguish political opposition, "
+            "indispensable participation and legal authorization. A proposal fails as specified "
+            "if it depends on a contribution that cannot be secured. Political opposition alone "
+            "cannot show that an actor has legal authority or that its participation is "
+            "indispensable. Whether an actor may lawfully withhold a required contribution or can "
+            "obstruct other options requires separate assessment. [C20; C21]"
+        ),
         "Restore the concrete example of incompatible evidence.",
     ),
     (
         3,
         4,
         "54bf48e94ea3b61db02915a9082f7e1b5f9ebd2344aa693cc9910b5029822be9",
-        "Article I requires peaceful settlement and restraint from threats or force "
-        "inconsistent with United Nations purposes; Article VI preserves Charter rights and "
-        "obligations. Article IV requires reporting the specified attacks and resulting "
-        "measures to the Security Council, and terminating those measures when the Council "
-        "has taken the measures necessary to restore and maintain international peace and "
-        "security. The treaty is therefore no freestanding authorization for an unspecified "
-        "response. (Mutual Defense Treaty, Arts. I, IV and VI, pp. 2–3; C18; C31.)",
+        (
+            "Article I requires peaceful settlement and restraint from threats or force "
+            "inconsistent with United Nations purposes; Article VI preserves Charter rights and "
+            "obligations. Article IV requires reporting the specified attacks and resulting "
+            "measures to the Security Council, and terminating those measures when the Council "
+            "has taken the measures necessary to restore and maintain international peace and "
+            "security. The treaty is therefore no freestanding authorization for an unspecified "
+            "response. (Mutual Defense Treaty, Arts. I, IV and VI, pp. 2–3; C18; C31.)"
+        ),
         "Remove an introductory signpost without changing the legal conditions.",
     ),
     (
         4,
         4,
         "1f8d49f619dc2eec8719f659b4e9ee5392db3113529f8c7754aaaf0ae4a3b02d",
-        "A reliable finding adverse to Chinese personnel would strengthen the basis for "
-        "holding their conduct to account. A finding adverse to Philippine personnel would "
-        "require equally serious revision of incompatible claims. Any improvement in "
-        "cooperation would depend on how the governments respond. Patients would still need "
-        "urgent care, the Philippine public would retain its interest in sovereign "
-        "decision-making, and others would face the risks of wider conflict. A governmental "
-        "agreement may be legitimate even when some groups bear serious costs. Leaders should "
-        "account for those costs; recognizing them gives no group a separate veto, and "
-        "legitimacy does not depend solely on favorable outcomes. [C12; C23; C16]",
+        (
+            "A reliable finding adverse to Chinese personnel would strengthen the basis for "
+            "holding their conduct to account. A finding adverse to Philippine personnel would "
+            "require equally serious revision of incompatible claims. Any improvement in "
+            "cooperation would depend on how the governments respond. Patients would still need "
+            "urgent care, the Philippine public would retain its interest in sovereign "
+            "decision-making, and others would face the risks of wider conflict. A governmental "
+            "agreement may be legitimate even when some groups bear serious costs. Leaders should "
+            "account for those costs; recognizing them gives no group a separate veto, and "
+            "legitimacy does not depend solely on favorable outcomes. [C12; C23; C16]"
+        ),
         "Recover the concrete attribution examples lost in C14.",
     ),
     (
         5,
         3,
         "7289e768d8a8564fabfba28c08385e1c5954f81b4014a5708f648cca29aacbb8",
-        "Leaders should record whose interests their choice protects, who bears the remaining "
-        "harm and why those burdens are justified. They should assess consultation, "
-        "reaffirmation, agreement and restraint by the obligations and effects of each, and "
-        "revise factual judgments when new evidence warrants it. An adverse outcome alone is "
-        "insufficient to conclude that a duty was breached, the original judgment was "
-        "unreasonable or a better alternative was available. [C15; C16; C23]",
+        (
+            "Leaders should record whose interests their choice protects, who bears the remaining "
+            "harm and why those burdens are justified. They should assess consultation, "
+            "reaffirmation, agreement and restraint by the obligations and effects of each, and "
+            "revise factual judgments when new evidence warrants it. An adverse outcome alone is "
+            "insufficient to conclude that a duty was breached, the original judgment was "
+            "unreasonable or a better alternative was available. [C15; C16; C23]"
+        ),
         "Keep the responsible actors explicit and vary the cadence.",
     ),
     (
         5,
         4,
         "fecadbc95fa272b6174a0ed8a24e8e7dd85e97b195d2fba1356f579f770d8af6",
-        "Leaders considering concession should explain what benefit they expect for patients, "
-        "what evidence supports it and what remains uncertain. For either choice, they should "
-        "assess its justification, compliance with applicable duties and the protection "
-        "actually achieved. [C15; C16]",
+        (
+            "Leaders considering concession should explain what benefit they expect for patients, "
+            "what evidence supports it and what remains uncertain. For either choice, they should "
+            "assess its justification, compliance with applicable duties and the protection "
+            "actually achieved. [C15; C16]"
+        ),
         "Delete the repeated instruction about refusal while preserving the three-way synthesis.",
     ),
 )

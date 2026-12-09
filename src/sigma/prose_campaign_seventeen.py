@@ -12,7 +12,8 @@ import sys
 from pathlib import Path
 from time import monotonic
 
-from sigma import memory_guard, paper_rewind, papers, prose_campaign_corpus as corpus
+from sigma import memory_guard, paper_rewind, papers
+from sigma import prose_campaign_corpus as corpus
 from sigma.openai_connection import auth_context
 from sigma.paper_editorial_revision import digest
 from sigma.projects import ProjectError, inspect_project
@@ -50,68 +51,80 @@ NEW_DEFECT = (
 RESIDUAL = "Both governments remain bound by applicable duties."
 REPAIRS = {
     "abstract": (
-        "In this fictional crisis at Second Thomas Shoal, Beijing offers assistance "
-        "on condition that the Philippines abandons the shoal. Manila refuses, and "
-        "wounded personnel on both sides need urgent care. It remains unclear whether "
-        "adequate treatment requires abandonment or whether accepting the condition "
-        "would secure treatment. Leaders should assess the medical consequences of "
-        "Manila’s refusal alongside its defense of Philippine decision-making authority. "
-        "Under the US–Philippines treaty, consultation need not await agreed attribution "
-        "of a completed armed attack; the response commitment has separate conditions "
-        "and prescribes no automatic military action. The available material leaves "
-        "maritime-assistance duties unresolved. Leaders should explain the duties and "
-        "evidence supporting their choices and identify who remains exposed to harm "
-        "despite a justified decision or political agreement.",
+        (
+            "In this fictional crisis at Second Thomas Shoal, Beijing offers assistance "
+            "on condition that the Philippines abandons the shoal. Manila refuses, and "
+            "wounded personnel on both sides need urgent care. It remains unclear whether "
+            "adequate treatment requires abandonment or whether accepting the condition "
+            "would secure treatment. Leaders should assess the medical consequences of "
+            "Manila’s refusal alongside its defense of Philippine decision-making authority. "
+            "Under the US–Philippines treaty, consultation need not await agreed attribution "
+            "of a completed armed attack; the response commitment has separate conditions "
+            "and prescribes no automatic military action. The available material leaves "
+            "maritime-assistance duties unresolved. Leaders should explain the duties and "
+            "evidence supporting their choices and identify who remains exposed to harm "
+            "despite a justified decision or political agreement."
+        ),
         ["defensive_qualification", "abstract_accumulation", "choppy_rhythm"],
         "Preserve the actor-led opening while removing stacked negatives.",
     ),
     "methods.1": (
-        "The analysis treats the fictional incident and government reactions as "
-        "stipulations and the supplied documents as attributed sources for legal and "
-        "institutional claims. It compares whether patients could receive qualifying "
-        "care with or without abandonment, including the possibility that such care "
-        "is unavailable. It examines how a reliable responsibility finding accepted "
-        "by all governments would affect accountability while the injuries and Beijing’s "
-        "condition remain fixed. It reads the treaty’s consultation and response "
-        "provisions separately and identifies gaps that prevent applying the maritime "
-        "assistance provisions to this incident.",
+        (
+            "The analysis treats the fictional incident and government reactions as "
+            "stipulations and the supplied documents as attributed sources for legal and "
+            "institutional claims. It compares whether patients could receive qualifying "
+            "care with or without abandonment, including the possibility that such care "
+            "is unavailable. It examines how a reliable responsibility finding accepted "
+            "by all governments would affect accountability while the injuries and Beijing’s "
+            "condition remain fixed. It reads the treaty’s consultation and response "
+            "provisions separately and identifies gaps that prevent applying the maritime "
+            "assistance provisions to this incident."
+        ),
         ["abstract_accumulation", "choppy_rhythm"],
         "Describe the actual analytical procedure in ordinary language.",
     ),
     "limitations.1": (
-        "The supplied facts do not show whether qualifying care is attainable, or "
-        "whether obtaining it would require abandonment.",
+        (
+            "The supplied facts do not show whether qualifying care is attainable, or "
+            "whether obtaining it would require abandonment."
+        ),
         ["defensive_qualification", "abstract_accumulation"],
         "State the evidentiary limit once.",
     ),
     "limitations.4": (
-        "The analysis relies on supplied excerpts without fresh retrieval or independent "
-        "authentication. The institutional examples do not demonstrate a feasible "
-        "remedy for this crisis.",
+        (
+            "The analysis relies on supplied excerpts without fresh retrieval or independent "
+            "authentication. The institutional examples do not demonstrate a feasible "
+            "remedy for this crisis."
+        ),
         ["abstract_accumulation"],
         "Explain the source boundary directly.",
     ),
     "s2.p3": (
-        "Evidence that one proposal would provide adequate and timely treatment for "
-        "particular patients cannot be combined with evidence of authority or cooperation "
-        "for a proposal with incompatible terms. Leaders need evidence of practical "
-        "availability for that same proposal and must identify whose participation or "
-        "authorization is indispensable. A proposal that depends on an unavailable "
-        "contribution is unworkable. Political opposition alone cannot determine whether "
-        "an actor’s consent is legally required or its participation indispensable. "
-        "Whether an actor may lawfully withhold a required contribution or can obstruct "
-        "other options requires separate assessment. [C20; C21]",
+        (
+            "Evidence that one proposal would provide adequate and timely treatment for "
+            "particular patients cannot be combined with evidence of authority or cooperation "
+            "for a proposal with incompatible terms. Leaders need evidence of practical "
+            "availability for that same proposal and must identify whose participation or "
+            "authorization is indispensable. A proposal that depends on an unavailable "
+            "contribution is unworkable. Political opposition alone cannot determine whether "
+            "an actor’s consent is legally required or its participation indispensable. "
+            "Whether an actor may lawfully withhold a required contribution or can obstruct "
+            "other options requires separate assessment. [C20; C21]"
+        ),
         ["defensive_qualification", "abstract_accumulation"],
         "Recover C15's concrete incompatible-evidence example and retain practical availability.",
     ),
     "s2.p4": (
-        "A workable proposal involving abandonment would demonstrate a potential "
-        "benefit, while the feasibility of alternatives would remain unresolved. "
-        "Even if abandonment were necessary, Philippine acceptance would leave other "
-        "required decisions, capabilities and contributions to be secured. Leaders "
-        "could judge whether the political cost achieved its humanitarian purpose "
-        "by determining whether patients received adequate treatment in time. "
-        "Even adequate care could not guarantee survival. [C24–C26]",
+        (
+            "A workable proposal involving abandonment would demonstrate a potential "
+            "benefit, while the feasibility of alternatives would remain unresolved. "
+            "Even if abandonment were necessary, Philippine acceptance would leave other "
+            "required decisions, capabilities and contributions to be secured. Leaders "
+            "could judge whether the political cost achieved its humanitarian purpose "
+            "by determining whether patients received adequate treatment in time. "
+            "Even adequate care could not guarantee survival. [C24–C26]"
+        ),
         ["abstract_accumulation", "choppy_rhythm"],
         "Make the test for actual benefit easier to read without promising survival.",
     ),

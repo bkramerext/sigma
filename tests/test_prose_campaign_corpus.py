@@ -9,10 +9,10 @@ from sigma.prose_campaign_corpus import (
     CASES,
     SampleEdit,
     SampleEdits,
+    SampleReviews,
     author_packet,
     evaluate,
     judge_packet,
-    SampleReviews,
 )
 from sigma.prose_campaign_ten import ANTIPATTERNS
 

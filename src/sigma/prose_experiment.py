@@ -22,8 +22,13 @@ from sigma.openai_connection import auth_context
 from sigma.paper_editorial_revision import Strict, digest
 from sigma.projects import ProjectError, inspect_project
 from sigma.proposals import configuration
-from sigma.standalone_paper_revision import RunTrace, _git_revision, _json
-from sigma.standalone_paper_revision import _output_directory, _write_json
+from sigma.standalone_paper_revision import (
+    RunTrace,
+    _git_revision,
+    _json,
+    _output_directory,
+    _write_json,
+)
 
 BASELINE_SHA = "02c1a4cb8814cd8ad610c15da0b63447f309818475af5ae61c2972a23b0e1371"
 # Fixed before generation; development sample, not a representative statistical survey.
@@ -736,9 +741,9 @@ def pair_metrics(
                 re.findall(r"\bC\d+\b", text) == re.findall(r"\bC\d+\b", versions["original"][pid])
                 for pid, text in passages.items()
             ),
-            "neither": len(re.findall(r"\bneither\b", text, re.I)),
-            "nor": len(re.findall(r"\bnor\b", text, re.I)),
-            "establish_variants": len(re.findall(r"\bestablish\w*\b", text, re.I)),
+            "neither": len(re.findall(r"\bneither\b", text, re.IGNORECASE)),
+            "nor": len(re.findall(r"\bnor\b", text, re.IGNORECASE)),
+            "establish_variants": len(re.findall(r"\bestablish\w*\b", text, re.IGNORECASE)),
         }
     return {
         "calibration_passed": bool(calibration) and all(calibration),
@@ -1323,7 +1328,7 @@ async def experiment(
     except asyncio.CancelledError:
         metadata["status"] = "interrupted"
         code = 130
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - preserve failed experiment receipts
         metadata["status"] = "failed"
         metadata["error_type"] = type(exc).__name__
         metadata["error_message"] = (

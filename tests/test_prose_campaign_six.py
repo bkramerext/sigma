@@ -2,18 +2,18 @@
 
 import unittest
 
+from sigma.projects import ProjectError
+from sigma.prose_campaign_five import PurposeVerdict, PurposeVerdicts
 from sigma.prose_campaign_six import (
     ARMS,
     ExpositionPlan,
     author_packet,
     author_prompt,
+    purpose_result,
     style_packet,
     style_result,
-    purpose_result,
 )
-from sigma.prose_campaign_five import PurposeVerdict, PurposeVerdicts
 from sigma.prose_campaign_two import StyleVerdict, StyleVerdicts
-from sigma.projects import ProjectError
 
 
 class WholeManuscriptTests(unittest.TestCase):

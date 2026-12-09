@@ -36,8 +36,10 @@ COMMAND_DETAILS = {
     "revise_paper": (
         "Run the current Editorial Revision on a saved paper without publishing it.",
         "./sigma revise_paper projects/demo.sigma 17",
-        "Uses configured AI provider calls. Writes a separate review artifact and checkpoint; "
-        "does not regenerate research, typeset, score, or publish.",
+        (
+            "Uses configured AI provider calls. Writes a separate review artifact and checkpoint; "
+            "does not regenerate research, typeset, score, or publish."
+        ),
     ),
     "init": (
         "Create and initialize a project at an explicit path.",

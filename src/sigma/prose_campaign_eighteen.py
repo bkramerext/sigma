@@ -70,34 +70,40 @@ REPAIRS = {
         "Use a literal geographic description while retaining project and version identity.",
     ),
     "methods.1": (
-        "The analysis treats the fictional incident and government reactions as "
-        "stipulations and uses the supplied documents for attributed legal and "
-        "institutional claims. It compares the possibilities for obtaining qualifying "
-        "care with or without abandonment, including the possibility that such care "
-        "is unavailable, and examines how agreed attribution would affect accountability "
-        "while injuries and Beijing’s condition remain fixed. The legal assessment "
-        "reads consultation and response provisions separately and identifies gaps "
-        "that prevent applying maritime assistance provisions to this incident.",
+        (
+            "The analysis treats the fictional incident and government reactions as "
+            "stipulations and uses the supplied documents for attributed legal and "
+            "institutional claims. It compares the possibilities for obtaining qualifying "
+            "care with or without abandonment, including the possibility that such care "
+            "is unavailable, and examines how agreed attribution would affect accountability "
+            "while injuries and Beijing’s condition remain fixed. The legal assessment "
+            "reads consultation and response provisions separately and identifies gaps "
+            "that prevent applying maritime assistance provisions to this incident."
+        ),
         ["choppy_rhythm", "abstract_accumulation"],
         "Vary sentence structure while preserving the actual analytical method.",
     ),
     "limitations.2": (
-        "The analysis leaves responsibility for the clash, treaty compliance or breach, "
-        "Article 98’s application, territorial entitlement and the legality of "
-        "unspecified responses unresolved.",
+        (
+            "The analysis leaves responsibility for the clash, treaty compliance or breach, "
+            "Article 98’s application, territorial entitlement and the legality of "
+            "unspecified responses unresolved."
+        ),
         ["signposting", "defensive_qualification"],
         "State the unresolved questions rather than announcing the distinction.",
     ),
     "s1.p2": (
-        "Wounded personnel on both sides warrant urgent attention according to need, "
-        "regardless of unresolved responsibility for the confrontation. The parties "
-        "may bear different responsibility for the clash and different duties toward "
-        "the wounded; leaders must also determine who has authority to take any "
-        "proposed action. Deterioration of the BRP Sierra Madre raises legitimate "
-        "safety concerns, but the exercise supplies no fixed deadline and does not "
-        "show that the outpost is already unsafe or certain to collapse. An unsupported "
-        "deadline could turn legitimate urgency into a false claim that only one "
-        "political choice remains. [Exercise stipulations; C28; C29]",
+        (
+            "Wounded personnel on both sides warrant urgent attention according to need, "
+            "regardless of unresolved responsibility for the confrontation. The parties "
+            "may bear different responsibility for the clash and different duties toward "
+            "the wounded; leaders must also determine who has authority to take any "
+            "proposed action. Deterioration of the BRP Sierra Madre raises legitimate "
+            "safety concerns, but the exercise supplies no fixed deadline and does not "
+            "show that the outpost is already unsafe or certain to collapse. An unsupported "
+            "deadline could turn legitimate urgency into a false claim that only one "
+            "political choice remains. [Exercise stipulations; C28; C29]"
+        ),
         ["choppy_rhythm"],
         "Connect closely related statements without dropping any safety qualification.",
     ),
@@ -107,43 +113,51 @@ REPAIRS = {
         "Use a descriptive heading that names the actual comparison.",
     ),
     "s2.p2": (
-        "Patients could receive qualifying care without abandonment, only with "
-        "abandonment, or not at all under the relevant constraints. The exercise "
-        "does not show which possibility applies. [C24; C26]",
+        (
+            "Patients could receive qualifying care without abandonment, only with "
+            "abandonment, or not at all under the relevant constraints. The exercise "
+            "does not show which possibility applies. [C24; C26]"
+        ),
         ["artificial_symmetry", "defensive_qualification", "choppy_rhythm"],
         "Express all three possibilities without repeated clauses or proof narration.",
     ),
     "s2.p3": (
-        "Evidence that one proposal would provide adequate and timely treatment for "
-        "particular patients cannot be combined with evidence of authority or cooperation "
-        "for a proposal with incompatible terms. Leaders need evidence of practical "
-        "availability for that same proposal and must identify whose participation "
-        "is indispensable and whose authorization is legally required. Political "
-        "opposition alone cannot determine either question. Whether an actor may "
-        "lawfully withhold a required contribution or can obstruct other options "
-        "requires separate assessment. [C20; C21]",
+        (
+            "Evidence that one proposal would provide adequate and timely treatment for "
+            "particular patients cannot be combined with evidence of authority or cooperation "
+            "for a proposal with incompatible terms. Leaders need evidence of practical "
+            "availability for that same proposal and must identify whose participation "
+            "is indispensable and whose authorization is legally required. Political "
+            "opposition alone cannot determine either question. Whether an actor may "
+            "lawfully withhold a required contribution or can obstruct other options "
+            "requires separate assessment. [C20; C21]"
+        ),
         ["defensive_qualification", "choppy_rhythm"],
         "Preserve the incompatible-evidence example and remove a tautological sentence.",
     ),
     "s4.p1": (
-        "Manila could prefer continued presence and Beijing abandonment, with both "
-        "ranking either outcome above war. The governments would still need agreed "
-        "terms and could not assume control over each other’s responses. The exercise "
-        "leaves their actual preference rankings, the prospects for compromise and "
-        "the likelihood of escalation unresolved. [C13]",
+        (
+            "Manila could prefer continued presence and Beijing abandonment, with both "
+            "ranking either outcome above war. The governments would still need agreed "
+            "terms and could not assume control over each other’s responses. The exercise "
+            "leaves their actual preference rankings, the prospects for compromise and "
+            "the likelihood of escalation unresolved. [C13]"
+        ),
         ["theatrical_prose", "signposting"],
         "Let the concrete hypothetical demonstrate why shared aversion to war is insufficient.",
     ),
     "s4.p4": (
-        "A finding adverse to Chinese personnel would strengthen accountability for "
-        "their conduct; one adverse to Philippine personnel would require equally "
-        "serious revision of incompatible claims. Any improvement in cooperation "
-        "would depend on how governments responded. Patients would still need urgent "
-        "care, the Philippine public would retain its interest in sovereign "
-        "decision-making, and others would face the risks of wider conflict. A "
-        "governmental agreement may be legitimate despite serious burdens on some "
-        "groups. Leaders should account for those burdens without giving each group "
-        "a veto or making favorable outcomes the sole test of legitimacy. [C12; C23; C16]",
+        (
+            "A finding adverse to Chinese personnel would strengthen accountability for "
+            "their conduct; one adverse to Philippine personnel would require equally "
+            "serious revision of incompatible claims. Any improvement in cooperation "
+            "would depend on how governments responded. Patients would still need urgent "
+            "care, the Philippine public would retain its interest in sovereign "
+            "decision-making, and others would face the risks of wider conflict. A "
+            "governmental agreement may be legitimate despite serious burdens on some "
+            "groups. Leaders should account for those burdens without giving each group "
+            "a veto or making favorable outcomes the sole test of legitimacy. [C12; C23; C16]"
+        ),
         ["abstract_accumulation", "choppy_rhythm"],
         "Recover the concrete stakeholder-to-harm mapping noted by the C17 reviewer.",
     ),

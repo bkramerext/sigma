@@ -6,10 +6,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from sigma import papers
 from sigma.paper_editorial_revision import digest
 from sigma.prose_campaign import Campaign, JobTrace
 from sigma.prose_campaign_sixteen import PublicationEdits
-from sigma import papers
 
 
 def test_action_decisions_do_not_invalidate_provider_response():

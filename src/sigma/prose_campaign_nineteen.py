@@ -37,14 +37,20 @@ METHOD = (
     "identifies gaps that prevent applying maritime assistance provisions to this incident."
 )
 LIMITATIONS = (
-    "The supplied facts do not show whether qualifying care is attainable, "
-    "or whether obtaining it would require abandonment.",
-    "The analysis leaves responsibility for the clash, treaty compliance or breach, "
-    "Article 98’s application, territorial entitlement and the legality of "
-    "unspecified responses unresolved.",
-    "Competing governmental interpretations and the shared-attribution comparison "
-    "are conditional reasoning, not evidence of actual motives, cooperation, "
-    "risk tolerances or likely outcomes.",
+    (
+        "The supplied facts do not show whether qualifying care is attainable, "
+        "or whether obtaining it would require abandonment."
+    ),
+    (
+        "The analysis leaves responsibility for the clash, treaty compliance or breach, "
+        "Article 98’s application, territorial entitlement and the legality of "
+        "unspecified responses unresolved."
+    ),
+    (
+        "Competing governmental interpretations and the shared-attribution comparison "
+        "are conditional reasoning, not evidence of actual motives, cooperation, "
+        "risk tolerances or likely outcomes."
+    ),
 )
 CONCLUSION = (
     "The exercise demonstrates no qualifying-care outcome, leaving unresolved "

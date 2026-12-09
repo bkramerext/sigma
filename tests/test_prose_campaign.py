@@ -3,6 +3,7 @@
 import unittest
 
 from sigma import papers
+from sigma.projects import ProjectError
 from sigma.prose_campaign import (
     ARMS,
     PLAN_ARMS,
@@ -15,7 +16,6 @@ from sigma.prose_campaign import (
     valid_plan,
     writer_packet,
 )
-from sigma.projects import ProjectError
 
 
 class CampaignTests(unittest.TestCase):

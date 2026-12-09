@@ -2,6 +2,7 @@
 
 import unittest
 
+from sigma.projects import ProjectError
 from sigma.prose_campaign_five import (
     ARMS,
     PurposeVerdict,
@@ -12,7 +13,6 @@ from sigma.prose_campaign_five import (
     new_case,
 )
 from sigma.prose_campaign_two import StyleVerdict, StyleVerdicts, make_packets
-from sigma.projects import ProjectError
 
 
 class DecisionTests(unittest.TestCase):

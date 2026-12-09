@@ -24,8 +24,8 @@ from sigma.projects import ProjectError, inspect_project
 from sigma.proposals import configuration
 from sigma.prose_experiment import (
     BASELINE_SHA,
-    PairVerdicts,
     SECTION_COMPACT_JUDGE,
+    PairVerdicts,
     compact_pairs,
     pair_metrics,
     section_citations,
@@ -462,7 +462,7 @@ class Campaign:
             except asyncio.CancelledError:
                 receipt["status"] = "interrupted"
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - preserve failed experiment receipts
                 receipt.update(
                     status="failed",
                     error_type=type(exc).__name__,

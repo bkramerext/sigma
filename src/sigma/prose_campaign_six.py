@@ -302,9 +302,9 @@ def markers(text: str) -> dict[str, Any]:
     return {
         "words": words,
         "utf8_bytes": len(text.encode("utf-8")),
-        "neither_nor": len(re.findall(r"\b(?:neither|nor)\b", text, re.I)),
-        "establish_variants": len(re.findall(r"\bestablish\w*\b", text, re.I)),
-        "does_not": len(re.findall(r"\b(?:does|do|did) not\b", text, re.I)),
+        "neither_nor": len(re.findall(r"\b(?:neither|nor)\b", text, re.IGNORECASE)),
+        "establish_variants": len(re.findall(r"\bestablish\w*\b", text, re.IGNORECASE)),
+        "does_not": len(re.findall(r"\b(?:does|do|did) not\b", text, re.IGNORECASE)),
     }
 
 
