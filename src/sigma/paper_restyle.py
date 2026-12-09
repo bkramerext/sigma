@@ -181,9 +181,9 @@ def _inspect_math_candidates(pdf: bytes, label: str) -> None:
                             )
                         )
                         price_shape = span.startswith("$") and len(span) > 1 and span[1].isdigit()
-                        closing_price_shape = span.startswith("$") and text[
-                            match.end() : match.end() + 1
-                        ].isdigit()
+                        closing_price_shape = (
+                            span.startswith("$") and text[match.end() : match.end() + 1].isdigit()
+                        )
                         print(
                             f"{label} page {page_number + 1}: {kind}; anchor={anchor}; "
                             f"mapped={mapped_anchor}; exempt={exempt}; "
@@ -417,9 +417,7 @@ async def diagnose_checkpoint(
         canonical_pdf = papers._load_pdf_pass(path, checkpoint)
         if inspect_math:
             await asyncio.to_thread(_inspect_math_candidates, canonical_pdf, "Academic")
-        _, _, receipt = await compile_style(
-            checkpoint["tex"], "report", inspect_math=inspect_math
-        )
+        _, _, receipt = await compile_style(checkpoint["tex"], "report", inspect_math=inspect_math)
         return {"page_count": receipt["page_count"]}
 
 
