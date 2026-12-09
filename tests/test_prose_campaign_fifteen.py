@@ -1,7 +1,7 @@
 """Check the C15 preservation gate independently of provider access."""
 from copy import deepcopy
 
-from sigma.prose_campaign_fifteen import preservation_gate
+from sigma.prose_campaign_fifteen import PROTECTED_HASHES, REPAIRS, preservation_gate
 
 
 def fixture():
@@ -42,3 +42,9 @@ def test_editorial_loss_and_accuracy_failure_are_not_permitted():
     bad = deepcopy(case)
     bad["candidate_purpose"]["accepted"] = False
     assert not preservation_gate(bad, audit)
+
+
+def test_repair_fingerprints_are_full_sha256_digests():
+    for fingerprint in (*PROTECTED_HASHES, *(row[2] for row in REPAIRS)):
+        assert len(fingerprint) == 64
+        assert all(c in "0123456789abcdef" for c in fingerprint)

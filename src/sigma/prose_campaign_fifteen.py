@@ -74,7 +74,7 @@ REPAIRS = (
         "Retain the finding about care feasibility without repeating the opening.",
     ),
     (
-        2, 2, "3fd13f45819eadbfd7b2809b8f675ca628606b66c99f0db5ba50c2d0993716",
+        2, 2, "3fd13f45819eadbfd7b2809b8f675ca628606b66c99f0db5fbba50c2d0993716",
         "The exercise leaves three possibilities open: qualifying care could be obtained "
         "without abandonment, could be obtained only with abandonment, or could be "
         "unavailable under the relevant constraints. Any proposed alternative requires "
