@@ -368,14 +368,19 @@ class Campaign:
             if not isinstance(old, dict) or old.get("request_sha256") != fingerprint:
                 raise ValueError("Saved request digest mismatch")
             request_path = prior / "request.json"
-            if request_path.exists():
-                if digest(json.loads(request_path.read_text(encoding="utf-8"))) != fingerprint:
-                    raise ValueError("Saved request content mismatch")
+            if (
+                request_path.exists()
+                and digest(json.loads(request_path.read_text(encoding="utf-8"))) != fingerprint
+            ):
+                raise ValueError("Saved request content mismatch")
             if old.get("status") == "queued" and old.get("dispatch_protocol") == 1:
                 # Only the new protocol can prove a persisted queued job was undispatched.
-                if {path.name for path in prior.iterdir()} == {"request.json", "receipt.json"}:
-                    if not old.get("usage") and not old.get("response_sha256"):
-                        return None
+                if (
+                    {path.name for path in prior.iterdir()} == {"request.json", "receipt.json"}
+                    and not old.get("usage")
+                    and not old.get("response_sha256")
+                ):
+                    return None
                 raise ValueError("Ambiguous queued job")
             trace_failure = (
                 old.get("status") == "failed"
@@ -390,16 +395,14 @@ class Campaign:
                 raise ValueError("Saved response digest mismatch")
             original_usage = old.get("original_usage", old.get("usage", {}))
             if not isinstance(original_usage, dict):
-                raise ValueError("Saved usage is invalid")
+                raise TypeError("Saved usage is invalid")
             return response, saved, original_usage
         except (OSError, ValueError, TypeError, KeyError) as exc:
             raise ProjectError(
                 f"Prior job {label} cannot be verified; refusing a paid retry."
             ) from exc
 
-    def _persist_dispatch_intent(
-        self, label: str, folder: Path, receipt: dict[str, Any]
-    ) -> None:
+    def _persist_dispatch_intent(self, label: str, folder: Path, receipt: dict[str, Any]) -> None:
         receipt["status"] = "dispatch_intent"
         self.save_receipt(label, folder, receipt)
         # The request and atomic receipt must survive before provider admission.

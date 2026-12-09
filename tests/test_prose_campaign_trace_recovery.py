@@ -147,7 +147,13 @@ class DispatchSafetyTests(unittest.IsolatedAsyncioTestCase):
         runner = self.runner()
         with patch.object(papers, "_provider_structured", new_callable=AsyncMock) as provider:
             for label in (
-                "started", "failed", "interrupted", "intent", "wrong", "missing", "corrupt"
+                "started",
+                "failed",
+                "interrupted",
+                "intent",
+                "wrong",
+                "missing",
+                "corrupt",
             ):
                 with self.subTest(label=label), self.assertRaisesRegex(ProjectError, "paid retry"):
                     await runner.call(label, "fixture", self.packet, AuthoredSection)
@@ -191,7 +197,9 @@ class DispatchSafetyTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_trace_does_not_replace_provider_failure(self):
         runner = self.runner()
         with (
-            patch.object(papers, "_provider_structured", side_effect=ProjectError("fixture failure")),
+            patch.object(
+                papers, "_provider_structured", side_effect=ProjectError("fixture failure")
+            ),
             patch.object(JobTrace, "event", side_effect=OSError("fixture disk failure")),
         ):
             result = await runner.call("fresh", "fixture", self.packet, AuthoredSection)

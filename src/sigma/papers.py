@@ -11909,7 +11909,7 @@ async def _read_structured_http_body(
                 {
                     "http_status": response.status_code,
                     "error_code": error.get("code") if isinstance(error, dict) else None,
-                }
+                },
             )
         try:
             failure(response.status_code, raw, binding["mode"], guard)
