@@ -2,6 +2,7 @@
 
 Two independent calibrated review calls; no authoring call or production writes.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -21,8 +22,13 @@ from sigma.prose_campaign import Campaign
 from sigma.prose_campaign_nine import narrative
 from sigma.prose_campaign_six import markers
 from sigma.prose_campaign_ten import (
-    ANTIPATTERN_REVIEW, C12_SHA, INPUT_BYTES, AntipatternReview,
-    antipattern_gate, assessment, review_packet,
+    ANTIPATTERN_REVIEW,
+    C12_SHA,
+    INPUT_BYTES,
+    AntipatternReview,
+    antipattern_gate,
+    assessment,
+    review_packet,
 )
 from sigma.prose_campaign_two import citation_set
 from sigma.prose_experiment import BASELINE_SHA
@@ -46,7 +52,9 @@ C13_NEW_DEFECT = (
     "Applicable duties govern the choice even when urgency and competing "
     "political interests make judgment difficult."
 )
-REVIEW_PROMPT = ANTIPATTERN_REVIEW + """
+REVIEW_PROMPT = (
+    ANTIPATTERN_REVIEW
+    + """
 Distinguish untested categories (no evidence of a defect in either path) from
 defects that remain unchanged in both. A tie is not evidence of remediation.
 Audit repeated accounts of what evidence establishes, fails to establish,
@@ -56,9 +64,12 @@ Check the specificity of the principal judgment, the concrete example of
 incompatible evidence, the attribution examples, and needless repetition in
 the final synthesis. Do not require a stylistic win for every category.
 """
+)
 REPAIRS = (
     (
-        1, 1, "b4ba3dfcbbd461d54972a01d6db1ad8c678497a066bbdd48e19c67448942aae3",
+        1,
+        1,
+        "b4ba3dfcbbd461d54972a01d6db1ad8c678497a066bbdd48e19c67448942aae3",
         "The wounded need urgent care. The facts of this fictional crisis do not show that "
         "the Philippines must abandon the shoal to obtain adequate treatment. Beijing has "
         "attached abandonment to its offer, and accepting the condition might still leave "
@@ -67,14 +78,18 @@ REPAIRS = (
         "Restore the principal judgment at the opening.",
     ),
     (
-        1, 4, "d0a649814540c415fca421e0a019cab23d718b82a2a0ed98a6b7857ca4f6d8a3",
+        1,
+        4,
+        "d0a649814540c415fca421e0a019cab23d718b82a2a0ed98a6b7857ca4f6d8a3",
         "The available evidence does not demonstrate that either Beijing’s offer or an "
         "alternative can deliver medically adequate treatment in time through practicable, "
         "lawfully authorized means. [C27; C24]",
         "Retain the finding about care feasibility without repeating the opening.",
     ),
     (
-        2, 2, "3fd13f45819eadbfd7b2809b8f675ca628606b66c99f0db5fbba50c2d0993716",
+        2,
+        2,
+        "3fd13f45819eadbfd7b2809b8f675ca628606b66c99f0db5fbba50c2d0993716",
         "The exercise leaves three possibilities open: qualifying care could be obtained "
         "without abandonment, could be obtained only with abandonment, or could be "
         "unavailable under the relevant constraints. Any proposed alternative requires "
@@ -82,7 +97,9 @@ REPAIRS = (
         "Let the reader infer that an unproven possibility remains open.",
     ),
     (
-        2, 3, "f1c86fcf3016d1fc69558c09b1ed1d05b49b3a3f72acb01758fbc205c713ed4c",
+        2,
+        3,
+        "f1c86fcf3016d1fc69558c09b1ed1d05b49b3a3f72acb01758fbc205c713ed4c",
         "Evidence that one proposal would provide adequate and timely treatment for "
         "particular patients cannot be combined with evidence of authority or cooperation for "
         "a proposal with incompatible terms. Leaders must distinguish political opposition, "
@@ -94,7 +111,9 @@ REPAIRS = (
         "Restore the concrete example of incompatible evidence.",
     ),
     (
-        3, 4, "54bf48e94ea3b61db02915a9082f7e1b5f9ebd2344aa693cc9910b5029822be9",
+        3,
+        4,
+        "54bf48e94ea3b61db02915a9082f7e1b5f9ebd2344aa693cc9910b5029822be9",
         "Article I requires peaceful settlement and restraint from threats or force "
         "inconsistent with United Nations purposes; Article VI preserves Charter rights and "
         "obligations. Article IV requires reporting the specified attacks and resulting "
@@ -105,7 +124,9 @@ REPAIRS = (
         "Remove an introductory signpost without changing the legal conditions.",
     ),
     (
-        4, 4, "1f8d49f619dc2eec8719f659b4e9ee5392db3113529f8c7754aaaf0ae4a3b02d",
+        4,
+        4,
+        "1f8d49f619dc2eec8719f659b4e9ee5392db3113529f8c7754aaaf0ae4a3b02d",
         "A reliable finding adverse to Chinese personnel would strengthen the basis for "
         "holding their conduct to account. A finding adverse to Philippine personnel would "
         "require equally serious revision of incompatible claims. Any improvement in "
@@ -118,7 +139,9 @@ REPAIRS = (
         "Recover the concrete attribution examples lost in C14.",
     ),
     (
-        5, 3, "7289e768d8a8564fabfba28c08385e1c5954f81b4014a5708f648cca29aacbb8",
+        5,
+        3,
+        "7289e768d8a8564fabfba28c08385e1c5954f81b4014a5708f648cca29aacbb8",
         "Leaders should record whose interests their choice protects, who bears the remaining "
         "harm and why those burdens are justified. They should assess consultation, "
         "reaffirmation, agreement and restraint by the obligations and effects of each, and "
@@ -128,13 +151,14 @@ REPAIRS = (
         "Keep the responsible actors explicit and vary the cadence.",
     ),
     (
-        5, 4, "fecadbc95fa272b6174a0ed8a24e8e7dd85e97b195d2fba1356f579f770d8af6",
+        5,
+        4,
+        "fecadbc95fa272b6174a0ed8a24e8e7dd85e97b195d2fba1356f579f770d8af6",
         "Leaders considering concession should explain what benefit they expect for patients, "
         "what evidence supports it and what remains uncertain. For either choice, they should "
         "assess its justification, compliance with applicable duties and the protection "
         "actually achieved. [C15; C16]",
-        "Delete the repeated instruction about refusal while preserving the three-way "
-        "synthesis.",
+        "Delete the repeated instruction about refusal while preserving the three-way synthesis.",
     ),
 )
 
@@ -152,10 +176,15 @@ def repair(source: dict) -> tuple[dict, list[dict]]:
         if sha256(before.encode("utf-8")).hexdigest() != expected:
             raise ProjectError(f"C15 repair anchor mismatch: {s}/{p}.")
         paragraphs[p - 1] = new
-        edits.append({
-            "section_index": s, "paragraph_index": p, "before": before,
-            "after": new, "reason": reason,
-        })
+        edits.append(
+            {
+                "section_index": s,
+                "paragraph_index": p,
+                "before": before,
+                "after": new,
+                "reason": reason,
+            }
+        )
     if narrative(candidate).count(ENDORSED) != 1:
         raise ProjectError("User-endorsed sentence was not preserved exactly.")
     for (s, p), expected in zip(PROTECTED_PARAGRAPHS, PROTECTED_HASHES, strict=True):
@@ -233,9 +262,9 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
         raise ProjectError("Original Paper 17 has changed.")
     package = source["snapshot"]
     project = next((s["data"] for s in package["sources"] if s["kind"] == "project"), {})
-    commission = {k: project.get(k) for k in (
-        "title", "problem", "investigation_type", "paper_requirements"
-    )}
+    commission = {
+        k: project.get(k) for k in ("title", "problem", "investigation_type", "paper_requirements")
+    }
     memory_guard.require_capacity()
     binding = await auth_context()
     config = await configuration(view=view, context=binding)
@@ -254,9 +283,13 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
     if new_warnings or added:
         raise ProjectError("C15 deterministic validation failed before provider dispatch.")
     identity = {
-        "experiment": NAME, "baseline_sha256": BASELINE_SHA, "working_sha256": C12_SHA,
-        "proposal_sha256": C14_SHA, "candidate_sha256": digest(candidate),
-        "model": config["model"], "thinking": config["reasoning_effort"],
+        "experiment": NAME,
+        "baseline_sha256": BASELINE_SHA,
+        "working_sha256": C12_SHA,
+        "proposal_sha256": C14_SHA,
+        "candidate_sha256": digest(candidate),
+        "model": config["model"],
+        "thinking": config["reasoning_effort"],
     }
     resume = Path(resume_dir).expanduser().resolve() if resume_dir else None
     if resume:
@@ -266,16 +299,26 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
     directory = _output_directory(path, number, output_dir)
     runner = Campaign(directory, path, view.project.id, binding, config, 1, resume)
     metadata = {
-        **identity, "git_commit": _git_revision(), "paper_number": number,
-        "baseline_trial": "C12 accepted", "parallel": 1, "planned_calls_max": 2,
-        "status": "started", "commission": commission, "input_bytes": INPUT_BYTES,
-        "original_diagnostics": markers(reference), "baseline_diagnostics": markers(working),
+        **identity,
+        "git_commit": _git_revision(),
+        "paper_number": number,
+        "baseline_trial": "C12 accepted",
+        "parallel": 1,
+        "planned_calls_max": 2,
+        "status": "started",
+        "commission": commission,
+        "input_bytes": INPUT_BYTES,
+        "original_diagnostics": markers(reference),
+        "baseline_diagnostics": markers(working),
         "proposal_diagnostics": markers(narrative(proposal)),
     }
     _write_json(directory / "metadata.json", metadata)
     for name, value in (
-        ("original", original), ("baseline", baseline), ("proposal", proposal),
-        ("revised", candidate), ("repairs", repairs),
+        ("original", original),
+        ("baseline", baseline),
+        ("proposal", proposal),
+        ("revised", candidate),
+        ("repairs", repairs),
     ):
         _write_json(directory / f"{name}.json", value)
     (directory / "baseline.md").write_text(working + "\n", encoding="utf-8")
@@ -287,16 +330,23 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
             pp, key = review_packet(reference, narrative(prior), revised, commission, prior)
             _write_json(directory / f"blind-key-{label}.json", key)
             review = await runner.call(
-                f"review-{label}", REVIEW_PROMPT, pp, AntipatternReview,
+                f"review-{label}",
+                REVIEW_PROMPT,
+                pp,
+                AntipatternReview,
                 max_input_bytes=INPUT_BYTES,
             )
             evaluated = assessment(
                 review if isinstance(review, AntipatternReview) else None,
-                key, added, new_warnings, targeted=True,
+                key,
+                added,
+                new_warnings,
+                targeted=True,
             )
             audit = (
                 antipattern_gate(review, key, pp)
-                if isinstance(review, AntipatternReview) else {"valid": False, "passed": False}
+                if isinstance(review, AntipatternReview)
+                else {"valid": False, "passed": False}
             )
             evaluated["antipattern_audit"] = audit
             evaluated["preservation_passed"] = preservation_gate(evaluated, audit)
@@ -304,21 +354,30 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
             _write_json(directory / f"comparison-{label}.json", evaluated)
         case = deepcopy(results["c12"])
         passed = bool(
-            case.get("advance") and case["antipattern_audit"].get("passed")
-            and case["preservation_passed"] and results["c14"]["preservation_passed"]
+            case.get("advance")
+            and case["antipattern_audit"].get("passed")
+            and case["preservation_passed"]
+            and results["c14"]["preservation_passed"]
         )
         case.update(
             advance=passed,
-            status="accepted" if passed else (
-                "not_advanced" if all(
+            status="accepted"
+            if passed
+            else (
+                "not_advanced"
+                if all(
                     r.get("calibrated") and r["antipattern_audit"].get("valid")
                     for r in results.values()
-                ) else "unavailable"
+                )
+                else "unavailable"
             ),
-            structure="pass", diagnostics=markers(revised),
-            new_validation_warnings=new_warnings, added_citations=added,
+            structure="pass",
+            diagnostics=markers(revised),
+            new_validation_warnings=new_warnings,
+            added_citations=added,
             unused_citations=sorted(citation_set(reference) - citation_set(revised)),
-            candidate_sha256=digest(candidate), endorsed_sentence_preserved=True,
+            candidate_sha256=digest(candidate),
+            endorsed_sentence_preserved=True,
             preserved_c13_paragraphs=[list(item) for item in PROTECTED_PARAGRAPHS],
             comparison_c14=results["c14"],
         )
@@ -332,8 +391,10 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
         for field in ("input_tokens", "output_tokens", "estimated_cost_usd")
     }
     metadata.update(
-        status=case["status"], elapsed_seconds=round(monotonic() - runner.started, 2),
-        usage=usage, new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
+        status=case["status"],
+        elapsed_seconds=round(monotonic() - runner.started, 2),
+        usage=usage,
+        new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
         reused_calls=sum(r["status"] == "reused" for r in runner.receipts.values()),
         baseline_advanced=case["advance"],
     )
@@ -341,9 +402,17 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
     _write_json(directory / "metrics.json", case)
     report = directory / "review.md"
     report.write_text(
-        "# C15: two-baseline recovery\n\n" + _json(metadata) + "\n\n" + _json(case)
-        + "\n\n## Repairs\n\n" + _json(repairs)
-        + "\n\n## C12 baseline\n\n" + working + "\n\n## Candidate\n\n" + revised + "\n",
+        "# C15: two-baseline recovery\n\n"
+        + _json(metadata)
+        + "\n\n"
+        + _json(case)
+        + "\n\n## Repairs\n\n"
+        + _json(repairs)
+        + "\n\n## C12 baseline\n\n"
+        + working
+        + "\n\n## Candidate\n\n"
+        + revised
+        + "\n",
         encoding="utf-8",
     )
     runner.log(f"FINAL {case['status']} advance={case['advance']} {usage}")

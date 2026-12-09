@@ -3,6 +3,7 @@
 Papers 16 and 17 are fixed. All arms share the same transport ceiling,
 whole-manuscript scope, style judge, and consequential-coverage evaluator.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -64,8 +65,8 @@ def author_prompt(arm: str) -> str:
         raise ProjectError("Frozen C6 prompt no longer matches C8's factorial substitutions.")
     target = (
         "Aim for about 1600–2000 words if that serves the argument."
-        if arm.endswith("_target") else
-        "Choose the length warranted by the argument; no word-count target."
+        if arm.endswith("_target")
+        else "Choose the length warranted by the argument; no word-count target."
     )
     ceiling = (
         f"All drafts share an experimental transport ceiling of {TRANSPORT_BYTES:,} "
@@ -89,12 +90,18 @@ def preflight(original: str, commission: dict[str, Any]) -> None:
 
 
 def sources(
-    path: str, upper: int, project_id: str,
+    path: str,
+    upper: int,
+    project_id: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     eligible = sorted(
-        (row for row in papers.list_papers(path)
-         if row.get("paper_version") in PAPER_NUMBERS and row["paper_version"] <= upper),
-        key=lambda row: row["paper_version"], reverse=True,
+        (
+            row
+            for row in papers.list_papers(path)
+            if row.get("paper_version") in PAPER_NUMBERS and row["paper_version"] <= upper
+        ),
+        key=lambda row: row["paper_version"],
+        reverse=True,
     )
     selected = []
     excluded = []
@@ -114,24 +121,36 @@ def sources(
             if not original.strip() or digest(original) in seen:
                 raise ProjectError("Empty or duplicate narrative.")
             project_data = next(
-                (item["data"] for item in source["snapshot"]["sources"]
-                 if item["kind"] == "project"), {},
+                (
+                    item["data"]
+                    for item in source["snapshot"]["sources"]
+                    if item["kind"] == "project"
+                ),
+                {},
             )
-            commission = {key: project_data.get(key) for key in (
-                "title", "problem", "investigation_type", "paper_requirements"
-            )}
+            commission = {
+                key: project_data.get(key)
+                for key in ("title", "problem", "investigation_type", "paper_requirements")
+            }
             preflight(original, commission)
         except (ProjectError, OSError, KeyError, TypeError, ValueError) as exc:
-            excluded.append({
-                "paper_number": version,
-                "reason": str(exc) if isinstance(exc, ProjectError) else type(exc).__name__,
-            })
+            excluded.append(
+                {
+                    "paper_number": version,
+                    "reason": str(exc) if isinstance(exc, ProjectError) else type(exc).__name__,
+                }
+            )
             continue
         seen.add(digest(original))
-        selected.append({
-            "paper_number": version, "draft_sha256": fingerprint,
-            "narrative_sha256": digest(original), "original": original, "commission": commission,
-        })
+        selected.append(
+            {
+                "paper_number": version,
+                "draft_sha256": fingerprint,
+                "narrative_sha256": digest(original),
+                "original": original,
+                "commission": commission,
+            }
+        )
         if len(selected) == PAPER_COUNT:
             break
     return selected, excluded
@@ -139,7 +158,9 @@ def sources(
 
 def case_for(number: int, arm: str, replicate: int) -> dict[str, Any]:
     return {
-        "paper_number": number, "arm": arm, "replicate": replicate,
+        "paper_number": number,
+        "arm": arm,
+        "replicate": replicate,
         "trial": f"paper-{number}-{arm}-{replicate}",
         "style": {"outcome": "unavailable", "calibration": False},
         "purpose": {"accepted": False, "calibration": False},
@@ -155,23 +176,24 @@ def summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
             "substantial_wins": sum(row["style"]["outcome"] == "substantial_win" for row in rows),
             "accepted_substantial_wins": sum(row["accepted_substantial_win"] for row in rows),
             "unavailable": sum(
-                not (row["style"]["calibration"] and row["purpose"]["calibration"])
-                for row in rows
+                not (row["style"]["calibration"] and row["purpose"]["calibration"]) for row in rows
             ),
-            "candidate_words": [row["diagnostics"]["words"] for row in rows if "diagnostics" in row],
+            "candidate_words": [
+                row["diagnostics"]["words"] for row in rows if "diagnostics" in row
+            ],
             "transport_ceiling_exceeded": sum(
                 row.get("transport_ceiling_exceeded", False) for row in rows
             ),
         }
+
     return {
-        "by_arm": {
-            arm: aggregate([row for row in cases if row["arm"] == arm]) for arm in ARMS
-        },
+        "by_arm": {arm: aggregate([row for row in cases if row["arm"] == arm]) for arm in ARMS},
         "by_paper": {
             str(number): {
-                arm: aggregate([
-                    row for row in cases if row["paper_number"] == number and row["arm"] == arm
-                ]) for arm in ARMS
+                arm: aggregate(
+                    [row for row in cases if row["paper_number"] == number and row["arm"] == arm]
+                )
+                for arm in ARMS
             }
             for number in sorted({row["paper_number"] for row in cases})
         },
@@ -181,7 +203,10 @@ def summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
 
 class TransferCampaign(Campaign):
     async def trial(
-        self, paper: dict[str, Any], arm: str, replicate: int,
+        self,
+        paper: dict[str, Any],
+        arm: str,
+        replicate: int,
     ) -> dict[str, Any]:
         case = case_for(paper["paper_number"], arm, replicate)
         label = case["trial"]
@@ -202,9 +227,7 @@ class TransferCampaign(Campaign):
         (folder / "manuscript.md").write_text(candidate + "\n", encoding="utf-8")
         case["diagnostics"] = markers(candidate)
         case["original_words"] = len(original.split())
-        case["transport_ceiling_exceeded"] = (
-            case["diagnostics"]["utf8_bytes"] > TRANSPORT_BYTES
-        )
+        case["transport_ceiling_exceeded"] = case["diagnostics"]["utf8_bytes"] > TRANSPORT_BYTES
         added = sorted(citation_set(candidate) - citation_set(original))
         case["added_citations"] = added
         case["unused_citations"] = sorted(citation_set(original) - citation_set(candidate))
@@ -214,7 +237,10 @@ class TransferCampaign(Campaign):
         style, purpose = await asyncio.gather(
             self.call(f"{label}-style", STYLE_WHOLE, sp, StyleVerdicts),
             self.call(
-                f"{label}-purpose", PURPOSE_WHOLE, pp, PurposeVerdicts,
+                f"{label}-purpose",
+                PURPOSE_WHOLE,
+                pp,
+                PurposeVerdicts,
                 max_input_bytes=PURPOSE_INPUT_BYTES,
             ),
         )
@@ -226,10 +252,7 @@ class TransferCampaign(Campaign):
             case["purpose"]["accepted"] and case["style"]["outcome"] == "substantial_win"
         )
         _write_json(folder / "result.json", case)
-        self.log(
-            f"{label}: {case['style']['outcome']} "
-            f"accepted={case['purpose']['accepted']}"
-        )
+        self.log(f"{label}: {case['style']['outcome']} accepted={case['purpose']['accepted']}")
         return case
 
     async def manuscript(self, paper: dict[str, Any]) -> list[dict[str, Any]]:
@@ -240,9 +263,9 @@ class TransferCampaign(Campaign):
         _write_json(folder / "source.json", {k: v for k, v in paper.items() if k != "original"})
 
         specs = [(arm, rep) for arm in ARMS for rep in range(1, REPLICATES + 1)]
-        results = await asyncio.gather(*(
-            self.trial(paper, arm, rep) for arm, rep in specs
-        ), return_exceptions=True)
+        results = await asyncio.gather(
+            *(self.trial(paper, arm, rep) for arm, rep in specs), return_exceptions=True
+        )
         cases = []
         for (arm, rep), result in zip(specs, results, strict=True):
             if isinstance(result, BaseException):
@@ -255,7 +278,11 @@ class TransferCampaign(Campaign):
 
 
 async def campaign(
-    path: str, number: int, output_dir: str | None, parallel: int, resume_dir: str | None,
+    path: str,
+    number: int,
+    output_dir: str | None,
+    parallel: int,
+    resume_dir: str | None,
 ) -> tuple[Path, int]:
     if not 1 <= parallel <= 8 or number != 17:
         raise ProjectError("Choose --parallel 1–8 and paper number 17 for the fixed 16/17 pair.")
@@ -268,9 +295,7 @@ async def campaign(
     config = await configuration(view=view, context=binding)
     if not config["available"]:
         raise ProjectError(config["message"])
-    manifests = [
-        {k: v for k, v in paper.items() if k != "original"} for paper in selected
-    ]
+    manifests = [{k: v for k, v in paper.items() if k != "original"} for paper in selected]
     fingerprint = digest(manifests)
     resume = Path(resume_dir).expanduser().resolve() if resume_dir else None
     if resume:
@@ -286,11 +311,20 @@ async def campaign(
     runner = TransferCampaign(directory, path, view.project.id, binding, config, parallel, resume)
     count = len(selected) * len(ARMS) * REPLICATES
     metadata = {
-        "experiment": NAME, "git_commit": _git_revision(), "status": "started",
-        "model": config["model"], "thinking": config["reasoning_effort"], "parallel": parallel,
-        "sources": manifests, "sources_sha256": fingerprint, "excluded": excluded,
-        "maximum_paper_number": number, "requested_papers": PAPER_COUNT,
-        "arms": ARMS, "replicates": REPLICATES, "planned_trials": count,
+        "experiment": NAME,
+        "git_commit": _git_revision(),
+        "status": "started",
+        "model": config["model"],
+        "thinking": config["reasoning_effort"],
+        "parallel": parallel,
+        "sources": manifests,
+        "sources_sha256": fingerprint,
+        "excluded": excluded,
+        "maximum_paper_number": number,
+        "requested_papers": PAPER_COUNT,
+        "arms": ARMS,
+        "replicates": REPLICATES,
+        "planned_trials": count,
         "planned_calls_max": 3 * count,
         "transport_bytes": TRANSPORT_BYTES,
         "purpose_input_bytes": PURPOSE_INPUT_BYTES,
@@ -320,8 +354,9 @@ async def campaign(
     summary = summarize(cases)
     unavailable = summary["overall"]["unavailable"]
     usage = {
-        field: sum(receipt.get("usage", {}).get(field, 0) or 0
-                   for receipt in runner.receipts.values())
+        field: sum(
+            receipt.get("usage", {}).get(field, 0) or 0 for receipt in runner.receipts.values()
+        )
         for field in ("input_tokens", "output_tokens", "estimated_cost_usd")
     }
     partial = bool(unavailable or len(selected) != PAPER_COUNT)
@@ -330,14 +365,25 @@ async def campaign(
         elapsed_seconds=round(monotonic() - runner.started, 2),
         new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
         reused_calls=sum(r["status"] == "reused" for r in runner.receipts.values()),
-        usage=usage, unjudged_trials=unavailable,
+        usage=usage,
+        unjudged_trials=unavailable,
     )
     _write_json(directory / "metadata.json", metadata)
     _write_json(directory / "metrics.json", {"summary": summary, "trials": cases})
     lines = [
         "# C8: preservation pressure × length targeting",
-        "", "## Run metadata", "", _json(metadata), "", "## Results", "", _json(summary),
-        "", "## Trial judgments", "", _json(cases),
+        "",
+        "## Run metadata",
+        "",
+        _json(metadata),
+        "",
+        "## Results",
+        "",
+        _json(summary),
+        "",
+        "## Trial judgments",
+        "",
+        _json(cases),
     ]
     for case in cases:
         candidate = directory / case["trial"] / "manuscript.md"
@@ -350,7 +396,11 @@ async def campaign(
 
 
 def run(
-    path: str, number: int, output_dir: str | None, parallel: int, resume_dir: str | None,
+    path: str,
+    number: int,
+    output_dir: str | None,
+    parallel: int,
+    resume_dir: str | None,
 ) -> int:
     from sigma.local_config import load_local_config
 

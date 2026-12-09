@@ -12116,10 +12116,14 @@ async def _provider_structured(
                     if response.status_code != 200:
                         if on_editorial_raw is not None:
                             error = raw.get("error") if isinstance(raw, dict) else None
-                            on_editorial_raw({
-                                "http_status": response.status_code,
-                                "error_code": error.get("code") if isinstance(error, dict) else None,
-                            })
+                            on_editorial_raw(
+                                {
+                                    "http_status": response.status_code,
+                                    "error_code": error.get("code")
+                                    if isinstance(error, dict)
+                                    else None,
+                                }
+                            )
                         try:
                             failure(response.status_code, raw, binding["mode"], guard)
                         except ProjectError as exc:
@@ -12156,17 +12160,21 @@ async def _provider_structured(
                 content = item.get("content")
                 for part in content if isinstance(content, list) else []:
                     if isinstance(part, dict) and part.get("type") in {"output_text", "refusal"}:
-                        messages.append({
-                            "type": part["type"],
-                            "text": part.get("text", part.get("refusal", "")),
-                        })
-            on_editorial_raw({
-                "status": envelope.get("status"),
-                "model": envelope.get("model"),
-                "incomplete_details": envelope.get("incomplete_details"),
-                "usage": envelope.get("usage"),
-                "messages": messages,
-            })
+                        messages.append(
+                            {
+                                "type": part["type"],
+                                "text": part.get("text", part.get("refusal", "")),
+                            }
+                        )
+            on_editorial_raw(
+                {
+                    "status": envelope.get("status"),
+                    "model": envelope.get("model"),
+                    "incomplete_details": envelope.get("incomplete_details"),
+                    "usage": envelope.get("usage"),
+                    "messages": messages,
+                }
+            )
             editorial_raw_reported = True
         cloud_research.settle_provider_attempt(attempt, raw)
         raw = _validated_stage_response(raw, config["model"], schema_name)
@@ -15727,8 +15735,12 @@ async def _revise_paper_manuscript(
             trace(event, data)
 
     emit(
-        "editorial_context", attention=attention, two_pass=two_pass,
-        sections=len(draft.sections), paragraphs=paragraph_count, disclosures=disclosures,
+        "editorial_context",
+        attention=attention,
+        two_pass=two_pass,
+        sections=len(draft.sections),
+        paragraphs=paragraph_count,
+        disclosures=disclosures,
     )
 
     def recorded_attempts(state: Any) -> int:
@@ -15806,7 +15818,8 @@ async def _revise_paper_manuscript(
                     usage_sink=usage,
                     **(
                         {"on_transport_phase": trace_transport, "on_editorial_raw": trace_raw}
-                        if trace is not None else {}
+                        if trace is not None
+                        else {}
                     ),
                 )
         except asyncio.CancelledError:
@@ -15853,8 +15866,11 @@ async def _revise_paper_manuscript(
                 raise paper_editorial_revision.LocalBatchUnavailable from exc
             raise
         emit(
-            "provider_response", call=attempt, elapsed_seconds=monotonic() - started,
-            usage=usage, response=response.model_dump(mode="json"),
+            "provider_response",
+            call=attempt,
+            elapsed_seconds=monotonic() - started,
+            usage=usage,
+            response=response.model_dump(mode="json"),
         )
         log.info(
             "paper.editorial_provider_completed project_id=%s attention=%s schema=%s call=%d elapsed_s=%.1f",
@@ -15959,7 +15975,9 @@ async def _revise_paper_manuscript(
         except Exception as exc:
             state = work.get(field) or {}
             emit(
-                "pass_failed", field=field, error_type=type(exc).__name__,
+                "pass_failed",
+                field=field,
+                error_type=type(exc).__name__,
                 reason=str(state.get("failure") or type(exc).__name__),
             )
             log.warning(
@@ -15976,8 +15994,11 @@ async def _revise_paper_manuscript(
             raise
         state = work.get(field) or {}
         emit(
-            "pass_complete", field=field, acceptance=state.get("acceptance"),
-            attempts=recorded_attempts(state), diagnostics=state.get("patch_diagnostics", []),
+            "pass_complete",
+            field=field,
+            acceptance=state.get("acceptance"),
+            attempts=recorded_attempts(state),
+            diagnostics=state.get("patch_diagnostics", []),
         )
         log.info(
             "paper.editorial_pass_completed project_id=%s attention=%s pass=%s status=%s calls=%d",

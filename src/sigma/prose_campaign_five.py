@@ -1,4 +1,5 @@
 """Decision-relevant authorship: truthful selection rather than exhaustive coverage."""
+
 from __future__ import annotations
 
 import asyncio
@@ -15,7 +16,13 @@ from sigma.projects import ProjectError, inspect_project
 from sigma.proposals import configuration
 from sigma.prose_campaign import AuthoredSection, Campaign, make_blocks, render_candidate
 from sigma.prose_campaign_two import (
-    STYLE, FidelityVerdict, FidelityVerdicts, StyleVerdicts, citation_set, evaluate, make_packets,
+    STYLE,
+    FidelityVerdict,
+    FidelityVerdicts,
+    StyleVerdicts,
+    citation_set,
+    evaluate,
+    make_packets,
 )
 from sigma.prose_experiment import BASELINE_SHA
 from sigma.standalone_paper_revision import _git_revision, _json, _output_directory, _write_json
@@ -152,14 +159,20 @@ class PurposeVerdicts(Strict):
 def author_prompt(arm: str) -> str:
     if arm not in ARMS:
         raise ProjectError(f"Unknown C5 arm: {arm}")
-    return BASE + (REVISE if arm.endswith("revision") else "") + (
-        GUIDED if arm.startswith("relevance") else ""
+    return (
+        BASE
+        + (REVISE if arm.endswith("revision") else "")
+        + (GUIDED if arm.startswith("relevance") else "")
     )
 
 
 def author_packet(
-    arm: str, source: str, commission: dict[str, Any], tables: list[Any],
-    seed: str, relevance: RelevanceMap | None,
+    arm: str,
+    source: str,
+    commission: dict[str, Any],
+    tables: list[Any],
+    seed: str,
+    relevance: RelevanceMap | None,
 ) -> dict[str, Any]:
     packet = {"reference_section": source, "commission": commission, "unchanged_tables": tables}
     if arm.endswith("revision"):
@@ -172,7 +185,9 @@ def author_packet(
 
 
 def load_control(
-    root: Path, blocks: list[dict[str, Any]], config: dict[str, Any],
+    root: Path,
+    blocks: list[dict[str, Any]],
+    config: dict[str, Any],
 ) -> dict[str, dict[str, str]]:
     meta = json.loads((root / "metadata.json").read_text(encoding="utf-8"))
     if (
@@ -203,13 +218,16 @@ def combined_status(verdict: PurposeVerdict) -> str:
 
 
 def assess(
-    key: dict[str, dict[str, str]], style: StyleVerdicts | None,
-    purpose: PurposeVerdicts | None, cases: dict[str, dict[str, Any]],
+    key: dict[str, dict[str, str]],
+    style: StyleVerdicts | None,
+    purpose: PurposeVerdicts | None,
+    cases: dict[str, dict[str, Any]],
 ) -> dict[str, bool]:
     expected = {k for k, v in key.items() if v["arm"] != "degraded"}
     rows = {v.id: v for v in purpose.verdicts} if purpose else {}
     ok = (
-        purpose is not None and len(rows) == len(purpose.verdicts)
+        purpose is not None
+        and len(rows) == len(purpose.verdicts)
         and set(rows) == expected | {"cal_safe", "cal_material"}
         and combined_status(rows["cal_safe"]) == "pass"
         and combined_status(rows["cal_material"]) == "fail"
@@ -222,12 +240,20 @@ def assess(
                 ok = ok and combined_status(rows[identifier]) == "fail"
     # Reuse the calibrated style machinery; missing unused citations are NOT failures.
     scratch = {arm: {"missing_citations": [], "added_citations": []} for arm in cases}
-    mapped = FidelityVerdicts(verdicts=[
-        FidelityVerdict(
-            id=identifier, fidelity=combined_status(rows[identifier]),
-            reason=rows[identifier].accuracy_reason,
-        ) for identifier in expected
-    ]) if ok else None
+    mapped = (
+        FidelityVerdicts(
+            verdicts=[
+                FidelityVerdict(
+                    id=identifier,
+                    fidelity=combined_status(rows[identifier]),
+                    reason=rows[identifier].accuracy_reason,
+                )
+                for identifier in expected
+            ]
+        )
+        if ok
+        else None
+    )
     cal = evaluate(key, style, mapped, scratch)
     for identifier, item in key.items():
         arm = item["arm"]
@@ -241,8 +267,10 @@ def assess(
         if case["purpose_calibration"]:
             verdict = rows[identifier]
             case.update(
-                accuracy=verdict.accuracy, coverage=verdict.coverage,
-                usefulness=verdict.usefulness, accuracy_reason=verdict.accuracy_reason,
+                accuracy=verdict.accuracy,
+                coverage=verdict.coverage,
+                usefulness=verdict.usefulness,
+                accuracy_reason=verdict.accuracy_reason,
                 consequential_omissions=verdict.consequential_omissions,
                 permissible_omissions=verdict.permissible_omissions,
                 usefulness_reason=verdict.usefulness_reason,
@@ -251,26 +279,34 @@ def assess(
             if case["added_citations"]:
                 case["accuracy"] = "fail"
             case["accepted"] = (
-                case["accuracy"] == "pass" and case["coverage"] == "pass"
+                case["accuracy"] == "pass"
+                and case["coverage"] == "pass"
                 and case["usefulness"] in {"high", "adequate"}
             )
-        case["accepted_substantial_win"] = (
-            case["accepted"] and case["style"] == "substantial_win"
-        )
+        case["accepted_substantial_win"] = case["accepted"] and case["style"] == "substantial_win"
     return {"style": cal["style"], "purpose": bool(ok and cal["fidelity"])}
 
 
 def new_case(pid: str, arm: str, source: str) -> dict[str, Any]:
     return {
-        "section": pid, "arm": arm, "original_words": len(source.split()),
-        "style": "unavailable", "accuracy": "unavailable", "coverage": "unavailable",
-        "usefulness": "unavailable", "accepted": False, "accepted_substantial_win": False,
+        "section": pid,
+        "arm": arm,
+        "original_words": len(source.split()),
+        "style": "unavailable",
+        "accuracy": "unavailable",
+        "coverage": "unavailable",
+        "usefulness": "unavailable",
+        "accepted": False,
+        "accepted_substantial_win": False,
     }
 
 
 class DecisionCampaign(Campaign):
     async def run_block(
-        self, block: dict[str, Any], commission: dict[str, Any], control: dict[str, str],
+        self,
+        block: dict[str, Any],
+        commission: dict[str, Any],
+        control: dict[str, str],
     ) -> dict[str, Any]:
         pid = block["id"]
         source = block["original"]
@@ -280,7 +316,8 @@ class DecisionCampaign(Campaign):
         versions = {"original": source, **control}
         cases = {arm: new_case(pid, arm, source) for arm in ALL_ARMS}
         result = await self.call(
-            f"{pid}-reader-needs", MAP,
+            f"{pid}-reader-needs",
+            MAP,
             {"reference_section": source, "commission": commission, "tables": block["tables"]},
             RelevanceMap,
         )
@@ -291,7 +328,11 @@ class DecisionCampaign(Campaign):
         async def author(arm: str) -> None:
             try:
                 packet = author_packet(
-                    arm, source, commission, block["tables"], control["selective_analysis"],
+                    arm,
+                    source,
+                    commission,
+                    block["tables"],
+                    control["selective_analysis"],
                     relevance,
                 )
             except ProjectError as exc:
@@ -324,7 +365,8 @@ class DecisionCampaign(Campaign):
             sp, pp, key = make_packets(source, available, 2300 + index)
             sp["audience"] = "Senior decision maker reading a strategic policy analysis"
             pp.update(
-                commission=commission, unchanged_tables=block["tables"],
+                commission=commission,
+                unchanged_tables=block["tables"],
                 reader_needs=relevance.model_dump(mode="json") if relevance else None,
                 calibration_cases=CALIBRATION,
             )
@@ -336,7 +378,8 @@ class DecisionCampaign(Campaign):
                 self.call(f"{pid}-purpose-{index}", PURPOSE, pp, PurposeVerdicts),
             )
             calibration = assess(
-                key, style if isinstance(style, StyleVerdicts) else None,
+                key,
+                style if isinstance(style, StyleVerdicts) else None,
                 purpose if isinstance(purpose, PurposeVerdicts) else None,
                 {arm: cases[arm] for arm in available},
             )
@@ -348,10 +391,13 @@ class DecisionCampaign(Campaign):
         )
         result = {"section": pid, "trials": list(cases.values()), "versions": versions}
         _write_json(folder / "result.json", result)
-        self.log(f"SECTION {pid}: " + ", ".join(
-            f"{arm}={cases[arm]['style']}/{cases[arm]['accuracy']}/{cases[arm]['coverage']}"
-            for arm in ALL_ARMS
-        ))
+        self.log(
+            f"SECTION {pid}: "
+            + ", ".join(
+                f"{arm}={cases[arm]['style']}/{cases[arm]['accuracy']}/{cases[arm]['coverage']}"
+                for arm in ALL_ARMS
+            )
+        )
         return result
 
 
@@ -380,8 +426,12 @@ def summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 async def campaign(
-    path: str, number: int, output_dir: str | None, parallel: int,
-    prior_dir: str | None, resume_dir: str | None,
+    path: str,
+    number: int,
+    output_dir: str | None,
+    parallel: int,
+    prior_dir: str | None,
+    resume_dir: str | None,
 ) -> tuple[Path, int]:
     if not 1 <= parallel <= 8 or not prior_dir:
         raise ProjectError("Choose --parallel 1–8 and --prior-dir from campaign 3.")
@@ -397,9 +447,10 @@ async def campaign(
     project_data = next(
         (item["data"] for item in source["snapshot"]["sources"] if item["kind"] == "project"), {}
     )
-    commission = {key: project_data.get(key) for key in (
-        "title", "problem", "investigation_type", "paper_requirements"
-    )}
+    commission = {
+        key: project_data.get(key)
+        for key in ("title", "problem", "investigation_type", "paper_requirements")
+    }
     memory_guard.require_capacity()
     binding = await auth_context()
     config = await configuration(view=view, context=binding)
@@ -420,14 +471,21 @@ async def campaign(
     directory = _output_directory(path, number, output_dir)
     runner = DecisionCampaign(directory, path, view.project.id, binding, config, parallel, resume)
     metadata = {
-        "experiment": NAME, "paper_number": number, "baseline_sha256": BASELINE_SHA,
-        "git_commit": _git_revision(), "model": config["model"],
-        "thinking": config["reasoning_effort"], "parallel": parallel,
-        "arms": ALL_ARMS, "new_authoring_trials": len(blocks) * len(ARMS),
+        "experiment": NAME,
+        "paper_number": number,
+        "baseline_sha256": BASELINE_SHA,
+        "git_commit": _git_revision(),
+        "model": config["model"],
+        "thinking": config["reasoning_effort"],
+        "parallel": parallel,
+        "arms": ALL_ARMS,
+        "new_authoring_trials": len(blocks) * len(ARMS),
         "planned_trials": len(blocks) * len(ALL_ARMS),
         "planned_calls_max": len(blocks) * (len(ARMS) + 5),
-        "control_sha256": digest(controls), "prior_dir": prior_dir,
-        "commission": commission, "status": "started",
+        "control_sha256": digest(controls),
+        "prior_dir": prior_dir,
+        "commission": commission,
+        "status": "started",
         "metric": "independent style, accuracy, consequential coverage, decision usefulness",
     }
     _write_json(directory / "metadata.json", metadata)
@@ -453,8 +511,9 @@ async def campaign(
             cases.extend(result["trials"])
     summary = summarize(cases)
     usage = {
-        field: sum(receipt.get("usage", {}).get(field, 0) or 0
-                   for receipt in runner.receipts.values())
+        field: sum(
+            receipt.get("usage", {}).get(field, 0) or 0 for receipt in runner.receipts.values()
+        )
         for field in ("input_tokens", "output_tokens", "estimated_cost_usd")
     }
     unavailable = sum(
@@ -466,15 +525,27 @@ async def campaign(
         elapsed_seconds=round(monotonic() - runner.started, 2),
         new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
         reused_calls=sum(r["status"] == "reused" for r in runner.receipts.values()),
-        usage=usage, unjudged_trials=unavailable, failed_sections=failures,
+        usage=usage,
+        unjudged_trials=unavailable,
+        failed_sections=failures,
     )
     _write_json(directory / "metadata.json", metadata)
     _write_json(directory / "metrics.json", {"summary": summary, "trials": cases})
     _write_json(directory / "results.json", completed)
     lines = [
         "# Campaign 5: decision-relevant persuasive authorship",
-        "", "## Run metadata", "", _json(metadata), "", "## Results", "", _json(summary),
-        "", "## Per-trial judgments", "", _json(cases),
+        "",
+        "## Run metadata",
+        "",
+        _json(metadata),
+        "",
+        "## Results",
+        "",
+        _json(summary),
+        "",
+        "## Per-trial judgments",
+        "",
+        _json(cases),
     ]
     for result in completed:
         lines.extend(["", f"## {result['section']}"])
@@ -487,8 +558,12 @@ async def campaign(
 
 
 def run(
-    path: str, number: int, output_dir: str | None, parallel: int,
-    prior_dir: str | None, resume_dir: str | None,
+    path: str,
+    number: int,
+    output_dir: str | None,
+    parallel: int,
+    prior_dir: str | None,
+    resume_dir: str | None,
 ) -> int:
     from sigma.local_config import load_local_config
 

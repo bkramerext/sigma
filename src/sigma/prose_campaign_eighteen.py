@@ -2,6 +2,7 @@
 
 Two blind reviews: against accepted C15 and C17. No author call.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -21,10 +22,21 @@ from sigma.prose_campaign_fifteen import REVIEW_PROMPT, preservation_gate
 from sigma.prose_campaign_nine import context
 from sigma.prose_campaign_six import markers
 from sigma.prose_campaign_sixteen import (
-    C15_SHA, PROTECTED_IDS, Decision, PublicationEdits, full_text, project, units,
+    C15_SHA,
+    PROTECTED_IDS,
+    Decision,
+    PublicationEdits,
+    full_text,
+    project,
+    units,
 )
 from sigma.prose_campaign_ten import (
-    ANTIPATTERNS, INPUT_BYTES, AntipatternReview, antipattern_gate, assessment, review_packet,
+    ANTIPATTERNS,
+    INPUT_BYTES,
+    AntipatternReview,
+    antipattern_gate,
+    assessment,
+    review_packet,
 )
 from sigma.prose_campaign_two import citation_set
 from sigma.prose_experiment import BASELINE_SHA
@@ -35,13 +47,16 @@ C17_SHA = "da417ffaedaae50030c8ba8ed804cbee9db179da0eef5b5071b10d285ca43324"
 RHYTHM_ID = "s3.p2"
 RHYTHM_SHA = "f1c67ee49a7c07a0c169eec53b69a503ee9dc2a03ac3fb327a9d4870facbf8fa"
 LOCKED_IDS = PROTECTED_IDS | {RHYTHM_ID}
-NEW_DEFECT = (
-    "These stipulated decisions can be assessed while responsibility for the clash remains disputed."
-)
+NEW_DEFECT = "These stipulated decisions can be assessed while responsibility for the clash remains disputed."
 RESIDUAL = "Humanitarian concern need not await those findings."
-TARGETS = frozenset({
-    "signposting", "choppy_rhythm", "theatrical_prose", "clever_heading",
-})
+TARGETS = frozenset(
+    {
+        "signposting",
+        "choppy_rhythm",
+        "theatrical_prose",
+        "clever_heading",
+    }
+)
 LAYOUT_HEADINGS = {
     "summary_heading": "Summary",
     "framing_heading": "Crisis context",
@@ -146,7 +161,9 @@ class FullReview(AntipatternReview):
     residuals: list[ResidualCategory]
 
 
-REVIEW = REVIEW_PROMPT + """
+REVIEW = (
+    REVIEW_PROMPT
+    + """
 Independently audit both complete publication paths for residual defects in
 all fourteen categories, including unchanged defects. Return exactly one
 residuals row per category, with defects_a and defects_b containing exact
@@ -163,6 +180,7 @@ conditions, source boundaries and the incompatible-evidence example. The
 relative comparison still concerns all fourteen categories and all five
 editorial dimensions. Assess accuracy against the original evidence boundary.
 """
+)
 
 
 def reading_text(draft: dict) -> str:
@@ -212,8 +230,10 @@ def absolute_gate(review: FullReview, key: dict, packet: dict) -> dict:
             remaining[category] = defects
     blocked = sorted(TARGETS & set(remaining))
     return {
-        "valid": True, "passed": not blocked,
-        "target_categories": sorted(TARGETS), "blocked_categories": blocked,
+        "valid": True,
+        "passed": not blocked,
+        "target_categories": sorted(TARGETS),
+        "blocked_categories": blocked,
         "remaining_defects": remaining,
         "evidence": [row.model_dump(mode="json") for row in review.residuals],
     }
@@ -263,7 +283,8 @@ def repair(proposal: dict):
             raise ProjectError(f"Repair anchor mismatch: {identifier}.")
         repairs[identifier] = (
             source[identifier].replace(defect, "", 1),
-            ["signposting", "defensive_qualification"], reason,
+            ["signposting", "defensive_qualification"],
+            reason,
         )
     if set(repairs) - set(source) or set(repairs) & LOCKED_IDS:
         raise ProjectError("Unknown or protected repair target.")
@@ -271,15 +292,25 @@ def repair(proposal: dict):
     for identifier in source:
         if identifier in repairs:
             text, categories, reason = repairs[identifier]
-            rows.append(Decision(
-                id=identifier, action="replace", replacement=text,
-                categories=categories, reason=reason,
-            ))
+            rows.append(
+                Decision(
+                    id=identifier,
+                    action="replace",
+                    replacement=text,
+                    categories=categories,
+                    reason=reason,
+                )
+            )
         else:
-            rows.append(Decision(
-                id=identifier, action="retain", replacement=None, categories=[],
-                reason="Retain effective C17 prose.",
-            ))
+            rows.append(
+                Decision(
+                    id=identifier,
+                    action="retain",
+                    replacement=None,
+                    categories=[],
+                    reason="Retain effective C17 prose.",
+                )
+            )
     candidate, coverage = project(proposal, PublicationEdits(decisions=rows))
     if any(units(candidate)[identifier] != source[identifier] for identifier in LOCKED_IDS):
         raise ProjectError("C18 changed a protected passage.")
@@ -307,9 +338,10 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
         raise ProjectError("Original Paper 17 has changed.")
     package = source["snapshot"]
     project_data = next((s["data"] for s in package["sources"] if s["kind"] == "project"), {})
-    commission = {k: project_data.get(k) for k in (
-        "title", "problem", "investigation_type", "paper_requirements"
-    )}
+    commission = {
+        k: project_data.get(k)
+        for k in ("title", "problem", "investigation_type", "paper_requirements")
+    }
     memory_guard.require_capacity()
     binding = await auth_context()
     config = await configuration(view=view, context=binding)
@@ -328,9 +360,13 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
     if new_warnings or added:
         raise ProjectError("C18 deterministic validation failed before review.")
     identity = {
-        "experiment": NAME, "baseline_sha256": BASELINE_SHA, "working_sha256": C15_SHA,
-        "proposal_sha256": C17_SHA, "candidate_sha256": digest(candidate),
-        "model": config["model"], "thinking": config["reasoning_effort"],
+        "experiment": NAME,
+        "baseline_sha256": BASELINE_SHA,
+        "working_sha256": C15_SHA,
+        "proposal_sha256": C17_SHA,
+        "candidate_sha256": digest(candidate),
+        "model": config["model"],
+        "thinking": config["reasoning_effort"],
     }
     resume = Path(resume_dir).expanduser().resolve() if resume_dir else None
     if resume:
@@ -340,16 +376,26 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
     directory = _output_directory(path, number, output_dir)
     runner = Campaign(directory, path, view.project.id, binding, config, 1, resume)
     metadata = {
-        **identity, "git_commit": _git_revision(), "paper_number": number,
-        "baseline_trial": "C15 accepted", "parallel": 1, "planned_calls_max": 2,
-        "status": "started", "commission": commission, "input_bytes": INPUT_BYTES,
-        "original_diagnostics": markers(reference), "baseline_diagnostics": markers(working),
+        **identity,
+        "git_commit": _git_revision(),
+        "paper_number": number,
+        "baseline_trial": "C15 accepted",
+        "parallel": 1,
+        "planned_calls_max": 2,
+        "status": "started",
+        "commission": commission,
+        "input_bytes": INPUT_BYTES,
+        "original_diagnostics": markers(reference),
+        "baseline_diagnostics": markers(working),
         "proposal_diagnostics": markers(reading_text(proposal)),
     }
     _write_json(directory / "metadata.json", metadata)
     for name, value in (
-        ("original", original), ("baseline", baseline), ("proposal", proposal),
-        ("revised", candidate), ("edits", edits.model_dump(mode="json")),
+        ("original", original),
+        ("baseline", baseline),
+        ("proposal", proposal),
+        ("revised", candidate),
+        ("edits", edits.model_dump(mode="json")),
     ):
         _write_json(directory / f"{name}.json", value)
     (directory / "baseline.md").write_text(working + "\n", encoding="utf-8")
@@ -364,42 +410,66 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
             pp["protected_context"] = protected_context
             _write_json(directory / f"blind-key-{label}.json", key)
             review = await runner.call(
-                f"review-{label}", REVIEW, pp, FullReview, max_input_bytes=INPUT_BYTES,
+                f"review-{label}",
+                REVIEW,
+                pp,
+                FullReview,
+                max_input_bytes=INPUT_BYTES,
             )
             result = assessment(
                 review if isinstance(review, FullReview) else None,
-                key, added, new_warnings, targeted=True,
+                key,
+                added,
+                new_warnings,
+                targeted=True,
             )
             audit = (
                 antipattern_gate(review, key, pp)
-                if isinstance(review, FullReview) else {"valid": False, "passed": False}
+                if isinstance(review, FullReview)
+                else {"valid": False, "passed": False}
             )
             residual = (
                 absolute_gate(review, key, pp)
-                if isinstance(review, FullReview) else {"valid": False, "passed": False}
+                if isinstance(review, FullReview)
+                else {"valid": False, "passed": False}
             )
             result.update(
-                antipattern_audit=audit, absolute_audit=residual,
+                antipattern_audit=audit,
+                absolute_audit=residual,
                 preservation_passed=preservation_gate(result, audit),
             )
             results[label] = result
             _write_json(directory / f"comparison-{label}.json", result)
         case = dict(results["c15"])
         passed = bool(
-            case.get("advance") and case["antipattern_audit"].get("passed")
-            and all(r["preservation_passed"] and r["absolute_audit"].get("passed")
-                    for r in results.values())
+            case.get("advance")
+            and case["antipattern_audit"].get("passed")
+            and all(
+                r["preservation_passed"] and r["absolute_audit"].get("passed")
+                for r in results.values()
+            )
         )
         case.update(
-            advance=passed, status="accepted" if passed else (
-                "not_advanced" if all(
-                    r.get("calibrated") and r["antipattern_audit"].get("valid")
-                    and r["absolute_audit"].get("valid") for r in results.values()
-                ) else "unavailable"
+            advance=passed,
+            status="accepted"
+            if passed
+            else (
+                "not_advanced"
+                if all(
+                    r.get("calibrated")
+                    and r["antipattern_audit"].get("valid")
+                    and r["absolute_audit"].get("valid")
+                    for r in results.values()
+                )
+                else "unavailable"
             ),
-            structure="pass", coverage=coverage, diagnostics=markers(revised),
-            new_validation_warnings=new_warnings, added_citations=added,
-            candidate_sha256=digest(candidate), comparison_c17=results["c17"],
+            structure="pass",
+            coverage=coverage,
+            diagnostics=markers(revised),
+            new_validation_warnings=new_warnings,
+            added_citations=added,
+            candidate_sha256=digest(candidate),
+            comparison_c17=results["c17"],
             c16_rhythm_passage_preserved=True,
         )
         if passed:
@@ -413,18 +483,26 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
         for field in ("input_tokens", "output_tokens", "estimated_cost_usd")
     }
     metadata.update(
-        status=case["status"], elapsed_seconds=round(monotonic() - runner.started, 2),
-        usage=usage, new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
+        status=case["status"],
+        elapsed_seconds=round(monotonic() - runner.started, 2),
+        usage=usage,
+        new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
         reused_calls=sum(r["status"] == "reused" for r in runner.receipts.values()),
         baseline_advanced=case["advance"],
     )
     _write_json(directory / "metadata.json", metadata)
     report = directory / "review.md"
     report.write_text(
-        "# C18: ONP recovery and absolute residual audit\n\n" + _json(metadata)
-        + "\n\n" + _json(case) + "\n\n## C15 baseline\n\n" + working
-        + "\n\n## C17 candidate\n\n" + reading_text(proposal)
-        + "\n\n## C18 candidate\n\n" + revised,
+        "# C18: ONP recovery and absolute residual audit\n\n"
+        + _json(metadata)
+        + "\n\n"
+        + _json(case)
+        + "\n\n## C15 baseline\n\n"
+        + working
+        + "\n\n## C17 candidate\n\n"
+        + reading_text(proposal)
+        + "\n\n## C18 candidate\n\n"
+        + revised,
         encoding="utf-8",
     )
     runner.log(f"FINAL ONP={case['status']} {usage}")

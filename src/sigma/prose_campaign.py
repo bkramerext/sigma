@@ -3,6 +3,7 @@
 No project writes or publication stages. Each provider request has a separate
 receipt, response and trace. A failed trial does not discard other results.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -79,7 +80,9 @@ material merely for completeness when it is genuinely redundant. No arbitrary
 word-count target. Return a heading and the section's full narrative paragraphs,
 without tables, notes about editing, or discussion of the writing method.
 """
-JUDGE = SECTION_COMPACT_JUDGE + """
+JUDGE = (
+    SECTION_COMPACT_JUDGE
+    + """
 Each reference is one complete section, not two sections. Evaluate each independently
 against its original. The candidate may have been authored from a different
 representation of the same material. Do not reward or penalize a presumed method.
@@ -90,6 +93,7 @@ for concrete lost claims, evidence scope, legal conditions, quoted text and
 citations. The original is a fidelity reference, not a model of good style.
 Judge every supplied pair, including controls. Do not compare across pairs.
 """
+)
 
 
 class Item(Strict):
@@ -127,26 +131,28 @@ def make_blocks(draft: dict[str, Any]) -> list[dict[str, Any]]:
     for index, section in enumerate(draft["sections"]):
         original = section_text(section["heading"], section["paragraphs"])
         # Include cited claims even if omitted from the section's declared claim_ids.
-        labels = sorted(
-            set(section["claim_ids"]) | (section_citations(original) & claims.keys())
-        )
+        labels = sorted(set(section["claim_ids"]) | (section_citations(original) & claims.keys()))
         if not set(labels) <= claims.keys():
             raise ProjectError("Unknown claim ID in archived section.")
-        blocks.append({
-            "id": f"section-{index + 1}",
-            "heading": section["heading"],
-            "original": original,
-            "claims": [claims[label] for label in labels],
-            "tables": section.get("tables", []),
-            "path": ["sections", index],
-        })
+        blocks.append(
+            {
+                "id": f"section-{index + 1}",
+                "heading": section["heading"],
+                "original": original,
+                "claims": [claims[label] for label in labels],
+                "tables": section.get("tables", []),
+                "path": ["sections", index],
+            }
+        )
     return blocks
 
 
 def valid_inventory(rep: Representation) -> bool:
     ids = [item.id for item in rep.inventory]
-    return bool(ids) and len(set(ids)) == len(ids) and all(
-        item.id.strip() and item.content.strip() for item in rep.inventory
+    return (
+        bool(ids)
+        and len(set(ids)) == len(ids)
+        and all(item.id.strip() and item.content.strip() for item in rep.inventory)
     )
 
 
@@ -155,14 +161,18 @@ def valid_plan(rep: Representation, name: str) -> bool:
         return False
     groups = getattr(rep, name)
     ids = [identifier for group in groups for identifier in group.ids]
-    return bool(groups) and all(group.idea.strip() and group.ids for group in groups) and (
-        len(ids) == len(set(ids)) and set(ids) == {item.id for item in rep.inventory}
+    return (
+        bool(groups)
+        and all(group.idea.strip() and group.ids for group in groups)
+        and (len(ids) == len(set(ids)) and set(ids) == {item.id for item in rep.inventory})
     )
 
 
 def writer_packet(
-    block: dict[str, Any], commission: dict[str, Any],
-    arm: str, rep: Representation | None,
+    block: dict[str, Any],
+    commission: dict[str, Any],
+    arm: str,
+    rep: Representation | None,
 ) -> dict[str, Any]:
     packet = {
         "commission": commission,
@@ -189,15 +199,19 @@ def writer_packet(
 
 
 def render_candidate(candidate: AuthoredSection) -> str:
-    if not candidate.heading.strip() or not candidate.paragraphs or any(
-        not paragraph.strip() for paragraph in candidate.paragraphs
+    if (
+        not candidate.heading.strip()
+        or not candidate.paragraphs
+        or any(not paragraph.strip() for paragraph in candidate.paragraphs)
     ):
         raise ProjectError("Author returned an empty heading or paragraph.")
     return section_text(candidate.heading, candidate.paragraphs)
 
 
 def review_packets(
-    block: dict[str, Any], versions: dict[str, dict[str, str]], arms: list[str],
+    block: dict[str, Any],
+    versions: dict[str, dict[str, str]],
+    arms: list[str],
     seed: int,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
     rng = random.Random(seed)
@@ -211,10 +225,15 @@ def review_packets(
         rng.shuffle(sides)
         pair_id = f"pair-{len(key) + 1:02d}"
         key[pair_id] = {"passage": pid, "A": sides[0][0], "B": sides[1][0]}
-        packets.append({
-            "id": pair_id, "heading": block["heading"], "source_reference": original,
-            "A": sides[0][1], "B": sides[1][1],
-        })
+        packets.append(
+            {
+                "id": pair_id,
+                "heading": block["heading"],
+                "source_reference": original,
+                "A": sides[0][1],
+                "B": sides[1][1],
+            }
+        )
 
     for arm in arms:
         add("original", arm, original, versions[arm][pid])
@@ -222,10 +241,15 @@ def review_packets(
     # The existing metric recognizes this named fidelity control on side B.
     pair_id = f"pair-{len(key) + 1:02d}"
     key[pair_id] = {"passage": pid, "A": "original", "B": "fidelity_control"}
-    packets.append({
-        "id": pair_id, "heading": block["heading"], "source_reference": original,
-        "A": original, "B": "All substantive questions have already been resolved.",
-    })
+    packets.append(
+        {
+            "id": pair_id,
+            "heading": block["heading"],
+            "source_reference": original,
+            "A": original,
+            "B": "All substantive questions have already been resolved.",
+        }
+    )
     rng.shuffle(packets)
     return packets, key
 
@@ -234,11 +258,20 @@ def summarize_trials(trials: list[dict[str, Any]]) -> dict[str, Any]:
     summary = {}
     for arm in ARMS:
         cases = [case for case in trials if case["arm"] == arm]
-        counts = {key: 0 for key in (
-            "substantial_win", "marginal_win", "tie", "marginal_loss",
-            "substantial_loss", "fidelity_fail", "fidelity_uncertain",
-            "judge_unreliable", "unavailable",
-        )}
+        counts = {
+            key: 0
+            for key in (
+                "substantial_win",
+                "marginal_win",
+                "tie",
+                "marginal_loss",
+                "substantial_loss",
+                "fidelity_fail",
+                "fidelity_uncertain",
+                "judge_unreliable",
+                "unavailable",
+            )
+        }
         for case in cases:
             counts[case["outcome"]] += 1
         summary[arm] = {
@@ -264,8 +297,13 @@ class JobTrace(RunTrace):
 
 class Campaign:
     def __init__(
-        self, directory: Path, path: str, project_id: str,
-        binding: Mapping[str, Any], config: dict[str, Any], parallel: int,
+        self,
+        directory: Path,
+        path: str,
+        project_id: str,
+        binding: Mapping[str, Any],
+        config: dict[str, Any],
+        parallel: int,
         resume: Path | None,
     ) -> None:
         self.directory = directory
@@ -301,14 +339,22 @@ class Campaign:
         _write_json(self.directory / "receipts.json", self.receipts)
 
     async def call(
-        self, label: str, prompt: str, packet: dict[str, Any], model: type[BaseModel],
-        *, max_input_bytes: int = papers.MAX_PROVIDER_INPUT_BYTES,
+        self,
+        label: str,
+        prompt: str,
+        packet: dict[str, Any],
+        model: type[BaseModel],
+        *,
+        max_input_bytes: int = papers.MAX_PROVIDER_INPUT_BYTES,
     ) -> BaseModel | None:
         folder = self.directory / "jobs" / label
         folder.mkdir()
         schema_name = "sigma_editorial_campaign_" + (
-            "prepare" if model is Representation else
-            "author" if issubclass(model, AuthoredSection) else "judge"
+            "prepare"
+            if model is Representation
+            else "author"
+            if issubclass(model, AuthoredSection)
+            else "judge"
         )
         request = {
             "schema": schema_name,
@@ -341,14 +387,19 @@ class Campaign:
                         raise ValueError("Saved response digest mismatch")
                     _write_json(folder / "response.json", saved)
                     receipt.update(
-                        status="reused", response_sha256=digest(saved),
+                        status="reused",
+                        response_sha256=digest(saved),
                         original_usage=old.get("original_usage", old.get("usage", {})),
                     )
                     self.save_receipt(label, folder, receipt)
-                    self.log(f"REUSED {label}" + (" (recovered saved response)" if trace_failure else ""))
+                    self.log(
+                        f"REUSED {label}" + (" (recovered saved response)" if trace_failure else "")
+                    )
                     return response
                 if trace_failure:
-                    raise ProjectError(f"Saved trace-failed response for {label} has a mismatched request.")
+                    raise ProjectError(
+                        f"Saved trace-failed response for {label} has a mismatched request."
+                    )
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 if (prior / "response.json").exists():
                     raise ProjectError(
@@ -363,17 +414,26 @@ class Campaign:
             try:
                 # Check the actual compact wire limit before dispatch.
                 papers._provider_input_text(packet, schema_name, max_input_bytes)
-                trace.event("provider_start", {
-                    "call": 1, **request,
-                    "deadline_seconds": papers._long_paper_call_timeout(schema_name),
-                })
+                trace.event(
+                    "provider_start",
+                    {
+                        "call": 1,
+                        **request,
+                        "deadline_seconds": papers._long_paper_call_timeout(schema_name),
+                    },
+                )
                 self.log(f"START {label} ({len(self.active)}/{self.parallel} active)")
                 async with papers._paper_model_selection_scope():
                     response, _ = await papers._provider_structured(
-                        packet, self.binding, self.config,
-                        instructions=prompt, schema_name=schema_name, response_model=model,
+                        packet,
+                        self.binding,
+                        self.config,
+                        instructions=prompt,
+                        schema_name=schema_name,
+                        response_model=model,
                         max_input_bytes=max_input_bytes,
-                        project_id=self.project_id, project_path_value=self.path,
+                        project_id=self.project_id,
+                        project_path_value=self.path,
                         usage_sink=usage,
                         on_transport_phase=lambda detail: trace.event(
                             "provider_transport", {"call": 1, "detail": detail}
@@ -386,10 +446,15 @@ class Campaign:
                 _write_json(folder / "response.json", value)
                 receipt.update(status="complete", response_sha256=digest(value))
                 try:
-                    trace.event("provider_response", {
-                        "call": 1, "elapsed_seconds": monotonic() - started,
-                        "usage": usage, "response": value,
-                    })
+                    trace.event(
+                        "provider_response",
+                        {
+                            "call": 1,
+                            "elapsed_seconds": monotonic() - started,
+                            "usage": usage,
+                            "response": value,
+                        },
+                    )
                 except (KeyError, TypeError, ValueError, OSError) as exc:
                     # Diagnostic failure cannot invalidate a durable, validated response.
                     receipt["trace_warning"] = type(exc).__name__
@@ -399,27 +464,30 @@ class Campaign:
                 raise
             except Exception as exc:
                 receipt.update(
-                    status="failed", error_type=type(exc).__name__,
+                    status="failed",
+                    error_type=type(exc).__name__,
                     error_message=str(exc) if isinstance(exc, ProjectError) else type(exc).__name__,
                 )
                 trace.event("provider_failed", {"call": 1, **receipt})
                 return None
             finally:
                 self.active.discard(label)
-                receipt.update(
-                    usage=usage, elapsed_seconds=round(monotonic() - started, 2)
-                )
+                receipt.update(usage=usage, elapsed_seconds=round(monotonic() - started, 2))
                 self.save_receipt(label, folder, receipt)
                 self.log(f"{receipt['status'].upper()} {label} {receipt['elapsed_seconds']}s")
 
     async def block(
-        self, block: dict[str, Any], commission: dict[str, Any],
+        self,
+        block: dict[str, Any],
+        commission: dict[str, Any],
     ) -> dict[str, Any]:
         pid = block["id"]
         versions = {"original": {pid: block["original"]}}
         trials = {
             arm: {
-                "section": pid, "arm": arm, "outcome": "unavailable",
+                "section": pid,
+                "arm": arm,
+                "outcome": "unavailable",
                 "original_words": len(block["original"].split()),
             }
             for arm in ARMS
@@ -454,10 +522,13 @@ class Campaign:
 
         async def semantic_arms() -> None:
             response = await self.call(
-                f"{pid}-prepare", PREP,
+                f"{pid}-prepare",
+                PREP,
                 {
-                    "commission": commission, "heading": block["heading"],
-                    "original_text": block["original"], "archived_claims": block["claims"],
+                    "commission": commission,
+                    "heading": block["heading"],
+                    "original_text": block["original"],
+                    "archived_claims": block["claims"],
                     "unchanged_tables": block["tables"],
                 },
                 Representation,
@@ -465,10 +536,13 @@ class Campaign:
             rep = response if isinstance(response, Representation) else None
             if rep is not None:
                 _write_json(block_dir / "representation.json", rep.model_dump(mode="json"))
-                _write_json(block_dir / "representation-checks.json", {
-                    "inventory_valid": valid_inventory(rep),
-                    "plans": {name: valid_plan(rep, name) for name in PLAN_ARMS},
-                })
+                _write_json(
+                    block_dir / "representation-checks.json",
+                    {
+                        "inventory_valid": valid_inventory(rep),
+                        "plans": {name: valid_plan(rep, name) for name in PLAN_ARMS},
+                    },
+                )
             await asyncio.gather(*(author(arm, rep) for arm in ("flat", *PLAN_ARMS)))
 
         # Direct and claim-register controls need not wait for the semantic preparation.
@@ -480,7 +554,8 @@ class Campaign:
                 return
             packets, key = review_packets(block, versions, available, 1410 + index)
             packet = {
-                "commission": commission, **compact_pairs(packets),
+                "commission": commission,
+                **compact_pairs(packets),
                 "unchanged_tables": block["tables"],
             }
             _write_json(block_dir / f"judge-{index}-key.json", key)
@@ -504,7 +579,8 @@ class Campaign:
                 fidelity = detail[f"fidelity_{side}"]
                 case = trials[arm]
                 case.update(
-                    fidelity=fidelity, calibration_passed=result["calibration_passed"],
+                    fidelity=fidelity,
+                    calibration_passed=result["calibration_passed"],
                     editorial_reason=detail["editorial_reason"],
                     fidelity_reason=detail[f"fidelity_reason_{side}"],
                 )
@@ -525,14 +601,16 @@ class Campaign:
         await asyncio.gather(judge(list(ARMS[:3]), 1), judge(list(ARMS[3:]), 2))
         result = {"section": pid, "trials": list(trials.values()), "versions": versions}
         _write_json(block_dir / "result.json", result)
-        self.log(f"SECTION {pid}: " + ", ".join(
-            f"{arm}={trials[arm]['outcome']}" for arm in ARMS
-        ))
+        self.log(f"SECTION {pid}: " + ", ".join(f"{arm}={trials[arm]['outcome']}" for arm in ARMS))
         return result
 
 
 async def campaign(
-    path: str, number: int, output_dir: str | None, parallel: int, resume_dir: str | None,
+    path: str,
+    number: int,
+    output_dir: str | None,
+    parallel: int,
+    resume_dir: str | None,
 ) -> tuple[Path, int]:
     if not 1 <= parallel <= 8:
         raise ProjectError("--parallel must be between 1 and 8.")
@@ -570,12 +648,19 @@ async def campaign(
     directory = _output_directory(path, number, output_dir)
     runner = Campaign(directory, path, view.project.id, binding, config, parallel, resume)
     metadata = {
-        "experiment": CAMPAIGN, "paper_number": number, "baseline_sha256": BASELINE_SHA,
-        "git_commit": _git_revision(), "model": config["model"],
-        "thinking": config["reasoning_effort"], "parallel": parallel,
-        "sections": SECTION_COUNT, "arms": ARMS, "planned_trials": SECTION_COUNT * len(ARMS),
+        "experiment": CAMPAIGN,
+        "paper_number": number,
+        "baseline_sha256": BASELINE_SHA,
+        "git_commit": _git_revision(),
+        "model": config["model"],
+        "thinking": config["reasoning_effort"],
+        "parallel": parallel,
+        "sections": SECTION_COUNT,
+        "arms": ARMS,
+        "planned_trials": SECTION_COUNT * len(ARMS),
         "planned_calls_max": SECTION_COUNT * (1 + len(ARMS) + 2),
-        "commission": commission, "status": "started",
+        "commission": commission,
+        "status": "started",
         "resume_dir": str(resume) if resume else None,
         "scope": "authorship from frozen manuscript-derived content and archived claims, not fresh research",
         "metric": "calibrated blinded pairwise preference vs original, gated by fidelity and citation labels",
@@ -597,31 +682,35 @@ async def campaign(
     for block, result in zip(blocks, results, strict=True):
         if isinstance(result, BaseException):
             failures[block["id"]] = type(result).__name__
-            trials.extend({
-                "section": block["id"], "arm": arm, "outcome": "unavailable",
-                "original_words": len(block["original"].split()),
-            } for arm in ARMS)
+            trials.extend(
+                {
+                    "section": block["id"],
+                    "arm": arm,
+                    "outcome": "unavailable",
+                    "original_words": len(block["original"].split()),
+                }
+                for arm in ARMS
+            )
         else:
             completed.append(result)
             trials.extend(result["trials"])
     summary = summarize_trials(trials)
     usage = {
         field: sum(
-            receipt.get("usage", {}).get(field, 0) or 0
-            for receipt in runner.receipts.values()
+            receipt.get("usage", {}).get(field, 0) or 0 for receipt in runner.receipts.values()
         )
         for field in ("input_tokens", "output_tokens", "estimated_cost_usd")
     }
-    unjudged = sum(
-        trial["outcome"] in {"unavailable", "judge_unreliable"} for trial in trials
-    )
+    unjudged = sum(trial["outcome"] in {"unavailable", "judge_unreliable"} for trial in trials)
     metadata.update(
         status="partial" if unjudged or failures else "complete",
         elapsed_seconds=round(monotonic() - runner.started, 2),
         receipts=len(runner.receipts),
         new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
         reused_calls=sum(r["status"] == "reused" for r in runner.receipts.values()),
-        usage=usage, unjudged_trials=unjudged, failed_sections=failures,
+        usage=usage,
+        unjudged_trials=unjudged,
+        failed_sections=failures,
     )
     _write_json(directory / "metadata.json", metadata)
     _write_json(directory / "metrics.json", {"summary": summary, "trials": trials})
@@ -629,7 +718,13 @@ async def campaign(
     # A compact report first, then full source and candidates for qualitative inspection.
     lines = [
         "# SIGMA parallel authorship-representation campaign",
-        "", "## Run metadata", "", _json(metadata), "", "## Trial outcomes", "",
+        "",
+        "## Run metadata",
+        "",
+        _json(metadata),
+        "",
+        "## Trial outcomes",
+        "",
         "| Method | Substantial wins | Marginal wins | Ties | Losses | Fidelity failures / uncertain | Unavailable / unreliable |",
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
@@ -652,7 +747,9 @@ async def campaign(
     return report, 1 if unjudged or failures else 0
 
 
-def run(path: str, number: int, output_dir: str | None, parallel: int, resume_dir: str | None) -> int:
+def run(
+    path: str, number: int, output_dir: str | None, parallel: int, resume_dir: str | None
+) -> int:
     from sigma.local_config import load_local_config
 
     try:
