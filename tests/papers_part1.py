@@ -3822,7 +3822,15 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
     from sigma import paper_editorial_revision as editorial
     from sigma import paper_rewind
 
-    for outcome in ("accepted", "expanded", "provider_error", "timeout", "budget", "skip", "resume"):
+    for outcome in (
+        "accepted",
+        "expanded",
+        "provider_error",
+        "timeout",
+        "budget",
+        "skip",
+        "resume",
+    ):
         with TemporaryDirectory() as temporary:
             path = str(Path(temporary) / "document-followup.sigma")
             view = initialize_project(Path(path), "Document follow-up", "Keep evidence")
@@ -3989,6 +3997,7 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
                 ),
                 mock_pdf_inspection(),
             ):
+                initial = original = None
                 if outcome == "expanded":
                     initial = asyncio.run(
                         papers.generate(
@@ -4020,6 +4029,7 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
                     assert checkpoint["editorial_attention"] == "none"
                 result = asyncio.run(generate())
                 if outcome == "expanded":
+                    assert initial is not None and original is not None
                     assert papers.get_paper(path, initial["paper_id"]) == original
                     assert papers.get_pdf(path, initial["paper_id"]) == b"%PDF-fixture"
                     assert "sigma_editorial_diagnosis" in calls

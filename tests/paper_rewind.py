@@ -248,6 +248,34 @@ class SavedPaperRewindTests(TestCase):
             self.assertTrue(other["include_diagrams"])
             self.assertIsNone(papers._read_queue_status(self.path))
 
+    def test_duplicate_submission_cannot_replace_admitted_editorial_attention(self) -> None:
+        async def exercise() -> None:
+            async def waiting() -> dict:
+                await asyncio.Event().wait()
+                return {}
+
+            with papers.paper_run_scope(uuid4().hex):
+                first = asyncio.create_task(waiting())
+                second = asyncio.create_task(waiting())
+                try:
+                    local = papers.admission_settings(self.path, {"editorial_attention": "local"})
+                    papers.register_submission(self.path, first, admitted_settings=local)
+                    document = papers.admission_settings(
+                        self.path, {"editorial_attention": "document"}
+                    )
+                    with self.assertRaisesRegex(ProjectError, "already active or queued"):
+                        papers.register_submission(self.path, second, admitted_settings=document)
+                    receipt = papers._read_queue_status(self.path)
+                    assert receipt is not None
+                    self.assertEqual(receipt["admitted_settings"]["editorial_attention"], "local")
+                    self.assertEqual(receipt["status"], "queued")
+                finally:
+                    first.cancel()
+                    second.cancel()
+                    await asyncio.gather(first, second, return_exceptions=True)
+
+        asyncio.run(exercise())
+
     def test_production_tex_report_roundtrip(self) -> None:
         from sigma import paper_publication_template
 

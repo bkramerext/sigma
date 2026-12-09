@@ -144,6 +144,7 @@ def main():
                 page = browser.new_page(viewport={"width": 1440, "height": 900})
                 prohibited = []
                 errors = []
+                paper_settings_runs: list[dict] = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
 
                 def guard(route):
@@ -209,9 +210,16 @@ def main():
                                     },
                                 ],
                                 "next_paper_number": 3,
-                                "runs": [],
+                                "runs": paper_settings_runs,
                             }
                         )
+                        return
+                    if (
+                        paper_settings_runs
+                        and request.method == "GET"
+                        and target.path == "/api/projects/papers/progress"
+                    ):
+                        route.fulfill(json={"runs": paper_settings_runs, "progress": None})
                         return
                     if request.method == "GET" and target.path in {
                         "/api/projects/papers/collapse-fixture",
@@ -1065,6 +1073,54 @@ def main():
                 page.reload()
                 expect(history.locator("li")).to_have_count(10)
                 expect(scientific).to_have_count(0)
+                # Synthetic paper rows are read-only fixtures, never dispatched.
+                for index, status in enumerate(("active", "queued", "interrupted"), start=3):
+                    run_id = f"{index:032x}"
+                    paper_settings_runs.append(
+                        {
+                            "run_id": run_id,
+                            "number": index,
+                            "creator_email": "fixture@example.test",
+                            "model": "gpt-6",
+                            "thinking": "high",
+                            "created_at": 1767225600,
+                            "status": status,
+                            "can_control": True,
+                            "can_resume": status == "interrupted",
+                            "progress": {
+                                "run_id": run_id,
+                                "status": status,
+                                "stage": "queued" if status == "queued" else "writing",
+                                "started_at": "2026-01-01T00:00:00Z",
+                                "updated_at": "2026-01-01T00:00:00Z",
+                                "elapsed_seconds": 0,
+                                "admitted_settings": {
+                                    "publication_style": "academic",
+                                    "editorial_attention": "local",
+                                    "include_diagrams": True,
+                                    "automatically_score_paper": False,
+                                },
+                            },
+                        }
+                    )
+                page.reload()
+                papers_heading = page.get_by_role("button", name="Papers", exact=True)
+                expect(papers_heading).to_be_visible()
+                if papers_heading.get_attribute("aria-expanded") == "false":
+                    papers_heading.click()
+                for index, editable in ((3, False), (4, False), (5, True)):
+                    action = page.get_by_role("button", name=f"Paper {index} settings")
+                    expect(action).to_be_visible()
+                    action.click()
+                    modal = page.get_by_role("dialog", name="Paper Settings")
+                    attention = modal.get_by_role("combobox", name="Editorial attention")
+                    expect(attention).to_have_text("Local")
+                    if editable:
+                        expect(attention).to_be_enabled()
+                    else:
+                        expect(attention).to_be_disabled()
+                    page.keyboard.press("Escape")
+                    expect(modal).to_have_count(0)
                 assert session_file.read_bytes() == baseline, "Disclosure mutated saved session"
                 assert not prohibited, prohibited
                 assert not errors, errors
