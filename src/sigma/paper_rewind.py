@@ -227,7 +227,9 @@ async def create(
                 else saved_attention
             )
             if (
-                stage == "editorial_revision" and attention == "none" and editorial_attention is None
+                stage == "editorial_revision"
+                and attention == "none"
+                and editorial_attention is None
             ):
                 attention = "local"
             work["editorial_attention"] = attention

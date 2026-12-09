@@ -650,6 +650,7 @@ def main():
                 expect(settings.get_by_role("combobox", name="Publication style")).to_have_text(
                     "Academic"
                 )
+                expect(settings.get_by_role("combobox", name="Editorial attention")).to_be_enabled()
                 expect(
                     settings.get_by_role("checkbox", name="Automatically score paper")
                 ).not_to_be_checked()

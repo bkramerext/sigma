@@ -3822,7 +3822,7 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
     from sigma import paper_editorial_revision as editorial
     from sigma import paper_rewind
 
-    for outcome in ("accepted", "provider_error", "timeout", "budget", "skip", "resume"):
+    for outcome in ("accepted", "expanded", "provider_error", "timeout", "budget", "skip", "resume"):
         with TemporaryDirectory() as temporary:
             path = str(Path(temporary) / "document-followup.sigma")
             view = initialize_project(Path(path), "Document follow-up", "Keep evidence")
@@ -3890,7 +3890,7 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
                     if _outcome in {"timeout", "skip", "resume"} and not _started.is_set():
                         _started.set()
                         await asyncio.Future()
-                if _outcome == "accepted" and response_model is editorial.Revision:
+                if _outcome in {"accepted", "expanded"} and response_model is editorial.Revision:
                     (row,) = value["rows"]
                     return response_model(
                         edits=[
@@ -3911,7 +3911,7 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
                     response_model=response_model,
                     **kwargs,
                 )
-                if _outcome == "accepted" and response_model is editorial.Plan:
+                if _outcome in {"accepted", "expanded"} and response_model is editorial.Plan:
                     response = response.model_copy(
                         update={
                             "issues": [
@@ -3989,7 +3989,40 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
                 ),
                 mock_pdf_inspection(),
             ):
+                if outcome == "expanded":
+                    initial = asyncio.run(
+                        papers.generate(
+                            path,
+                            account["identity"],
+                            view.project.id,
+                            automatically_score_paper=False,
+                            editorial_attention="none",
+                        )
+                    )
+                    original = papers.get_paper(path, initial["paper_id"])
+                    assert original["generation"]["editorial_attention"] == "none"
+                    assert not any(name.startswith("sigma_editorial_") for name in calls)
+                    calls.clear()
+                    batch_progress.clear()
+                    asyncio.run(
+                        paper_rewind.create(
+                            path,
+                            initial["paper_id"],
+                            view.project.id,
+                            original["pdf_sha256"],
+                            "writing",
+                            auth=account,
+                            config=config,
+                        )
+                    )
+                    checkpoint = papers._load_work(path)
+                    assert checkpoint is not None
+                    assert checkpoint["editorial_attention"] == "none"
                 result = asyncio.run(generate())
+                if outcome == "expanded":
+                    assert papers.get_paper(path, initial["paper_id"]) == original
+                    assert papers.get_pdf(path, initial["paper_id"]) == b"%PDF-fixture"
+                    assert "sigma_editorial_diagnosis" in calls
             record = papers.get_paper(path, result["paper_id"])
             assert record["draft"]["sections"][0]["paragraphs"][0].startswith(prefix)
             assert record["generation"]["editorial_two_pass"] is True
@@ -4003,13 +4036,13 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
                 (1, 2, "Reviewing edits"),
                 (2, 2, "Reviewing edits"),
             ]
-            if outcome == "accepted":
+            if outcome in {"accepted", "expanded"}:
                 assert record["draft"]["sections"][0]["heading"] == "What the evidence establishes"
                 assert record["editorial_document"]["candidate"] == record["draft"]
                 assert record["editorial_revision"]["candidate"] != record["draft"]
             else:
                 assert record["editorial_revision"]["candidate"] == record["draft"]
-            if outcome in {"accepted", "resume"}:
+            if outcome in {"accepted", "expanded", "resume"}:
                 assert record["editorial_document"]["status"] == "accepted"
             elif outcome == "skip":
                 assert record["generation"]["optional_stages"]["editorial_revision"] == "skipped"
