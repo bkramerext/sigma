@@ -1015,6 +1015,77 @@ class SavedPaperRewindTests(TestCase):
             papers._apply_admitted_editorial_attention(work, "local")
         self.assertEqual(json.dumps(work, sort_keys=True), before)
 
+    def test_saved_editorial_expansion_preserves_archived_draft(self) -> None:
+        record_path = papers._paper_dir(self.path, create=False) / f"{self.paper_id}.json"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        record["generation"].update(
+            editorial_stage_version=1,
+            editorial_attention="none",
+            optional_stages={"editorial_revision": "skipped"},
+        )
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+        before = record_path.read_bytes()
+
+        async def rewind(stage: str) -> dict:
+            return await paper_rewind.create(
+                self.path,
+                self.paper_id,
+                self.view.project.id,
+                hashlib.sha256(self.pdf).hexdigest(),
+                stage,
+                auth=self.binding,
+                config=self.config,
+                editorial_attention="document",
+            )
+
+        with papers.paper_run_scope(uuid4().hex):
+            with self.assertRaisesRegex(ProjectError, "Editorial attention changed"):
+                asyncio.run(rewind("validation"))
+            self.assertIsNone(papers._load_work(self.path))
+        with papers.paper_run_scope(uuid4().hex):
+            # A skipped editorial stage may have no saved editorial restart
+            # affordance; writing is always an explicit earlier boundary.
+            asyncio.run(rewind("writing"))
+            saved = papers._load_work(self.path)
+            assert saved is not None
+            self.assertEqual(saved["editorial_attention"], "document")
+            self.assertTrue(saved["editorial_two_pass"])
+            self.assertNotIn("editorial_revision", saved.get("optional_stages", {}))
+            self.assertEqual(saved["provider_calls"], 0)
+            admitted = papers.admission_settings(self.path, {"editorial_attention": "document"})
+            self.assertEqual(admitted["editorial_attention"], "document")
+        self.assertEqual(record_path.read_bytes(), before)
+        self.assertEqual(papers.get_pdf(self.path, self.paper_id), self.pdf)
+
+    def test_unfinished_expansion_requires_earlier_restart_after_validation(self) -> None:
+        run_id = uuid4().hex
+        with papers.paper_run_scope(run_id):
+            _package, work = self._stopped_long_form(run_id)
+            work["editorial_stage_version"] = 1
+            work["editorial_attention"] = "none"
+            work["optional_stages"] = {"editorial_revision": "skipped"}
+            papers._save_work(self.path, work)
+            before = papers._load_work(self.path)
+            with self.assertRaisesRegex(ProjectError, "Restart at Write sections"):
+                papers.admission_settings(self.path, {"editorial_attention": "document"})
+            self.assertEqual(papers._load_work(self.path), before)
+            asyncio.run(
+                papers.restart_unfinished_step(
+                    self.path, self.view.project.id, work["snapshot_sha256"], "writing"
+                )
+            )
+            rewound = papers._load_work(self.path)
+            assert rewound is not None
+            admitted = papers.admission_settings(self.path, {"editorial_attention": "document"})
+            self.assertEqual(admitted["editorial_attention"], "document")
+            self.assertEqual(papers._load_work(self.path), rewound)
+            self.assertTrue(papers._apply_admitted_editorial_attention(rewound, "document"))
+            self.assertTrue(rewound["editorial_two_pass"])
+            self.assertEqual(rewound["plan"], work["plan"])
+            self.assertEqual(rewound["provider_calls_total"], 4)
+            self.assertNotIn("validated_draft", rewound)
+            self.assertNotIn("editorial_revision", rewound.get("optional_stages", {}))
+
     def test_unfinished_proofreading_restart_clears_later_outputs(self) -> None:
         run_id = uuid4().hex
         with papers.paper_run_scope(run_id):

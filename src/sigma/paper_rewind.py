@@ -226,7 +226,9 @@ async def create(
                 if stage in {"started", "writing", "editorial_revision"}
                 else saved_attention
             )
-            if stage == "editorial_revision" and attention == "none" and editorial_attention is None:
+            if (
+                stage == "editorial_revision" and attention == "none" and editorial_attention is None
+            ):
                 attention = "local"
             work["editorial_attention"] = attention
             if stage in {"started", "writing", "editorial_revision"} and (

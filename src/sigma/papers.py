@@ -687,9 +687,7 @@ def _valid_admitted_settings(value: Any) -> bool:
     )
 
 
-def _admitted_editorial_attention(
-    work: Mapping[str, Any] | None, requested: str | None
-) -> str:
+def _admitted_editorial_attention(work: Mapping[str, Any] | None, requested: str | None) -> str:
     saved = (work or {}).get("editorial_attention", "document")
     selected = requested or saved
     if selected not in {"none", "local", "document"}:
