@@ -394,7 +394,11 @@ async def _paper_operation(
                         {
                             **prior,
                             "automatically_score_paper": automatically_score_paper,
-                            **({"admitted_settings": admitted_settings} if admitted_settings else {}),
+                            **(
+                                {"admitted_settings": admitted_settings}
+                                if admitted_settings
+                                else {}
+                            ),
                             "optional_stages": {
                                 **prior.get("optional_stages", {}),
                                 **_queued_progress[key].get("optional_stages", {}),

@@ -606,7 +606,9 @@ def main():
                 expect(
                     page.get_by_role("button", name="Include in paper", exact=True)
                 ).to_have_count(0)
-                paper_settings = opted_out.get_by_role("button", name=re.compile(r"Paper \d+ settings"))
+                paper_settings = opted_out.get_by_role(
+                    "button", name=re.compile(r"Paper \d+ settings")
+                )
                 paper_settings.click()
                 settings = page.get_by_role("dialog", name="Paper settings")
                 expect(settings.get_by_role("heading")).to_have_text(
