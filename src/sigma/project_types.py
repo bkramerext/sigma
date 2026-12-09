@@ -656,6 +656,30 @@ def normalize_project_snapshot(value: Any, identifier: str) -> dict[str, Any] | 
         return None
 
 
+def _propagated_snapshot(
+    previous: dict[str, Any] | None, current: ProjectType
+) -> dict[str, Any]:
+    snapshot = current.record()
+    # Do not migrate a legacy project's bytes on a no-op catalog save.
+    if previous is not None and "publication_style_default" not in previous:
+        without_style = {
+            key: value for key, value in snapshot.items() if key != "publication_style_default"
+        }
+        if without_style == previous:
+            return previous
+    return snapshot
+
+
+def catalog_record(item: ProjectType) -> dict[str, Any]:
+    """Return derived presentation metadata, never store the caller's override."""
+    if item.user_defined:
+        resolved = resolve_type_metadata(item.id)
+        style = resolved.publication_style_default if resolved is not None else "report"
+    else:
+        style = default_for_type(item.id, {})
+    return {**item.record(), "publication_style_default": style or "report"}
+
+
 def _propagate_project_standards() -> None:
     """Publish the owner's effective standards to existing projects by type ID.
 
@@ -694,7 +718,9 @@ def _propagate_project_standards() -> None:
         effective = get_type(identifier)
         if effective is None:
             continue
-        if view.project.project_type_snapshot == effective.record():
+        if view.project.project_type_snapshot == _propagated_snapshot(
+            view.project.project_type_snapshot, effective
+        ):
             continue
 
         def publish(project, identifier=identifier):
@@ -704,7 +730,7 @@ def _propagate_project_standards() -> None:
             if current is None:
                 return project  # A deleted type retains its valid snapshot.
             require_snapshot_capacity(current)
-            snapshot = current.record()
+            snapshot = _propagated_snapshot(project.project_type_snapshot, current)
             if project.project_type_snapshot == snapshot:
                 return project
             return replace(project, project_type_snapshot=snapshot)

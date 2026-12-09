@@ -117,7 +117,14 @@ async def create(
         # Copy immutable research/editorial provenance, not PDF-specific score
         # or interpretation caches. The prior assessment remains in its source.
         record = deepcopy(original)
-        for field in ("score", "score_status", "eli5", "pdf_available", "pdf_sha256", "pdf_size_bytes"):
+        for field in (
+            "score",
+            "score_status",
+            "eli5",
+            "pdf_available",
+            "pdf_sha256",
+            "pdf_size_bytes",
+        ):
             record.pop(field, None)
         record.update(
             paper_id=request_id,

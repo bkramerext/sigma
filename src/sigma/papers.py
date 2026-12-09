@@ -2566,6 +2566,10 @@ def _snapshot(
 
     type_id = str(project_data.get("investigation_type", "default"))
     saved_type = project_data.get("project_type_snapshot")
+    # Presentation metadata is not research evidence or authoring guidance.
+    if isinstance(saved_type, dict) and "publication_style_default" in saved_type:
+        saved_type = {key: item for key, item in saved_type.items() if key != "publication_style_default"}
+        project_data["project_type_snapshot"] = saved_type
     if saved_type is not None:
         normalized_snapshot = project_types.normalize_project_snapshot(saved_type, type_id)
         if normalized_snapshot is None:
@@ -5883,12 +5887,14 @@ def _load_work(path: str) -> dict[str, Any] | None:
                         "output_delta_count",
                         "substep_started_at",
                         "automatically_score_paper",
+                        "publication_style",
                         "editorial_stage_version",
                         "optional_stages",
                     }
                 )
             )
             or type(progress_state.get("automatically_score_paper", True)) is not bool
+            or progress_state.get("publication_style", "academic") not in ("academic", "report")
             or (
                 "editorial_stage_version" in progress_state
                 and (
@@ -6204,6 +6210,7 @@ def _read_progress_status(path: str) -> dict[str, Any] | None:
             or type(state.get("elapsed_seconds")) is not int
             or not _valid_optional_stages(state.get("optional_stages", {}))
             or type(state.get("automatically_score_paper", True)) is not bool
+            or state.get("publication_style", "academic") not in ("academic", "report")
             or (
                 "resume_stage" in state
                 and state["resume_stage"] is not None
@@ -16127,6 +16134,46 @@ async def _revise_paper_manuscript(
     return accepted
 
 
+def _admitted_publication_style(
+    checkpoint: Mapping[str, Any] | None, requested: PublicationStyle | None
+) -> PublicationStyle:
+    # An already-published scoring checkpoint cannot change its style.
+    saved = (checkpoint or {}).get("publication_style", "academic")
+    selected = saved if (checkpoint or {}).get("published_paper_id") else requested or saved
+    if selected == "academic":
+        return "academic"
+    if selected == "report":
+        return "report"
+    raise ProjectError("Unknown publication style")
+
+
+def _persist_admitted_publication_style(
+    path: str, work: dict[str, Any], style: PublicationStyle
+) -> None:
+    if not work.get("published_paper_id") and work.get("publication_style") != style:
+        work["publication_style"] = style
+        _save_work(path, work)
+
+
+async def _apply_publication_style(
+    path: str, generation: dict[str, Any], tex: str, pdf: bytes, style: PublicationStyle
+) -> tuple[str, bytes]:
+    """Keep canonical accepted TeX and its proofreading receipt independent of style."""
+    generation["publication_style"] = style
+    generation["publication_template_revision"] = (
+        paper_publication_template.REPORT_TEMPLATE_REVISION if style == "report" else 0
+    )
+    generation["publication_render_key"] = paper_publication_template.render_key(tex, style)
+    generation["canonical_tex_sha256"] = hashlib.sha256(tex.encode()).hexdigest()
+    if style == "report":
+        from sigma.paper_restyle import compile_style
+
+        tex, pdf, diagnostics = await compile_style(tex, style)
+        _abort_stopping_generation(path)
+        generation["publication_style_diagnostics"] = diagnostics
+    return tex, pdf
+
+
 async def _generate_impl(
     path: str,
     expected_binding: str | None = None,
@@ -16174,14 +16221,7 @@ async def _generate_impl(
         last_output_write = 0.0
         output_delta_count = 0
         incoming_checkpoint = _load_work(path)
-        # Only an admitted operation can change an unfinished render choice.
-        # A published/scoring checkpoint is immutable, including its style.
-        saved_style = (incoming_checkpoint or {}).get("publication_style", "academic")
-        selected_style: PublicationStyle = publication_style or saved_style
-        if (incoming_checkpoint or {}).get("published_paper_id"):
-            selected_style = saved_style
-        if selected_style not in ("academic", "report"):
-            raise ProjectError("Unknown publication style")
+        selected_style = _admitted_publication_style(incoming_checkpoint, publication_style)
         try:
             admission_status = _read_progress_status(path) or {}
         except (OSError, ProjectError):
@@ -16666,10 +16706,8 @@ async def _generate_impl(
                 raise ProjectError(
                     "A paper checkpoint exists for different frozen evidence or paper type. Resume using the saved evidence or explicitly restart while preserving prior attempt accounting."
                 )
-        if checkpoint is not None and not work.get("published_paper_id"):
-            if work.get("publication_style") != selected_style:
-                work["publication_style"] = selected_style
-                _save_work(path, work)
+        if checkpoint is not None:
+            _persist_admitted_publication_style(path, work, selected_style)
         if checkpoint is not None and work.get("include_diagrams") != include_diagrams:
             # Render-affecting option changes explicitly invalidate downstream
             # validation/TeX/PDF artifacts, but never paid authoring outputs.
@@ -18632,25 +18670,9 @@ async def _generate_impl(
         record["generation"]["proofreading"]["final_tex_sha256"] = hashlib.sha256(
             tex.encode()
         ).hexdigest()
-        record["generation"]["publication_style"] = selected_style
-        record["generation"]["publication_template_revision"] = (
-            paper_publication_template.REPORT_TEMPLATE_REVISION
-            if selected_style == "report"
-            else 0
+        tex, pdf = await _apply_publication_style(
+            path, record["generation"], tex, pdf, selected_style
         )
-        record["generation"]["publication_render_key"] = paper_publication_template.render_key(
-            tex, selected_style
-        )
-        record["generation"]["canonical_tex_sha256"] = hashlib.sha256(tex.encode()).hexdigest()
-        if selected_style == "report":
-            from sigma.paper_restyle import compile_style
-
-            # The original, accepted TeX and canonical PDF checkpoint remain
-            # authoritative. A presentation change never invalidates proofreading.
-            await report("pdf_check", 1, 1, detail="Typesetting Report publication style")
-            tex, pdf, style_diagnostics = await compile_style(tex, selected_style)
-            _abort_stopping_generation(path)
-            record["generation"]["publication_style_diagnostics"] = style_diagnostics
         record["tex_source"] = tex
         record["generation"]["generation_elapsed_seconds"] = whole_elapsed()
         # The identity and checksum are saved before publication. If the

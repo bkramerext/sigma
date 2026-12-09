@@ -251,7 +251,7 @@ def list_project_types_view(request: Request):
     if cloud_auth.config().enabled and (principal is None or principal.role == "guest"):
         # Public guests can render sample/type metadata without enumerating a
         # member's private custom catalog. Writes remain authenticated.
-        builtins = [item.record() for item in project_types.builtin_types()]
+        builtins = [project_types.catalog_record(item) for item in project_types.builtin_types()]
         import hashlib
 
         revision = hashlib.sha256(
@@ -268,7 +268,7 @@ def list_project_types_view(request: Request):
         }
     return {
         "project_types": [
-            *[item.record() for item in project_types.builtin_types()],
+            *[project_types.catalog_record(item) for item in project_types.builtin_types()],
             *[item.record() for item in project_types.all_types() if item.user_defined],
         ],
         "common_references": project_types.curated_common_references(),
@@ -303,7 +303,7 @@ def replace_project_types_view(body: ProjectTypeCatalogBody):
         builtin_custom_references_update=body.builtin_custom_references,
     )
     return {
-        "project_types": [item.record() for item in saved],
+        "project_types": [project_types.catalog_record(item) for item in saved],
         "revision": project_types.catalog_revision(),
     }
 

@@ -121,10 +121,14 @@ class SavedPaperRewindTests(TestCase):
         source["paper_id"] = uuid4().hex
         source["paper_version"] = None
         source["tex_source"] = (
-            r"\documentclass[11pt]{article}" + "\n"
-            + r"\begin{document}" + "\n"
-            + r"Accepted manuscript. \(x^2\)." + "\n"
-            + r"\end{document}" + "\n"
+            r"\documentclass[11pt]{article}"
+            + "\n"
+            + r"\begin{document}"
+            + "\n"
+            + r"Accepted manuscript. \(x^2\)."
+            + "\n"
+            + r"\end{document}"
+            + "\n"
         )
         original_tex = source["tex_source"]
         papers._save(self.path, source, self.pdf)
@@ -172,6 +176,35 @@ class SavedPaperRewindTests(TestCase):
             self.assertEqual(compiler.call_count, 2)
         self.assertEqual(papers._read_one(self.path, source_id), original)
         self.assertEqual(papers.get_pdf(self.path, source_id), self.pdf)
+
+    def test_publication_style_checkpoint_roundtrip_and_restart(self) -> None:
+        with papers.paper_run_scope(uuid4().hex):
+            self._new("typesetting")
+            work = papers._load_work(self.path)
+            assert work is not None
+            work["publication_style"] = "report"
+            work["progress"]["publication_style"] = "report"
+            papers._save_work(self.path, work)
+            loaded = papers._load_work(self.path)
+            assert loaded is not None
+            self.assertEqual(loaded["publication_style"], "report")
+            self.assertEqual(loaded["progress"]["publication_style"], "report")
+            self.assertEqual(papers.progress_status(self.path)["publication_style"], "report")
+            self.assertEqual(papers._admitted_publication_style(loaded, None), "report")
+            self.assertEqual(papers._admitted_publication_style(loaded, "academic"), "academic")
+            self.assertEqual(
+                papers._admitted_publication_style(
+                    {**loaded, "published_paper_id": self.paper_id}, "academic"
+                ),
+                "report",
+            )
+            loaded["progress"].pop("publication_style")
+            papers._save_work(self.path, loaded)
+            self.assertIsNotNone(papers._load_work(self.path))
+            loaded["progress"]["publication_style"] = "invalid"
+            papers._save_work(self.path, loaded)
+            with self.assertRaisesRegex(ProjectError, "progress checkpoint"):
+                papers._load_work(self.path)
 
     def test_api_accepts_real_validation_restart_stage(self) -> None:
         request = api.PaperRewindRequest(
