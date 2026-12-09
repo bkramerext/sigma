@@ -625,7 +625,9 @@ def main():
                 assert (
                     abs(geometry["y"] + geometry["height"] / 2 - geometry["viewportHeight"] / 2) < 2
                 ), geometry
-                assert abs(geometry["width"] - min(560, geometry["viewportWidth"] - 32)) < 2, geometry
+                assert abs(geometry["width"] - min(560, geometry["viewportWidth"] - 32)) < 2, (
+                    geometry
+                )
                 expect(paper_settings).to_have_css("width", "28px")
                 expect(paper_settings).to_have_css("height", "28px")
                 expect(paper_settings.locator("svg")).to_have_css("width", "20px")

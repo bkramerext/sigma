@@ -350,9 +350,9 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
                         viewportWidth: innerWidth, viewportHeight: innerHeight};
                 }"""
             )
-            assert (
-                abs(geometry["x"] + geometry["width"] / 2 - geometry["viewportWidth"] / 2) < 2
-            ), geometry
+            assert abs(geometry["x"] + geometry["width"] / 2 - geometry["viewportWidth"] / 2) < 2, (
+                geometry
+            )
             assert (
                 abs(geometry["y"] + geometry["height"] / 2 - geometry["viewportHeight"] / 2) < 2
             ), geometry
