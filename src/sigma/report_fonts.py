@@ -154,4 +154,5 @@ def stage_fonts(directory: Path) -> None:
 if __name__ == "__main__":
     if sys.platform == "darwin":
         install_macos_fonts()
-        require_fonts()
+        faces = require_fonts()
+        print(f"Report fonts verified: {len(faces)} static Noto Serif and Lato faces.", flush=True)
