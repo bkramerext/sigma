@@ -115,9 +115,7 @@ def field_digests(fields: tuple[Field, ...]) -> dict[FieldKey, str]:
     }
 
 
-def validate_spans(
-    spans: tuple[Span, ...], fields: dict[FieldKey, Field], *, unique: bool
-) -> None:
+def validate_spans(spans: tuple[Span, ...], fields: dict[FieldKey, Field], *, unique: bool) -> None:
     if unique and len(set(spans)) != len(spans):
         raise ValueError("Duplicate annotation")
     for span in spans:
