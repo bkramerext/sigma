@@ -36,6 +36,8 @@ from sigma.standalone_paper_revision import _git_revision, _json, _output_direct
 NAME = "prose-campaign-10"
 TARGETED_NAME = "prose-campaign-11"
 ANTIPATTERN_NAME = "prose-campaign-12"
+DIRECTNESS_NAME = "prose-campaign-13"
+C12_SHA = "12c70a275720dd1f2aef9e0c6ad5d3511c7b83b68c705a3e354503f094bf3313"
 C11_SHA = "f336faecfa7a01af14a69a2c1dbff46ff60819b41d62a65bf83631ba363e6983"
 MAX_EDITS = 8
 MAX_GROWTH_PERCENT = 3
@@ -164,6 +166,49 @@ decisions and achieved protection. Preserve the source's uncertainty and
 precise legal conditions. Do not turn a plausible interpretation into a
 categorical legal or factual assertion. Provide one-based indices and a
 specific reason for each replacement; return empty lists if no safe gains.
+""" + READER + "\nCatalog:\n" + CATALOG
+
+
+DIRECTNESS_AUTHOR = """
+The accepted C12 text already reflects several successful editorial passes.
+Keep those gains. Make at most eight targeted paragraph or heading replacements
+in total, using one-based indices. Leave every other passage and attachment
+unchanged. Narrative growth must not exceed 3 percent. No length target.
+
+The next challenge is sustained direct exposition across paragraphs. Look for
+clusters of independently defensible sentences that collectively read like
+a litany of objections, caveats, or tests. Identify the substantive judgment
+the reader should learn, then express it with concrete actors and verbs.
+Let the evidence establish the degree of confidence rather than repeatedly
+announcing what cannot be inferred. Preserve genuine alternatives, negative
+legal conditions, uncertainty, and distinctions that affect judgment. Do not
+invent a positive claim to avoid a necessary negative. Do not merely replace
+one contrast template with another, or add a new heading or summary sentence
+to announce the same point. Prefer a coherent paragraph to piecemeal synonym
+substitution. Do not repeat a qualification already established elsewhere.
+
+The following verified C12 passages are promising opportunities, not required
+edits. Choose the highest-value safe improvements within the budget.
+- Section 1 paragraphs 1-2: multiple "neither...nor" clauses and a stack of
+  disclaimers. Preserve the real distinction between urgent concern, blame,
+  legal duties, and evidence for care; make the central judgment easier to read.
+- Section 3 paragraph 3: "On that documentary premise" and "the separate
+  forces-and-public-vessels inquiry" are abstract packaging. Explain the actual
+  legal issue in ordinary language, without classifying the incident or
+  overstating the joint statement's legal effect. The treaty conditions matter.
+- Section 4 paragraph 1: repeated denials after the shared-war-aversion example.
+  Keep the hypothetical status and uncertainty about compromise and escalation.
+- Section 4 paragraphs 2-3: long chains of qualifications after the actors'
+  possible interpretations. Keep the C12 direct agency sentence and consequential
+  limits; avoid narrating obvious implications or inventing beliefs.
+- Section 5 paragraph 2: distinguish what the attributed regional statements
+  support from an established crisis remedy without repeating denials.
+- Section 5 heading and paragraph 4: test whether a descriptive heading and a
+  less repetitive conclusion communicate the same practical judgment.
+Do not force a change in any passage where the current wording is better.
+Do not change the scope of the scenario or provide operational advice. Use
+the original as the permanent evidence boundary. Return the same edit schema
+with a concrete benefit for every edit and empty lists if no safe gain.
 """ + READER + "\nCatalog:\n" + CATALOG
 
 
@@ -390,6 +435,26 @@ def load_c11(root: Path, original: dict, config: dict) -> dict:
     return papers.PaperDraft.model_validate(saved).model_dump(mode="json")
 
 
+def load_c12(root: Path, original: dict, config: dict) -> dict:
+    meta = json.loads((root / "metadata.json").read_text(encoding="utf-8"))
+    result = json.loads((root / "metrics.json").read_text(encoding="utf-8"))
+    saved = json.loads((root / "accepted.json").read_text(encoding="utf-8"))
+    archived = json.loads((root / "original.json").read_text(encoding="utf-8"))
+    if (
+        meta.get("experiment") != ANTIPATTERN_NAME
+        or meta.get("model") != config["model"]
+        or meta.get("thinking") != config["reasoning_effort"]
+        or meta.get("working_sha256") != C11_SHA
+        or archived != original or digest(saved) != C12_SHA
+        or result.get("status") != "accepted" or not result.get("advance")
+        or result.get("structure") != "pass" or result.get("new_validation_warnings")
+        or not result.get("antipattern_audit", {}).get("passed")
+        or result.get("candidate_sha256") != C12_SHA
+    ):
+        raise ProjectError("C12 accepted baseline does not match the frozen candidate or model.")
+    return papers.PaperDraft.model_validate(saved).model_dump(mode="json")
+
+
 def load_baseline(root: Path, original: dict[str, Any], config: dict[str, Any]) -> dict:
     meta = json.loads((root / "metadata.json").read_text(encoding="utf-8"))
     result = json.loads((root / BASELINE_TRIAL / "result.json").read_text(encoding="utf-8"))
@@ -510,10 +575,16 @@ def assessment(
 async def campaign(
     path: str, number: int, output_dir: str | None, prior_dir: str | None,
     resume_dir: str | None, *, targeted: bool = False, antipatterns: bool = False,
+    directness: bool = False,
 ) -> tuple[Path, int]:
+    antipatterns = antipatterns or directness
     targeted = targeted or antipatterns
-    name = ANTIPATTERN_NAME if antipatterns else TARGETED_NAME if targeted else NAME
-    baseline_dir = "out-campaign11" if antipatterns else "out-campaign9"
+    name = DIRECTNESS_NAME if directness else (
+        ANTIPATTERN_NAME if antipatterns else TARGETED_NAME if targeted else NAME
+    )
+    baseline_dir = "out-campaign12" if directness else (
+        "out-campaign11" if antipatterns else "out-campaign9"
+    )
     if number != 17 or not prior_dir:
         raise ProjectError(f"{name} requires Paper 17 and --prior-dir {baseline_dir}.")
     view = inspect_project(path)
@@ -534,9 +605,9 @@ async def campaign(
     config = await configuration(view=view, context=binding)
     if not config["available"]:
         raise ProjectError(config["message"])
-    loader = load_c11 if antipatterns else load_baseline
+    loader = load_c12 if directness else load_c11 if antipatterns else load_baseline
     baseline = loader(Path(prior_dir).expanduser(), original, config)
-    working_sha = C11_SHA if antipatterns else C9_SHA
+    working_sha = C12_SHA if directness else C11_SHA if antipatterns else C9_SHA
     reference, working = narrative(original), narrative(baseline)
     baseline_warnings = papers._validate(papers.PaperDraft.model_validate(baseline), package)
     resume = Path(resume_dir).expanduser().resolve() if resume_dir else None
@@ -552,7 +623,9 @@ async def campaign(
     runner = Campaign(directory, path, view.project.id, binding, config, 1, resume)
     metadata = {
         **identity, "git_commit": _git_revision(), "paper_number": number,
-        "baseline_trial": "C11 accepted" if antipatterns else BASELINE_TRIAL,
+        "baseline_trial": "C12 accepted" if directness else (
+            "C11 accepted" if antipatterns else BASELINE_TRIAL
+        ),
         "parallel": 1, "planned_calls_max": 2,
         "status": "started", "commission": commission, "input_bytes": INPUT_BYTES,
         "original_diagnostics": markers(reference), "baseline_diagnostics": markers(working),
@@ -589,7 +662,7 @@ async def campaign(
                 for i, section in enumerate(baseline["sections"], 1)
             ]
         if antipatterns:
-            author_prompt = ANTIPATTERN_AUTHOR
+            author_prompt = DIRECTNESS_AUTHOR if directness else ANTIPATTERN_AUTHOR
             author_schema = AntipatternEdits
         response = await runner.call(
             "author", author_prompt, packet, author_schema, max_input_bytes=INPUT_BYTES
@@ -678,6 +751,7 @@ async def campaign(
 def run(
     path: str, number: int, output_dir: str | None, prior_dir: str | None,
     resume_dir: str | None, *, targeted: bool = False, antipatterns: bool = False,
+    directness: bool = False,
 ) -> int:
     from sigma.local_config import load_local_config
 
@@ -685,7 +759,7 @@ def run(
         load_local_config()
         report, code = asyncio.run(campaign(
             path, number, output_dir, prior_dir, resume_dir,
-            targeted=targeted, antipatterns=antipatterns,
+            targeted=targeted, antipatterns=antipatterns, directness=directness,
         ))
         print(report)
         return code
