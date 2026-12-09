@@ -16319,9 +16319,7 @@ def require_publication_fonts(path: str, requested: PublicationStyle | None) -> 
         require_fonts()
 
 
-def _guard_pdf_only_restart(
-    work: Mapping[str, Any], *, raw_tex_sha256: str | None = None
-) -> None:
+def _guard_pdf_only_restart(work: Mapping[str, Any], *, raw_tex_sha256: str | None = None) -> None:
     """An explicit PDF rewind cannot implicitly authorize new proofreading."""
     if work.get("unfinished_restart_stage") != "pdf":
         return
