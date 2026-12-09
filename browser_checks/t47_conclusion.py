@@ -328,9 +328,20 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             settings = papers_pane.get_by_role("button", name="Paper settings", exact=True)
             expect(settings).to_be_enabled()
             settings.click()
-            options = page.get_by_role("dialog", name="Paper settings", exact=True)
+            options = page.get_by_role("dialog", name="Paper Settings", exact=True)
             expect(options.get_by_role("combobox", name="Publication style")).to_be_visible()
-            options.get_by_role("button", name="Close paper settings").click()
+            assert options.evaluate("el => el.matches(':modal')")
+            assert options.evaluate(
+                """el => {
+                    const r = el.getBoundingClientRect();
+                    return Math.abs(r.x + r.width / 2 - innerWidth / 2) < 2
+                        && Math.abs(r.y + r.height / 2 - innerHeight / 2) < 2
+                        && Math.abs(r.width - Math.min(430, innerWidth - 32)) < 2;
+                }"""
+            )
+            assert options.evaluate("el => el.contains(document.activeElement)")
+            page.keyboard.press("Escape")
+            expect(options).to_have_count(0)
             expect(settings).to_be_focused()
             papers_pane.get_by_role("button", name="Cancel", exact=True).click()
             expect(settings).to_have_count(0)

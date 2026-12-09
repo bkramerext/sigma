@@ -10,7 +10,7 @@ import SessionLogButton from './SessionLogButton';
 import ResearchDiagnostics from './ResearchDiagnostics';
 import { DiagnosticLabel, DiagnosticSummary } from './DiagnosticDisclosure';
 import { metricHoverId } from './diagnosticHoverText';
-import SessionSettingsDialog, { defaultSessionSettings, type SessionSettings } from './SessionSettingsDialog';
+import SessionSettingsDialog, { SettingsDialogShell, defaultSessionSettings, type SessionSettings } from './SessionSettingsDialog';
 import { sessionValidationDetail } from './session-validation-diagnostics';
 import DialogDismissButton from './DialogDismissButton';
 import ResumeAuthorizationDialog, { type ResumeAuthorization } from './ResumeAuthorizationDialog';
@@ -3690,51 +3690,16 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   const [includeOptionsOpen, setIncludeOptionsOpen] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<string>('new');
   const [, setSettingsChanges] = useState<Record<string, Partial<PaperSettingsValues>>>({});
-  const includePopupRef = useRef<HTMLDivElement>(null);
   const includeButtonRef = useRef<HTMLButtonElement | null>(null);
-  const [includePopupPlacement, setIncludePopupPlacement] = useState({ left: 16, top: 16, maxHeight: 380 });
-  useLayoutEffect(() => {
-    if (!includeOptionsOpen) return;
-    const button = includeButtonRef.current;
-    const popup = includePopupRef.current;
-    if (!button || !popup) return;
-    const bounds = button.getBoundingClientRect();
-    const edge = 16;
-    const popupGap = 9;
-    const naturalHeight = popup.scrollHeight + 28; // Account for vertical padding.
-    const below = Math.max(0, window.innerHeight - bounds.bottom - popupGap - edge);
-    const above = Math.max(0, bounds.top - popupGap - edge);
-    const placeAbove = below < Math.min(380, naturalHeight) && above > below;
-    const maxHeight = Math.max(0, Math.min(380, placeAbove ? above : below));
-    const width = Math.min(340, window.innerWidth - 32);
-    setIncludePopupPlacement({ left: Math.max(16, Math.min(bounds.left, window.innerWidth - width - 16)), top: placeAbove ? Math.max(edge, bounds.top - popupGap - Math.min(maxHeight, naturalHeight)) : bounds.bottom + popupGap, maxHeight });
-  }, [includeOptionsOpen, settingsTarget]);
   function openIncludeOptions(button: HTMLButtonElement, target: string) {
-    if (includeOptionsOpen && settingsTarget === target && includeButtonRef.current === button) { setIncludeOptionsOpen(false); return; }
     includeButtonRef.current = button;
     setSettingsTarget(target);
     setIncludeOptionsOpen(true);
   }
-  useEffect(() => {
-    if (!includeOptionsOpen) return;
-    const dismissOutside = (event: PointerEvent) => {
-      if (event.target instanceof Node &&
-          !includePopupRef.current?.contains(event.target) &&
-          !includeButtonRef.current?.contains(event.target)) setIncludeOptionsOpen(false);
-    };
-    const dismissEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); setIncludeOptionsOpen(false); includeButtonRef.current?.focus(); }
-    };
-    const dismissOnResize = () => setIncludeOptionsOpen(false);
-    document.addEventListener('pointerdown', dismissOutside);
-    document.addEventListener('keydown', dismissEscape);
-    window.addEventListener('resize', dismissOnResize);
-    return () => {
-      document.removeEventListener('pointerdown', dismissOutside);
-      document.removeEventListener('keydown', dismissEscape);
-      window.removeEventListener('resize', dismissOnResize);
-    };
-  }, [includeOptionsOpen]);
+  function closePaperSettings() {
+    setIncludeOptionsOpen(false);
+    requestAnimationFrame(() => includeButtonRef.current?.focus());
+  }
   const [newPaperRequested, setNewPaperRequested] = useState(false);
   const [publishedFinished, setPublishedFinished] = useState(false);
   const [guestPaperPreview, setGuestPaperPreview] = useState(false);
@@ -5966,7 +5931,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       <h2 id="papers-heading" tabIndex={-1}><button type="button" className="workspace-section-disclosure" data-tooltip={`${expanded ? "Collapse" : "Expand"} Papers section`} aria-expanded={expanded} aria-controls="papers-pane-content" onClick={() => { if (!expanded) onSectionOpened(); setExpanded(value => { window.localStorage.setItem(`sigma.papersPane:${path}`, String(!value)); return !value; }); }}><DisclosureChevron expanded={expanded}/>Papers</button></h2>
       <div className="papers-heading-actions strategy-heading-actions">
         {confirmNewPaper ? <>
-          <button type="button" className="text-view-link session-start-link" aria-label="Paper settings" data-tooltip="Paper settings" disabled={loading || busy} onClick={event => openIncludeOptions(event.currentTarget, 'new')}>Settings</button>
+          <button type="button" className="text-view-link session-start-link" aria-label="Paper settings" data-tooltip="Paper settings" aria-haspopup="dialog" disabled={loading || busy} onClick={event => openIncludeOptions(event.currentTarget, 'new')}>Settings</button>
           <button type="button" className="text-view-link session-start-link" disabled={loading || busy} onClick={() => {
             if (guest) { setConfirmNewPaper(false); setGuestPaperPreview(true); return; }
             const newRunId = crypto.randomUUID().replaceAll('-', '');
@@ -5992,10 +5957,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       <p className="section-count">{papers.length + otherPaperRuns.length + (showDraftPaper ? 1 : 0)} {papers.length + otherPaperRuns.length + (showDraftPaper ? 1 : 0) === 1 ? "paper" : "papers"}</p>
     </header>
 
-    {includeOptionsOpen && createPortal(<div ref={includePopupRef} id="paper-include-options"
-      className="paper-includes-dialog" role="dialog" aria-modal="false" aria-label="Paper settings"
-      style={{ position: 'fixed', left: includePopupPlacement.left, top: includePopupPlacement.top, right: 'auto', bottom: 'auto', maxHeight: includePopupPlacement.maxHeight, width: 'min(340px, calc(100vw - 32px))', zIndex: 1000 }}>
-      <div className="paper-includes-dialog-heading"><h3>Paper settings</h3><DialogDismissButton label="Close paper settings" onClick={() => { setIncludeOptionsOpen(false); includeButtonRef.current?.focus(); }}/></div>
+    {includeOptionsOpen && <SettingsDialogShell title="Paper Settings" titleId="paper-settings-title" className="paper-settings-dialog" onClose={closePaperSettings}>
       {settingsReadOnly && <p className="settings-hint">Admitted settings are read-only during generation.</p>}
       {!settingsReadOnly && settingsFrozen && <p className="settings-hint">Existing checkpoint generation settings are frozen. Publication style may be selected for the next render.</p>}
       <div className="ai-paper-options">
@@ -6022,7 +5984,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
         <label className="ai-paper-details"><input type="checkbox" checked={settingsValues.automatically_score_paper === true} disabled={settingsReadOnly || settingsFrozen || settingsValues.automatically_score_paper === undefined}
           onChange={event => savePaperSetting(settingsTarget, { automatically_score_paper: event.target.checked })}/>Automatically score paper{settingsValues.automatically_score_paper === undefined ? ' (not recorded)' : ''}</label>
       </div>
-    </div>, document.body)}
+    </SettingsDialogShell>}
     {guestPaperPreview && <GuestFeatureCard title="Generate a research paper"
       message="SIGMA uses project research to gather evidence, draft and validate sections, proofread, produce a PDF, and score the result. Research findings still need human verification."
       onClose={() => setGuestPaperPreview(false)}/>}

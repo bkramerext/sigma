@@ -1,5 +1,5 @@
 import { getHoverText } from './sessionHoverText';
-import { useRef, useState, useEffect } from 'react';
+import { useRef, useState, useEffect, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import DialogDismissButton from './DialogDismissButton';
 import SigmaSelect from './SigmaSelect';
@@ -25,6 +25,33 @@ export function defaultSessionSettings(limits?: { research_rounds: number; turns
   };
 }
 
+/** Shared native modal shell: the browser supplies the backdrop and focus trap. */
+export function SettingsDialogShell({ title, titleId, onClose, children, className = '' }: {
+  title: string; titleId: string; onClose: () => void; children: ReactNode; className?: string;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    if (!element) return;
+    const opener = document.activeElement;
+    element.showModal();
+    return () => {
+      if (element.open) element.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, []);
+  return createPortal(<dialog ref={dialog} className={`project-settings-dialog session-settings-dialog ${className}`}
+    aria-labelledby={titleId} onCancel={event => { event.preventDefault(); onClose(); }}>
+    <form onSubmit={event => event.preventDefault()}>
+      <header className="settings-header session-settings-header">
+        <h2 id={titleId}>{title}</h2>
+        <DialogDismissButton label={`Close ${title}`} onClick={onClose}/>
+      </header>
+      <div className="session-settings-body">{children}</div>
+    </form>
+  </dialog>, document.body);
+}
+
 /** Save valid edits as they are made; the X also flushes the last pending change. */
 export default function SessionSettingsDialog({ settings, mode, onClose, onApply }: {
   settings: SessionSettings;
@@ -32,7 +59,6 @@ export default function SessionSettingsDialog({ settings, mode, onClose, onApply
   onClose: (next: SessionSettings) => void;
   onApply: (next: SessionSettings) => void | Promise<void>;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState<SessionSettings>({ ...settings });
   const [turns, setTurns] = useState(String(settings.turn_limit));
   const lastSubmitted = useRef(JSON.stringify({ ...settings, name: settings.name.trim() }));
@@ -41,13 +67,6 @@ export default function SessionSettingsDialog({ settings, mode, onClose, onApply
   const closing = useRef(false);
   const latest = useRef(draft);
   latest.current = draft;
-
-  useEffect(() => {
-    const element = dialog.current;
-    if (!element) return;
-    element.showModal();
-    return () => { if (element.open) element.close(); };
-  }, []);
 
   useEffect(() => {
     const next = { ...draft, name: draft.name.trim() };
@@ -82,14 +101,7 @@ export default function SessionSettingsDialog({ settings, mode, onClose, onApply
   };
   // Session pages hide the underlying Project panes. Mount the modal in the
   // document top layer, not inside a display:none Session pane.
-  return createPortal(<dialog ref={dialog} className="project-settings-dialog session-settings-dialog"
-    aria-labelledby="session-settings-title" onCancel={event => { event.preventDefault(); void close(); }}>
-    <form onSubmit={event => event.preventDefault()}>
-      <header className="settings-header session-settings-header">
-        <h2 id="session-settings-title">Session Settings</h2>
-        <DialogDismissButton label="Close Session Settings" onClick={() => { void close(); }}/>
-      </header>
-      <div className="session-settings-body">
+  return <SettingsDialogShell title="Session Settings" titleId="session-settings-title" onClose={close}>
         <label className="session-settings-field" htmlFor="session-settings-name">
           <span>Session name (optional)</span>
           <input id="session-settings-name" type="text" maxLength={200} value={draft.name}
@@ -123,7 +135,5 @@ export default function SessionSettingsDialog({ settings, mode, onClose, onApply
             Brainstorm mode</span>
           <small>Two investigators instead of an investigator/skeptic pair.</small>
         </label>
-      </div>
-    </form>
-  </dialog>, document.body);
+  </SettingsDialogShell>;
 }

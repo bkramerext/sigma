@@ -8,6 +8,7 @@ on:
       - 'src/sigma/papers.py'
       - 'src/sigma/paper_publication_template.py'
       - 'src/sigma/publication_styles.py'
+      - 'src/sigma/paper_restyle.py'
       - 'tests/fixtures/report-style-smoke.tex'
       - '.github/workflows/paper-pdf-arm64.yml'
   workflow_dispatch:
@@ -23,67 +24,36 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build the actual pinned ARM64 Tectonic stage
         run: docker build --platform linux/arm64 --target tectonic -t sigma-tectonic-arm64:ci .
-      - name: Verify binary architecture and compile a real mathematical PDF
-        shell: bash
-        run: |
-          set -euo pipefail
-          docker run --rm --entrypoint /usr/local/bin/tectonic sigma-tectonic-arm64:ci --version
-          cat > /tmp/sigma-paper-smoke.tex <<'TEX'
-          \documentclass{article}
-          \begin{document}
-          Maximum regions: \(1+n(n+1)/2\).
-          \end{document}
-          TEX
-          docker run --rm \
-            -v /tmp/sigma-paper-smoke.tex:/tmp/report.tex:ro \
-            --entrypoint /bin/sh sigma-tectonic-arm64:ci -ec \
-            'tectonic --untrusted --outdir /tmp /tmp/report.tex && test -s /tmp/report.pdf'
-
-      - name: Compile both publication styles with pinned Tectonic and packaged fonts
-        timeout-minutes: 8
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/sigma-style-smoke
-          docker run --rm \
-            -v "$PWD/src:/sigma-src:ro" \
-            -v "$PWD/tests/fixtures/report-style-smoke.tex:/canonical.tex:ro" \
-            -v /tmp/sigma-style-smoke:/output \
-            --entrypoint /bin/sh sigma-tectonic-arm64:ci -ec '
-              echo "Installing pinned compiler smoke fonts"
-              apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
-              apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends fontconfig fonts-noto-core fonts-lato
-              PYTHONPATH=/sigma-src python -c "from pathlib import Path; from sigma.paper_publication_template import render_tex, canonical_tex; s=Path(\"/canonical.tex\").read_text(); r=render_tex(s,\"report\"); assert canonical_tex(r,\"report\")==s; Path(\"/output/academic.tex\").write_text(s); Path(\"/output/report.tex\").write_text(r)"
-              echo "Compiling Academic smoke"
-              timeout 240 tectonic --untrusted --outdir /output /output/academic.tex
-              echo "Compiling Report smoke"
-              timeout 240 tectonic --untrusted --outdir /output /output/report.tex
-              test -s /output/academic.pdf
-              test -s /output/report.pdf
-            '
       - uses: astral-sh/setup-uv@v6
-      - name: Validate both styles through production compiler and layout checks
-        timeout-minutes: 12
+      - name: Verify pinned binary and validate both styles through production compiler
+        timeout-minutes: 18
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fontconfig fonts-noto-core fonts-lato
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends fontconfig fonts-noto-core fonts-lato
           container=$(docker create sigma-tectonic-arm64:ci)
           docker cp "$container:/usr/local/bin/tectonic" /tmp/sigma-tectonic
           docker rm "$container"
           export SIGMA_TECTONIC=/tmp/sigma-tectonic
+          export SIGMA_STATE_DIR="$RUNNER_TEMP/sigma-pdf-smoke-state"
+          "$SIGMA_TECTONIC" --version
+          mkdir -p /tmp/sigma-style-smoke
           uv sync --locked --no-dev
-          uv run --no-sync python - <<'PY'
+          uv run --no-sync python -u - <<'PY'
           import asyncio
           from pathlib import Path
+          from sigma.paper_publication_template import canonical_tex, render_tex
           from sigma.paper_restyle import compile_style
           canonical = Path("tests/fixtures/report-style-smoke.tex").read_text()
+          assert canonical_tex(render_tex(canonical, "report"), "report") == canonical
           async def main():
               for style in ("academic", "report"):
+                  print(f"Compiling and validating {style}", flush=True)
                   _, pdf, receipt = await compile_style(canonical, style)
                   assert receipt["page_count"] >= 1
                   Path(f"/tmp/sigma-style-smoke/production-{style}.pdf").write_bytes(pdf)
+                  print(f"{style}: {receipt['page_count']} pages, layout checks passed", flush=True)
           asyncio.run(main())
           PY
       - name: Retain synthetic visual acceptance evidence

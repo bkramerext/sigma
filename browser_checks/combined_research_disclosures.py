@@ -610,9 +610,22 @@ def main():
                     "button", name=re.compile(r"Paper \d+ settings")
                 )
                 paper_settings.click()
-                settings = page.get_by_role("dialog", name="Paper settings")
+                settings = page.get_by_role("dialog", name="Paper Settings")
+                expect(settings).to_be_visible()
+                assert settings.evaluate("el => el.matches(':modal')")
+                assert settings.evaluate(
+                    """el => {
+                        const r = el.getBoundingClientRect();
+                        return Math.abs(r.x + r.width / 2 - innerWidth / 2) < 2
+                            && Math.abs(r.y + r.height / 2 - innerHeight / 2) < 2
+                            && Math.abs(r.width - Math.min(430, innerWidth - 32)) < 2;
+                    }"""
+                )
+                expect(paper_settings).to_have_css("width", "28px")
+                expect(paper_settings).to_have_css("height", "28px")
+                expect(paper_settings.locator("svg")).to_have_css("width", "20px")
                 expect(settings.get_by_role("heading")).to_have_text(
-                    ["Paper settings", "Include", "Generation"]
+                    ["Paper Settings", "Include", "Generation"]
                 )
                 include_group = settings.get_by_role("group", name="Include", exact=True)
                 expect(include_group.locator("label")).to_have_text(
@@ -632,7 +645,8 @@ def main():
                 ).not_to_be_checked()
                 for heading in settings.locator(".paper-options-heading").all():
                     expect(heading).to_have_css("border-bottom-style", "solid")
-                page.get_by_role("button", name="Close paper settings").click()
+                page.get_by_role("button", name="Close Paper Settings").click()
+                expect(paper_settings).to_be_focused()
                 expect(opted_out.locator('[data-paper-step="Score"]')).to_have_count(0)
                 title.click()
                 expect(headings[3]).to_have_attribute("aria-expanded", "false")
