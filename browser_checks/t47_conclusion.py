@@ -256,7 +256,15 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             # legacy project-level plain/Markdown conversion controls were
             # removed; retain browser coverage for the new subject/outcome/
             # publication display and the existing strategy conversion UI.
-            subject = page.locator(".sigma-description-field").first
+            project_toggle = page.locator(
+                '#project-pane-heading button[aria-controls="project-pane-content"]'
+            )
+            expect(project_toggle).to_be_visible(timeout=20000)
+            if project_toggle.get_attribute("aria-expanded") == "false":
+                project_toggle.click()
+            subject = page.locator(".sigma-description-field").filter(
+                has=page.get_by_role("heading", name="Research Problem", exact=True)
+            )
             expect(subject.get_by_role("heading", name="Research Problem")).to_be_visible(
                 timeout=20000
             )
@@ -322,15 +330,39 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             papers_pane = page.locator(".papers-pane")
             expect(papers_pane.get_by_role("heading", name="Papers")).to_be_visible()
             expect(papers_pane.get_by_role("button", name="New paper", exact=True)).to_be_visible()
-            expect(papers_pane.get_by_role("button", name="Include in paper")).to_be_visible()
+            expect(papers_pane.locator(".section-count")).to_have_text("0 papers, 0 running")
+            expect(papers_pane.get_by_role("button", name="Include in paper")).to_have_count(0)
             papers_pane.get_by_role("button", name="New paper", exact=True).click()
             expect(papers_pane.get_by_role("button", name="Start Paper")).to_be_visible()
-            settings = papers_pane.get_by_role("button", name="Include in paper")
-            expect(settings).to_be_disabled()
-            expect(settings).to_have_css("opacity", "0.38")
-            papers_pane.get_by_role("button", name="Cancel", exact=True).click()
+            settings = papers_pane.get_by_role("button", name="Paper settings", exact=True)
             expect(settings).to_be_enabled()
-            expect(settings).to_have_css("opacity", "1")
+            settings.click()
+            options = page.get_by_role("dialog", name="Paper Settings", exact=True)
+            expect(options.get_by_role("combobox", name="Publication style")).to_be_visible()
+            expect(options.get_by_role("combobox", name="Editorial attention")).to_be_visible()
+            expect(options.locator("#paper-publication-style-help")).to_have_text(
+                "Academic uses conventional TeX presentation."
+            )
+            geometry = options.evaluate(
+                """el => {
+                    const r = el.getBoundingClientRect();
+                    return {x: r.x, y: r.y, width: r.width, height: r.height,
+                        viewportWidth: innerWidth, viewportHeight: innerHeight};
+                }"""
+            )
+            assert abs(geometry["x"] + geometry["width"] / 2 - geometry["viewportWidth"] / 2) < 2, (
+                geometry
+            )
+            assert (
+                abs(geometry["y"] + geometry["height"] / 2 - geometry["viewportHeight"] / 2) < 2
+            ), geometry
+            assert abs(geometry["width"] - min(560, geometry["viewportWidth"] - 32)) < 2, geometry
+            assert options.evaluate("el => el.contains(document.activeElement)")
+            page.keyboard.press("Escape")
+            expect(options).to_have_count(0)
+            expect(settings).to_be_focused()
+            papers_pane.get_by_role("button", name="Cancel", exact=True).click()
+            expect(settings).to_have_count(0)
             expect(papers_pane.get_by_role("button", name="New paper", exact=True)).to_be_visible()
             papers_pane.get_by_role("button", name="New paper", exact=True).click()
             page.route(
@@ -353,7 +385,17 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             expect(papers_pane.get_by_role("button", name="New paper", exact=True)).to_be_enabled(
                 timeout=10000
             )
-            expect(papers_pane.locator(".section-count")).to_contain_text("1 paper")
+            expect(papers_pane.locator(".section-count")).to_have_text("1 paper, 0 running")
+            expect(
+                papers_pane.get_by_role("button", name="Start over on paper generation")
+            ).to_have_count(0)
+            assert papers_pane.locator(".paper-draft-card .saved-paper-title-tools").evaluate(
+                """el => {
+                    const play = el.querySelector(".paper-draft-process-control");
+                    const settings = el.querySelector(".session-settings-action");
+                    return play && settings && Boolean(play.compareDocumentPosition(settings) & 4);
+                }"""
+            )
             expect(
                 papers_pane.get_by_role("button", name="Remove unfinished Paper 1")
             ).to_have_count(0)
@@ -362,6 +404,23 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             )
             # The simplified Outcome hint directly enables the saved project preference.
             first_row = page.locator(f'li[data-session-id="{session["id"]}"]')
+            paper_tools = papers_pane.locator(".paper-draft-card .saved-paper-title-tools")
+            session_tools = first_row.locator(".session-heading-actions")
+            for prop in ("column-gap", "row-gap"):
+                expect(paper_tools).to_have_css(
+                    prop,
+                    session_tools.evaluate(
+                        "(el, prop) => getComputedStyle(el).getPropertyValue(prop)", prop
+                    ),
+                )
+            paper_line = papers_pane.locator(".paper-draft-card .saved-paper-title-first-line")
+            session_line = first_row.locator(".session-title-line")
+            expect(paper_line).to_have_css(
+                "column-gap",
+                session_line.evaluate("el => getComputedStyle(el).columnGap"),
+            )
+            for wrapper in paper_tools.locator(":scope > .paper-remove-anchor").all():
+                expect(wrapper).to_have_css("margin-left", "0px")
             first_disclosure = first_row.locator("button.session-row-disclosure")
             if first_disclosure.get_attribute("aria-expanded") != "true":
                 first_disclosure.click()

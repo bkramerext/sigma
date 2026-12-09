@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from sigma import papers, project_reports
+from sigma import paper_publication_template, papers, project_reports
 
 # Exact math shapes previously rendered as visible dollar signs and
 # printable backslash commands in an RH paper (not a special-case repair).
@@ -211,6 +211,51 @@ class MathTypesettingTests(unittest.TestCase):
                 restored, count = papers._restore_escaped_math_in_tex(escaped)
                 self.assertEqual(count, 0)
                 self.assertEqual(restored, escaped)
+
+
+class PublicationTemplateTests(unittest.TestCase):
+    def test_reversible_style_overlay_retains_math_and_every_table_row(self) -> None:
+        source = r"""\documentclass[11pt]{article}
+\begin{document}
+\section{A result}
+The bound is \(1+n(n+1)/2\). See Table~\ref{tab:one}.
+\begin{longtable}{ll}
+\toprule
+\textbf{First} & \textbf{Second}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{First} & \textbf{Second}\\
+\midrule
+\endhead
+\midrule
+\endfoot
+Row one & a\\
+Row two & b\\
+\end{longtable}
+\section*{Appendix}
+Preserve the original source.
+\end{document}
+"""
+        template = paper_publication_template
+        report = template.render_tex(source, "report")
+        self.assertEqual(template.render_tex(source, "academic"), source)
+        self.assertEqual(template.canonical_tex(report, "report"), source)
+        self.assertEqual(report.count(r"\rowcolor{sigmaHeader}"), 2)
+        self.assertIn(r"\(1+n(n+1)/2\)", report)
+        self.assertIn(r"Row two & b\\", report)
+        self.assertNotEqual(
+            template.render_key(source, "academic"), template.render_key(source, "report")
+        )
+        self.assertNotEqual(
+            template.render_key(source, "report"), template.render_key(source + "\n", "report")
+        )
+        with self.assertRaises(ValueError):
+            template.canonical_tex(report.replace("F2F5F6", "FFFFFF"), "report")
+        with self.assertRaises(ValueError):
+            template.render_tex(report, "report")
+        with self.assertRaises(ValueError):
+            template.render_tex(r"\begin{document}" + "\n" + r"\begin{tabular}{ll}", "report")
 
 
 if __name__ == "__main__":

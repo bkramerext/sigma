@@ -229,6 +229,7 @@ async def create(
             if attention == "none":
                 work.setdefault("optional_stages", {})["editorial_revision"] = "skipped"
         work["include_diagrams"] = bool(source["generation"].get("include_diagrams", True))
+        work["publication_style"] = source["generation"].get("publication_style", "academic")
         work["automatically_score_paper"] = source["generation"].get(
             "automatically_score_paper", True
         )

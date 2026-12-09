@@ -1,7 +1,7 @@
 /* Modeless paper generation reuses workspace section and session conventions. */
 .workspace-page .papers-pane { margin-top: 16px; }
 .workspace-page .papers-pane-heading { gap: 12px 18px; justify-content: flex-start; }
-.workspace-page .papers-heading-actions { display: inline-flex; flex: 0 0 auto; align-items: baseline; gap: 16px; margin: 0; }
+.workspace-page .papers-heading-actions { display: inline-flex; flex: 0 0 auto; align-items: baseline; gap: 12px; margin: 0; }
 .workspace-page .papers-pane .papers-heading-actions .papers-header-action {
   appearance: none; display: inline; width: auto; min-width: 0; height: auto; min-height: 0;
   margin: 0; padding: 2px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none;
@@ -82,7 +82,7 @@
 .workspace-page .papers-pane .saved-paper-row { display: block; min-width: 0; }
 .workspace-page .papers-pane .saved-paper-heading { gap: 4px; }
 .workspace-page .papers-pane .saved-paper-heading > p { margin: 3px 0 0 28px; font-size: 12px; }
-.workspace-page .papers-pane .saved-paper-title-tools { display: inline-flex; gap: 9px; align-items: center; margin-left: 12px; vertical-align: middle; }
+.workspace-page .papers-pane .saved-paper-title-tools { display: inline-flex; align-items: center; vertical-align: middle; }
 .workspace-page .papers-pane .saved-paper-title-tools :is(.paper-remove-button,.paper-download-button,.paper-view-pdf-icon,.ai-paper-eli5-balloon) { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 28px; min-width: 28px; height: 28px; min-height: 28px; padding: 4px; margin: 0; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--sigma-copper-foreground); box-shadow: none; text-decoration: none; vertical-align: middle; }
 .workspace-page .papers-pane .saved-paper-title-tools .paper-view-pdf-icon svg,
 .workspace-page .papers-pane .saved-paper-title-tools .paper-download-button svg { display: block; width: 20px; height: 20px; }
@@ -173,52 +173,44 @@
 
 /* Modeless Include popup follows the action, without a backdrop. */
 .workspace-page .paper-includes-anchor { display: inline-flex; position: relative; align-items: baseline; }
-.workspace-page .paper-includes-dialog {
-  position: absolute; z-index: 100; top: calc(100% + 9px);
-  box-sizing: border-box; width: min(340px, calc(100vw - 32px));
-  max-height: min(380px, calc(100dvh - 32px));
-  margin: 0; padding: 14px 16px; overflow: auto;
-  overscroll-behavior: contain; border: 1px solid #667079;
-  border-radius: 8px; background: #101b26;
-  box-shadow: 0 14px 35px #000a; color: #dce7f0;
+/* Paper Settings shares the centered Session Settings modal shell. */
+.project-settings-dialog.paper-settings-dialog .paper-settings-field-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px;
+  align-items: start;
 }
-/* Flip above the Include control near the lower viewport edge. */
-.workspace-page .paper-includes-dialog.paper-includes-dialog-above {
-  top: auto;
-  bottom: calc(100% + 9px);
-}
-.workspace-page .paper-includes-dialog-heading {
-  display: flex; flex-wrap: wrap; align-items: baseline;
-  justify-content: flex-start; gap: 12px; margin-bottom: 12px;
-  padding-bottom: 6px; border-bottom: 1px solid #667079;
-}
-.workspace-page .paper-includes-dialog-heading.paper-options-heading { margin-top: 16px; }
-.workspace-page .paper-includes-dialog-heading h3 {
+.project-settings-dialog.paper-settings-dialog .paper-settings-field-grid > .paper-settings-field { min-width: 0; }
+.project-settings-dialog.paper-settings-dialog .paper-settings-field > label,
+.project-settings-dialog.paper-settings-dialog .paper-options-heading h3 {
   margin: 0; color: var(--sigma-copper-foreground);
   font: 500 14px/1.4 Inter, ui-sans-serif, system-ui, sans-serif;
 }
-.workspace-page .papers-pane .paper-includes-close {
-  display: inline; width: auto; min-width: 0; min-height: 0;
-  margin: 0; padding: 0; border: 0; border-radius: 0;
-  background: transparent; box-shadow: none; color: var(--sigma-copper-foreground);
-  font: 13px/1.4 Inter, ui-sans-serif, system-ui, sans-serif;
-  text-decoration: underline; text-underline-offset: 3px; cursor: pointer;
+.project-settings-dialog.paper-settings-dialog .paper-settings-field > label {
+  border-bottom: 1px solid #667079; padding-bottom: 6px;
 }
-.workspace-page .papers-pane .paper-includes-close:hover {
-  color: var(--sigma-copper-foreground); background: transparent; box-shadow: none;
+@media (max-width: 480px) {
+  .project-settings-dialog.paper-settings-dialog .paper-settings-field-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
 }
-.workspace-page .paper-includes-dialog .ai-paper-includes { min-width: 0; margin: 0; padding: 0; border: 0; }
-.workspace-page .paper-includes-dialog .ai-paper-options { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
-.workspace-page .paper-includes-dialog .settings-hint {
-  margin: 5px 0 0; color: #aab9c7; font-size: 11px; line-height: 1.6;
+.project-settings-dialog.paper-settings-dialog .paper-options-heading {
+  padding-bottom: 6px;
+  border-bottom: 1px solid #667079;
 }
-.workspace-page .paper-includes-dialog .ai-paper-details {
-  display: flex; align-items: flex-start; gap: 10px;
+.project-settings-dialog.paper-settings-dialog .paper-options-heading h3 {
+  margin: 0; color: var(--sigma-copper-foreground);
+  font: 500 14px/1.4 Inter, ui-sans-serif, system-ui, sans-serif;
+}
+.project-settings-dialog.paper-settings-dialog .ai-paper-includes { min-width: 0; margin: 0; padding: 0; border: 0; }
+.project-settings-dialog.paper-settings-dialog .ai-paper-options { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+.project-settings-dialog.paper-settings-dialog .settings-hint {
+  margin: 0; color: #aab9c7; font-size: 12px; line-height: 1.5;
+}
+.project-settings-dialog.paper-settings-dialog .ai-paper-details {
+  display: flex; align-items: flex-start; gap: 9px;
   min-width: 0; margin: 0; color: #dce7f0;
   font: 13px/1.5 Inter, sans-serif; overflow-wrap: anywhere; cursor: pointer;
 }
-.workspace-page .paper-includes-dialog .ai-paper-details input {
-  flex: 0 0 auto; width: auto; margin: 3px 0 0; accent-color: #d9a66c;
+.project-settings-dialog.paper-settings-dialog .ai-paper-details input[type="checkbox"] {
+  box-sizing: border-box; flex: 0 0 16px; width: 16px; height: 16px;
+  min-width: 16px; min-height: 16px; margin: 2px 0 0; padding: 0; accent-color: #bc8b66;
 }
 .workspace-page .papers-pane .paper-restart-inline {
   display: flex; flex-wrap: wrap; gap: 5px 12px; align-items: baseline;
@@ -247,7 +239,6 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 10px;
   min-width: 0;
 }
 .workspace-page .papers-pane .saved-paper-title-first-line .saved-paper-title {
@@ -262,12 +253,11 @@
   flex: 0 1 auto;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
   min-width: 0;
   margin-left: 0;
 }
-/* Close X stays beside the preceding paper action while retaining its click target. */
-.workspace-page .papers-pane .saved-paper-title-tools .paper-remove-anchor { margin-left: -4px; }
+/* Keep wrapper edges flush with their buttons, like Session actions. */
+.workspace-page .papers-pane .saved-paper-title-tools .paper-remove-anchor { margin: 0; }
 .workspace-page .papers-pane .saved-paper-second-line {
   display: block;
   min-width: 0;
@@ -302,7 +292,6 @@
 .workspace-page .papers-pane .saved-paper-card .ai-paper-progress { margin: 0; }
 .workspace-page .papers-pane .saved-paper-card .ai-paper-restart-notice { margin: 0 0 10px; }
 @media (max-width: 700px) {
-  .workspace-page .papers-pane .saved-paper-title-tools { gap: 2px; }
   .workspace-page .papers-pane .paper-draft-card .paper-draft-content { margin-left: 0; }
 }
 
@@ -390,10 +379,6 @@
 .workspace-page .papers-pane .saved-paper-card .paper-diagnostics-content { padding: 4px 10px 8px; }
 
 /* Compact tape-recorder rewind control matches the adjacent Play/Stop icons. */
-.workspace-page .papers-pane .paper-draft-restart { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; min-width: 28px; padding: 3px; border: 0; background: transparent; color: var(--sigma-copper-foreground); }
-.workspace-page .papers-pane .paper-draft-restart svg { width: 20px; height: 20px; }
-.workspace-page .papers-pane .paper-draft-restart:hover:not(:disabled) { color: var(--sigma-copper-foreground); background: #3b3029; }
-.workspace-page .papers-pane .paper-draft-restart:disabled { opacity: .5; cursor: default; }
 
 /* Numbered paper hover uses underline only, matching numbered sessions. */
 .workspace-page .papers-pane .saved-paper-title-toggle:is(:hover,:focus-visible) { text-decoration: underline; text-underline-offset: 3px; color: inherit; background: transparent; }
@@ -453,38 +438,6 @@
   text-decoration: underline;
   text-underline-offset: 3px;
   white-space: nowrap;
-}
-
-/* New Paper confirmation matches New Session: two compact underlined actions,
-   centered with the heading rather than baseline-aligned with its text. */
-.workspace-page .papers-pane-heading .papers-heading-actions:has(> .session-start-link) {
-  align-items: center;
-  gap: 12px;
-}
-.workspace-page .papers-pane-heading .papers-heading-actions > .session-start-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  height: 34px;
-  min-height: 34px;
-  width: auto;
-  min-width: 0;
-  margin: 0;
-  padding: 0 2px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  color: var(--sigma-copper-foreground);
-  font: 12px/1.3 Inter, ui-sans-serif, system-ui, sans-serif;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  white-space: nowrap;
-}
-.workspace-page .papers-pane-heading .papers-heading-actions > .session-start-link:hover:not(:disabled) {
-  color: #ffe0b5;
-  background: transparent;
 }
 
 /* Reserve room for the absolutely positioned activity text below the stage row.
@@ -593,18 +546,6 @@
 .paper-rewind-footer .text-view-link:focus-visible { outline: 2px solid #edbc77; outline-offset: 3px; }
 
 /* Unfinished Paper controls share the title line, without a framed Remove X. */
-.workspace-page .papers-pane .paper-draft-card .saved-paper-title-first-line {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.workspace-page .papers-pane .paper-draft-card .saved-paper-title-tools {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin: 0;
-}
 .workspace-page .papers-pane .paper-draft-card .saved-paper-title-tools .paper-remove-button,
 .workspace-page .papers-pane .paper-draft-card .saved-paper-title-tools .paper-remove-button:is(:hover, :focus-visible) {
   border-color: transparent;

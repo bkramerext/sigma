@@ -31,7 +31,7 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
     HEADROOM_OFFLINE=1 \
     TIKTOKEN_CACHE_DIR=/opt/sigma-tokenizer-cache
 
-RUN apt-get update && apt-get install -y --no-install-recommends zstd \
+RUN apt-get update && apt-get install -y --no-install-recommends zstd fontconfig fonts-noto-core fonts-lato \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=uv /uv /uvx /usr/local/bin/

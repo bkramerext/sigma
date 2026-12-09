@@ -45,6 +45,7 @@ from sigma import (
     login_activity,
     paper_editorial_revision,
     paper_passages,
+    paper_publication_template,
     paper_source_citations,
     paper_writing_sources,
     project_collaboration,
@@ -64,6 +65,7 @@ from sigma.plan_stream import (
 from sigma.project_reports import _compile_pdf, _latex
 from sigma.projects import ProjectError, _stage, inspect_project, project_path
 from sigma.proposals import configuration
+from sigma.publication_styles import PublicationStyle
 
 MAX_ONE_SHOT_CONTEXT_BYTES = 100_000
 # An easy project with at most one research session should not jump from one
@@ -146,6 +148,8 @@ class PaperProgressEvent(TypedDict):
     substep_started_at: NotRequired[str | None]
     run_id: NotRequired[str]
     automatically_score_paper: NotRequired[bool]
+    publication_style: NotRequired[PublicationStyle]
+    admitted_settings: NotRequired[dict[str, Any]]
     optional_stages: NotRequired[dict[str, str]]
 
 
@@ -305,7 +309,11 @@ def _paper_gate() -> asyncio.Condition:
 
 @asynccontextmanager
 async def _paper_operation(
-    path: str, *, generating: bool, automatically_score_paper: bool | None = None
+    path: str,
+    *,
+    generating: bool,
+    automatically_score_paper: bool | None = None,
+    admitted_settings: dict[str, Any] | None = None,
 ):
     key = _paper_state_key(path)
     gate = _paper_gate()
@@ -329,6 +337,7 @@ async def _paper_operation(
                 now,
                 automatically_score_paper=automatically_score_paper,
                 optional_stages=pending_skips,
+                admitted_settings=admitted_settings,
             )
         _busy_paper_projects.add(key)
         if generating:
@@ -342,6 +351,7 @@ async def _paper_operation(
                 "updated_at": now,
                 "elapsed_seconds": 0,
                 **({"optional_stages": pending_skips} if pending_skips else {}),
+                **({"admitted_settings": admitted_settings} if admitted_settings else {}),
                 **(
                     {"automatically_score_paper": automatically_score_paper}
                     if automatically_score_paper is not None
@@ -384,6 +394,11 @@ async def _paper_operation(
                         {
                             **prior,
                             "automatically_score_paper": automatically_score_paper,
+                            **(
+                                {"admitted_settings": admitted_settings}
+                                if admitted_settings
+                                else {}
+                            ),
                             "optional_stages": {
                                 **prior.get("optional_stages", {}),
                                 **_queued_progress[key].get("optional_stages", {}),
@@ -432,6 +447,7 @@ async def _paper_operation(
                             else "Cancelled before paper generation began; no provider calls were made.",
                             automatically_score_paper=automatically_score_paper,
                             optional_stages=unadmitted_skips,
+                            admitted_settings=admitted_settings,
                         )
                     except (OSError, ProjectError):
                         logging.getLogger("sigma.lifecycle").error(
@@ -650,8 +666,58 @@ def _frozen_auto_score(path: str, requested: bool) -> bool:
     return requested
 
 
+_PAPER_SETTING_FLAGS = (
+    "include_research_details",
+    "include_claim_details",
+    "include_validation_notes",
+    "include_research_excerpts",
+    "include_sigma_issues",
+    "include_diagrams",
+    "automatically_score_paper",
+)
+
+
+def _valid_admitted_settings(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and set(value) <= {*_PAPER_SETTING_FLAGS, "publication_style", "editorial_attention"}
+        and all(type(value[key]) is bool for key in _PAPER_SETTING_FLAGS if key in value)
+        and value.get("publication_style", "academic") in ("academic", "report")
+        and value.get("editorial_attention", "document") in ("none", "local", "document")
+    )
+
+
+def admission_settings(path: str, requested: Mapping[str, Any]) -> dict[str, Any]:
+    """Freeze the actual configuration of this admission, not another run's preferences."""
+    work = _load_work(path)
+    result: dict[str, Any] = {
+        key: bool(requested.get(key, key in {"include_diagrams", "automatically_score_paper"}))
+        for key in _PAPER_SETTING_FLAGS
+    }
+    result["automatically_score_paper"] = _frozen_auto_score(
+        path, result["automatically_score_paper"]
+    )
+    previous = _read_queue_status(path) or _read_progress_status(path) or {}
+    style = requested.get("publication_style") or previous.get("admitted_settings", {}).get(
+        "publication_style"
+    )
+    result["publication_style"] = _admitted_publication_style(work, style)
+    result["editorial_attention"] = (
+        (work or {}).get("editorial_attention")
+        or requested.get("editorial_attention")
+        or "document"
+    )
+    if not _valid_admitted_settings(result):
+        raise ProjectError("Paper admission settings are invalid.")
+    return result
+
+
 def register_submission(
-    path: str, task: asyncio.Task[dict[str, Any]], *, automatically_score_paper: bool = True
+    path: str,
+    task: asyncio.Task[dict[str, Any]],
+    *,
+    automatically_score_paper: bool = True,
+    admitted_settings: dict[str, Any] | None = None,
 ) -> None:
     """Reserve the job and fsync its receipt before the HTTP response begins."""
     key = _paper_state_key(path)
@@ -667,6 +733,7 @@ def register_submission(
         "queued",
         started_at,
         automatically_score_paper=_frozen_auto_score(path, automatically_score_paper),
+        admitted_settings=admitted_settings,
     )
     receipt = _read_reset_ledger(path)
     if receipt is not None and not receipt["attempt_started"]:
@@ -704,6 +771,7 @@ def register_submission(
                 receipt["started_at"],
                 reason,
                 automatically_score_paper=receipt.get("automatically_score_paper", True),
+                admitted_settings=receipt.get("admitted_settings"),
             )
         except (OSError, ProjectError):
             logging.getLogger("sigma.lifecycle").error("paper.submission_receipt_recovery_failed")
@@ -2563,6 +2631,12 @@ def _snapshot(
 
     type_id = str(project_data.get("investigation_type", "default"))
     saved_type = project_data.get("project_type_snapshot")
+    # Presentation metadata is not research evidence or authoring guidance.
+    if isinstance(saved_type, dict) and "publication_style_default" in saved_type:
+        saved_type = {
+            key: item for key, item in saved_type.items() if key != "publication_style_default"
+        }
+        project_data["project_type_snapshot"] = saved_type
     if saved_type is not None:
         normalized_snapshot = project_types.normalize_project_snapshot(saved_type, type_id)
         if normalized_snapshot is None:
@@ -5305,6 +5379,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "planning_fallback_reason",
         "visual_selection",
         "paper_render_revision",
+        "publication_style",
         "section_dispatches",
         "legacy_ambiguous_sections",
         "include_diagrams",
@@ -5332,6 +5407,8 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "unfinished_restart_request_id",
         "unfinished_restart_stage",
     }
+    if value.get("publication_style", "academic") not in ("academic", "report"):
+        raise ProjectError("Paper publication style is invalid")
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
         or value["paper_render_revision"] not in set(range(1, 15))
@@ -5877,12 +5954,16 @@ def _load_work(path: str) -> dict[str, Any] | None:
                         "output_delta_count",
                         "substep_started_at",
                         "automatically_score_paper",
+                        "publication_style",
+                        "admitted_settings",
                         "editorial_stage_version",
                         "optional_stages",
                     }
                 )
             )
             or type(progress_state.get("automatically_score_paper", True)) is not bool
+            or progress_state.get("publication_style", "academic") not in ("academic", "report")
+            or not _valid_admitted_settings(progress_state.get("admitted_settings", {}))
             or (
                 "editorial_stage_version" in progress_state
                 and (
@@ -6020,6 +6101,11 @@ def _save_work(path: str, state: dict[str, Any]) -> None:
                     "model": state.get("model"),
                     "reasoning_effort": state.get("reasoning_effort"),
                     **(
+                        {"publication_style": state["publication_style"]}
+                        if "publication_style" in state
+                        else {}
+                    ),
+                    **(
                         {"automatically_score_paper": state["automatically_score_paper"]}
                         if "automatically_score_paper" in state
                         else {}
@@ -6142,6 +6228,8 @@ def _write_progress_status(path: str, state: dict[str, Any]) -> None:
         "resume_stage",
         "optional_stages",
         "automatically_score_paper",
+        "publication_style",
+        "admitted_settings",
     )
     # Progress frames can arrive after the last durable checkpoint. Keep the
     # last committed resume plan unless this write provides a newer one.
@@ -6193,6 +6281,8 @@ def _read_progress_status(path: str) -> dict[str, Any] | None:
             or type(state.get("elapsed_seconds")) is not int
             or not _valid_optional_stages(state.get("optional_stages", {}))
             or type(state.get("automatically_score_paper", True)) is not bool
+            or state.get("publication_style", "academic") not in ("academic", "report")
+            or not _valid_admitted_settings(state.get("admitted_settings", {}))
             or (
                 "resume_stage" in state
                 and state["resume_stage"] is not None
@@ -6401,6 +6491,7 @@ def _write_queue_status(
     *,
     automatically_score_paper: bool | None = None,
     optional_stages: dict[str, str] | None = None,
+    admitted_settings: dict[str, Any] | None = None,
 ) -> None:
     file = _queue_status_file(path, create=True)
     record: dict[str, Any] = {
@@ -6415,6 +6506,10 @@ def _write_queue_status(
         record["automatically_score_paper"] = automatically_score_paper
     if optional_stages:
         record["optional_stages"] = optional_stages
+    if admitted_settings is not None:
+        if not _valid_admitted_settings(admitted_settings):
+            raise ProjectError("Paper admission settings are invalid.")
+        record["admitted_settings"] = admitted_settings
     staged = _stage(file.parent, _json(record))
     try:
         os.replace(staged, file)
@@ -6459,6 +6554,7 @@ def _read_queue_status(path: str) -> dict[str, Any] | None:
             or not isinstance(value.get("updated_at"), str)
             or (value.get("detail") is not None and not isinstance(value["detail"], str))
             or type(value.get("automatically_score_paper", True)) is not bool
+            or not _valid_admitted_settings(value.get("admitted_settings", {}))
         ):
             raise ValueError("invalid queue status")
         if (
@@ -6538,6 +6634,23 @@ def run_progress_list(path: str) -> list[dict[str, Any]]:
     for row in rows:
         if row["status"] == "discarded":
             continue
+        if row.get("model") == "deterministic-render" and not row.get("artifact_id"):
+            # An interrupted render has no research checkpoint to resume.
+            # Its original request ID remains retryable by its creator.
+            try:
+                rendered = get_paper(path, row["run_id"], include_tex=False)
+                generation = rendered["generation"]
+                if (
+                    generation.get("progress_run_id") != row["run_id"]
+                    or not generation.get("restyle_origin")
+                    or rendered.get("paper_version") != row["number"]
+                    or hashlib.sha256(get_pdf(path, row["run_id"])).hexdigest()
+                    != rendered.get("pdf_sha256")
+                ):
+                    continue
+            except ProjectError:
+                continue
+            row = {**row, "status": "complete", "artifact_id": row["run_id"]}
         if row["status"] == "complete" and row.get("artifact_id"):
             # Read only the tiny, run-scoped progress receipt, never the PDF.
             # Otherwise the fast path erases a failed automatic Score step and
@@ -6818,6 +6931,11 @@ def progress_status(path: str) -> dict[str, Any] | None:
                         **prior.get("optional_stages", {}),
                         **receipt.get("optional_stages", {}),
                     },
+                    **(
+                        {"admitted_settings": receipt["admitted_settings"]}
+                        if "admitted_settings" in receipt
+                        else {}
+                    ),
                     "status": ("paused" if receipt["status"] == "queued" else receipt["status"]),
                     "detail": receipt.get("detail") or prior.get("detail"),
                 }
@@ -6861,6 +6979,11 @@ def progress_status(path: str) -> dict[str, Any] | None:
                     **(
                         {"failure_reason": receipt["detail"]}
                         if receipt["status"] == "failed" and receipt.get("detail")
+                        else {}
+                    ),
+                    **(
+                        {"admitted_settings": receipt["admitted_settings"]}
+                        if "admitted_settings" in receipt
                         else {}
                     ),
                     "detail": detail,
@@ -6915,6 +7038,16 @@ def progress_status(path: str) -> dict[str, Any] | None:
         **(
             {"automatically_score_paper": state["automatically_score_paper"]}
             if "automatically_score_paper" in state
+            else {}
+        ),
+        **(
+            {"publication_style": state["publication_style"]}
+            if state.get("publication_style") in ("academic", "report")
+            else {}
+        ),
+        **(
+            {"admitted_settings": state["admitted_settings"]}
+            if "admitted_settings" in state
             else {}
         ),
         **({"paper_id": state["paper_id"]} if isinstance(state.get("paper_id"), str) else {}),
@@ -7547,6 +7680,7 @@ async def restart_unfinished_step(
         next_work["unfinished_restart_request_id"] = request_id
         next_work["unfinished_restart_stage"] = stage
         next_work["include_diagrams"] = bool(work.get("include_diagrams", True))
+        next_work["publication_style"] = work.get("publication_style", "academic")
         next_work["automatically_score_paper"] = work.get("automatically_score_paper", True)
         next_work["editorial_attention"] = work.get("editorial_attention", "document")
         if work.get("editorial_two_pass"):
@@ -16110,6 +16244,46 @@ async def _revise_paper_manuscript(
     return accepted
 
 
+def _admitted_publication_style(
+    checkpoint: Mapping[str, Any] | None, requested: PublicationStyle | None
+) -> PublicationStyle:
+    # An already-published scoring checkpoint cannot change its style.
+    saved = (checkpoint or {}).get("publication_style", "academic")
+    selected = saved if (checkpoint or {}).get("published_paper_id") else requested or saved
+    if selected == "academic":
+        return "academic"
+    if selected == "report":
+        return "report"
+    raise ProjectError("Unknown publication style")
+
+
+def _persist_admitted_publication_style(
+    path: str, work: dict[str, Any], style: PublicationStyle
+) -> None:
+    if not work.get("published_paper_id") and work.get("publication_style") != style:
+        work["publication_style"] = style
+        _save_work(path, work)
+
+
+async def _apply_publication_style(
+    path: str, generation: dict[str, Any], tex: str, pdf: bytes, style: PublicationStyle
+) -> tuple[str, bytes]:
+    """Keep canonical accepted TeX and its proofreading receipt independent of style."""
+    generation["publication_style"] = style
+    generation["publication_template_revision"] = (
+        paper_publication_template.REPORT_TEMPLATE_REVISION if style == "report" else 0
+    )
+    generation["publication_render_key"] = paper_publication_template.render_key(tex, style)
+    generation["canonical_tex_sha256"] = hashlib.sha256(tex.encode()).hexdigest()
+    if style == "report":
+        from sigma.paper_restyle import compile_style, record_styled_layout
+
+        tex, pdf, diagnostics = await compile_style(tex, style)
+        _abort_stopping_generation(path)
+        record_styled_layout(generation, diagnostics)
+    return tex, pdf
+
+
 async def _generate_impl(
     path: str,
     expected_binding: str | None = None,
@@ -16131,11 +16305,29 @@ async def _generate_impl(
     automatically_score_paper: bool = True,
     authorized_editorial_recovery_unit: str | None = None,
     editorial_attention: paper_editorial_revision.EditorialAttention | None = None,
+    publication_style: PublicationStyle | None = None,
 ) -> dict[str, Any]:
-    automatically_score_paper = _frozen_auto_score(path, automatically_score_paper)
+    settings = admission_settings(
+        path,
+        {
+            "include_research_details": include_research_details,
+            "include_claim_details": include_claim_details,
+            "include_validation_notes": include_validation_notes,
+            "include_research_excerpts": include_research_excerpts,
+            "include_sigma_issues": include_sigma_issues,
+            "include_diagrams": include_diagrams,
+            "automatically_score_paper": automatically_score_paper,
+            "editorial_attention": editorial_attention,
+            "publication_style": publication_style,
+        },
+    )
+    automatically_score_paper = settings["automatically_score_paper"]
     async with (
         _paper_operation(
-            path, generating=True, automatically_score_paper=automatically_score_paper
+            path,
+            generating=True,
+            automatically_score_paper=automatically_score_paper,
+            admitted_settings=settings,
         ),
         _paper_model_selection_scope(),
     ):
@@ -16156,6 +16348,9 @@ async def _generate_impl(
         last_output_write = 0.0
         output_delta_count = 0
         incoming_checkpoint = _load_work(path)
+        selected_style = _admitted_publication_style(
+            incoming_checkpoint, settings["publication_style"]
+        )
         try:
             admission_status = _read_progress_status(path) or {}
         except (OSError, ProjectError):
@@ -16392,6 +16587,8 @@ async def _generate_impl(
                 "elapsed_seconds": elapsed,
                 "output_delta_count": output_delta_count,
                 "automatically_score_paper": automatically_score_paper,
+                "publication_style": selected_style,
+                "admitted_settings": settings,
                 **(
                     {"optional_stages": dict(work["optional_stages"])}
                     if "optional_stages" in work
@@ -16475,6 +16672,8 @@ async def _generate_impl(
                     "run_id": run_id,
                     "elapsed_seconds": elapsed,
                     "automatically_score_paper": automatically_score_paper,
+                    "publication_style": selected_style,
+                    "admitted_settings": settings,
                     "detail": detail,
                     "sections_total": saved_progress.get("sections_total"),
                     "last_progress_at": saved_progress.get("last_progress_at"),
@@ -16638,6 +16837,8 @@ async def _generate_impl(
                 raise ProjectError(
                     "A paper checkpoint exists for different frozen evidence or paper type. Resume using the saved evidence or explicitly restart while preserving prior attempt accounting."
                 )
+        if checkpoint is not None:
+            _persist_admitted_publication_style(path, work, selected_style)
         if checkpoint is not None and work.get("include_diagrams") != include_diagrams:
             # Render-affecting option changes explicitly invalidate downstream
             # validation/TeX/PDF artifacts, but never paid authoring outputs.
@@ -16715,6 +16916,7 @@ async def _generate_impl(
             work["frozen_package"] = package
             work["editorial_stage_version"] = 1
             work["editorial_attention"] = editorial_attention or "document"
+            work["publication_style"] = selected_style
             if editorial_attention == "document":
                 work["editorial_two_pass"] = True
             work["include_diagrams"] = include_diagrams
@@ -18599,6 +18801,9 @@ async def _generate_impl(
         record["generation"]["proofreading"]["final_tex_sha256"] = hashlib.sha256(
             tex.encode()
         ).hexdigest()
+        tex, pdf = await _apply_publication_style(
+            path, record["generation"], tex, pdf, selected_style
+        )
         record["tex_source"] = tex
         record["generation"]["generation_elapsed_seconds"] = whole_elapsed()
         # The identity and checksum are saved before publication. If the
@@ -18672,6 +18877,7 @@ async def generate(
     automatically_score_paper: bool = True,
     authorized_editorial_recovery_unit: str | None = None,
     editorial_attention: paper_editorial_revision.EditorialAttention | None = None,
+    publication_style: PublicationStyle | None = None,
 ) -> dict[str, Any]:
     """Run independently of a browser stream, with explicit cancellation only."""
     from sigma.memory_guard import require_capacity
@@ -18703,6 +18909,7 @@ async def generate(
             automatically_score_paper,
             authorized_editorial_recovery_unit,
             editorial_attention,
+            publication_style,
         )
     )
     _generation_tasks[key] = task

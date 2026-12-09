@@ -1061,7 +1061,9 @@ def _compile_pdf(
                 line.strip()[:500]
                 for line in compiler_output.splitlines()
                 if re.search(
-                    r"(?:Overfull|Underfull) \\[hv]box|^warning:|^error:", line, re.IGNORECASE
+                    r"(?:Overfull|Underfull) \\[hv]box|^warning:|^error:|missing character",
+                    line,
+                    re.IGNORECASE,
                 )
             )
             if result.returncode != 0:

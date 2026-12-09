@@ -9,7 +9,7 @@ from uuid import uuid4
 import test_environment as _test_environment  # noqa: F401
 from fastapi.testclient import TestClient
 
-from sigma import project_types, research_sessions
+from sigma import project_types, publication_styles, research_sessions
 from sigma.api import app
 from sigma.projects import (
     ProjectError,
@@ -20,7 +20,66 @@ from sigma.projects import (
 )
 
 
+def verify_publication_style_defaults() -> None:
+    expected = {
+        "biology": "report",
+        "chemistry": "academic",
+        "computer_science": "academic",
+        "economics": "academic",
+        "engineering": "report",
+        "law": "report",
+        "literature": "report",
+        "mathematical": "academic",
+        "medical": "report",
+        "military": "report",
+        "philosophy": "report",
+        "physics": "academic",
+        "religion": "report",
+    }
+    catalog = {item.id: item for item in project_types.builtin_types()}
+    assert set(expected) == set(catalog)
+    for identifier, style in expected.items():
+        resolved = project_types.resolve_type_metadata(identifier, catalog)
+        assert resolved is not None
+        assert resolved.publication_style_default == style
+        assert publication_styles.snapshot_default(identifier, None) == style
+
+    icon = project_types.placeholder_icon()
+    custom = project_types.ProjectType(
+        "custom", "Renamed discipline", "Custom scope", True, icon, based_on="parent"
+    )
+    parent = project_types.ProjectType(
+        "parent", "Another name", "Parent scope", True, icon, based_on="physics"
+    )
+    catalog.update(custom=custom, parent=parent)
+    resolved = project_types.resolve_type_metadata("custom", catalog)
+    assert resolved is not None and resolved.publication_style_default == "academic"
+    snapshot = resolved.record()
+    old_snapshot = {
+        key: value for key, value in snapshot.items() if key != "publication_style_default"
+    }
+    assert project_types._propagated_snapshot(old_snapshot, resolved) == old_snapshot
+    assert project_types.normalize_project_snapshot(snapshot, "custom") == snapshot
+    del catalog["parent"]
+    unresolved = project_types.resolve_type_metadata("custom", catalog)
+    assert unresolved is not None and unresolved.publication_style_default == "report"
+    assert publication_styles.snapshot_default("custom", snapshot) == "academic"
+    assert publication_styles.effective_style("report", "custom", snapshot) == "report"
+    assert publication_styles.effective_style("academic", "military", None) == "academic"
+    legacy = custom.record()
+    assert "publication_style_default" not in legacy
+    assert project_types.normalize_project_snapshot(legacy, "custom") == legacy
+    assert publication_styles.snapshot_default("custom", legacy) == "report"
+    assert (
+        publication_styles.snapshot_default("custom", {**legacy, "based_on": "physics"})
+        == "academic"
+    )
+    assert publication_styles.snapshot_default("unrelated", snapshot) == "report"
+    assert publication_styles.default_for_type("a", {"a": "b", "b": "a"}) == "report"
+
+
 def main() -> None:
+    verify_publication_style_defaults()
     builtins = project_types.builtin_types()
     ids = {item.id for item in builtins}
     assert len(ids) == 13 and "other" not in ids and {"literature", "medical"} <= ids
@@ -676,6 +735,36 @@ def main() -> None:
                 },
             )
             assert edit_after_origin_delete.status_code == 200, edit_after_origin_delete.text
+            # A stale or deliberately conflicting derived field cannot override the resolver.
+            forged = {**retained_child.record(), "publication_style_default": "academic"}
+            saved_again = client.put(
+                "/api/project-types",
+                json={
+                    "project_types": [forged, other],
+                    "expected_revision": edit_after_origin_delete.json()["revision"],
+                },
+            )
+            assert saved_again.status_code == 200, saved_again.text
+            assert (
+                next(
+                    item
+                    for item in saved_again.json()["project_types"]
+                    if item["id"] == "draft-child"
+                )["publication_style_default"]
+                == "report"
+            )
+            assert (
+                next(
+                    item
+                    for item in client.get("/api/project-types").json()["project_types"]
+                    if item["id"] == "draft-child"
+                )["publication_style_default"]
+                == "report"
+            )
+            assert all(
+                "publication_style_default" not in item.record()
+                for item in project_types.custom_types()
+            )
 
             # Delete with confirmed usage, preserve project identity/snapshot, then explicitly continue.
             usage = client.get("/api/project-types/draft-child/usage").json()["project_count"]

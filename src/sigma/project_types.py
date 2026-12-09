@@ -17,6 +17,7 @@ from typing import Any
 from uuid import uuid4
 
 from sigma.projects import ProjectError, projects_root
+from sigma.publication_styles import PublicationStyle, default_for_type
 
 MAX_ICON_BYTES = 512_000
 MAX_REFERENCES = 100
@@ -46,6 +47,7 @@ class ProjectType:
     research_standards_references: tuple[dict[str, str], ...] = ()
     publication_standards_references: tuple[dict[str, str], ...] = ()
     behavior: dict[str, bool] | None = None
+    publication_style_default: PublicationStyle | None = None
 
     def record(self) -> dict[str, Any]:
         result = dict(self.__dict__)
@@ -53,6 +55,8 @@ class ProjectType:
         result["publication_standards_references"] = list(self.publication_standards_references)
         result["icon"] = self.icon
         result["behavior"] = dict(self.behavior or {})
+        if self.publication_style_default is None:
+            result.pop("publication_style_default", None)
         return result
 
 
@@ -496,6 +500,9 @@ def resolve_type_metadata(
         icon=icon,
         research_standards_references=tuple(research),
         publication_standards_references=tuple(publication),
+        publication_style_default=default_for_type(
+            identifier, {key: value.based_on for key, value in definitions.items()}
+        ),
     )
 
 
@@ -625,6 +632,11 @@ def normalize_project_snapshot(value: Any, identifier: str) -> dict[str, Any] | 
             "user_defined": value["user_defined"],
             "based_on": value.get("based_on"),
             "origin": value.get("origin"),
+            **(
+                {"publication_style_default": value["publication_style_default"]}
+                if value.get("publication_style_default") in ("academic", "report")
+                else {}
+            ),
             "icon": _validate_icon(value.get("icon")),
             "research_standards_references": list(
                 _validate_references(value["research_standards_references"], "Research references")
@@ -642,6 +654,28 @@ def normalize_project_snapshot(value: Any, identifier: str) -> dict[str, Any] | 
         }
     except (ProjectError, KeyError, TypeError):
         return None
+
+
+def _propagated_snapshot(previous: dict[str, Any] | None, current: ProjectType) -> dict[str, Any]:
+    snapshot = current.record()
+    # Do not migrate a legacy project's bytes on a no-op catalog save.
+    if previous is not None and "publication_style_default" not in previous:
+        without_style = {
+            key: value for key, value in snapshot.items() if key != "publication_style_default"
+        }
+        if without_style == previous:
+            return previous
+    return snapshot
+
+
+def catalog_record(item: ProjectType) -> dict[str, Any]:
+    """Return derived presentation metadata, never store the caller's override."""
+    if item.user_defined:
+        resolved = resolve_type_metadata(item.id)
+        style = resolved.publication_style_default if resolved is not None else "report"
+    else:
+        style = default_for_type(item.id, {})
+    return {**item.record(), "publication_style_default": style or "report"}
 
 
 def _propagate_project_standards() -> None:
@@ -682,7 +716,9 @@ def _propagate_project_standards() -> None:
         effective = get_type(identifier)
         if effective is None:
             continue
-        if view.project.project_type_snapshot == effective.record():
+        if view.project.project_type_snapshot == _propagated_snapshot(
+            view.project.project_type_snapshot, effective
+        ):
             continue
 
         def publish(project, identifier=identifier):
@@ -692,7 +728,7 @@ def _propagate_project_standards() -> None:
             if current is None:
                 return project  # A deleted type retains its valid snapshot.
             require_snapshot_capacity(current)
-            snapshot = current.record()
+            snapshot = _propagated_snapshot(project.project_type_snapshot, current)
             if project.project_type_snapshot == snapshot:
                 return project
             return replace(project, project_type_snapshot=snapshot)

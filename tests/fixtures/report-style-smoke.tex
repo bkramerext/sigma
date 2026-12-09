@@ -1,0 +1,39 @@
+\documentclass[11pt]{article}
+\title{Publication style smoke test}
+\date{}
+\author{SIGMA AI-assisted research synthesis}
+\usepackage[T1]{fontenc}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,array,booktabs,longtable,pdflscape}
+\usepackage{microtype}
+\usepackage{titlesec,xcolor}
+\usepackage{tikz}
+\begin{document}
+\maketitle
+\section{Bounded mathematical example}
+The maximum number of regions is \(1+n(n+1)/2\).
+\[
+\sum_{k=1}^{n}k = \frac{n(n+1)}{2}.
+\]
+\begin{longtable}{lp{2.6in}}
+\toprule
+\textbf{Case} & \textbf{Explanation}\\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Case} & \textbf{Explanation}\\
+\midrule
+\endhead
+\midrule
+\endfoot
+Case one & Independent example.\\
+Case two & A second row with a formula \(x^2+1\).\\
+\end{longtable}
+\begin{tikzpicture}
+\node[draw] (a) {Input};
+\node[draw,right=2cm] (b) {Result};
+\draw[->] (a)--(b);
+\end{tikzpicture}
+\section*{Appendix}
+Every original line remains in the accepted source.
+\end{document}

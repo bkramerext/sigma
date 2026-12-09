@@ -28,6 +28,7 @@ from sigma import (
     research_preferences,
     research_presence,
     research_sessions,
+    session_log,
     text_views,
 )
 from sigma.projects import (
@@ -1354,6 +1355,10 @@ async def wait_for(path, session_id, terminal=True, *, timeout_seconds=15.0):
             if terminal
             else current["calls_used"]
         ):
+            if terminal:
+                # The research worker is settled, but its independent diagnostic
+                # writer may still own files in the fixture's temporary directory.
+                await asyncio.to_thread(session_log.flush)
             return current
         now = time.monotonic()
         progress = (current["status"], current["calls_used"], len(current.get("steps", [])))

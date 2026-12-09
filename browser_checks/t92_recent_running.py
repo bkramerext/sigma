@@ -35,8 +35,13 @@ with sync_playwright() as playwright:
     def forward(route):
         headers = dict(route.request.headers)
         headers["origin"] = REQUEST_ORIGIN
-        response = route.fetch(url=route.request.url.replace(UI, API), headers=headers)
         endpoint = route.request.url.split("?", 1)[0]
+        if endpoint == f"{UI}/api/projects/research-presence":
+            # EventSource stays open. Buffering it with route.fetch blocks
+            # the fixture's navigation and eventually times out.
+            route.continue_(headers=headers)
+            return
+        response = route.fetch(url=route.request.url.replace(UI, API), headers=headers)
         if endpoint == f"{UI}/api/projects/recent/activity":
             # Running badges now consume the independent cheap activity poll.
             # Keep the fixture's status source aligned with that API, rather

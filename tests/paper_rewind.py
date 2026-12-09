@@ -11,7 +11,7 @@ from unittest import TestCase, main
 from unittest.mock import patch
 from uuid import uuid4
 
-from sigma import api, paper_rewind, papers, project_transfer
+from sigma import api, paper_restyle, paper_rewind, papers, project_transfer
 from sigma.projects import ProjectError, initialize_project
 
 
@@ -115,6 +115,184 @@ class SavedPaperRewindTests(TestCase):
                 config=self.config,
             )
         )
+
+    def test_restyle_preserves_archived_manuscript_and_is_idempotent(self) -> None:
+        source = papers._read_one(self.path, self.paper_id)
+        source["paper_id"] = uuid4().hex
+        source["paper_version"] = None
+        source["tex_source"] = (
+            r"\documentclass[11pt]{article}"
+            + "\n"
+            + r"\begin{document}"
+            + "\n"
+            + r"Accepted manuscript. \(x^2\)."
+            + "\n"
+            + r"\end{document}"
+            + "\n"
+        )
+        original_tex = source["tex_source"]
+        papers._save(self.path, source, self.pdf)
+        source_id = source["paper_id"]
+        original = papers._read_one(self.path, source_id)
+        request = uuid4().hex
+        with (
+            patch.object(papers, "_compile_pdf", return_value=self.pdf) as compiler,
+            patch.object(papers, "_pdf_text_bounds_diagnostics", return_value=(1, [])),
+            patch.object(papers, "_provider_structured", side_effect=AssertionError("paid call")),
+        ):
+            args = (
+                self.path,
+                source_id,
+                self.view.project.id,
+                original["pdf_sha256"],
+                original["snapshot_sha256"],
+                "report",
+                request,
+            )
+            result = asyncio.run(paper_restyle.create(*args))
+            self.assertTrue(result["created"])
+            replay = asyncio.run(paper_restyle.create(*args))
+            self.assertFalse(replay["created"])
+            self.assertEqual(compiler.call_count, 1)
+            saved = papers.get_paper(self.path, request)
+            self.assertEqual(saved["draft"], original["draft"])
+            self.assertEqual(saved["snapshot_sha256"], original["snapshot_sha256"])
+            self.assertEqual(saved["generation"]["restyle_origin"]["provider_calls_attempted"], 0)
+            self.assertFalse(saved["generation"]["automatically_score_paper"])
+            self.assertIsNone(saved["score"])
+            academic = uuid4().hex
+            asyncio.run(
+                paper_restyle.create(
+                    self.path,
+                    request,
+                    self.view.project.id,
+                    saved["pdf_sha256"],
+                    saved["snapshot_sha256"],
+                    "academic",
+                    academic,
+                )
+            )
+            self.assertEqual(papers.get_paper(self.path, academic)["tex_source"], original_tex)
+            self.assertEqual(compiler.call_count, 2)
+        self.assertEqual(papers._read_one(self.path, source_id), original)
+        self.assertEqual(papers.get_pdf(self.path, source_id), self.pdf)
+
+    def test_presentation_default_is_not_frozen_evidence(self) -> None:
+        from sigma import project_types
+
+        exported = api.export_project_view(self.path)
+        original = dict(exported["project"])
+        builtin = project_types.get_type("physics")
+        assert builtin is not None
+        metadata = builtin.record()
+        metadata.pop("publication_style_default", None)
+        original.update(investigation_type="physics", project_type_snapshot=metadata)
+        with patch.object(
+            api, "export_project_view", return_value={**exported, "project": original}
+        ):
+            before = papers._snapshot(self.path)
+        for style in ("academic", "report"):
+            changed = {
+                **original,
+                "project_type_snapshot": {**metadata, "publication_style_default": style},
+            }
+            with patch.object(
+                api, "export_project_view", return_value={**exported, "project": changed}
+            ):
+                self.assertEqual(papers._snapshot(self.path), before)
+
+    def test_restyle_rejects_missing_glyph_diagnostic(self) -> None:
+        def compiler(tex: str, **kwargs: object) -> bytes:
+            diagnostics = kwargs["diagnostics"]
+            assert isinstance(diagnostics, list)
+            diagnostics.append("Missing character: fixture")
+            return self.pdf
+
+        with (
+            patch.object(papers, "_compile_pdf", side_effect=compiler),
+            patch.object(papers, "_pdf_text_bounds_diagnostics", return_value=(1, [])),
+            self.assertRaisesRegex(ProjectError, "glyph warnings"),
+        ):
+            asyncio.run(paper_restyle.compile_style("canonical", "academic"))
+
+    def test_admission_settings_survive_queue_and_interruption(self) -> None:
+        first, second = uuid4().hex, uuid4().hex
+        with papers.paper_run_scope(first):
+            settings = papers.admission_settings(
+                self.path,
+                {
+                    "publication_style": "report",
+                    "include_diagrams": False,
+                    "editorial_attention": "local",
+                    "include_claim_details": True,
+                },
+            )
+            papers._write_queue_status(
+                self.path, "queued", papers._now(), admitted_settings=settings
+            )
+            progress = papers.progress_status(self.path)
+            assert progress is not None
+            self.assertEqual(progress["admitted_settings"], settings)
+            self.assertEqual(settings["publication_style"], "report")
+            self.assertFalse(settings["include_diagrams"])
+            self.assertTrue(settings["include_claim_details"])
+            papers._write_queue_status(
+                self.path, "cancelled", papers._now(), admitted_settings=settings
+            )
+            progress = papers.progress_status(self.path)
+            assert progress is not None
+            self.assertEqual(progress["admitted_settings"], settings)
+        with papers.paper_run_scope(second):
+            other = papers.admission_settings(self.path, {"publication_style": "academic"})
+            self.assertEqual(other["publication_style"], "academic")
+            self.assertTrue(other["include_diagrams"])
+            self.assertIsNone(papers._read_queue_status(self.path))
+
+    def test_production_tex_report_roundtrip(self) -> None:
+        from sigma import paper_publication_template
+
+        source = papers.get_paper(self.path, self.paper_id)
+        draft = papers.PaperDraft.model_validate(source["draft"])
+        canonical = papers._tex(draft, [], source["snapshot_sha256"], math_style=True)
+        styled = paper_publication_template.render_tex(canonical, "report")
+        self.assertEqual(paper_publication_template.canonical_tex(styled, "report"), canonical)
+        self.assertTrue(styled.startswith(r"\PassOptionsToPackage{table}{xcolor}"))
+        self.assertIn(draft.title, styled)
+        self.assertNotEqual(
+            paper_publication_template.render_key(canonical, "report"),
+            paper_publication_template.render_key(canonical, "academic"),
+        )
+
+    def test_publication_style_checkpoint_roundtrip_and_restart(self) -> None:
+        with papers.paper_run_scope(uuid4().hex):
+            self._new("typesetting")
+            work = papers._load_work(self.path)
+            assert work is not None
+            work["publication_style"] = "report"
+            work["progress"]["publication_style"] = "report"
+            papers._save_work(self.path, work)
+            loaded = papers._load_work(self.path)
+            assert loaded is not None
+            self.assertEqual(loaded["publication_style"], "report")
+            self.assertEqual(loaded["progress"]["publication_style"], "report")
+            progress = papers.progress_status(self.path)
+            assert progress is not None
+            self.assertEqual(progress["publication_style"], "report")
+            self.assertEqual(papers._admitted_publication_style(loaded, None), "report")
+            self.assertEqual(papers._admitted_publication_style(loaded, "academic"), "academic")
+            self.assertEqual(
+                papers._admitted_publication_style(
+                    {**loaded, "published_paper_id": self.paper_id}, "academic"
+                ),
+                "report",
+            )
+            loaded["progress"].pop("publication_style")
+            papers._save_work(self.path, loaded)
+            self.assertIsNotNone(papers._load_work(self.path))
+            loaded["progress"]["publication_style"] = "invalid"
+            papers._save_work(self.path, loaded)
+            with self.assertRaisesRegex(ProjectError, "progress checkpoint"):
+                papers._load_work(self.path)
 
     def test_api_accepts_real_validation_restart_stage(self) -> None:
         request = api.PaperRewindRequest(

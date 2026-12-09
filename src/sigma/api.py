@@ -219,6 +219,10 @@ class ProjectTypeBody(BaseModel):
     )
     origin: str | None = None
     behavior: dict[str, bool] = Field(default_factory=dict)
+    # Derived catalog metadata may round-trip through an editor, but is not editable.
+    publication_style_default: Literal["academic", "report"] | None = Field(
+        default=None, exclude=True
+    )
 
 
 class ProjectTypeCatalogBody(BaseModel):
@@ -247,7 +251,7 @@ def list_project_types_view(request: Request):
     if cloud_auth.config().enabled and (principal is None or principal.role == "guest"):
         # Public guests can render sample/type metadata without enumerating a
         # member's private custom catalog. Writes remain authenticated.
-        builtins = [item.record() for item in project_types.builtin_types()]
+        builtins = [project_types.catalog_record(item) for item in project_types.builtin_types()]
         import hashlib
 
         revision = hashlib.sha256(
@@ -264,7 +268,7 @@ def list_project_types_view(request: Request):
         }
     return {
         "project_types": [
-            *[item.record() for item in project_types.builtin_types()],
+            *[project_types.catalog_record(item) for item in project_types.builtin_types()],
             *[item.record() for item in project_types.all_types() if item.user_defined],
         ],
         "common_references": project_types.curated_common_references(),
@@ -299,7 +303,7 @@ def replace_project_types_view(body: ProjectTypeCatalogBody):
         builtin_custom_references_update=body.builtin_custom_references,
     )
     return {
-        "project_types": [item.record() for item in saved],
+        "project_types": [project_types.catalog_record(item) for item in saved],
         "revision": project_types.catalog_revision(),
     }
 
@@ -755,6 +759,7 @@ class PaperGenerateRequest(OpenRequest):
     include_diagrams: bool = True
     automatically_score_paper: bool = True
     editorial_attention: Literal["none", "local", "document"] | None = None
+    publication_style: Literal["academic", "report"] | None = None
     # Only an affirmative, section-specific user action may replay a paid
     # request that was dispatched but not saved. This is never a default.
     authorized_recovery_section: int | None = Field(default=None, ge=1, le=48)
@@ -823,6 +828,15 @@ class PaperRewindRequest(OpenRequest):
     confirm_restart: Literal[True]
     run_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     editorial_attention: Literal["none", "local", "document"] | None = None
+
+
+class PaperRestyleRequest(OpenRequest):
+    expected_project_id: str = Field(min_length=1, max_length=100)
+    source_pdf_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expected_snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    publication_style: Literal["academic", "report"]
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    confirm_restart: Literal[True]
 
 
 class ResearchQARequest(OpenRequest):
@@ -1368,6 +1382,60 @@ async def paper_rewind_view(paper_id: str, body: PaperRewindRequest):
     }
 
 
+@app.post("/api/projects/papers/{paper_id}/restyle")
+async def paper_restyle_view(paper_id: str, body: PaperRestyleRequest):
+    from sigma import paper_restyle
+
+    memory_guard.require_capacity()
+    principal = cloud_auth.current_principal()
+    if principal is not None and principal.role == "guest":
+        raise HTTPException(403, "Guest access is read-only.")
+    view = inspect_project(body.path)
+    if view.project.id != body.expected_project_id:
+        raise HTTPException(404, "Project not found or access denied.")
+    if body.request_id == paper_id:
+        raise ProjectError("Restyling requires a distinct Paper identity.")
+    source = await run_in_threadpool(paper_rewind_options, paper_id, body.path)
+    if (
+        source["source_pdf_sha256"] != body.source_pdf_sha256
+        or source["snapshot_sha256"] != body.expected_snapshot_sha256
+    ):
+        raise ProjectError("Published Paper changed; reopen before restyling.")
+    reservation = None
+    if cloud_workspaces.current() is not None:
+        project_collaboration.register_owner(view)
+        reservation = project_collaboration.reserve_execution_run(
+            body.path,
+            "paper",
+            body.request_id,
+            papers.next_paper_number_for_activity(body.path, include_reserved=False) - 1,
+            model="deterministic-render",
+            thinking="none",
+        )
+        if reservation is None:
+            raise ProjectError("Paper reservation is unavailable.")
+        if reservation["model"] != "deterministic-render" or reservation.get("artifact_id") not in (
+            None,
+            body.request_id,
+        ):
+            raise ProjectError("Restyle identity already belongs to another operation.")
+    with papers.paper_run_scope(
+        body.request_id, number=reservation["number"] if reservation is not None else None
+    ):
+        # Independent numbered runs remain isolated. Final publication is
+        # fenced by the project write lock and durable executor reservation.
+        result = await paper_restyle.create(
+            body.path,
+            paper_id,
+            body.expected_project_id,
+            body.source_pdf_sha256,
+            body.expected_snapshot_sha256,
+            body.publication_style,
+            body.request_id,
+        )
+    return result
+
+
 @app.get("/api/projects/papers/{paper_id}")
 def paper_view(paper_id: str, path: str):
     # The TeX download has its own endpoint; do not hydrate large TeX text
@@ -1559,6 +1627,11 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
         )
         # Determine restart eligibility from the durable run's own sidecar.
         # It is never inferred from a different paper's global busy state.
+        existing = await run_in_threadpool(
+            project_collaboration.execution_run, body.path, "paper", run_id, missing_ok=True
+        )
+        if existing is not None and existing["model"] == "deterministic-render":
+            raise ProjectError("Retry this deterministic render from its source Paper.")
         with papers.paper_run_scope(run_id):
             previous = await run_in_threadpool(papers.progress_status, body.path)
         resume_stopped = bool(
@@ -1581,6 +1654,8 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
         # read before it; a published run still cannot be dispatched twice.
         if reservation.get("artifact_id"):
             raise ProjectError("This Paper run is already published; open the PDF.")
+        if reservation["model"] == "deterministic-render":
+            raise ProjectError("Retry this deterministic render from its source Paper.")
     else:
         project_collaboration.reserve_paper_draft(
             body.path,
@@ -1617,6 +1692,11 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
                     if body.editorial_attention is not None
                     else {}
                 ),
+                **(
+                    {"publication_style": body.publication_style}
+                    if body.publication_style is not None
+                    else {}
+                ),
                 authorized_recovery_section=body.authorized_recovery_section,
                 **(
                     {"authorized_recovery_sections": body.authorized_recovery_sections}
@@ -1635,7 +1715,10 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
         try:
             # Synchronous, durable receipt: an immediate Stop sees the task.
             papers.register_submission(
-                body.path, task, automatically_score_paper=body.automatically_score_paper
+                body.path,
+                task,
+                automatically_score_paper=body.automatically_score_paper,
+                admitted_settings=papers.admission_settings(body.path, body.model_dump()),
             )
         except BaseException:
             task.cancel()
