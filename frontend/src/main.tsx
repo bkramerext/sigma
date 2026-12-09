@@ -20,6 +20,7 @@ import { openReusableTab } from './reusable-tabs';
 import ProjectDiagnosticsPanel, { type ProjectDiagnostic } from './ProjectDiagnosticsPanel';
 import { reportProjectDiagnostic } from './project-diagnostic-report';
 import { removeResearchSession } from './session-removal-request';
+import { beginRowDismissal, retainPendingRows } from './row-dismissal';
 import { sourceMaterialOverflowCopy, currentSourceMaterialWarnings, sourceMaterialWarningRecovery, summarizeSourceMaterialWarnings, type SourceMaterialStage } from './source-material-error';
 import { publicationAwaitingLibrary, publishedRunActivityLabel, publishedRunReadyForHandoff, publishedRunStillFinishing, savedPaperAwaitingGenerationFinish, unlistedPublicationIds } from './paper-publication-handoff';
 import { displayedPaperNumber, hasActualDraftIdentity, shouldShowPaperLoading, canRemoveDisplayedPaperRun, shouldAutoSelectUnfinishedPaper, orderPaperRunsDescending } from './paper-completion-transition';
@@ -2017,8 +2018,9 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
         .filter((item: ResearchSession | null): item is ResearchSession => item !== null)
         .map(reconcileSettingsRead);
       setInvalidSessionCount(rawSessions.length - nextSessions.length);
-      setSessions(nextSessions.filter(item =>
-        !deletingSessionIds.current.has(item.id) && !deletedSessionIds.current.has(item.id)));
+      setSessions(current => retainPendingRows(
+        nextSessions.filter(item => !deletedSessionIds.current.has(item.id)),
+        current, deletingSessionIds.current, item => item.id));
       // Keep UI admission in sync with the limits snapshot used by the server.
       setMaxConcurrentSessions(Number(data.max_concurrent_sessions) || 1);
       setCurrentUnderstanding(data.current_understanding?.project_id === projectId ? data.current_understanding as CurrentUnderstanding : null);
@@ -2500,12 +2502,15 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
     // while a terminal worker finishes releasing resources.
     setConfirmRemoveId('');
     deletingSessionIds.current.add(target.id);
-    setSessions(current => current.filter(item => item.id !== target.id));
+    const dismissal = beginRowDismissal(document.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(target.id)}"]`));
     setBusy(true);
     setError('');
     try {
       const result = await removeResearchSession(path, target.id, target.updated_at, target.session_number);
+      await dismissal.accept();
       deletedSessionIds.current.add(target.id);
+      deletingSessionIds.current.delete(target.id);
+      setSessions(current => current.filter(item => item.id !== target.id));
       setExpandedSessionIds(current => { const next = new Set(current); next.delete(target.id); return next; });
       if (selectedSessionId.current === target.id) selectedSessionId.current = '';
       setAnnouncement(`Session ${result.session_number} removed. Strategy and other sessions were kept.`);
@@ -2513,6 +2518,7 @@ function ResearchWorkspace({ collaborationRevision, artifactAuthors, viewerEmail
       // history refresh is independent, not part of the Confirm latency.
       void load().catch(reportReadFailure);
     } catch (cause) {
+      dismissal.reject();
       const message = errorMessage(cause);
       setSessions(current => current.some(item => item.id === target.id) ? current : [...current, target]);
       setError(`Session ${target.session_number} could not be removed: ${message}`);
@@ -3749,8 +3755,17 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   const [optimisticPaperStop, setOptimisticPaperStop] = useState<{ runId: string | null } | null>(null);
   const [paperPlayIntent, setPaperPlayIntent] = useState<'starting' | 'resuming'>('starting');
   const [paperStopReconciliation, setPaperStopReconciliation] = useState(false);
-  const [papers, setPapers] = useState<PaperSummary[]>(() => initialPaperListing.current?.papers ?? []);
-  const [paperRuns, setPaperRuns] = useState<PaperRun[]>(() => initialPaperListing.current?.runs ?? []);
+  const pendingRemovals = useRef<Set<string>>(new Set());
+  const [papers, writePapers] = useState<PaperSummary[]>(() => initialPaperListing.current?.papers ?? []);
+  const [paperRuns, writePaperRuns] = useState<PaperRun[]>(() => initialPaperListing.current?.runs ?? []);
+  const setPapers: Dispatch<SetStateAction<PaperSummary[]>> = useCallback(update => {
+    writePapers(current => retainPendingRows(typeof update === 'function' ? update(current) : update,
+      current, pendingRemovals.current, item => item.paper_id));
+  }, []);
+  const setPaperRuns: Dispatch<SetStateAction<PaperRun[]>> = useCallback(update => {
+    writePaperRuns(current => retainPendingRows(typeof update === 'function' ? update(current) : update,
+      current, pendingRemovals.current, item => item.run_id));
+  }, []);
   const selectedRunIdRef = useRef<string | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   // Retain the server-reserved number across a momentarily missing progress
@@ -3791,20 +3806,16 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   // from blocking or resurrecting a paper awaiting deletion.
   const [hiddenRemovalIds, setHiddenRemovalIds] = useState<Set<string>>(() => new Set());
   const [removingLegacyDraft, setRemovingLegacyDraft] = useState(false);
-  const pendingRemovals = useRef<Set<string>>(new Set());
-  function beginPaperRemoval(id: string): boolean {
-    if (pendingRemovals.current.has(id)) return false;
+  function beginPaperRemoval(id: string) {
+    if (pendingRemovals.current.has(id)) return null;
     pendingRemovals.current.add(id);
-    setHiddenRemovalIds(current => new Set(current).add(id));
-    return true;
+    const row = document.querySelector<HTMLElement>(`[data-paper-id="${CSS.escape(id)}"], [data-paper-run="${CSS.escape(id)}"]`)
+      ?? (selectedRunIdRef.current === id ? document.querySelector<HTMLElement>('.paper-draft-card[data-paper-version]') : null);
+    return beginRowDismissal(row);
   }
   function finishPaperRemoval(id: string, successful: boolean) {
     pendingRemovals.current.delete(id);
-    if (!successful) setHiddenRemovalIds(current => {
-      const next = new Set(current);
-      next.delete(id);
-      return next;
-    });
+    if (successful) setHiddenRemovalIds(current => new Set(current).add(id));
   }
   const [paperRemovalErrors, setPaperRemovalErrors] = useState<Record<string, string>>({});
   const [scoreDialog, setScoreDialog] = useState<{ paperId: string; score: PaperScore } | null>(null);
@@ -4948,21 +4959,24 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   function confirmPaperRemoval(id: string, button: HTMLElement) { positionPaperPopup(button, 280, 180); setConfirmDeleteId(id); setPaperMenu(null); }
 
   async function removePaper(id: string) {
-    if (!beginPaperRemoval(id)) return;
+    const dismissal = beginPaperRemoval(id);
+    if (!dismissal) return;
     setConfirmDeleteId('');
     setPaperRemovalErrors(current => ({ ...current, [id]: '' }));
     const wasExpanded = expandedPaperId === id;
-    if (wasExpanded) setExpandedPaperId('');
-    if (selected?.paper_id === id) setSelected(null);
     try {
       const response = await fetch(`/api/projects/papers/${encodeURIComponent(id)}?${new URLSearchParams({ path })}`, {
         method: 'DELETE', headers: { 'X-Sigma-Error-Handled': 'true' },
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? 'Could not remove this paper version.');
-      setPapers(current => current.filter(item => item.paper_id !== id));
+      await dismissal.accept();
       finishPaperRemoval(id, true);
+      if (wasExpanded) setExpandedPaperId(current => current === id ? '' : current);
+      setSelected(current => current?.paper_id === id ? null : current);
+      setPapers(current => current.filter(item => item.paper_id !== id));
     } catch (cause) {
+      dismissal.reject();
       finishPaperRemoval(id, false);
       if (wasExpanded) setExpandedPaperId(id);
       setPaperRemovalErrors(current => ({ ...current, [id]: errorMessage(cause) }));
@@ -5142,7 +5156,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       setNewPaperRequested(false); setConfirmDiscardDraft(false); setResetConfirm(false);
       return;
     }
-    setRemovingLegacyDraft(true);
+    const dismissal = beginRowDismissal(document.querySelector<HTMLElement>('.paper-draft-card:not([data-paper-run])'));
     setBusy(true); setError('');
     try {
       const response = await fetch('/api/projects/papers/discard', {
@@ -5151,12 +5165,14 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? 'Could not remove unfinished paper work.');
+      await dismissal.accept();
+      setRemovingLegacyDraft(true);
       selectPaperRun(null);
       setNewPaperRequested(false); setPaperProgress(null); setCheckpointMismatch(null);
       setRestartableCheckpoint(null); setContinuationAvailable(false); setResumeDetails(null);
       setResetConfirm(false); setConfirmDiscardDraft(false); setSuccess('');
       await refresh(selected?.paper_id);
-    } catch (cause) { setError(errorMessage(cause)); }
+    } catch (cause) { dismissal.reject(); setError(errorMessage(cause)); }
     finally { setBusy(false); setRemovingLegacyDraft(false); }
   }
 
@@ -5166,7 +5182,8 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   async function removePublishedRun(runId: string, paperId: string) {
     const run = paperRuns.find(item => item.run_id === runId);
     if (!run?.can_remove || run.status === 'active' || run.status === 'queued') return;
-    if (!beginPaperRemoval(runId)) return;
+    const dismissal = beginPaperRemoval(runId);
+    if (!dismissal) return;
     setConfirmDiscardRun(null);
     setConfirmDiscardDraft(false);
     setPaperRemovalErrors(current => ({ ...current, [runId]: '' }));
@@ -5176,6 +5193,8 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? 'Could not remove published paper.');
+      await dismissal.accept();
+      finishPaperRemoval(runId, true);
       if (selectedRunIdRef.current === runId) {
         selectPaperRun(null);
         setNewPaperRequested(false);
@@ -5183,28 +5202,21 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       }
       setPaperRuns(current => current.filter(item => item.run_id !== runId));
       setPapers(current => current.filter(item => item.paper_id !== paperId));
-      finishPaperRemoval(runId, true);
       void refresh(undefined, true);
     } catch (cause) {
+      dismissal.reject();
       finishPaperRemoval(runId, false);
       setPaperRemovalErrors(current => ({ ...current, [runId]: errorMessage(cause) }));
     }
   }
 
   async function discardOtherRun(runId: string) {
-    if (!beginPaperRemoval(runId)) return;
+    const dismissal = beginPaperRemoval(runId);
+    if (!dismissal) return;
     setConfirmDiscardRun(null);
     setConfirmDiscardDraft(false);
     setPaperRemovalErrors(current => ({ ...current, [runId]: '' }));
     const wasSelected = selectedRunIdRef.current === runId;
-    const previousProgress = paperProgress;
-    if (wasSelected) {
-      selectPaperRun(null);
-      setNewPaperRequested(false);
-      setPaperProgress(null);
-      setContinuationAvailable(false);
-      setResumeDetails(null);
-    }
     try {
       await stopPaperBeforeMutation(runId);
       const response = await fetch('/api/projects/papers/discard', {
@@ -5217,16 +5229,20 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? 'Could not remove unfinished paper.');
-      setPaperRuns(current => current.filter(run => run.run_id !== runId));
+      await dismissal.accept();
       finishPaperRemoval(runId, true);
+      if (wasSelected && selectedRunIdRef.current === runId) {
+        selectPaperRun(null);
+        setNewPaperRequested(false);
+        setPaperProgress(null);
+        setContinuationAvailable(false);
+        setResumeDetails(null);
+      }
+      setPaperRuns(current => current.filter(run => run.run_id !== runId));
       void refresh(undefined, true);
     } catch (cause) {
+      dismissal.reject();
       finishPaperRemoval(runId, false);
-      if (wasSelected && !selectedRunIdRef.current) {
-        selectPaperRun(runId);
-        setNewPaperRequested(true);
-        setPaperProgress(previousProgress);
-      }
       setPaperRemovalErrors(current => ({ ...current, [runId]: errorMessage(cause) }));
     }
   }
