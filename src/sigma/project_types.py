@@ -656,9 +656,7 @@ def normalize_project_snapshot(value: Any, identifier: str) -> dict[str, Any] | 
         return None
 
 
-def _propagated_snapshot(
-    previous: dict[str, Any] | None, current: ProjectType
-) -> dict[str, Any]:
+def _propagated_snapshot(previous: dict[str, Any] | None, current: ProjectType) -> dict[str, Any]:
     snapshot = current.record()
     # Do not migrate a legacy project's bytes on a no-op catalog save.
     if previous is not None and "publication_style_default" not in previous:

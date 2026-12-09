@@ -32,6 +32,7 @@ export type ProjectTypeRecord = {
   publication_standards_references: Reference[];
   origin?: string | null;
   behavior?: Record<string, boolean>;
+  publication_style_default?: "academic" | "report";
 };
 
 export type ProjectTypesSaveState = { dirty: boolean; valid: boolean; busy: boolean };

@@ -2568,7 +2568,9 @@ def _snapshot(
     saved_type = project_data.get("project_type_snapshot")
     # Presentation metadata is not research evidence or authoring guidance.
     if isinstance(saved_type, dict) and "publication_style_default" in saved_type:
-        saved_type = {key: item for key, item in saved_type.items() if key != "publication_style_default"}
+        saved_type = {
+            key: item for key, item in saved_type.items() if key != "publication_style_default"
+        }
         project_data["project_type_snapshot"] = saved_type
     if saved_type is not None:
         normalized_snapshot = project_types.normalize_project_snapshot(saved_type, type_id)
@@ -6159,6 +6161,7 @@ def _write_progress_status(path: str, state: dict[str, Any]) -> None:
         "resume_stage",
         "optional_stages",
         "automatically_score_paper",
+        "publication_style",
     )
     # Progress frames can arrive after the last durable checkpoint. Keep the
     # last committed resume plan unless this write provides a newer one.

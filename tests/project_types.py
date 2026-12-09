@@ -55,7 +55,9 @@ def verify_publication_style_defaults() -> None:
     resolved = project_types.resolve_type_metadata("custom", catalog)
     assert resolved is not None and resolved.publication_style_default == "academic"
     snapshot = resolved.record()
-    old_snapshot = {key: value for key, value in snapshot.items() if key != "publication_style_default"}
+    old_snapshot = {
+        key: value for key, value in snapshot.items() if key != "publication_style_default"
+    }
     assert project_types._propagated_snapshot(old_snapshot, resolved) == old_snapshot
     assert project_types.normalize_project_snapshot(snapshot, "custom") == snapshot
     del catalog["parent"]
@@ -743,13 +745,22 @@ def main() -> None:
                 },
             )
             assert saved_again.status_code == 200, saved_again.text
-            assert next(
-                item for item in saved_again.json()["project_types"] if item["id"] == "draft-child"
-            )["publication_style_default"] == "report"
-            assert next(
-                item for item in client.get("/api/project-types").json()["project_types"]
-                if item["id"] == "draft-child"
-            )["publication_style_default"] == "report"
+            assert (
+                next(
+                    item
+                    for item in saved_again.json()["project_types"]
+                    if item["id"] == "draft-child"
+                )["publication_style_default"]
+                == "report"
+            )
+            assert (
+                next(
+                    item
+                    for item in client.get("/api/project-types").json()["project_types"]
+                    if item["id"] == "draft-child"
+                )["publication_style_default"]
+                == "report"
+            )
             assert all(
                 "publication_style_default" not in item.record()
                 for item in project_types.custom_types()

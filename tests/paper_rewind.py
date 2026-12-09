@@ -189,7 +189,9 @@ class SavedPaperRewindTests(TestCase):
             assert loaded is not None
             self.assertEqual(loaded["publication_style"], "report")
             self.assertEqual(loaded["progress"]["publication_style"], "report")
-            self.assertEqual(papers.progress_status(self.path)["publication_style"], "report")
+            progress = papers.progress_status(self.path)
+            assert progress is not None
+            self.assertEqual(progress["publication_style"], "report")
             self.assertEqual(papers._admitted_publication_style(loaded, None), "report")
             self.assertEqual(papers._admitted_publication_style(loaded, "academic"), "academic")
             self.assertEqual(
