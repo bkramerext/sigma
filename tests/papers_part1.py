@@ -6110,7 +6110,12 @@ def test_literature_paper_prompts_are_literary_and_preserve_citations() -> None:
 
 
 def _run_publication_checkpoint_recovery_scenario(
-    interrupt_at: str, legacy_revision: int = 1, *, auto_score: bool = True
+    interrupt_at: str,
+    legacy_revision: int = 1,
+    *,
+    auto_score: bool = True,
+    explicit_pdf_restart: bool = False,
+    bad_hash: bool = False,
 ) -> None:
     """Stop/Play must never repeat paid authoring or completed PDF work."""
     with TemporaryDirectory() as temporary:
@@ -6220,6 +6225,7 @@ def _run_publication_checkpoint_recovery_scenario(
                                 credential["identity"],
                                 view.project.id,
                                 automatically_score_paper=auto_score,
+                                publication_style="report" if explicit_pdf_restart else "academic",
                             )
                         )
                 else:
@@ -6284,7 +6290,43 @@ def _run_publication_checkpoint_recovery_scenario(
                 papers._write_progress_status(str(path), status)
                 assert papers._frozen_auto_score(str(path), True) is False
             proofread_before_resume = proofreading_calls
+            editorial_before_resume = list(editorial_fixture.calls)
             compiled_before_resume = compile_calls
+            lifetime = checkpoint["provider_calls_total"]
+            if explicit_pdf_restart:
+                if bad_hash:
+                    checkpoint["proofread_ready"]["input_sha256"] = "0" * 64
+                    papers._save_work(str(path), checkpoint)
+                accepted = checkpoint["proofread_ready"].copy()
+                asyncio.run(
+                    papers.restart_unfinished_step(
+                        str(path), view.project.id, checkpoint["snapshot_sha256"], "pdf"
+                    )
+                )
+                restarted = papers._load_work(str(path))
+                assert restarted is not None
+                assert restarted["proofread_ready"] == accepted
+                assert restarted["publication_style"] == "report"
+                assert restarted["provider_calls_total"] == lifetime
+                assert restarted.get("pdf_checkpoint") is None
+                if bad_hash:
+                    try:
+                        asyncio.run(
+                            papers.generate(str(path), credential["identity"], view.project.id)
+                        )
+                    except ProjectError as exc:
+                        assert "PDF restart cannot verify" in str(exc)
+                    else:
+                        raise AssertionError("PDF restart accepted mismatched typesetting source")
+                    assert author_calls == 1
+                    assert proofreading_calls == proofread_before_resume
+                    assert editorial_fixture.calls == editorial_before_resume
+                    assert compile_calls == compiled_before_resume
+                    retained = papers._load_work(str(path))
+                    assert retained is not None
+                    assert retained["proofread_ready"] == accepted
+                    assert retained["provider_calls_total"] == lifetime
+                    return
             result = asyncio.run(
                 papers.generate(
                     str(path),
@@ -6312,7 +6354,13 @@ def _run_publication_checkpoint_recovery_scenario(
                 assert recovered_score == papers.get_paper(str(path), result["paper_id"])["score"]
         assert author_calls == 1, "Resume replayed a paid author request"
         assert proofreading_calls == proofread_before_resume, "Resume replayed paid proofreading"
-        assert compile_calls - compiled_before_resume == (0 if score_case else 1)
+        assert editorial_fixture.calls == editorial_before_resume
+        if explicit_pdf_restart:
+            assert result["generation"]["publication_style"] == "report"
+            assert result["generation"]["provider_calls_lifetime_total"] == lifetime
+            assert compile_calls - compiled_before_resume == 2
+        else:
+            assert compile_calls - compiled_before_resume == (0 if score_case else 1)
         assert score_calls == (2 if score_case else int(auto_score))
         assert len(papers.list_papers(str(path))) == 1, "Resume duplicated the paper version"
         assert papers._load_work(str(path)) is None
@@ -6583,6 +6631,13 @@ def test_pdf_pass_interruption_resumes_next_pass_without_reauthoring() -> None:
     for legacy_revision in (1, 2, 3, 4):
         _run_publication_checkpoint_recovery_scenario("pdf", legacy_revision)
     _run_publication_checkpoint_recovery_scenario("pdf", 4, auto_score=False)
+
+
+def test_explicit_report_pdf_restart_reuses_verified_typesetting() -> None:
+    for bad_hash in (False, True):
+        _run_publication_checkpoint_recovery_scenario(
+            "pdf", 4, auto_score=False, explicit_pdf_restart=True, bad_hash=bad_hash
+        )
 
 
 def test_legacy_score_receipt_resumes_without_generation_checkpoint() -> None:

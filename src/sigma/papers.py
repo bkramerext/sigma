@@ -16891,6 +16891,11 @@ async def _generate_impl(
                 _save_work(path, work)
             _persist_admitted_publication_style(path, work, selected_style)
         if checkpoint is not None and work.get("include_diagrams") != include_diagrams:
+            if work.get("unfinished_restart_stage") == "pdf":
+                raise ProjectError(
+                    "PDF restart requires the saved typesetting options. "
+                    "Restore them or restart at Proofread."
+                )
             # Render-affecting option changes explicitly invalidate downstream
             # validation/TeX/PDF artifacts, but never paid authoring outputs.
             if not work.get("published_paper_id"):
@@ -17990,6 +17995,14 @@ async def _generate_impl(
             )
             raw_tex_sha256 = hashlib.sha256(tex.encode()).hexdigest()
             ready_proofreading = work.get("proofread_ready")
+            if work.get("unfinished_restart_stage") == "pdf" and (
+                not isinstance(ready_proofreading, dict)
+                or ready_proofreading["input_sha256"] != raw_tex_sha256
+            ):
+                raise ProjectError(
+                    "PDF restart cannot verify the saved typesetting source. "
+                    "Restore the previous rendering options or explicitly restart at Proofread."
+                )
             if (
                 isinstance(ready_proofreading, dict)
                 and ready_proofreading["input_sha256"] != raw_tex_sha256
