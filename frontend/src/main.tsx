@@ -3838,7 +3838,6 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   const [confirmDiscardDraft, setConfirmDiscardDraft] = useState(false);
   const [confirmDiscardRun, setConfirmDiscardRun] = useState<{ runId: string; left: number; top: number } | null>(null);
   const discardRunPopup = useRef<HTMLDivElement>(null);
-  const [confirmRestartDraft, setConfirmRestartDraft] = useState(false);
   const [confirmPlayRestartDraft, setConfirmPlayRestartDraft] = useState(false);
   const [continuationAvailable, setContinuationAvailable] = useState(false);
   const [resumeDetails, setResumeDetails] = useState<{ outline_complete: boolean; completed_sections: number; evidence_indexed: boolean; completed_batches: number; draft_recovery_available: boolean; planning_fallback_available?: boolean; recovery_sections?: number[]; proofreading_status?: string; publication_status?: string; restart_stages?: UnfinishedPaperRestartStage[] } | null>(null);
@@ -3919,14 +3918,13 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
     setUnfinishedStepRestart(null);
   };
   useLayoutEffect(() => {
-    if (!paperStepRestart && !unfinishedStepRestart && !confirmRestartDraft) { setPaperStepRestartPlacement(null); return; }
+    if (!paperStepRestart && !unfinishedStepRestart) { setPaperStepRestartPlacement(null); return; }
     const place = () => {
       const anchor = paperStepRestartAnchor.current;
       const popup = paperStepRestartPopup.current;
       if (!anchor?.isConnected || !popup) {
         dismissPaperStepRestart();
         dismissUnfinishedStepRestart();
-        setConfirmRestartDraft(false);
         return;
       }
       const rect = anchor.getBoundingClientRect();
@@ -3943,7 +3941,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       setPaperStepRestartPlacement({ left, top });
     };
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); dismissPaperStepRestart(); dismissUnfinishedStepRestart(); setConfirmRestartDraft(false); }
+      if (event.key === 'Escape') { event.preventDefault(); dismissPaperStepRestart(); dismissUnfinishedStepRestart(); }
     };
     const closeOnOutside = (event: PointerEvent) => {
       const target = event.target;
@@ -3951,7 +3949,6 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
         && !paperStepRestartAnchor.current?.contains(target)) {
         dismissPaperStepRestart();
         dismissUnfinishedStepRestart();
-        setConfirmRestartDraft(false);
       }
     };
     place();
@@ -3965,7 +3962,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       document.removeEventListener('keydown', closeOnEscape);
       document.removeEventListener('pointerdown', closeOnOutside);
     };
-  }, [paperStepRestart, unfinishedStepRestart, confirmRestartDraft]);
+  }, [paperStepRestart, unfinishedStepRestart]);
   const paperRewindAdmissionPending = useRef(false);
   const paperRewindStopAfterAdmission = useRef(false);
   const [paperStepChecking, setPaperStepChecking] = useState<{ id: string; stage: SavedPaperRestartStage } | null>(null);
@@ -4022,38 +4019,35 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
     bottom: paperPopupPlacement.above ? 'calc(100% + 5px)' : 'auto',
   };
   useEffect(() => {
-    if (!confirmDeleteId && !confirmDiscardDraft && !confirmRestartDraft && !confirmPlayRestartDraft) return;
+    if (!confirmDeleteId && !confirmDiscardDraft && !confirmPlayRestartDraft) return;
     const cancelOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
         setConfirmDeleteId('');
         setConfirmDiscardDraft(false);
-        setConfirmRestartDraft(false);
         setConfirmPlayRestartDraft(false);
       }
     };
     document.addEventListener('keydown', cancelOnEscape);
     return () => document.removeEventListener('keydown', cancelOnEscape);
-  }, [confirmDeleteId, confirmDiscardDraft, confirmRestartDraft, confirmPlayRestartDraft]);
+  }, [confirmDeleteId, confirmDiscardDraft, confirmPlayRestartDraft]);
   useEffect(() => {
-    if (!confirmRestartDraft && !confirmDiscardDraft && !confirmPlayRestartDraft) return;
+    if (!confirmDiscardDraft && !confirmPlayRestartDraft) return;
     const dismissOutside = (event: PointerEvent) => {
       if (!(event.target instanceof Element)) return;
       const inStepPopup = paperStepRestartPopup.current?.contains(event.target);
       const inStepAnchor = paperStepRestartAnchor.current?.contains(event.target);
       if (!event.target.closest('.paper-remove-anchor') && !inStepPopup && !inStepAnchor) {
-        setConfirmRestartDraft(false);
         setConfirmDiscardDraft(false);
       }
-      // Play's confirmation closes when another paper action is chosen;
-      // Start over's existing confirmation remains completely unchanged.
+      // Play's confirmation closes when another paper action is chosen.
       if (!event.target.closest('.paper-play-tooltip')) {
         setConfirmPlayRestartDraft(false);
       }
     };
     document.addEventListener('pointerdown', dismissOutside);
     return () => document.removeEventListener('pointerdown', dismissOutside);
-  }, [confirmRestartDraft, confirmDiscardDraft, confirmPlayRestartDraft]);
+  }, [confirmDiscardDraft, confirmPlayRestartDraft]);
   useEffect(() => {
     if (guest) {
       const controller = new AbortController();
@@ -5226,88 +5220,6 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
     }
   }
 
-  async function restartCheckpoint() {
-    const restartSource = checkpointMismatch ?? restartableCheckpoint;
-    // Stopping a queued request can leave a terminal receipt without a
-    // checkpoint. Start over must still clear that receipt without AI calls.
-    const stoppedWithoutCheckpoint = !restartSource?.checkpoint_can_restart &&
-      ['cancelled', 'failed', 'interrupted'].includes(paperProgress?.status ?? '');
-    if (busy || !binding || (!restartSource?.checkpoint_can_restart && !stoppedWithoutCheckpoint)) return;
-    const oldProgress = paperProgress;
-    const oldRequested = newPaperRequested;
-    // Confirmation closes before any request; leave a truthful, visible restart.
-    setConfirmRestartDraft(false);
-    setResetConfirm(false);
-    paperRewindAdmissionPending.current = true;
-    setBusy(true); setRestartingCheckpoint(true); setError(''); setSuccess(''); setPhase('');
-    setNewPaperRequested(true);
-    setDraftPaperExpanded(true);
-    setPaperProgress({
-      status: 'interrupted', stage: 'queued', resume_stage: 'queued',
-      editorial_stage_version: 1, automatically_score_paper: automaticallyScorePaper,
-      current: null, total: null, started_at: new Date().toISOString(),
-      elapsed_seconds: 0, detail: '',
-    });
-    try {
-      const restartingSavedWork = Boolean(restartSource?.checkpoint_can_restart);
-      const response = await fetch(
-        restartingSavedWork ? '/api/projects/papers/restart' : '/api/projects/papers/discard',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Sigma-Error-Handled': 'true' },
-          body: JSON.stringify(restartingSavedWork ? {
-            path, run_id: selectedRunIdRef.current, expected_project_id: projectId, expected_binding: binding,
-            expected_snapshot_sha256: restartSource.snapshot_sha256,
-            // Match Generate's automatic long-form choice rather than
-            // unconditionally forcing long-form on a restarted one-shot paper.
-            long_form: false, confirm_restart: true,
-          } : {
-            path, run_id: selectedRunIdRef.current, expected_project_id: projectId, expected_binding: binding,
-            confirm_discard: true,
-          }),
-        },
-      );
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? 'Could not restart this paper.');
-      setCheckpointMismatch(null);
-      setRestartableCheckpoint(null);
-      setRestartReady(true);
-      setResetConfirm(false);
-      setConfirmRestartDraft(false);
-      setContinuationAvailable(false);
-      setResumeDetails(null);
-      setPaperProgress({
-        status: 'interrupted', stage: 'queued', resume_stage: 'queued',
-        editorial_stage_version: 1, automatically_score_paper: automaticallyScorePaper,
-        current: null, total: null, started_at: new Date().toISOString(),
-        elapsed_seconds: 0,
-      });
-      setNewPaperRequested(true);
-      setDraftPaperExpanded(true);
-      // The bar-and-arrow is a restart, not a reset requiring another Play.
-      // Dispatch only after the provider-free checkpoint reset and refresh.
-      await refresh(selected?.paper_id, true);
-      const runId = selectedRunIdRef.current ?? crypto.randomUUID().replaceAll('-', '');
-      selectPaperRun(runId);
-      setNewPaperRequested(true);
-      setPaperProgress({
-        status: 'interrupted', stage: 'queued',
-        editorial_stage_version: 1, automatically_score_paper: automaticallyScorePaper,
-        current: null, total: null, started_at: new Date().toISOString(),
-        elapsed_seconds: 0,
-      });
-      setResumeAfterActiveRewind(runId);
-    } catch (cause) {
-      setPaperProgress(oldProgress);
-      setNewPaperRequested(oldRequested);
-      setError(errorMessage(cause));
-      void refresh(undefined, true);
-    } finally {
-      paperRewindAdmissionPending.current = false;
-      setRestartingCheckpoint(false);
-      setBusy(false);
-    }
-  }
   function initialPaperSettings(): PaperSettingsValues {
     return { publication_style: publicationStyleDefault, include_diagrams: includeDiagramsAndTables, include_claim_details: includeClaimDetails, include_validation_notes: includeValidationNotes, include_research_excerpts: includeResearchExcerpts, include_sigma_issues: includeSigmaIssues, editorial_attention: editorialAttention, automatically_score_paper: automaticallyScorePaper };
   }
@@ -5584,9 +5496,6 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       : !binding ? 'Connect an AI provider to generate a paper'
       : checkpointMismatch ? 'Start a new paper attempt (confirmation required)'
       : continuationAvailable ? 'Resume paper generation' : 'Generate paper';
-  const canStartOver = !restartReady && !generationRunning && !stoppingSelectedPaper &&
-    (Boolean(checkpointMismatch?.checkpoint_can_restart || restartableCheckpoint?.checkpoint_can_restart) ||
-     ['cancelled', 'failed', 'interrupted'].includes(paperProgress?.status ?? ''));
   // A completed paper does not reserve the next draft for its previous author.
   // Existing unfinished work remains creator-only; any collaborator may start
   // genuinely new work (the server reserves ownership before dispatch).
@@ -5720,6 +5629,11 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
     ? (paperRestartPending || (!paperStartOptimistic && paperProgress?.status === 'queued') ? 'queued' : 'active')
     : null;
   const otherActivePapers = otherPaperRuns.filter(run => !run.stop_pending && !hasPaperStopIntent(run.run_id));
+  // Count visible runs and saved rows once, including an admitted queued run
+  // just as the Sessions header does, but excluding stop-pending work.
+  const paperHeaderCount = orderedPapers.length + otherPaperRuns.length + (showDraftPaper ? 1 : 0);
+  const paperRunningCount = otherActivePapers.filter(run => run.status === 'active' || run.status === 'queued').length +
+    (showDraftPaper && selectedPaperActivity !== null ? 1 : 0);
   const allPapersRunning = selectedPaperActivity === 'active' || otherActivePapers.some(run => run.status === 'active');
   const allPapersQueued = selectedPaperActivity === 'queued' || otherActivePapers.some(run => run.status === 'queued');
   const activePaperRunIds = [
@@ -5854,23 +5768,8 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
     setDraftPaperExpanded(true);
     if (checkpointMismatch) {
       positionPaperPopup(anchor, 280, 180);
-      setConfirmRestartDraft(false); setConfirmDiscardDraft(false); setConfirmPlayRestartDraft(true);
+      setConfirmDiscardDraft(false); setConfirmPlayRestartDraft(true);
     } else void generatePaper(false, null, true, undefined, undefined, true);
-  };
-  const startOverPaperFromControl = (anchor: HTMLButtonElement) => {
-    paperStepRestartAnchor.current = anchor;
-    setPaperStepRestart(null);
-    setConfirmDiscardDraft(false);
-    // Local, single-user projects do not have a reserved run ID. Their
-    // established checkpoint reset remains valid; collaboration-backed
-    // papers use the unified truthful step restart controller.
-    if (!selectedRunIdRef.current || !paperRuns.some(run => run.run_id === selectedRunIdRef.current)) {
-      setConfirmRestartDraft(true);
-      return;
-    }
-    void proposeUnfinishedPaperStepRestart(
-      selectedRunIdRef.current, assignedPaperNumber, 'started', anchor,
-    );
   };
   // A single dispatcher performs every confirmed restart after React has
   // committed the restored run and current model settings. No silent busy exit.
@@ -5954,19 +5853,28 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
         </>}
 
       </div>
-      <p className="section-count">{papers.length + otherPaperRuns.length + (showDraftPaper ? 1 : 0)} {papers.length + otherPaperRuns.length + (showDraftPaper ? 1 : 0) === 1 ? "paper" : "papers"}</p>
+      <p className="section-count">{paperHeaderCount} {paperHeaderCount === 1 ? "paper" : "papers"}, {paperRunningCount} running</p>
     </header>
 
     {includeOptionsOpen && <SettingsDialogShell title="Paper Settings" titleId="paper-settings-title" className="paper-settings-dialog" onClose={closePaperSettings}>
       {settingsReadOnly && <p className="settings-hint">Admitted settings are read-only during generation.</p>}
       {!settingsReadOnly && settingsFrozen && <p className="settings-hint">Existing checkpoint generation settings are frozen. Publication style may be selected for the next render.</p>}
-      <div className="ai-paper-options">
+      <div className="paper-settings-field-grid">
+        <div className="ai-paper-options paper-settings-field">
         <label htmlFor="paper-publication-style">Publication style</label>
         {settingsValues.publication_style ? <SigmaSelect id="paper-publication-style" ariaLabel="Publication style" describedBy="paper-publication-style-help" className="sigma-select-compact"
           value={settingsValues.publication_style} disabled={settingsReadOnly}
           options={[{ value: 'academic', label: 'Academic' }, { value: 'report', label: 'Report' }]}
           onChange={value => savePaperSetting(settingsTarget, { publication_style: value as PublicationStyle })}/> : <p className="settings-hint">Not recorded</p>}
-        <p id="paper-publication-style-help" className="settings-hint">Academic uses conventional TeX presentation; Report uses left-aligned serif text, sans-serif headings and shaded tables. Project default: {publicationStyleDefault === 'academic' ? 'Academic' : 'Report'}.</p>
+        <p id="paper-publication-style-help" className="settings-hint">Academic uses conventional TeX presentation.</p>
+        </div>
+        <div className="ai-paper-options paper-settings-field">
+        <label htmlFor="paper-editorial-attention">Editorial attention</label>
+        {settingsValues.editorial_attention ? <SigmaSelect id="paper-editorial-attention" ariaLabel="Editorial attention" describedBy="paper-editorial-attention-help" className="sigma-select-compact" value={settingsValues.editorial_attention} disabled={settingsReadOnly || settingsFrozen}
+          options={[{ value: 'none', label: 'None' }, { value: 'local', label: 'Local' }, { value: 'document', label: 'Document' }]}
+          onChange={value => savePaperSetting(settingsTarget, { editorial_attention: value as EditorialAttention })}/> : <p className="settings-hint">Not recorded</p>}
+        {settingsValues.editorial_attention && <p id="paper-editorial-attention-help" className="settings-hint">{editorialAttentionHelp[settingsValues.editorial_attention]}</p>}
+        </div>
       </div>
       <div className="paper-includes-dialog-heading paper-options-heading"><h3 id="paper-includes-title">Include</h3></div>
       <fieldset className="ai-paper-includes" aria-labelledby="paper-includes-title" disabled={settingsReadOnly || settingsFrozen}>
@@ -5974,16 +5882,9 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
           <label key={key} className="ai-paper-details"><input type="checkbox" checked={settingsValues[key] === true}
             disabled={settingsReadOnly || settingsFrozen || settingsValues[key] === undefined} onChange={event => savePaperSetting(settingsTarget, { [key]: event.target.checked })}/>{label}{settingsValues[key] === undefined ? ' (not recorded)' : ''}</label>)}</div>
       </fieldset>
-      <div className="paper-includes-dialog-heading paper-options-heading"><h3>Generation</h3></div>
-      <div className="ai-paper-options">
-        <label htmlFor="paper-editorial-attention">Editorial attention</label>
-        {settingsValues.editorial_attention ? <SigmaSelect id="paper-editorial-attention" ariaLabel="Editorial attention" describedBy="paper-editorial-attention-help" className="sigma-select-compact" value={settingsValues.editorial_attention} disabled={settingsReadOnly || settingsFrozen}
-          options={[{ value: 'none', label: 'None' }, { value: 'local', label: 'Local' }, { value: 'document', label: 'Document' }]}
-          onChange={value => savePaperSetting(settingsTarget, { editorial_attention: value as EditorialAttention })}/> : <p className="settings-hint">Not recorded</p>}
-        {settingsValues.editorial_attention && <p id="paper-editorial-attention-help" className="settings-hint">{editorialAttentionHelp[settingsValues.editorial_attention]}</p>}
+      <div className="paper-options-heading"><h3>Assessment</h3></div>
         <label className="ai-paper-details"><input type="checkbox" checked={settingsValues.automatically_score_paper === true} disabled={settingsReadOnly || settingsFrozen || settingsValues.automatically_score_paper === undefined}
           onChange={event => savePaperSetting(settingsTarget, { automatically_score_paper: event.target.checked })}/>Automatically score paper{settingsValues.automatically_score_paper === undefined ? ' (not recorded)' : ''}</label>
-      </div>
     </SettingsDialogShell>}
     {guestPaperPreview && <GuestFeatureCard title="Generate a research paper"
       message="SIGMA uses project research to gather evidence, draft and validate sections, proofread, produce a PDF, and score the result. Research findings still need human verification."
@@ -6008,7 +5909,6 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
             <SavedPaperTitle title={draftDisplayTitle} itemLabel="paper in progress" expanded={draftPaperExpanded} controls="paper-draft-content" onToggle={() => setDraftPaperExpanded(value => !value)} copyName="paper text" copied={false} onCopy={() => {}} copyInTitle={false}
               badge={selectedPaperActivity ? <span className={`research-running-indicator paper-title-activity${selectedPaperActivity === 'queued' ? ' paper-queued-indicator' : ''}`} aria-label={paperStepRestartBusy ? 'Preparing paper restart' : paperStartOptimistic ? (paperPlayIntent === 'resuming' ? 'Paper resuming' : 'Paper starting') : paperProgress?.status === 'queued' ? 'Paper queued' : 'Paper generating'} data-tooltip={paperStepRestartBusy ? 'Preparing paper restart' : paperStartOptimistic ? (paperPlayIntent === 'resuming' ? 'Resuming paper' : 'Starting paper') : formatRunAttribution({ kind: 'paper', number: assignedPaperNumber, creator: activeDraftCreator, model: paperProgress?.model || model, thinking: paperProgress?.reasoning_effort || effort, mode: 'hover' })}/> : undefined}
               actions={<>
-                {settingsControl(selectedRunId ?? "legacy", assignedPaperNumber)}
                 {!generationRunning && !stoppingSelectedPaper && canResumeDraft && <span className="paper-remove-anchor paper-play-tooltip" data-tooltip={paperPlayTooltip}><button type="button" className="text-view-link text-view-icon workspace-icon-button process-control session-mini-process-control paper-draft-process-control" aria-label={continuationAvailable ? (assignedPaperNumber !== null ? `Resume Paper ${assignedPaperNumber}` : 'Resume paper') : 'Generate paper'} disabled={paperPlayDisabled} onClick={event => beginPaperFromControl(event.currentTarget)}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.8v12.4L16 10 6 3.8Z"/></svg></button>
                   {confirmPlayRestartDraft && <div className="paper-remove-actions" style={paperPopupStyle}><div className="research-stop-confirm" role="group" aria-label="Confirm new paper generation attempt">
                     <p>Start a new paper attempt?</p>
@@ -6019,12 +5919,9 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
                   </div></div>}
                 </span>}
                 {(generationRunning || stoppingSelectedPaper) && canControlDraft && <button type="button" className="text-view-link text-view-icon workspace-icon-button process-control session-mini-process-control paper-draft-process-control" aria-label={assignedPaperNumber !== null ? `Stop Paper ${assignedPaperNumber}` : 'Stop paper generation'} data-tooltip={stoppingSelectedPaper ? 'Stopping paper' : 'Stop paper generation'} disabled={loading || stoppingSelectedPaper} onClick={() => void cancelGeneration()}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5h10v10H5z"/></svg></button>}
-                {canStartOver && canResumeDraft && <span className="paper-remove-anchor">
-                  <button type="button" className="text-view-link text-view-icon workspace-icon-button paper-draft-restart" aria-label="Start over on paper generation" data-tooltip="Start over on paper generation" disabled={busy || loading || !binding} onClick={event => startOverPaperFromControl(event.currentTarget)}><svg viewBox="0 0 20 20" aria-hidden="true" fill="currentColor"><path d="M3 4h2v12H3zM16 4.25v11.5L7 10z"/></svg></button>
-
-                </span>}
+                {settingsControl(selectedRunId ?? "legacy", assignedPaperNumber)}
                 {canRemoveDraft && (selectedRun ? canRemoveDisplayedPaperRun(selectedRun) : (!generationRunning || canControlDraft)) && <span className="paper-remove-anchor">
-                  <button type="button" className="text-view-link text-view-icon workspace-icon-button paper-remove-button" aria-label={assignedPaperNumber !== null ? `Remove ${selectedRun?.paper_id ? '' : 'unfinished '}Paper ${assignedPaperNumber}` : 'Remove unfinished paper'} data-tooltip={selectedRun?.paper_id ? 'Remove saved paper' : 'Remove unfinished paper'} disabled={loading} onClick={event => { positionPaperPopup(event.currentTarget, 280, 180); setConfirmRestartDraft(false); setConfirmDiscardDraft(true); }}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" aria-hidden="true"><path d="M8 8 16 16M16 8 8 16"/></svg></button>
+                  <button type="button" className="text-view-link text-view-icon workspace-icon-button paper-remove-button" aria-label={assignedPaperNumber !== null ? `Remove ${selectedRun?.paper_id ? '' : 'unfinished '}Paper ${assignedPaperNumber}` : 'Remove unfinished paper'} data-tooltip={selectedRun?.paper_id ? 'Remove saved paper' : 'Remove unfinished paper'} disabled={loading} onClick={event => { positionPaperPopup(event.currentTarget, 280, 180); setConfirmDiscardDraft(true); }}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" aria-hidden="true"><path d="M8 8 16 16M16 8 8 16"/></svg></button>
                   {confirmDiscardDraft && <div className="paper-remove-actions" style={paperPopupStyle}><div className="research-stop-confirm" role="group" aria-label="Confirm removal of unfinished paper">
                     <p>{selectedRun?.paper_id ? 'Remove this paper and its PDF?' : generationRunning ? 'Stop and remove this paper?' : 'Remove this paper?'}</p>
                     {paperRemovalErrors[selectedRunId ?? 'legacy'] && <div role="alert" className="ai-paper-warning paper-saved-removal-error">
@@ -6112,7 +6009,6 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
                   <div className="saved-paper-title-first-line">
                     <h4 className="saved-paper-title">Paper {run.number}</h4>
                     <span className="saved-paper-title-tools">
-              {settingsControl(run.run_id, run.number)}
               {!run.stop_pending && !hasPaperStopIntent(run.run_id) && (run.status === 'active' || run.status === 'queued') && <span className={`research-running-indicator paper-title-activity${run.status === 'queued' ? ' paper-queued-indicator' : ''}`}
                 aria-label={run.status === 'queued' ? 'Paper queued' : 'Paper generating'}
                 data-tooltip={formatRunAttribution({ kind: 'paper', number: run.number, creator: run.creator_email, model: run.progress?.model || run.model, thinking: run.progress?.reasoning_effort || run.thinking, mode: 'hover' })}/>}
@@ -6122,6 +6018,12 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
                 onClick={event => resumeOtherPaperRun(run, event.currentTarget)}>
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.8v12.4L16 10 6 3.8Z"/></svg>
               </button>}
+              {!guest && run.can_control && (run.status === 'active' || run.status === 'queued') && <button type="button"
+                className="text-view-link text-view-icon workspace-icon-button process-control session-mini-process-control paper-draft-process-control"
+                aria-label={`Stop Paper ${run.number}`} data-tooltip={run.stop_pending || hasPaperStopIntent(run.run_id) ? 'Stopping paper' : 'Stop paper generation'} disabled={run.stop_pending || hasPaperStopIntent(run.run_id)} onClick={() => void cancelGeneration(run.run_id)}>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5h10v10H5z"/></svg>
+              </button>}
+              {settingsControl(run.run_id, run.number)}
               {!guest && canRemoveDisplayedPaperRun(run) && <span className="paper-remove-anchor">
                 <button type="button" className="text-view-link text-view-icon workspace-icon-button paper-remove-button"
                   aria-label={`Remove ${run.paper_id ? '' : 'unfinished '}Paper ${run.number}`} data-tooltip={run.paper_id ? 'Remove saved paper' : 'Remove unfinished paper'} data-paper-discard-trigger="true" disabled={loading}
@@ -6130,11 +6032,6 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
                 </button>
 
               </span>}
-              {!guest && run.can_control && (run.status === 'active' || run.status === 'queued') && <button type="button"
-                className="text-view-link text-view-icon workspace-icon-button process-control session-mini-process-control paper-draft-process-control"
-                aria-label={`Stop Paper ${run.number}`} data-tooltip={run.stop_pending || hasPaperStopIntent(run.run_id) ? 'Stopping paper' : 'Stop paper generation'} disabled={run.stop_pending || hasPaperStopIntent(run.run_id)} onClick={() => void cancelGeneration(run.run_id)}>
-                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5h10v10H5z"/></svg>
-              </button>}
                     </span>
                   </div>
                   {unfinishedStepChecking?.key === run.run_id && <span className="paper-real-title paper-draft-title" role="status">Finding checkpoint…</span>}
@@ -6334,20 +6231,6 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       {success && <p className="ai-paper-status" role="status">{success}</p>}
 
       </>
-      {confirmRestartDraft && createPortal(
-        <div ref={paperStepRestartPopup} className="paper-step-restart-popup" role="dialog"
-          aria-label="Confirm start over on paper generation" aria-modal="false"
-          style={paperStepRestartPlacement
-            ? { left: paperStepRestartPlacement.left, top: paperStepRestartPlacement.top }
-            : { left: 12, top: 12, visibility: 'hidden' }}>
-          <p>Restart paper from beginning?</p>
-          <div className="session-remove-confirm-actions">
-            <button type="button" className="text-view-link" disabled={busy}
-              onClick={() => { setConfirmRestartDraft(false); void restartCheckpoint(); }}>Confirm</button>
-            <button type="button" className="text-view-link" onClick={() => setConfirmRestartDraft(false)}>Cancel</button>
-          </div>
-        </div>, document.body
-      )}
       {confirmDiscardRun && (() => {
         const run = paperRuns.find(item => item.run_id === confirmDiscardRun.runId);
         return run ? createPortal(

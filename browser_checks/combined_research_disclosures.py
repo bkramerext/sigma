@@ -618,14 +618,14 @@ def main():
                         const r = el.getBoundingClientRect();
                         return Math.abs(r.x + r.width / 2 - innerWidth / 2) < 2
                             && Math.abs(r.y + r.height / 2 - innerHeight / 2) < 2
-                            && Math.abs(r.width - Math.min(430, innerWidth - 32)) < 2;
+                            && Math.abs(r.width - Math.min(560, innerWidth - 32)) < 2;
                     }"""
                 )
                 expect(paper_settings).to_have_css("width", "28px")
                 expect(paper_settings).to_have_css("height", "28px")
                 expect(paper_settings.locator("svg")).to_have_css("width", "20px")
                 expect(settings.get_by_role("heading")).to_have_text(
-                    ["Paper Settings", "Include", "Generation"]
+                    ["Paper Settings", "Include", "Assessment"]
                 )
                 include_group = settings.get_by_role("group", name="Include", exact=True)
                 expect(include_group.locator("label")).to_have_text(

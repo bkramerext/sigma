@@ -2,7 +2,7 @@
    Unlike a tabbed project editor, this short form must remain content-height. */
 .project-settings-dialog.session-settings-dialog {
   box-sizing: border-box;
-  width: min(430px, calc(100vw - 32px));
+  width: min(560px, calc(100vw - 32px));
   min-width: 0;
   height: fit-content;
   max-height: calc(100dvh - 32px);

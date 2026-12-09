@@ -322,6 +322,7 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             papers_pane = page.locator(".papers-pane")
             expect(papers_pane.get_by_role("heading", name="Papers")).to_be_visible()
             expect(papers_pane.get_by_role("button", name="New paper", exact=True)).to_be_visible()
+            expect(papers_pane.locator(".section-count")).to_have_text("0 papers, 0 running")
             expect(papers_pane.get_by_role("button", name="Include in paper")).to_have_count(0)
             papers_pane.get_by_role("button", name="New paper", exact=True).click()
             expect(papers_pane.get_by_role("button", name="Start Paper")).to_be_visible()
@@ -330,13 +331,17 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             settings.click()
             options = page.get_by_role("dialog", name="Paper Settings", exact=True)
             expect(options.get_by_role("combobox", name="Publication style")).to_be_visible()
+            expect(options.get_by_role("combobox", name="Editorial attention")).to_be_visible()
+            expect(options.locator("#paper-publication-style-help")).to_have_text(
+                "Academic uses conventional TeX presentation."
+            )
             assert options.evaluate("el => el.matches(':modal')")
             assert options.evaluate(
                 """el => {
                     const r = el.getBoundingClientRect();
                     return Math.abs(r.x + r.width / 2 - innerWidth / 2) < 2
                         && Math.abs(r.y + r.height / 2 - innerHeight / 2) < 2
-                        && Math.abs(r.width - Math.min(430, innerWidth - 32)) < 2;
+                        && Math.abs(r.width - Math.min(560, innerWidth - 32)) < 2;
                 }"""
             )
             assert options.evaluate("el => el.contains(document.activeElement)")
@@ -367,7 +372,17 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             expect(papers_pane.get_by_role("button", name="New paper", exact=True)).to_be_enabled(
                 timeout=10000
             )
-            expect(papers_pane.locator(".section-count")).to_contain_text("1 paper")
+            expect(papers_pane.locator(".section-count")).to_have_text("1 paper, 0 running")
+            expect(
+                papers_pane.get_by_role("button", name="Start over on paper generation")
+            ).to_have_count(0)
+            assert papers_pane.locator(".paper-draft-card .saved-paper-title-tools").evaluate(
+                """el => {
+                    const play = el.querySelector(".paper-draft-process-control");
+                    const settings = el.querySelector(".session-settings-action");
+                    return play && settings && Boolean(play.compareDocumentPosition(settings) & 4);
+                }"""
+            )
             expect(
                 papers_pane.get_by_role("button", name="Remove unfinished Paper 1")
             ).to_have_count(0)
