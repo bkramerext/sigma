@@ -13,7 +13,7 @@ from hashlib import sha256
 from typing import Literal
 
 from sigma.prose_campaign_ten import ANTIPATTERNS
-from sigma.prose_detector import VERSION, Field, Span, inventory, validate_spans
+from sigma.prose_detector import VERSION, Field, Span, _matches, inventory, validate_spans
 
 Verdict = Literal["positive", "negative", "ambiguous"]
 Domain = Literal["policy", "math", "engineering", "science"]
@@ -63,6 +63,7 @@ class Gold:
     positive: tuple[Span, ...]
     negative: tuple[Span, ...]
     ambiguous: tuple[Span, ...]
+    support: tuple[Span, ...] = ()
 
 
 def _nonblank(*values: str) -> bool:
@@ -113,7 +114,18 @@ def adjudicated_gold(fields: tuple[Field, ...], annotations: tuple[Annotation, .
         {"positive": positive, "negative": negative, "ambiguous": ambiguous}[row.verdict].append(
             row.anchor
         )
-    return Gold(tuple(sorted(positive)), tuple(sorted(negative)), tuple(sorted(ambiguous)))
+    if any(_matches(a, b, exact=False) for a in positive for b in negative):
+        raise ValueError("Conflicting positive and negative annotations")
+    # Shared context is allowed; an independently adjudicated anchor always
+    # takes priority over its use as supporting evidence elsewhere.
+    support = {span for row in annotations for span in row.support}
+    support.difference_update((*positive, *negative, *ambiguous))
+    return Gold(
+        tuple(sorted(positive)),
+        tuple(sorted(negative)),
+        tuple(sorted(ambiguous)),
+        tuple(sorted(support)),
+    )
 
 
 def seal(

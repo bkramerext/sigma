@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import combinations
 from random import Random
 from typing import Literal
 
@@ -18,7 +19,7 @@ from sigma.prose_detector import (
     score,
     validate_spans,
 )
-from sigma.prose_detector_manifest import Gold
+from sigma.prose_detector_manifest import Annotation, Gold, adjudicated_gold
 
 Metric = Literal["precision", "recall", "f1", "false_alarm_rate"]
 METRICS: tuple[Metric, ...] = ("precision", "recall", "f1", "false_alarm_rate")
@@ -38,6 +39,7 @@ class Report:
     ambiguous_labels: int
     ambiguous_hits: int
     excluded_hits: int
+    support_hits: int
 
 
 def _sum(rows: list[Counts]) -> Counts:
@@ -68,8 +70,9 @@ def evaluate(
 ) -> Report:
     """Exclude hits matching only ambiguous anchors; retain all decisive overlaps.
 
-    Ambiguous matches and exclusions are separately visible. A hit matching
-    a decisive negative is never excused by an ambiguous anchor.
+    Ambiguous and support-only matches are separately visible. Neither is
+    credited as TP or charged as FP unless a decisive anchor also matches.
+    A positive anchor still counts as missed when only its support is detected.
     """
     by_key = inventory(fields)
     if len({field.split for field in fields}) != 1:
@@ -77,16 +80,20 @@ def evaluate(
     if len(scanned_fields) != len(by_key) or set(scanned_fields) != set(by_key):
         raise ValueError("Missing, duplicate or unknown scanned field")
     validate_spans((*gold.positive, *gold.negative, *gold.ambiguous), by_key, unique=True)
+    validate_spans(gold.support, by_key, unique=True)
     validate_spans(predicted, by_key, unique=False)
     kept: list[Span] = []
     ambiguous_hits = 0
+    support_hits = 0
     for hit in predicted:
         ambiguous = any(_matches(hit, anchor, exact=exact) for anchor in gold.ambiguous)
         decisive = any(
             _matches(hit, anchor, exact=exact) for anchor in (*gold.positive, *gold.negative)
         )
+        support = any(_matches(hit, anchor, exact=exact) for anchor in gold.support)
         ambiguous_hits += int(ambiguous)
-        if not ambiguous or decisive:
+        support_hits += int(support)
+        if decisive or not (ambiguous or support):
             kept.append(hit)
 
     documents: dict[str, dict[str, Counts]] = {}
@@ -94,8 +101,8 @@ def evaluate(
     for manuscript in sorted({field.manuscript for field in fields}):
         local = tuple(field for field in fields if field.manuscript == manuscript)
 
-        def select(spans: tuple[Span, ...]) -> tuple[Span, ...]:
-            return tuple(span for span in spans if span.manuscript == manuscript)
+        def select(spans: tuple[Span, ...], identity: str = manuscript) -> tuple[Span, ...]:
+            return tuple(span for span in spans if span.manuscript == identity)
 
         counts = score(
             local,
@@ -131,6 +138,7 @@ def evaluate(
         len(gold.ambiguous),
         ambiguous_hits,
         len(predicted) - len(kept),
+        support_hits,
     )
 
 
@@ -264,3 +272,64 @@ def trial_totals(planned: tuple[str, ...], trials: tuple[Trial, ...]) -> TrialTo
         sum(trial.cost_micros or 0 for trial in trials),
         sum(trial.cost_micros is None for trial in trials),
     )
+
+
+
+@dataclass(frozen=True)
+class Agreement:
+    compared: int
+    agreed: int
+
+    @property
+    def fraction(self) -> float | None:
+        return self.agreed / self.compared if self.compared else None
+
+
+def reviewer_agreement(
+    fields: tuple[Field, ...], annotations: tuple[Annotation, ...]
+) -> dict[str, Agreement]:
+    """Raw pairwise pre-adjudication verdict agreement on shared anchor candidates.
+
+    This does not measure independently discovered span agreement. Use stability
+    on the reviewers' original independently located spans for that question.
+    """
+    adjudicated_gold(fields, annotations)
+    result: dict[str, Agreement] = {}
+    for category in ANTIPATTERNS:
+        pairs = [
+            (a, b)
+            for row in annotations
+            if row.anchor.category == category
+            for a, b in combinations(row.votes, 2)
+        ]
+        result[category] = Agreement(len(pairs), sum(a.verdict == b.verdict for a, b in pairs))
+    return result
+
+
+@dataclass(frozen=True)
+class Repeat:
+    identity: str
+    hits: tuple[Span, ...]
+    scanned_fields: tuple[FieldKey, ...]
+
+
+def repeated_stability(
+    fields: tuple[Field, ...], repeats: tuple[Repeat, ...], *, exact: bool = False
+) -> dict[tuple[str, str], dict[str, float | None]]:
+    """Pairwise stability for complete repeats of the same frozen field inventory."""
+    by_key = inventory(fields)
+    if len(repeats) < 2 or len({run.identity for run in repeats}) != len(repeats):
+        raise ValueError("Distinct repeat identities required")
+    for run in repeats:
+        if (
+            not run.identity.strip()
+            or len(run.scanned_fields) != len(by_key)
+            or set(run.scanned_fields) != set(by_key)
+        ):
+            raise ValueError("Incomplete repeat field receipt")
+        validate_spans(run.hits, by_key, unique=False)
+    ordered = sorted(repeats, key=lambda run: run.identity)
+    return {
+        (a.identity, b.identity): stability(fields, a.hits, b.hits, exact=exact)
+        for a, b in combinations(ordered, 2)
+    }

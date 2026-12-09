@@ -49,6 +49,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(gold.positive, (self.anchor,))
         self.assertEqual(gold.negative, ())
         self.assertEqual(gold.ambiguous, ())
+        self.assertEqual(gold.support, (self.support,))
 
     def test_disagreement_requires_distinct_adjudicator(self):
         row = replace(
@@ -120,6 +121,26 @@ class ManifestTests(unittest.TestCase):
                 (self.row,),
                 self.protocol,
             )
+
+    def test_conflicting_relaxed_anchors_cannot_be_sealed(self):
+        negative = replace(
+            self.row,
+            anchor=replace(self.anchor, end=15, quote=self.anchor.quote[:15]),
+            votes=(Vote("r1", "negative", "valid"), Vote("r2", "negative", "valid")),
+            verdict="negative",
+        )
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            seal(self.fields, (self.source,), (self.row, negative), self.protocol)
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            verify_seal(
+                self.digest(), self.fields, (self.source,), (self.row, negative), self.protocol
+            )
+
+    def test_support_can_also_be_an_independently_adjudicated_anchor(self):
+        other = replace(self.row, anchor=self.support, support=(self.anchor,))
+        gold = adjudicated_gold(self.fields, (self.row, other))
+        self.assertEqual(gold.positive, tuple(sorted((self.anchor, self.support))))
+        self.assertEqual(gold.support, ())
 
     def test_missing_source_or_protocol_rejected(self):
         with self.assertRaisesRegex(ValueError, "source record"):

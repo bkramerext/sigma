@@ -4,8 +4,17 @@ import unittest
 
 from sigma.prose_detector import Field, Span
 from sigma.prose_detector_corpus import development_seed
-from sigma.prose_detector_manifest import Gold
-from sigma.prose_detector_report import Trial, bootstrap, evaluate, stability, trial_totals
+from sigma.prose_detector_manifest import Annotation, Gold, Vote
+from sigma.prose_detector_report import (
+    Repeat,
+    Trial,
+    bootstrap,
+    evaluate,
+    repeated_stability,
+    reviewer_agreement,
+    stability,
+    trial_totals,
+)
 
 
 class ReportTests(unittest.TestCase):
@@ -90,6 +99,65 @@ class ReportTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "Invalid trial"):
             trial_totals(("a",), (Trial("a", "failed", 1, None),))
+
+    def test_support_only_detection_does_not_satisfy_anchor(self):
+        fields = (
+            Field("m", "f", "development", "p1", "claim"),
+            Field("m", "f", "development", "p2", "repeat"),
+        )
+        anchor = Span("m", "p2", "empty_ending", 0, 6, "repeat")
+        support = Span("m", "p1", "empty_ending", 0, 5, "claim")
+        result = evaluate(
+            fields,
+            Gold((anchor,), (), (), (support,)),
+            (support,),
+            scanned_fields=tuple(field.key for field in fields),
+        )
+        self.assertEqual((result.micro.tp, result.micro.fp, result.micro.fn), (0, 0, 1))
+        self.assertEqual((result.support_hits, result.excluded_hits), (1, 1))
+
+    def test_reviewer_agreement_uses_original_votes(self):
+        field = Field("m", "f", "development", "p", "one two")
+        category = "forced_contrast"
+        rows = (
+            Annotation(
+                Span("m", "p", category, 0, 3, "one"),
+                (),
+                (Vote("a", "positive", "yes"), Vote("b", "positive", "yes")),
+                "positive",
+                "a",
+                "agreed",
+            ),
+            Annotation(
+                Span("m", "p", category, 4, 7, "two"),
+                (),
+                (Vote("a", "negative", "no"), Vote("b", "positive", "yes")),
+                "ambiguous",
+                "c",
+                "disagreement",
+            ),
+        )
+        result = reviewer_agreement((field,), rows)
+        self.assertEqual(result[category].fraction, 0.5)
+        self.assertEqual(result[category].compared, 2)
+        self.assertIsNone(result["signposting"].fraction)
+
+    def test_three_repeat_fixture_and_missing_receipt(self):
+        fields, positive, _ = development_seed()
+        hit = positive[0]
+        keys = tuple(field.key for field in fields)
+        repeats = (
+            Repeat("r1", (hit,), keys),
+            Repeat("r2", (hit, hit), keys),
+            Repeat("r3", (), keys),
+        )
+        result = repeated_stability(fields, repeats)
+        self.assertEqual(len(result), 3)
+        self.assertEqual(result[("r1", "r2")][hit.category], 0.5)
+        self.assertEqual(result[("r1", "r3")][hit.category], 0)
+        self.assertEqual(result, repeated_stability(fields, tuple(reversed(repeats))))
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            repeated_stability(fields, (repeats[0], Repeat("r2", (), keys[:-1])))
 
     def test_no_partial_field_score(self):
         fields, positive, negative = development_seed()
