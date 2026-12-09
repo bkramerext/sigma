@@ -42,18 +42,33 @@ class StandaloneRevisionTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             directory = Path(tmp)
             trace = RunTrace(directory)
-            trace.event("provider_start", {
-                "call": 1, "schema": "sigma_editorial_localproseedits",
-                "model": "fixture", "thinking": "high", "deadline_seconds": 90,
-                "payload": {"rows": [{"id": "p2", "heading": "Abstract"}]},
-                "instructions": "Fixture prompt",
-            })
-            trace.event("provider_raw", {
-                "call": 1, "response": {"partial_output_text": "unfinished JSON"},
-            })
-            trace.event("provider_failed", {
-                "call": 1, "elapsed_seconds": 90, "error_type": "TimeoutError",
-            })
+            trace.event(
+                "provider_start",
+                {
+                    "call": 1,
+                    "schema": "sigma_editorial_localproseedits",
+                    "model": "fixture",
+                    "thinking": "high",
+                    "deadline_seconds": 90,
+                    "payload": {"rows": [{"id": "p2", "heading": "Abstract"}]},
+                    "instructions": "Fixture prompt",
+                },
+            )
+            trace.event(
+                "provider_raw",
+                {
+                    "call": 1,
+                    "response": {"partial_output_text": "unfinished JSON"},
+                },
+            )
+            trace.event(
+                "provider_failed",
+                {
+                    "call": 1,
+                    "elapsed_seconds": 90,
+                    "error_type": "TimeoutError",
+                },
+            )
             self.assertIsNone(trace.pending)
             self.assertIn("TimeoutError", (directory / "run.log").read_text())
             self.assertIn("Fixture prompt", (directory / "provider-trace.jsonl").read_text())

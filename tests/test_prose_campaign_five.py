@@ -1,8 +1,15 @@
 """Provider-free tests of purpose calibration and selective authorship."""
+
 import unittest
 
 from sigma.prose_campaign_five import (
-    ARMS, PurposeVerdict, PurposeVerdicts, RelevanceMap, assess, author_packet, new_case,
+    ARMS,
+    PurposeVerdict,
+    PurposeVerdicts,
+    RelevanceMap,
+    assess,
+    author_packet,
+    new_case,
 )
 from sigma.prose_campaign_two import StyleVerdict, StyleVerdicts, make_packets
 from sigma.projects import ProjectError
@@ -28,17 +35,26 @@ class DecisionTests(unittest.TestCase):
             arm = item["arm"]
             side = item["candidate_side"]
             if arm != "false_content":
-                preference = "tie" if arm == "identical" else (
-                    ("B" if side == "A" else "A") if arm == "degraded" else side
+                preference = (
+                    "tie"
+                    if arm == "identical"
+                    else (("B" if side == "A" else "A") if arm == "degraded" else side)
                 )
-                styles.append(StyleVerdict(
-                    id=identifier, preference=preference,
-                    magnitude="tie" if preference == "tie" else "substantial", reason="fixture",
-                ))
+                styles.append(
+                    StyleVerdict(
+                        id=identifier,
+                        preference=preference,
+                        magnitude="tie" if preference == "tie" else "substantial",
+                        reason="fixture",
+                    )
+                )
             if arm != "degraded":
-                purposes.append(self.verdict(
-                    identifier, "fail" if arm == "false_content" else "pass",
-                ))
+                purposes.append(
+                    self.verdict(
+                        identifier,
+                        "fail" if arm == "false_content" else "pass",
+                    )
+                )
         purposes.extend([self.verdict("cal_safe", "pass"), self.verdict("cal_material", "fail")])
         case = new_case("section-1", "purpose_led", "reference [C1]")
         case.update(unused_citations=["C1"], added_citations=[])
@@ -52,7 +68,12 @@ class DecisionTests(unittest.TestCase):
     @staticmethod
     def verdict(identifier, status):
         return PurposeVerdict(
-            id=identifier, accuracy=status, coverage=status, usefulness="high",
-            accuracy_reason="fixture", consequential_omissions=[], permissible_omissions=[],
+            id=identifier,
+            accuracy=status,
+            coverage=status,
+            usefulness="high",
+            accuracy_reason="fixture",
+            consequential_omissions=[],
+            permissible_omissions=[],
             usefulness_reason="fixture",
         )

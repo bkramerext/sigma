@@ -1,4 +1,5 @@
 """Provider-free checks for factorial campaign inputs and independent calibration."""
+
 import unittest
 
 from sigma.prose_campaign_two import (
@@ -31,19 +32,27 @@ class CampaignTwoTests(unittest.TestCase):
             arm = item["arm"]
             side = item["candidate_side"]
             if arm != "false_content":
-                preference = "tie" if arm == "identical" else (
-                    ("B" if side == "A" else "A") if arm == "degraded" else side
+                preference = (
+                    "tie"
+                    if arm == "identical"
+                    else (("B" if side == "A" else "A") if arm == "degraded" else side)
                 )
-                styles.append(StyleVerdict(
-                    id=identifier, preference=preference,
-                    magnitude="tie" if preference == "tie" else "substantial",
-                    reason="fixture",
-                ))
+                styles.append(
+                    StyleVerdict(
+                        id=identifier,
+                        preference=preference,
+                        magnitude="tie" if preference == "tie" else "substantial",
+                        reason="fixture",
+                    )
+                )
             if arm != "degraded":
-                fidelities.append(FidelityVerdict(
-                    id=identifier, fidelity="pass" if arm == "identical" else "fail",
-                    reason="fixture",
-                ))
+                fidelities.append(
+                    FidelityVerdict(
+                        id=identifier,
+                        fidelity="pass" if arm == "identical" else "fail",
+                        reason="fixture",
+                    )
+                )
         trials = {"strict_brief": {"missing_citations": [], "added_citations": []}}
         calibration = evaluate(
             key, StyleVerdicts(verdicts=styles), FidelityVerdicts(verdicts=fidelities), trials
@@ -54,6 +63,6 @@ class CampaignTwoTests(unittest.TestCase):
         self.assertFalse(trials["strict_brief"]["faithful_substantial_win"])
 
     def test_source_labels_include_uploaded_documents(self):
-        self.assertEqual(citation_set("Source uploaded-pdf:abcd; C30."), {
-            "uploaded-pdf:abcd", "C30"
-        })
+        self.assertEqual(
+            citation_set("Source uploaded-pdf:abcd; C30."), {"uploaded-pdf:abcd", "C30"}
+        )

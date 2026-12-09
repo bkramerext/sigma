@@ -1,4 +1,5 @@
 """Provider-free checks of C14's protected passages and recovery gate."""
+
 from copy import deepcopy
 from hashlib import sha256
 
@@ -9,9 +10,10 @@ from sigma.projects import ProjectError
 
 
 def fixture(monkeypatch):
-    source = {"sections": [
-        {"heading": str(s), "paragraphs": ["Unchanged."] * 6} for s in range(5)
-    ], "claims": [{"id": "C1"}]}
+    source = {
+        "sections": [{"heading": str(s), "paragraphs": ["Unchanged."] * 6} for s in range(5)],
+        "claims": [{"id": "C1"}],
+    }
     source["sections"][3]["paragraphs"][1] = c14.ENDORSED
     source["sections"][2]["paragraphs"][2] = "Concrete treaty coverage."
     source["sections"][4]["paragraphs"][0] = "Leaders explain decisions."
@@ -38,8 +40,9 @@ def test_exact_repairs_preserve_every_other_field(monkeypatch):
         for p, (a, b) in enumerate(zip(old["paragraphs"], new["paragraphs"]), 1):
             assert (a != b) == ((s, p) in changed)
     for s, p in c14.PROTECTED_PARAGRAPHS:
-        assert candidate["sections"][s - 1]["paragraphs"][p - 1] == (
-            source["sections"][s - 1]["paragraphs"][p - 1]
+        assert (
+            candidate["sections"][s - 1]["paragraphs"][p - 1]
+            == (source["sections"][s - 1]["paragraphs"][p - 1])
         )
 
 
@@ -60,16 +63,17 @@ def test_endorsed_sentence_cannot_disappear(monkeypatch):
 def test_protected_passage_cannot_be_targeted(monkeypatch):
     source = fixture(monkeypatch)
     old = source["sections"][2]["paragraphs"][2]
-    monkeypatch.setattr(c14, "REPAIRS", (
-        (3, 3, sha256(old.encode()).hexdigest(), "Changed.", "fixture"),
-    ))
+    monkeypatch.setattr(
+        c14, "REPAIRS", ((3, 3, sha256(old.encode()).hexdigest(), "Changed.", "fixture"),)
+    )
     with pytest.raises(ProjectError):
         c14.repair(source)
 
 
 def test_recovery_requires_every_previous_win():
     audit = {
-        "passed": True, "comparisons": {name: "win" for name in c14.REQUIRED_WINS},
+        "passed": True,
+        "comparisons": {name: "win" for name in c14.REQUIRED_WINS},
     }
     assert c14.recovery_gate(audit)["passed"]
     for name in c14.REQUIRED_WINS:

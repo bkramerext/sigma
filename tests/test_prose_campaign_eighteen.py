@@ -1,4 +1,5 @@
 """Provider-free coverage for the absolute residual gate."""
+
 from types import SimpleNamespace
 
 from sigma.prose_campaign_eighteen import ResidualCategory, absolute_gate
@@ -13,8 +14,10 @@ def fixture():
     return (
         SimpleNamespace(residuals=rows),
         {"candidate_side": "B"},
-        {"pairs": [{"id": "real", "A": "a", "B": "b"}],
-         "texts": {"a": "A heading", "b": "The clock is ticking."}},
+        {
+            "pairs": [{"id": "real", "A": "a", "B": "b"}],
+            "texts": {"a": "A heading", "b": "The clock is ticking."},
+        },
     )
 
 

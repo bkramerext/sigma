@@ -2,6 +2,7 @@
 
 Two blinded comparisons, against C22 and the accepted C15 incumbent.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -63,7 +64,9 @@ REPAIRS = (
     (3, 2, " " + CREDIBILITY, ""),
     (3, 3, " " + BURDENS, ""),
     (
-        4, 2, CATALOGUE + " ",
+        4,
+        2,
+        CATALOGUE + " ",
         "When new evidence warrants it, leaders should revise their factual judgments. ",
     ),
 )
@@ -106,23 +109,32 @@ def repair(source: dict):
         if paragraphs[paragraph].count(anchor) != 1:
             raise ProjectError(f"Unexpected C23 repair anchor at {section + 1}/{paragraph + 1}.")
         paragraphs[paragraph] = paragraphs[paragraph].replace(anchor, replacement, 1)
-        edits.append({
-            "section": section + 1, "paragraph": paragraph + 1,
-            "before": anchor, "after": replacement,
-        })
+        edits.append(
+            {
+                "section": section + 1,
+                "paragraph": paragraph + 1,
+                "before": anchor,
+                "after": replacement,
+            }
+        )
     if candidate["methods"] != [METHOD]:
         raise ProjectError("Unexpected C22 methods.")
     candidate["problem_framing"].append(FRAMING)
     candidate["methods"] = []
-    candidate["problem_framing_claim_ids"] = list(dict.fromkeys(
-        candidate["problem_framing_claim_ids"] + candidate["methods_claim_ids"]
-    ))
+    candidate["problem_framing_claim_ids"] = list(
+        dict.fromkeys(candidate["problem_framing_claim_ids"] + candidate["methods_claim_ids"])
+    )
     candidate["methods_claim_ids"] = []
     candidate["publication_layout"]["methods_heading"] = None
-    edits.append({
-        "field": "methods", "moved_to": "problem_framing",
-        "before": METHOD, "after": FRAMING, "claim_ids": source["methods_claim_ids"],
-    })
+    edits.append(
+        {
+            "field": "methods",
+            "moved_to": "problem_framing",
+            "before": METHOD,
+            "after": FRAMING,
+            "claim_ids": source["methods_claim_ids"],
+        }
+    )
     revised = reading_text(candidate)
     if any(quote in revised for quotes in DEFECTS.values() for quote in quotes):
         raise ProjectError("A targeted defect survived C23.")
@@ -146,9 +158,10 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
         raise ProjectError("Original Paper 17 has changed.")
     package = source["snapshot"]
     project_data = next((s["data"] for s in package["sources"] if s["kind"] == "project"), {})
-    commission = {k: project_data.get(k) for k in (
-        "title", "problem", "investigation_type", "paper_requirements"
-    )}
+    commission = {
+        k: project_data.get(k)
+        for k in ("title", "problem", "investigation_type", "paper_requirements")
+    }
     memory_guard.require_capacity()
     binding = await auth_context()
     config = await configuration(view=view, context=binding)
@@ -169,9 +182,13 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
     if new_warnings or added:
         raise ProjectError("C23 deterministic validation failed before review.")
     identity = {
-        "experiment": NAME, "baseline_sha256": BASELINE_SHA, "working_sha256": C22_SHA,
-        "accepted_incumbent_sha256": C15_SHA, "candidate_sha256": digest(candidate),
-        "model": config["model"], "thinking": config["reasoning_effort"],
+        "experiment": NAME,
+        "baseline_sha256": BASELINE_SHA,
+        "working_sha256": C22_SHA,
+        "accepted_incumbent_sha256": C15_SHA,
+        "candidate_sha256": digest(candidate),
+        "model": config["model"],
+        "thinking": config["reasoning_effort"],
     }
     resume = Path(resume_dir).expanduser().resolve() if resume_dir else None
     if resume:
@@ -181,16 +198,26 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
     directory = _output_directory(path, number, output_dir)
     runner = Campaign(directory, path, view.project.id, binding, config, 1, resume)
     metadata = {
-        **identity, "git_commit": _git_revision(), "paper_number": number,
-        "baseline_trial": "C22 verified proposal", "parallel": 1, "planned_calls_max": 2,
-        "status": "started", "commission": commission, "input_bytes": INPUT_BYTES,
-        "original_diagnostics": markers(reference), "baseline_diagnostics": markers(working),
+        **identity,
+        "git_commit": _git_revision(),
+        "paper_number": number,
+        "baseline_trial": "C22 verified proposal",
+        "parallel": 1,
+        "planned_calls_max": 2,
+        "status": "started",
+        "commission": commission,
+        "input_bytes": INPUT_BYTES,
+        "original_diagnostics": markers(reference),
+        "baseline_diagnostics": markers(working),
         "proposal_diagnostics": markers(reading_text(proposal)),
     }
     _write_json(directory / "metadata.json", metadata)
     for name, value in (
-        ("original", original), ("baseline", proposal), ("incumbent", incumbent),
-        ("revised", candidate), ("edits", edits),
+        ("original", original),
+        ("baseline", proposal),
+        ("incumbent", incumbent),
+        ("revised", candidate),
+        ("edits", edits),
     ):
         _write_json(directory / f"{name}.json", value)
     (directory / "baseline.md").write_text(working + "\n", encoding="utf-8")
@@ -205,29 +232,40 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
             pp["protected_context"] = protected_context
             _write_json(directory / f"blind-key-{label}.json", key)
             review = await runner.call(
-                f"review-{label}", REVIEW + """
+                f"review-{label}",
+                REVIEW
+                + """
 Audit all fourteen categories independently, including shared defects.
 Distinguish a genuine source boundary from redundant method narration.
 Check whether the remaining hypothetical language and legal qualifications
 preserve material uncertainty. Judge all five quality dimensions and
 consequential coverage against the original. No need to manufacture a
 defect or a preference. A tie is not proof of absence.
-""", pp, FullReview, max_input_bytes=INPUT_BYTES,
+""",
+                pp,
+                FullReview,
+                max_input_bytes=INPUT_BYTES,
             )
             result = assessment(
                 review if isinstance(review, FullReview) else None,
-                key, added, new_warnings, targeted=True,
+                key,
+                added,
+                new_warnings,
+                targeted=True,
             )
             audit = (
                 antipattern_gate(review, key, pp)
-                if isinstance(review, FullReview) else {"valid": False, "passed": False}
+                if isinstance(review, FullReview)
+                else {"valid": False, "passed": False}
             )
             residual = (
                 absolute_gate(review, key, pp)
-                if isinstance(review, FullReview) else {"valid": False, "passed": False}
+                if isinstance(review, FullReview)
+                else {"valid": False, "passed": False}
             )
             result.update(
-                antipattern_audit=audit, absolute_audit=residual,
+                antipattern_audit=audit,
+                absolute_audit=residual,
                 preservation_passed=preservation_gate(result, audit),
                 all_categories_clear=all_clear(residual),
             )
@@ -239,21 +277,33 @@ defect or a preference. A tie is not proof of absence.
             for category, quotes in result["absolute_audit"].get("remaining_defects", {}).items():
                 union[category] = sorted(set(union.get(category, []) + quotes))
         passed = bool(
-            results["c15"].get("advance") and results["c15"]["antipattern_audit"].get("passed")
-            and all(r["preservation_passed"] and r["all_categories_clear"]
-                    for r in results.values())
+            results["c15"].get("advance")
+            and results["c15"]["antipattern_audit"].get("passed")
+            and all(
+                r["preservation_passed"] and r["all_categories_clear"] for r in results.values()
+            )
         )
         case.update(
-            advance=passed, status="accepted" if passed else (
-                "not_advanced" if all(
-                    r.get("calibrated") and r["antipattern_audit"].get("valid")
-                    and r["absolute_audit"].get("valid") for r in results.values()
-                ) else "unavailable"
+            advance=passed,
+            status="accepted"
+            if passed
+            else (
+                "not_advanced"
+                if all(
+                    r.get("calibrated")
+                    and r["antipattern_audit"].get("valid")
+                    and r["absolute_audit"].get("valid")
+                    for r in results.values()
+                )
+                else "unavailable"
             ),
-            structure="pass", residual_union=union,
+            structure="pass",
+            residual_union=union,
             all_categories_clear=all(r["all_categories_clear"] for r in results.values()),
-            diagnostics=markers(revised), new_validation_warnings=new_warnings,
-            added_citations=added, candidate_sha256=digest(candidate),
+            diagnostics=markers(revised),
+            new_validation_warnings=new_warnings,
+            added_citations=added,
+            candidate_sha256=digest(candidate),
             comparison_c15=results["c15"],
         )
         if passed:
@@ -267,17 +317,24 @@ defect or a preference. A tie is not proof of absence.
         for field in ("input_tokens", "output_tokens", "estimated_cost_usd")
     }
     metadata.update(
-        status=case["status"], elapsed_seconds=round(monotonic() - runner.started, 2),
-        usage=usage, new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
+        status=case["status"],
+        elapsed_seconds=round(monotonic() - runner.started, 2),
+        usage=usage,
+        new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
         reused_calls=sum(r["status"] == "reused" for r in runner.receipts.values()),
         baseline_advanced=case["advance"],
     )
     _write_json(directory / "metadata.json", metadata)
     report = directory / "review.md"
     report.write_text(
-        "# C23: zero residual defects\n\n" + _json(metadata)
-        + "\n\n" + _json(case) + "\n\n## C22 baseline\n\n" + working
-        + "\n\n## C23 candidate\n\n" + revised,
+        "# C23: zero residual defects\n\n"
+        + _json(metadata)
+        + "\n\n"
+        + _json(case)
+        + "\n\n## C22 baseline\n\n"
+        + working
+        + "\n\n## C23 candidate\n\n"
+        + revised,
         encoding="utf-8",
     )
     runner.log(f"FINAL ONP={case['status']} {usage}")

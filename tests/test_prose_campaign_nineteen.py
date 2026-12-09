@@ -1,4 +1,5 @@
 """The zero-defect gate cannot accept a relative tie with residual defects."""
+
 from sigma.prose_campaign_nineteen import all_clear
 from sigma.prose_campaign_ten import ANTIPATTERNS
 

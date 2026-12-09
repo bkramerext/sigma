@@ -1,27 +1,35 @@
 """Provider-free checks of comprehensive C16 projection."""
+
 from copy import deepcopy
 
 import pytest
 
 from sigma.projects import ProjectError
 from sigma.prose_campaign_sixteen import (
-    ENDORSED, PROTECTED_IDS, Decision, PublicationEdits, project, units,
+    ENDORSED,
+    PROTECTED_IDS,
+    Decision,
+    PublicationEdits,
+    project,
+    units,
 )
 
 
 def fixture():
     draft = {
-        "title": "Title", "abstract": "Abstract.", "problem_framing": ["Framing."],
-        "methods": ["Methods."], "limitations": ["Limitations."],
-        "conclusions": ["Conclusions."], "sections": [
-            {"heading": f"Section {i}", "paragraphs": ["Paragraph."] * 4}
-            for i in range(1, 6)
+        "title": "Title",
+        "abstract": "Abstract.",
+        "problem_framing": ["Framing."],
+        "methods": ["Methods."],
+        "limitations": ["Limitations."],
+        "conclusions": ["Conclusions."],
+        "sections": [
+            {"heading": f"Section {i}", "paragraphs": ["Paragraph."] * 4} for i in range(1, 6)
         ],
     }
     draft["sections"][3]["paragraphs"][1] = ENDORSED
     rows = [
-        Decision(id=identifier, action="retain", replacement=None,
-                 categories=[], reason="fixture")
+        Decision(id=identifier, action="retain", replacement=None, categories=[], reason="fixture")
         for identifier in units(draft)
     ]
     return draft, rows
@@ -60,8 +68,7 @@ def test_consolidated_conclusion_keeps_claim_links_and_body_deletions():
     source["conclusions"] = ["First.", "Second.", "Third.", "Fourth."]
     source["conclusion_claim_ids"] = ["C1", "C2"]
     rows = [
-        Decision(id=identifier, action="retain", replacement=None,
-                 categories=[], reason="fixture")
+        Decision(id=identifier, action="retain", replacement=None, categories=[], reason="fixture")
         for identifier in units(source)
     ]
     before = deepcopy(source)

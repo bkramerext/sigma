@@ -3,6 +3,7 @@
 One author and two separately blinded reviewers. No prior-directory input,
 manuscript-specific instructions, production writes or automatic retries.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -29,8 +30,11 @@ from sigma.standalone_paper_revision import _git_revision, _json, _output_direct
 NAME = "prose-transfer-v1"
 FIELDS = ("problem_framing", "methods", "limitations", "conclusions")
 HEADING_FIELDS = (
-    "summary_heading", "framing_heading", "methods_heading",
-    "uncertainty_heading", "conclusion_heading",
+    "summary_heading",
+    "framing_heading",
+    "methods_heading",
+    "uncertainty_heading",
+    "conclusion_heading",
 )
 
 
@@ -66,11 +70,13 @@ class TransferReview(ReaderReview):
 def editable(draft):
     layout = draft.get("publication_layout")
     return {
-        "title": draft["title"], "abstract": draft["abstract"],
+        "title": draft["title"],
+        "abstract": draft["abstract"],
         **{field: draft[field] for field in FIELDS},
         "sections": [
             {
-                "section_index": i, "heading": section["heading"],
+                "section_index": i,
+                "heading": section["heading"],
                 "paragraphs": section["paragraphs"],
             }
             for i, section in enumerate(draft["sections"], 1)
@@ -83,8 +89,10 @@ def attachment_context(draft):
     return {
         "sections": [
             {
-                "section_index": i, "claim_ids": section["claim_ids"],
-                "tables": section["tables"], "examples": section.get("examples", []),
+                "section_index": i,
+                "claim_ids": section["claim_ids"],
+                "tables": section["tables"],
+                "examples": section.get("examples", []),
             }
             for i, section in enumerate(draft["sections"], 1)
         ],
@@ -123,7 +131,10 @@ def project(original: dict, revision: Revision) -> dict:
     ):
         raise ProjectError("Empty or ambiguous heading.")
     for old, new, dest in zip(
-        original["sections"], revision.sections, result["sections"], strict=True,
+        original["sections"],
+        revision.sections,
+        result["sections"],
+        strict=True,
     ):
         if not new.paragraphs or any(not row.strip() for row in new.paragraphs):
             raise ProjectError("Empty section or paragraph.")
@@ -161,13 +172,17 @@ def blind_packet(original, revised, commission, attachments, seed):
         false_content="This unrelated document contains only a grocery shopping list.",
     )
     packet.update(
-        commission=commission, protected_context=attachments, reference="evidence_reference",
+        commission=commission,
+        protected_context=attachments,
+        reference="evidence_reference",
         candidates=[
-            {"id": "A", "text": real["A"]}, {"id": "B", "text": real["B"]},
+            {"id": "A", "text": real["A"]},
+            {"id": "B", "text": real["B"]},
             {"id": "identity", "text": "evidence_reference"},
             {"id": "false_content", "text": "false_content"},
         ],
-        reader_needs=None, calibration_cases=CALIBRATION,
+        reader_needs=None,
+        calibration_cases=CALIBRATION,
     )
     return packet, key
 
@@ -183,19 +198,23 @@ def evaluate(review, key, packet, added, warnings):
     baseline = result.get("baseline_purpose", {})
     dimensions = result.get("comparisons", {})
     preserved = bool(
-        result.get("calibrated") and candidate.get("accepted")
-        and levels.get(candidate.get("usefulness"), -1) >= max(
-            1, levels.get(baseline.get("usefulness"), -1)
-        )
-        and len(dimensions) == 5 and "loss" not in dimensions.values()
+        result.get("calibrated")
+        and candidate.get("accepted")
+        and levels.get(candidate.get("usefulness"), -1)
+        >= max(1, levels.get(baseline.get("usefulness"), -1))
+        and len(dimensions) == 5
+        and "loss" not in dimensions.values()
         and result.get("style", {}).get("outcome") in {"tie", "marginal_win", "substantial_win"}
         and not result.get("candidate_reading", {}).get("material_misunderstandings")
-        and not warnings and not added
+        and not warnings
+        and not added
     )
     clean = bool(residual.get("valid") and residual.get("remaining_defects") == {})
     result.update(
-        absolute_audit=residual, fidelity_quality_pass=preserved,
-        zero_residuals=clean, accepted=preserved and clean,
+        absolute_audit=residual,
+        fidelity_quality_pass=preserved,
+        zero_residuals=clean,
+        accepted=preserved and clean,
     )
     return result
 
@@ -209,9 +228,16 @@ async def campaign(path, number, output_dir, resume_dir):
     original = source["draft"].model_dump(mode="json")
     package = source["snapshot"]
     data = next((s["data"] for s in package["sources"] if s["kind"] == "project"), {})
-    commission = {k: data.get(k) for k in (
-        "title", "problem", "desired_outcomes", "investigation_type", "paper_requirements",
-    )}
+    commission = {
+        k: data.get(k)
+        for k in (
+            "title",
+            "problem",
+            "desired_outcomes",
+            "investigation_type",
+            "paper_requirements",
+        )
+    }
     memory_guard.require_capacity()
     binding = await auth_context()
     config = await configuration(view=view, context=binding)
@@ -220,18 +246,26 @@ async def campaign(path, number, output_dir, resume_dir):
     reference = reading_text(original)
     attachments = attachment_context(original)
     author_packet = {
-        "commission": commission, "original": editable(original),
+        "commission": commission,
+        "original": editable(original),
         "protected_context": attachments,
     }
-    protocol_sha = digest({
-        "version": VERSION, "author": AUTHOR, "review": REVIEW,
-        "author_schema": papers._paper_response_schema(Revision),
-        "review_schema": papers._paper_response_schema(TransferReview),
-    })
+    protocol_sha = digest(
+        {
+            "version": VERSION,
+            "author": AUTHOR,
+            "review": REVIEW,
+            "author_schema": papers._paper_response_schema(Revision),
+            "review_schema": papers._paper_response_schema(TransferReview),
+        }
+    )
     identity = {
-        "experiment": NAME, "protocol_sha256": protocol_sha,
-        "original_sha256": digest(original), "model": config["model"],
-        "thinking": config["reasoning_effort"], "paper_number": number,
+        "experiment": NAME,
+        "protocol_sha256": protocol_sha,
+        "original_sha256": digest(original),
+        "model": config["model"],
+        "thinking": config["reasoning_effort"],
+        "paper_number": number,
         "project_id": view.project.id,
     }
     resume = Path(resume_dir).expanduser().resolve() if resume_dir else None
@@ -244,8 +278,11 @@ async def campaign(path, number, output_dir, resume_dir):
     directory = _output_directory(path, number, output_dir)
     runner = Campaign(directory, path, view.project.id, binding, config, 1, resume)
     metadata = {
-        **identity, "git_commit": _git_revision(), "commission": commission,
-        "status": "started", "planned_calls_max": 3,
+        **identity,
+        "git_commit": _git_revision(),
+        "commission": commission,
+        "status": "started",
+        "planned_calls_max": 3,
         "original_diagnostics": markers(reference),
         "scope": "Narrative and layout headings; attachment content and claim records unchanged.",
     }
@@ -256,7 +293,11 @@ async def campaign(path, number, output_dir, resume_dir):
     heartbeat = asyncio.create_task(runner.heartbeat())
     try:
         response = await runner.call(
-            "author", AUTHOR, author_packet, Revision, max_input_bytes=INPUT_BYTES,
+            "author",
+            AUTHOR,
+            author_packet,
+            Revision,
+            max_input_bytes=INPUT_BYTES,
         )
         if isinstance(response, Revision):
             candidate = project(original, response)
@@ -270,29 +311,41 @@ async def campaign(path, number, output_dir, resume_dir):
             _write_json(directory / "revised.json", candidate)
             (directory / "revised.md").write_text(revised + "\n", encoding="utf-8")
             if warnings or added:
-                result.update(status="structural_failure", new_warnings=warnings,
-                              added_citations=added)
+                result.update(
+                    status="structural_failure", new_warnings=warnings, added_citations=added
+                )
             else:
                 reviews = []
                 for i, seed in enumerate((10173, 28191), 1):
                     packet, key = blind_packet(reference, revised, commission, attachments, seed)
                     _write_json(directory / f"blind-key-{i}.json", key)
                     review = await runner.call(
-                        f"review-{i}", REVIEW, packet, TransferReview, max_input_bytes=INPUT_BYTES,
+                        f"review-{i}",
+                        REVIEW,
+                        packet,
+                        TransferReview,
+                        max_input_bytes=INPUT_BYTES,
                     )
                     judged = evaluate(review, key, packet, added, warnings)
                     reviews.append(judged)
                     _write_json(directory / f"review-{i}.json", judged)
                 accepted = all(row.get("accepted") for row in reviews)
                 result.update(
-                    status="accepted" if accepted else (
-                        "not_advanced" if all(
+                    status="accepted"
+                    if accepted
+                    else (
+                        "not_advanced"
+                        if all(
                             row.get("calibrated") and row.get("absolute_audit", {}).get("valid")
                             for row in reviews
-                        ) else "unavailable"
+                        )
+                        else "unavailable"
                     ),
-                    accepted=accepted, reviews=reviews, candidate_sha256=digest(candidate),
-                    diagnostics=markers(revised), new_validation_warnings=warnings,
+                    accepted=accepted,
+                    reviews=reviews,
+                    candidate_sha256=digest(candidate),
+                    diagnostics=markers(revised),
+                    new_validation_warnings=warnings,
                     added_citations=added,
                 )
                 if accepted:
@@ -308,18 +361,27 @@ async def campaign(path, number, output_dir, resume_dir):
         for field in ("input_tokens", "output_tokens", "estimated_cost_usd")
     }
     metadata.update(
-        status=result["status"], elapsed_seconds=round(monotonic() - runner.started, 2),
-        usage=usage, new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
+        status=result["status"],
+        elapsed_seconds=round(monotonic() - runner.started, 2),
+        usage=usage,
+        new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
         reused_calls=sum(r["status"] == "reused" for r in runner.receipts.values()),
     )
     _write_json(directory / "metadata.json", metadata)
     _write_json(directory / "metrics.json", result)
     report = directory / "review.md"
     report.write_text(
-        "# Frozen transfer benchmark\n\n" + _json(metadata) + "\n\n" + _json(result)
-        + "\n\n## Original\n\n" + reference
-        + ("\n\n## Candidate\n\n" + (directory / "revised.md").read_text()
-           if (directory / "revised.md").exists() else ""),
+        "# Frozen transfer benchmark\n\n"
+        + _json(metadata)
+        + "\n\n"
+        + _json(result)
+        + "\n\n## Original\n\n"
+        + reference
+        + (
+            "\n\n## Candidate\n\n" + (directory / "revised.md").read_text()
+            if (directory / "revised.md").exists()
+            else ""
+        ),
         encoding="utf-8",
     )
     runner.log(f"FINAL transfer={result['status']} {usage}")

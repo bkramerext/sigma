@@ -1,11 +1,18 @@
 """Provider-free tests for the complementary anti-pattern corpus."""
+
 from copy import deepcopy
 
 import pytest
 
 from sigma.projects import ProjectError
 from sigma.prose_campaign_corpus import (
-    CASES, SampleEdit, SampleEdits, author_packet, evaluate, judge_packet, SampleReviews,
+    CASES,
+    SampleEdit,
+    SampleEdits,
+    author_packet,
+    evaluate,
+    judge_packet,
+    SampleReviews,
 )
 from sigma.prose_campaign_ten import ANTIPATTERNS
 
@@ -22,23 +29,34 @@ def test_corpus_requires_complete_nonempty_revisions():
 
 
 def test_corpus_gate_rejects_unverified_quotes_and_detects_no_improvement():
-    edits = SampleEdits(cases=[
-        SampleEdit(id=identifier, text=case["text"]) for identifier, case in CASES.items()
-    ])
+    edits = SampleEdits(
+        cases=[SampleEdit(id=identifier, text=case["text"]) for identifier, case in CASES.items()]
+    )
     packet, key = judge_packet(edits)
     rows = []
     for pair in packet["cases"]:
-        rows.append({
-            "id": pair["id"], "accuracy_a": True,
-            "accuracy_b": pair["id"] != "accuracy_control",
-            "coverage_a": True, "coverage_b": True,
-            "findings": [
-                {"category": category, "preference": "tie",
-                 "quote_a": "", "quote_b": "", "reason": "Identical."}
-                for category in pair["targets"]
-            ],
-            "defects_a": [], "defects_b": [], "reason": "Fixture.",
-        })
+        rows.append(
+            {
+                "id": pair["id"],
+                "accuracy_a": True,
+                "accuracy_b": pair["id"] != "accuracy_control",
+                "coverage_a": True,
+                "coverage_b": True,
+                "findings": [
+                    {
+                        "category": category,
+                        "preference": "tie",
+                        "quote_a": "",
+                        "quote_b": "",
+                        "reason": "Identical.",
+                    }
+                    for category in pair["targets"]
+                ],
+                "defects_a": [],
+                "defects_b": [],
+                "reason": "Fixture.",
+            }
+        )
     response = SampleReviews.model_validate({"cases": rows})
     result = evaluate(response, packet, key)
     assert not result["passed"]

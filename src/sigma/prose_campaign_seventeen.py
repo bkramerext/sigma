@@ -3,6 +3,7 @@
 One ONP review plus one complementary-corpus author and one corpus reviewer.
 ONP acceptance and synthetic transfer evidence are reported independently.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -21,10 +22,20 @@ from sigma.prose_campaign_fifteen import REVIEW_PROMPT, preservation_gate
 from sigma.prose_campaign_nine import context
 from sigma.prose_campaign_six import markers
 from sigma.prose_campaign_sixteen import (
-    C15_SHA, PROTECTED_IDS, Decision, PublicationEdits, full_text, project, units,
+    C15_SHA,
+    PROTECTED_IDS,
+    Decision,
+    PublicationEdits,
+    full_text,
+    project,
+    units,
 )
 from sigma.prose_campaign_ten import (
-    INPUT_BYTES, AntipatternReview, antipattern_gate, assessment, review_packet,
+    INPUT_BYTES,
+    AntipatternReview,
+    antipattern_gate,
+    assessment,
+    review_packet,
 )
 from sigma.prose_campaign_two import citation_set
 from sigma.prose_experiment import BASELINE_SHA
@@ -128,9 +139,8 @@ def load_prior(root: Path, original: dict, config: dict):
         or not result.get("calibrated")
         or "loss" in result.get("comparisons", {}).values()
         or not result.get("antipattern_audit", {}).get("valid")
-        or result["antipattern_audit"]["introduced_defects"] != {
-            "defensive_qualification": [NEW_DEFECT]
-        }
+        or result["antipattern_audit"]["introduced_defects"]
+        != {"defensive_qualification": [NEW_DEFECT]}
         or "loss" in result["antipattern_audit"]["comparisons"].values()
     ):
         raise ProjectError("C17 requires the verified C16 recovery archive.")
@@ -151,7 +161,8 @@ def repair(proposal: dict):
             raise ProjectError(f"Repair anchor mismatch: {identifier}.")
         repairs[identifier] = (
             source[identifier].replace(defect, "", 1),
-            ["defensive_qualification", "empty_ending"], reason,
+            ["defensive_qualification", "empty_ending"],
+            reason,
         )
     if set(repairs) - set(source) or set(repairs) & PROTECTED_IDS:
         raise ProjectError("Unknown or protected repair target.")
@@ -159,15 +170,25 @@ def repair(proposal: dict):
     for identifier in source:
         if identifier in repairs:
             text, categories, reason = repairs[identifier]
-            rows.append(Decision(
-                id=identifier, action="replace", replacement=text,
-                categories=categories, reason=reason,
-            ))
+            rows.append(
+                Decision(
+                    id=identifier,
+                    action="replace",
+                    replacement=text,
+                    categories=categories,
+                    reason=reason,
+                )
+            )
         else:
-            rows.append(Decision(
-                id=identifier, action="retain", replacement=None, categories=[],
-                reason="Retain the C16 wording; no safe further improvement identified.",
-            ))
+            rows.append(
+                Decision(
+                    id=identifier,
+                    action="retain",
+                    replacement=None,
+                    categories=[],
+                    reason="Retain the C16 wording; no safe further improvement identified.",
+                )
+            )
     candidate, coverage = project(proposal, PublicationEdits(decisions=rows))
     if NEW_DEFECT in full_text(candidate) or RESIDUAL in full_text(candidate):
         raise ProjectError("Known repetition survived C17 repair.")
@@ -187,9 +208,10 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
         raise ProjectError("Original Paper 17 has changed.")
     package = source["snapshot"]
     project_data = next((s["data"] for s in package["sources"] if s["kind"] == "project"), {})
-    commission = {k: project_data.get(k) for k in (
-        "title", "problem", "investigation_type", "paper_requirements"
-    )}
+    commission = {
+        k: project_data.get(k)
+        for k in ("title", "problem", "investigation_type", "paper_requirements")
+    }
     memory_guard.require_capacity()
     binding = await auth_context()
     config = await configuration(view=view, context=binding)
@@ -208,9 +230,13 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
     if new_warnings or added:
         raise ProjectError("C17 deterministic validation failed before review.")
     identity = {
-        "experiment": NAME, "baseline_sha256": BASELINE_SHA, "working_sha256": C15_SHA,
-        "proposal_sha256": C16_SHA, "candidate_sha256": digest(candidate),
-        "model": config["model"], "thinking": config["reasoning_effort"],
+        "experiment": NAME,
+        "baseline_sha256": BASELINE_SHA,
+        "working_sha256": C15_SHA,
+        "proposal_sha256": C16_SHA,
+        "candidate_sha256": digest(candidate),
+        "model": config["model"],
+        "thinking": config["reasoning_effort"],
     }
     resume = Path(resume_dir).expanduser().resolve() if resume_dir else None
     if resume:
@@ -220,16 +246,26 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
     directory = _output_directory(path, number, output_dir)
     runner = Campaign(directory, path, view.project.id, binding, config, 1, resume)
     metadata = {
-        **identity, "git_commit": _git_revision(), "paper_number": number,
-        "baseline_trial": "C15 accepted", "parallel": 1, "planned_calls_max": 3,
-        "status": "started", "commission": commission, "input_bytes": INPUT_BYTES,
-        "original_diagnostics": markers(reference), "baseline_diagnostics": markers(working),
+        **identity,
+        "git_commit": _git_revision(),
+        "paper_number": number,
+        "baseline_trial": "C15 accepted",
+        "parallel": 1,
+        "planned_calls_max": 3,
+        "status": "started",
+        "commission": commission,
+        "input_bytes": INPUT_BYTES,
+        "original_diagnostics": markers(reference),
+        "baseline_diagnostics": markers(working),
         "proposal_diagnostics": markers(full_text(proposal)),
     }
     _write_json(directory / "metadata.json", metadata)
     for name, value in (
-        ("original", original), ("baseline", baseline), ("proposal", proposal),
-        ("revised", candidate), ("edits", edits.model_dump(mode="json")),
+        ("original", original),
+        ("baseline", baseline),
+        ("proposal", proposal),
+        ("revised", candidate),
+        ("edits", edits.model_dump(mode="json")),
     ):
         _write_json(directory / f"{name}.json", value)
     (directory / "baseline.md").write_text(working + "\n", encoding="utf-8")
@@ -244,33 +280,49 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
     heartbeat = asyncio.create_task(runner.heartbeat())
     try:
         review = await runner.call(
-            "review", REVIEW_PROMPT + """
+            "review",
+            REVIEW_PROMPT
+            + """
 Review the complete publication, including front matter and limitations.
 Check whether the concrete incompatible-evidence example is present and
 whether attribution and applicable duties are needlessly repeated. Preserve
 substantive legal conditions and specific conclusions. Inspect every catalog
 category, including previously unchanged passages. Standalone abstract
 summary is legitimate. Do not reward changes just for reducing word counts.
-""", pp, AntipatternReview, max_input_bytes=INPUT_BYTES,
+""",
+            pp,
+            AntipatternReview,
+            max_input_bytes=INPUT_BYTES,
         )
         case = assessment(
             review if isinstance(review, AntipatternReview) else None,
-            key, added, new_warnings, targeted=True,
+            key,
+            added,
+            new_warnings,
+            targeted=True,
         )
         audit = (
             antipattern_gate(review, key, pp)
-            if isinstance(review, AntipatternReview) else {"valid": False, "passed": False}
+            if isinstance(review, AntipatternReview)
+            else {"valid": False, "passed": False}
         )
-        passed = bool(case.get("advance") and audit.get("passed")
-                      and preservation_gate(case, audit))
+        passed = bool(
+            case.get("advance") and audit.get("passed") and preservation_gate(case, audit)
+        )
         case.update(
-            advance=passed, status="accepted" if passed else (
-                "not_advanced" if audit.get("valid") and case.get("calibrated")
-                else "unavailable"
+            advance=passed,
+            status="accepted"
+            if passed
+            else (
+                "not_advanced" if audit.get("valid") and case.get("calibrated") else "unavailable"
             ),
-            structure="pass", antipattern_audit=audit, coverage=coverage,
-            diagnostics=markers(revised), new_validation_warnings=new_warnings,
-            added_citations=added, candidate_sha256=digest(candidate),
+            structure="pass",
+            antipattern_audit=audit,
+            coverage=coverage,
+            diagnostics=markers(revised),
+            new_validation_warnings=new_warnings,
+            added_citations=added,
+            candidate_sha256=digest(candidate),
         )
         if passed:
             _write_json(directory / "accepted.json", candidate)
@@ -279,15 +331,21 @@ summary is legitimate. Do not reward changes just for reducing word counts.
         _write_json(directory / "corpus-source.json", corpus.CASES)
         try:
             response = await runner.call(
-                "corpus-author", corpus.AUTHOR, corpus.author_packet(),
-                corpus.SampleEdits, max_input_bytes=INPUT_BYTES,
+                "corpus-author",
+                corpus.AUTHOR,
+                corpus.author_packet(),
+                corpus.SampleEdits,
+                max_input_bytes=INPUT_BYTES,
             )
             if isinstance(response, corpus.SampleEdits):
                 _write_json(directory / "corpus-edits.json", response.model_dump(mode="json"))
                 packet, corpus_key = corpus.judge_packet(response)
                 _write_json(directory / "corpus-blind-key.json", corpus_key)
                 judged = await runner.call(
-                    "corpus-review", corpus.JUDGE, packet, corpus.SampleReviews,
+                    "corpus-review",
+                    corpus.JUDGE,
+                    packet,
+                    corpus.SampleReviews,
                     max_input_bytes=INPUT_BYTES,
                 )
                 if isinstance(judged, corpus.SampleReviews):
@@ -305,17 +363,27 @@ summary is legitimate. Do not reward changes just for reducing word counts.
         for field in ("input_tokens", "output_tokens", "estimated_cost_usd")
     }
     metadata.update(
-        status=case["status"], elapsed_seconds=round(monotonic() - runner.started, 2),
-        usage=usage, new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
+        status=case["status"],
+        elapsed_seconds=round(monotonic() - runner.started, 2),
+        usage=usage,
+        new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
         reused_calls=sum(r["status"] == "reused" for r in runner.receipts.values()),
-        baseline_advanced=case["advance"], corpus_status=transfer["status"],
+        baseline_advanced=case["advance"],
+        corpus_status=transfer["status"],
     )
     _write_json(directory / "metadata.json", metadata)
     report = directory / "review.md"
     report.write_text(
-        "# C17: recovery and complementary corpus\n\n" + _json(metadata) + "\n\n"
-        + _json(case) + "\n\n## Complementary corpus\n\n" + _json(transfer)
-        + "\n\n## C15 baseline\n\n" + working + "\n\n## Candidate\n\n" + revised,
+        "# C17: recovery and complementary corpus\n\n"
+        + _json(metadata)
+        + "\n\n"
+        + _json(case)
+        + "\n\n## Complementary corpus\n\n"
+        + _json(transfer)
+        + "\n\n## C15 baseline\n\n"
+        + working
+        + "\n\n## Candidate\n\n"
+        + revised,
         encoding="utf-8",
     )
     runner.log(f"FINAL ONP={case['status']} corpus={transfer['status']} {usage}")

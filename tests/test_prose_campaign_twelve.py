@@ -1,4 +1,5 @@
 """Provider-free C12 anti-pattern gate tests."""
+
 from types import SimpleNamespace
 
 from sigma.prose_campaign_ten import ANTIPATTERNS, CategoryReview, antipattern_gate
@@ -7,14 +8,16 @@ from sigma.prose_campaign_ten import ANTIPATTERNS, CategoryReview, antipattern_g
 def fixture():
     old = "The issue is a formulaic contrast."
     new = "The underlying judgment matters."
-    packet = {"pairs": [{"id": "real", "A": "old", "B": "new"}],
-              "texts": {"old": old, "new": new}}
+    packet = {"pairs": [{"id": "real", "A": "old", "B": "new"}], "texts": {"old": old, "new": new}}
     rows = [
         CategoryReview(
-            category=name, preference="B" if name == "forced_contrast" else "tie",
-            examples_a=[old] if name == "forced_contrast" else [], examples_b=[],
+            category=name,
+            preference="B" if name == "forced_contrast" else "tie",
+            examples_a=[old] if name == "forced_contrast" else [],
+            examples_b=[],
             unique_defects_a=[old] if name == "forced_contrast" else [],
-            unique_defects_b=[], reason="fixture",
+            unique_defects_b=[],
+            reason="fixture",
         )
         for name in ANTIPATTERNS
     ]

@@ -1,4 +1,5 @@
 """Provider-free checks of layered publication rendering."""
+
 import unittest
 
 from sigma.projects import ProjectError
@@ -8,7 +9,8 @@ from sigma.prose_campaign_four import ARMS, Detail, LayeredSection, prompt, rend
 class LayeredTests(unittest.TestCase):
     def test_detail_anchors_and_content(self):
         section = LayeredSection(
-            heading="Judgment", paragraphs=["First [C1].", "Second."],
+            heading="Judgment",
+            paragraphs=["First [C1].", "Second."],
             notes=[
                 Detail(paragraph_index=2, heading="Condition", text="Specific [C2]."),
                 Detail(paragraph_index=2, heading="Limit", text="Limit [C3]."),

@@ -1,4 +1,5 @@
 """Provider-free checks of C20's strict zero-residual acceptance helper."""
+
 from sigma.prose_campaign_twenty import all_clear
 from sigma.prose_campaign_ten import ANTIPATTERNS
 

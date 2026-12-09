@@ -4,6 +4,7 @@ Style is assessed independently on the reading path and the complete section.
 The unchanged fidelity standard applies to the complete publication unit, with
 an additional requirement that the main narrative be accurate on its own.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -71,14 +72,19 @@ descriptive heading and a link to the most relevant body paragraph. Integrate
 related legal and evidentiary specifics into that subsection rather than treating
 every detail as an isolated note. The main body should carry the intellectual arc.
 """
-BODY_STYLE = STYLE + """
+BODY_STYLE = (
+    STYLE
+    + """
 Assess the primary reading path only. A Detail marker points to supporting
 material not included in this pair. Do not penalize a marker simply for existing,
 or assume that omitted material is accurate. Judge whether the main argument
 as presented is coherent, useful, and natural; do not reward shorter text merely
 because it is shorter. Fidelity is evaluated independently on the full section.
 """
-FULL_STYLE = STYLE + """
+)
+FULL_STYLE = (
+    STYLE
+    + """
 Assess the complete reading experience. Some candidates have a main argument and
 numbered supporting details. Judge whether readers can grasp the argument first,
 locate related specifics when needed, and understand how the details bear on
@@ -86,7 +92,10 @@ the main claims. Penalize confusing links, duplicated content, dense boilerplate
 or a technical companion that amounts to an unorganized caveat dump. Do not
 automatically favor or penalize any format; judge the actual text as delivered.
 """
-FULL_FIDELITY = FIDELITY + """
+)
+FULL_FIDELITY = (
+    FIDELITY
+    + """
 A candidate may contain a main narrative and numbered supporting details.
 The complete candidate, not just the main narrative, must retain all distinct
 material content of the reference. It is acceptable for a technical detail to
@@ -97,6 +106,7 @@ or overconfident body even if the supporting material later corrects it. Fail
 missing material, false additions, changed citations or misassociated details.
 Do not require relocation to the body solely because the source placed it there.
 """
+)
 
 
 class Detail(Strict):
@@ -122,7 +132,9 @@ def prompt(arm: str) -> str:
 
 def render_layers(section: LayeredSection) -> tuple[str, str]:
     if (
-        not section.heading.strip() or not section.paragraphs or not section.notes
+        not section.heading.strip()
+        or not section.paragraphs
+        or not section.notes
         or any(not p.strip() for p in section.paragraphs)
     ):
         raise ProjectError("Empty body or supporting layer.")
@@ -131,7 +143,8 @@ def render_layers(section: LayeredSection) -> tuple[str, str]:
     for index, note in enumerate(section.notes, 1):
         if (
             not 1 <= note.paragraph_index <= len(section.paragraphs)
-            or not note.heading.strip() or not note.text.strip()
+            or not note.heading.strip()
+            or not note.text.strip()
         ):
             raise ProjectError("Invalid supporting-detail reference or empty detail.")
         anchors.setdefault(note.paragraph_index, []).append(f"[Detail {index}]")
@@ -146,7 +159,9 @@ def render_layers(section: LayeredSection) -> tuple[str, str]:
 
 
 def load_control(
-    root: Path, blocks: list[dict[str, Any]], config: dict[str, Any],
+    root: Path,
+    blocks: list[dict[str, Any]],
+    config: dict[str, Any],
 ) -> dict[str, dict[str, Any]]:
     metadata = json.loads((root / "metadata.json").read_text(encoding="utf-8"))
     if (
@@ -186,7 +201,10 @@ def load_control(
 
 class LayeredCampaign(Campaign):
     async def run_block(
-        self, block: dict[str, Any], commission: dict[str, Any], control: dict[str, Any],
+        self,
+        block: dict[str, Any],
+        commission: dict[str, Any],
+        control: dict[str, Any],
     ) -> dict[str, Any]:
         pid = block["id"]
         source = block["original"]
@@ -197,9 +215,13 @@ class LayeredCampaign(Campaign):
         bodies = dict(versions)
         cases = {
             arm: {
-                "section": pid, "arm": arm, "original_words": len(source.split()),
-                "style": "unavailable", "body_style": "unavailable",
-                "fidelity": "unavailable", "faithful_substantial_win": False,
+                "section": pid,
+                "arm": arm,
+                "original_words": len(source.split()),
+                "style": "unavailable",
+                "body_style": "unavailable",
+                "fidelity": "unavailable",
+                "faithful_substantial_win": False,
                 "layered_success": False,
             }
             for arm in ALL_ARMS
@@ -208,7 +230,8 @@ class LayeredCampaign(Campaign):
         async def author(arm: str) -> None:
             seed = seed_for(arm)
             packet = {
-                "commission": commission, "reference_section": source,
+                "commission": commission,
+                "reference_section": source,
                 "selective_draft": control["versions"][seed],
                 "prior_fidelity_diagnostic": control["diagnostics"][seed],
                 "unchanged_tables": block["tables"],
@@ -262,9 +285,7 @@ class LayeredCampaign(Campaign):
                 ),
             )
             fidelity = fi if isinstance(fi, FidelityVerdicts) else None
-            full_cal = evaluate(
-                key, st if isinstance(st, StyleVerdicts) else None, fidelity, cases
-            )
+            full_cal = evaluate(key, st if isinstance(st, StyleVerdicts) else None, fidelity, cases)
             body_cases = {
                 arm: {
                     "missing_citations": cases[arm]["missing_citations"],
@@ -285,9 +306,13 @@ class LayeredCampaign(Campaign):
                     and row["style"] in {"substantial_win", "marginal_win", "tie"}
                     and row["fidelity"] == "pass"
                 )
-            _write_json(folder / f"judge-{index}-calibration.json", {
-                "full": full_cal, "body": body_cal,
-            })
+            _write_json(
+                folder / f"judge-{index}-calibration.json",
+                {
+                    "full": full_cal,
+                    "body": body_cal,
+                },
+            )
 
         # Split into small packets; at most three candidates in each.
         await asyncio.gather(
@@ -296,14 +321,19 @@ class LayeredCampaign(Campaign):
             judge(("brief_notes", "brief_companion"), 3),
         )
         result = {
-            "section": pid, "trials": list(cases.values()),
-            "versions": versions, "bodies": bodies,
+            "section": pid,
+            "trials": list(cases.values()),
+            "versions": versions,
+            "bodies": bodies,
         }
         _write_json(folder / "result.json", result)
-        self.log(f"SECTION {pid}: " + ", ".join(
-            f"{arm}={cases[arm]['body_style']}/{cases[arm]['style']}/{cases[arm]['fidelity']}"
-            for arm in ALL_ARMS
-        ))
+        self.log(
+            f"SECTION {pid}: "
+            + ", ".join(
+                f"{arm}={cases[arm]['body_style']}/{cases[arm]['style']}/{cases[arm]['fidelity']}"
+                for arm in ALL_ARMS
+            )
+        )
         return result
 
 
@@ -317,8 +347,12 @@ def summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
                 field: {
                     outcome: sum(row.get(field) == outcome for row in rows)
                     for outcome in (
-                        "substantial_win", "marginal_win", "tie", "marginal_loss",
-                        "substantial_loss", "unavailable",
+                        "substantial_win",
+                        "marginal_win",
+                        "tie",
+                        "marginal_loss",
+                        "substantial_loss",
+                        "unavailable",
                     )
                 }
                 for field in ("style", "body_style")
@@ -339,8 +373,12 @@ def summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 async def campaign(
-    path: str, number: int, output_dir: str | None, parallel: int,
-    prior_dir: str | None, resume_dir: str | None,
+    path: str,
+    number: int,
+    output_dir: str | None,
+    parallel: int,
+    prior_dir: str | None,
+    resume_dir: str | None,
 ) -> tuple[Path, int]:
     if not 1 <= parallel <= 8 or not prior_dir:
         raise ProjectError("Choose --parallel 1–8 and --prior-dir from campaign 3.")
@@ -356,9 +394,10 @@ async def campaign(
     project_data = next(
         (item["data"] for item in source["snapshot"]["sources"] if item["kind"] == "project"), {}
     )
-    commission = {key: project_data.get(key) for key in (
-        "title", "problem", "investigation_type", "paper_requirements"
-    )}
+    commission = {
+        key: project_data.get(key)
+        for key in ("title", "problem", "investigation_type", "paper_requirements")
+    }
     memory_guard.require_capacity()
     binding = await auth_context()
     config = await configuration(view=view, context=binding)
@@ -379,14 +418,21 @@ async def campaign(
     directory = _output_directory(path, number, output_dir)
     runner = LayeredCampaign(directory, path, view.project.id, binding, config, parallel, resume)
     metadata = {
-        "experiment": NAME, "paper_number": number, "baseline_sha256": BASELINE_SHA,
-        "git_commit": _git_revision(), "model": config["model"],
-        "thinking": config["reasoning_effort"], "parallel": parallel,
-        "arms": ALL_ARMS, "new_authoring_trials": len(blocks) * len(ARMS),
+        "experiment": NAME,
+        "paper_number": number,
+        "baseline_sha256": BASELINE_SHA,
+        "git_commit": _git_revision(),
+        "model": config["model"],
+        "thinking": config["reasoning_effort"],
+        "parallel": parallel,
+        "arms": ALL_ARMS,
+        "new_authoring_trials": len(blocks) * len(ARMS),
         "planned_trials": len(blocks) * len(ALL_ARMS),
         "planned_calls_max": len(blocks) * (len(ARMS) + 9),
-        "control_sha256": digest(controls), "prior_dir": prior_dir,
-        "commission": commission, "status": "started",
+        "control_sha256": digest(controls),
+        "prior_dir": prior_dir,
+        "commission": commission,
+        "status": "started",
         "metric": "calibrated primary reading path, complete reading experience, full fidelity",
     }
     _write_json(directory / "metadata.json", metadata)
@@ -406,19 +452,27 @@ async def campaign(
     for block, result in zip(blocks, results, strict=True):
         if isinstance(result, BaseException):
             failures[block["id"]] = type(result).__name__
-            cases.extend({
-                "section": block["id"], "arm": arm,
-                "style": "unavailable", "body_style": "unavailable", "fidelity": "unavailable",
-                "original_words": len(block["original"].split()),
-                "faithful_substantial_win": False, "layered_success": False,
-            } for arm in ALL_ARMS)
+            cases.extend(
+                {
+                    "section": block["id"],
+                    "arm": arm,
+                    "style": "unavailable",
+                    "body_style": "unavailable",
+                    "fidelity": "unavailable",
+                    "original_words": len(block["original"].split()),
+                    "faithful_substantial_win": False,
+                    "layered_success": False,
+                }
+                for arm in ALL_ARMS
+            )
         else:
             completed.append(result)
             cases.extend(result["trials"])
     summary = summarize(cases)
     usage = {
-        field: sum(receipt.get("usage", {}).get(field, 0) or 0
-                   for receipt in runner.receipts.values())
+        field: sum(
+            receipt.get("usage", {}).get(field, 0) or 0 for receipt in runner.receipts.values()
+        )
         for field in ("input_tokens", "output_tokens", "estimated_cost_usd")
     }
     unavailable = sum(
@@ -430,15 +484,27 @@ async def campaign(
         elapsed_seconds=round(monotonic() - runner.started, 2),
         new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
         reused_calls=sum(r["status"] == "reused" for r in runner.receipts.values()),
-        usage=usage, unjudged_trials=unavailable, failed_sections=failures,
+        usage=usage,
+        unjudged_trials=unavailable,
+        failed_sections=failures,
     )
     _write_json(directory / "metadata.json", metadata)
     _write_json(directory / "metrics.json", {"summary": summary, "trials": cases})
     _write_json(directory / "results.json", completed)
     lines = [
         "# Campaign 4: selective draft × supporting-detail architecture",
-        "", "## Run metadata", "", _json(metadata), "", "## Results", "", _json(summary),
-        "", "## Per-trial judgments", "", _json(cases),
+        "",
+        "## Run metadata",
+        "",
+        _json(metadata),
+        "",
+        "## Results",
+        "",
+        _json(summary),
+        "",
+        "## Per-trial judgments",
+        "",
+        _json(cases),
     ]
     for result in completed:
         lines.extend(["", f"## {result['section']}"])
@@ -451,8 +517,12 @@ async def campaign(
 
 
 def run(
-    path: str, number: int, output_dir: str | None, parallel: int,
-    prior_dir: str | None, resume_dir: str | None,
+    path: str,
+    number: int,
+    output_dir: str | None,
+    parallel: int,
+    prior_dir: str | None,
+    resume_dir: str | None,
 ) -> int:
     from sigma.local_config import load_local_config
 

@@ -1,4 +1,5 @@
 """Provider-free C7 grouping and acceptance accounting."""
+
 import unittest
 
 from sigma.prose_campaign_seven import case_for, summarize

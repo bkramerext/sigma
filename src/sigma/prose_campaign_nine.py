@@ -3,6 +3,7 @@
 Cross direct structured authorship with prose-first adaptation, and fixed
 section ordering with flexible ordering. No project or production writes.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -24,7 +25,12 @@ from sigma.prose_campaign import AuthoredSection, Campaign, render_candidate, se
 from sigma.prose_campaign_eight import author_prompt as free_prompt
 from sigma.prose_campaign_five import PurposeVerdicts
 from sigma.prose_campaign_six import (
-    PURPOSE_WHOLE, STYLE_WHOLE, markers, purpose_packet, purpose_result, style_packet,
+    PURPOSE_WHOLE,
+    STYLE_WHOLE,
+    markers,
+    purpose_packet,
+    purpose_result,
+    style_packet,
     style_result,
 )
 from sigma.prose_campaign_two import StyleVerdicts, citation_set
@@ -70,7 +76,9 @@ Adapt it to the required section identities and attachments, while checking
 the original reference for consequential omissions and inaccuracies. Do not
 re-expand harmless omissions to match the source paragraph by paragraph.
 """
-STRUCTURED_PURPOSE = PURPOSE_WHOLE + """
+STRUCTURED_PURPOSE = (
+    PURPOSE_WHOLE
+    + """
 The revised body will appear between the unchanged surrounding fields and
 alongside the supplied protected table and visual captions. Evaluate whether
 the candidate remains consistent with those fields and gives the protected
@@ -78,6 +86,7 @@ attachments a meaningful context. A materially misleading inconsistency or
 a consequential omission is a defect. Do not require repeating surrounding
 fields verbatim. The original is the baseline for the identity control.
 """
+)
 
 
 class RevisedSection(Strict):
@@ -93,16 +102,21 @@ class StructuredRevision(Strict):
 
 def narrative(draft: dict[str, Any]) -> str:
     return "\n\n".join(
-        section_text(section["heading"], section["paragraphs"])
-        for section in draft["sections"]
+        section_text(section["heading"], section["paragraphs"]) for section in draft["sections"]
     )
 
 
 def context(draft: dict[str, Any]) -> dict[str, Any]:
     return {
         "surrounding_fields": {
-            key: draft.get(key) for key in (
-                "title", "abstract", "problem_framing", "methods", "conclusions", "limitations",
+            key: draft.get(key)
+            for key in (
+                "title",
+                "abstract",
+                "problem_framing",
+                "methods",
+                "conclusions",
+                "limitations",
             )
         },
         "sections": [
@@ -119,13 +133,17 @@ def context(draft: dict[str, Any]) -> dict[str, Any]:
                 "caption": item["caption"],
                 "placement_after_section": item.get("placement_after_section"),
             }
-            for key in ("diagrams", "maps") for item in draft.get(key, [])
+            for key in ("diagrams", "maps")
+            for item in draft.get(key, [])
         ],
     }
 
 
 def project_revision(
-    original: dict[str, Any], revision: StructuredRevision, *, flexible: bool,
+    original: dict[str, Any],
+    revision: StructuredRevision,
+    *,
+    flexible: bool,
 ) -> dict[str, Any]:
     """Rebuild only the permitted narrative structure; retain attachment identity."""
     count = len(original["sections"])
@@ -159,9 +177,9 @@ def project_revision(
         # Retain existing links (including table links) and add newly used
         # references deterministically; the author cannot delete claim records.
         inline = citation_set("\n".join(edit.paragraphs)) & known
-        section["claim_ids"] = list(dict.fromkeys(
-            [*old["claim_ids"], *edit.claim_ids, *sorted(inline)]
-        ))
+        section["claim_ids"] = list(
+            dict.fromkeys([*old["claim_ids"], *edit.claim_ids, *sorted(inline)])
+        )
         sections.append(section)
         heading_map[old["heading"]] = section["heading"]
         index_map[edit.section_index] = new_index
@@ -189,24 +207,35 @@ def author_prompt(arm: str) -> str:
     if arm not in ARMS:
         raise ProjectError("Unknown C9 arm.")
     base = free_prompt("relevant_target")
-    old = ("Return the manuscript's\n"
-           "title as heading and all paragraphs in order; use standalone Markdown\n"
-           "subheading strings when useful.")
+    old = (
+        "Return the manuscript's\n"
+        "title as heading and all paragraphs in order; use standalone Markdown\n"
+        "subheading strings when useful."
+    )
     if old not in base:
         raise ProjectError("Frozen free-form prompt no longer matches C9.")
     base = base.replace(old, "Return the structured sections in the required schema.")
-    return base + STRUCTURE + (FLEXIBLE if arm.endswith("flexible") else FIXED) + (
-        ADAPT if arm.startswith("staged") else ""
+    return (
+        base
+        + STRUCTURE
+        + (FLEXIBLE if arm.endswith("flexible") else FIXED)
+        + (ADAPT if arm.startswith("staged") else "")
     )
 
 
 def sources(
-    path: str, upper: int, project_id: str,
+    path: str,
+    upper: int,
+    project_id: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     eligible = sorted(
-        (row for row in papers.list_papers(path)
-         if row.get("paper_version") in PAPER_NUMBERS and row["paper_version"] <= upper),
-        key=lambda row: row["paper_version"], reverse=True,
+        (
+            row
+            for row in papers.list_papers(path)
+            if row.get("paper_version") in PAPER_NUMBERS and row["paper_version"] <= upper
+        ),
+        key=lambda row: row["paper_version"],
+        reverse=True,
     )
     selected = []
     excluded = []
@@ -223,18 +252,31 @@ def sources(
             original = narrative(draft)
             package = source["snapshot"]
             project_data = next(
-                (item["data"] for item in package["sources"] if item["kind"] == "project"), {},
+                (item["data"] for item in package["sources"] if item["kind"] == "project"),
+                {},
             )
-            commission = {key: project_data.get(key) for key in (
-                "title", "problem", "investigation_type", "paper_requirements",
-            )}
+            commission = {
+                key: project_data.get(key)
+                for key in (
+                    "title",
+                    "problem",
+                    "investigation_type",
+                    "paper_requirements",
+                )
+            }
             baseline_warnings = papers._validate(source["draft"], package)
-            selected.append({
-                "paper_number": version, "draft_sha256": fingerprint,
-                "narrative_sha256": digest(original), "original": original,
-                "commission": commission, "draft": draft, "package": package,
-                "baseline_warnings": baseline_warnings,
-            })
+            selected.append(
+                {
+                    "paper_number": version,
+                    "draft_sha256": fingerprint,
+                    "narrative_sha256": digest(original),
+                    "original": original,
+                    "commission": commission,
+                    "draft": draft,
+                    "package": package,
+                    "baseline_warnings": baseline_warnings,
+                }
+            )
         except (ProjectError, OSError, KeyError, TypeError, ValueError) as exc:
             excluded.append({"paper_number": version, "reason": str(exc)})
     return selected, excluded
@@ -246,7 +288,9 @@ def manifest(paper: dict[str, Any]) -> dict[str, Any]:
 
 def case_for(number: int, arm: str, replicate: int) -> dict[str, Any]:
     return {
-        "paper_number": number, "arm": arm, "replicate": replicate,
+        "paper_number": number,
+        "arm": arm,
+        "replicate": replicate,
         "trial": f"paper-{number}-{arm}-{replicate}",
         "structure": "unavailable",
         "style": {"outcome": "unavailable", "calibration": False},
@@ -257,7 +301,11 @@ def case_for(number: int, arm: str, replicate: int) -> dict[str, Any]:
 
 class StructuredCampaign(Campaign):
     async def trial(
-        self, paper: dict[str, Any], arm: str, replicate: int, seed: str | None,
+        self,
+        paper: dict[str, Any],
+        arm: str,
+        replicate: int,
+        seed: str | None,
     ) -> dict[str, Any]:
         case = case_for(paper["paper_number"], arm, replicate)
         label = case["trial"]
@@ -269,7 +317,8 @@ class StructuredCampaign(Campaign):
             _write_json(folder / "result.json", case)
             return case
         packet = {
-            "reference_narrative": original, "commission": commission,
+            "reference_narrative": original,
+            "commission": commission,
             "protected_context": context(paper["draft"]),
             "claim_register": [
                 {"id": item["id"], "statement": item["statement"]}
@@ -279,19 +328,22 @@ class StructuredCampaign(Campaign):
         if seed is not None:
             packet["free_form_seed"] = seed
         response = await self.call(
-            f"{label}-author", author_prompt(arm), packet, StructuredRevision,
+            f"{label}-author",
+            author_prompt(arm),
+            packet,
+            StructuredRevision,
             max_input_bytes=INPUT_BYTES,
         )
         if not isinstance(response, StructuredRevision):
             _write_json(folder / "result.json", case)
             return case
         try:
-            draft = project_revision(
-                paper["draft"], response, flexible=arm.endswith("flexible")
-            )
+            draft = project_revision(paper["draft"], response, flexible=arm.endswith("flexible"))
             validated = papers.PaperDraft.model_validate(draft)
             warnings = papers._validate(validated, paper["package"])
-            case["new_validation_warnings"] = sorted(set(warnings) - set(paper["baseline_warnings"]))
+            case["new_validation_warnings"] = sorted(
+                set(warnings) - set(paper["baseline_warnings"])
+            )
         except (ProjectError, ValidationError, ValueError) as exc:
             case.update(structure="fail", diagnostic=str(exc))
             _write_json(folder / "result.json", case)
@@ -312,22 +364,31 @@ class StructuredCampaign(Campaign):
         pp["protected_context"] = context(draft)
         _write_json(folder / "blind-key.json", key)
         style, purpose = await asyncio.gather(
-            self.call(f"{label}-style", STYLE_WHOLE, sp, StyleVerdicts,
-                      max_input_bytes=INPUT_BYTES),
-            self.call(f"{label}-purpose", STRUCTURED_PURPOSE, pp, PurposeVerdicts,
-                      max_input_bytes=INPUT_BYTES),
+            self.call(
+                f"{label}-style", STYLE_WHOLE, sp, StyleVerdicts, max_input_bytes=INPUT_BYTES
+            ),
+            self.call(
+                f"{label}-purpose",
+                STRUCTURED_PURPOSE,
+                pp,
+                PurposeVerdicts,
+                max_input_bytes=INPUT_BYTES,
+            ),
         )
         case["style"] = style_result(style if isinstance(style, StyleVerdicts) else None, key)
         case["purpose"] = purpose_result(
             purpose if isinstance(purpose, PurposeVerdicts) else None, added
         )
         case["accepted_substantial_win"] = (
-            case["structure"] == "pass" and case["purpose"]["accepted"]
+            case["structure"] == "pass"
+            and case["purpose"]["accepted"]
             and case["style"]["outcome"] == "substantial_win"
         )
         _write_json(folder / "result.json", case)
-        self.log(f"{label}: structure=pass {case['style']['outcome']} "
-                 f"accepted={case['purpose']['accepted']}")
+        self.log(
+            f"{label}: structure=pass {case['style']['outcome']} "
+            f"accepted={case['purpose']['accepted']}"
+        )
         return case
 
     async def manuscript(self, paper: dict[str, Any]) -> list[dict[str, Any]]:
@@ -340,9 +401,11 @@ class StructuredCampaign(Campaign):
 
         async def staged(rep: int) -> list[Any]:
             response = await self.call(
-                f"paper-{number}-seed-{rep}", free_prompt("relevant_target"),
+                f"paper-{number}-seed-{rep}",
+                free_prompt("relevant_target"),
                 {"reference_narrative": paper["original"], "commission": paper["commission"]},
-                AuthoredSection, max_input_bytes=INPUT_BYTES,
+                AuthoredSection,
+                max_input_bytes=INPUT_BYTES,
             )
             seed = None
             if isinstance(response, AuthoredSection):
@@ -352,17 +415,28 @@ class StructuredCampaign(Campaign):
                     pass
             if seed is not None:
                 (folder / f"seed-{rep}.md").write_text(seed + "\n", encoding="utf-8")
-            return await asyncio.gather(*(
-                self.trial(paper, arm, rep, seed) for arm in ARMS if arm.startswith("staged")
-            ), return_exceptions=True)
+            return await asyncio.gather(
+                *(self.trial(paper, arm, rep, seed) for arm in ARMS if arm.startswith("staged")),
+                return_exceptions=True,
+            )
 
-        direct_specs = [(arm, rep) for arm in ARMS if arm.startswith("direct")
-                        for rep in range(1, REPLICATES + 1)]
-        staged_specs = [(arm, rep) for rep in range(1, REPLICATES + 1)
-                        for arm in ARMS if arm.startswith("staged")]
+        direct_specs = [
+            (arm, rep)
+            for arm in ARMS
+            if arm.startswith("direct")
+            for rep in range(1, REPLICATES + 1)
+        ]
+        staged_specs = [
+            (arm, rep)
+            for rep in range(1, REPLICATES + 1)
+            for arm in ARMS
+            if arm.startswith("staged")
+        ]
         direct, staged_groups = await asyncio.gather(
-            asyncio.gather(*(self.trial(paper, arm, rep, None) for arm, rep in direct_specs),
-                           return_exceptions=True),
+            asyncio.gather(
+                *(self.trial(paper, arm, rep, None) for arm, rep in direct_specs),
+                return_exceptions=True,
+            ),
             asyncio.gather(*(staged(rep) for rep in range(1, REPLICATES + 1))),
         )
         cases = []
@@ -387,13 +461,16 @@ def summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
             "substantial_wins": sum(row["style"]["outcome"] == "substantial_win" for row in rows),
             "accepted_substantial_wins": sum(row["accepted_substantial_win"] for row in rows),
             "unavailable": sum(
-                row["structure"] == "unavailable" or (
-                    row["structure"] == "pass" and not (
-                        row["style"]["calibration"] and row["purpose"]["calibration"]
-                    )
-                ) for row in rows
+                row["structure"] == "unavailable"
+                or (
+                    row["structure"] == "pass"
+                    and not (row["style"]["calibration"] and row["purpose"]["calibration"])
+                )
+                for row in rows
             ),
-            "candidate_words": [row["diagnostics"]["words"] for row in rows if "diagnostics" in row],
+            "candidate_words": [
+                row["diagnostics"]["words"] for row in rows if "diagnostics" in row
+            ],
             "new_validation_warning_trials": sum(
                 bool(row.get("new_validation_warnings")) for row in rows
             ),
@@ -401,15 +478,15 @@ def summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
                 row.get("transport_ceiling_exceeded", False) for row in rows
             ),
         }
+
     return {
-        "by_arm": {
-            arm: aggregate([row for row in cases if row["arm"] == arm]) for arm in ARMS
-        },
+        "by_arm": {arm: aggregate([row for row in cases if row["arm"] == arm]) for arm in ARMS},
         "by_paper": {
             str(number): {
-                arm: aggregate([
-                    row for row in cases if row["paper_number"] == number and row["arm"] == arm
-                ]) for arm in ARMS
+                arm: aggregate(
+                    [row for row in cases if row["paper_number"] == number and row["arm"] == arm]
+                )
+                for arm in ARMS
             }
             for number in sorted({row["paper_number"] for row in cases})
         },
@@ -418,7 +495,11 @@ def summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 async def campaign(
-    path: str, number: int, output_dir: str | None, parallel: int, resume_dir: str | None,
+    path: str,
+    number: int,
+    output_dir: str | None,
+    parallel: int,
+    resume_dir: str | None,
 ) -> tuple[Path, int]:
     if not 1 <= parallel <= 8 or number != 17:
         raise ProjectError("Choose --parallel 1–8 and paper number 17 for the fixed 16/17 pair.")
@@ -447,11 +528,20 @@ async def campaign(
     runner = StructuredCampaign(directory, path, view.project.id, binding, config, parallel, resume)
     count = len(selected) * len(ARMS) * REPLICATES
     metadata = {
-        "experiment": NAME, "git_commit": _git_revision(), "status": "started",
-        "model": config["model"], "thinking": config["reasoning_effort"], "parallel": parallel,
-        "sources": manifests, "sources_sha256": fingerprint, "excluded": excluded,
-        "maximum_paper_number": number, "requested_papers": PAPER_COUNT,
-        "arms": ARMS, "replicates": REPLICATES, "planned_trials": count,
+        "experiment": NAME,
+        "git_commit": _git_revision(),
+        "status": "started",
+        "model": config["model"],
+        "thinking": config["reasoning_effort"],
+        "parallel": parallel,
+        "sources": manifests,
+        "sources_sha256": fingerprint,
+        "excluded": excluded,
+        "maximum_paper_number": number,
+        "requested_papers": PAPER_COUNT,
+        "arms": ARMS,
+        "replicates": REPLICATES,
+        "planned_trials": count,
         "planned_calls_max": 3 * count + len(selected) * REPLICATES,
         "experiment_input_bytes": INPUT_BYTES,
         "scope": "ONP 16/17 structured body; attachments and other fields retained",
@@ -480,8 +570,9 @@ async def campaign(
     summary = summarize(cases)
     unavailable = summary["overall"]["unavailable"]
     usage = {
-        field: sum(receipt.get("usage", {}).get(field, 0) or 0
-                   for receipt in runner.receipts.values())
+        field: sum(
+            receipt.get("usage", {}).get(field, 0) or 0 for receipt in runner.receipts.values()
+        )
         for field in ("input_tokens", "output_tokens", "estimated_cost_usd")
     }
     partial = bool(unavailable or len(selected) != PAPER_COUNT)
@@ -490,14 +581,25 @@ async def campaign(
         elapsed_seconds=round(monotonic() - runner.started, 2),
         new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
         reused_calls=sum(r["status"] == "reused" for r in runner.receipts.values()),
-        usage=usage, unjudged_trials=unavailable,
+        usage=usage,
+        unjudged_trials=unavailable,
     )
     _write_json(directory / "metadata.json", metadata)
     _write_json(directory / "metrics.json", {"summary": summary, "trials": cases})
     lines = [
         "# C9: direct structured vs prose-first × fixed vs flexible order",
-        "", "## Run metadata", "", _json(metadata), "", "## Results", "", _json(summary),
-        "", "## Trial judgments", "", _json(cases),
+        "",
+        "## Run metadata",
+        "",
+        _json(metadata),
+        "",
+        "## Results",
+        "",
+        _json(summary),
+        "",
+        "## Trial judgments",
+        "",
+        _json(cases),
     ]
     for case in cases:
         candidate = directory / case["trial"] / "manuscript.md"
@@ -510,7 +612,11 @@ async def campaign(
 
 
 def run(
-    path: str, number: int, output_dir: str | None, parallel: int, resume_dir: str | None,
+    path: str,
+    number: int,
+    output_dir: str | None,
+    parallel: int,
+    resume_dir: str | None,
 ) -> int:
     from sigma.local_config import load_local_config
 

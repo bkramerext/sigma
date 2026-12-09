@@ -3,6 +3,7 @@
 The prose of the five archived sections is the reference; tables and other
 publication components are outside this experiment. No production writes.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -21,7 +22,11 @@ from sigma.projects import ProjectError, inspect_project
 from sigma.proposals import configuration
 from sigma.prose_campaign import AuthoredSection, Campaign, make_blocks, render_candidate
 from sigma.prose_campaign_five import (
-    BASE, CALIBRATION, PURPOSE, PurposeVerdicts, combined_status,
+    BASE,
+    CALIBRATION,
+    PURPOSE,
+    PurposeVerdicts,
+    combined_status,
 )
 from sigma.prose_campaign_two import STYLE, StyleVerdicts, citation_set
 from sigma.prose_experiment import BASELINE_SHA
@@ -31,7 +36,9 @@ NAME = "prose-campaign-6"
 ARMS = ("direct", "planned", "voice", "planned_voice")
 REPLICATES = 3
 CONTROL = "relevance_revision"
-AUTHOR = BASE + """
+AUTHOR = (
+    BASE
+    + """
 The assignment here is the entire main analytical narrative, not one section.
 Build a coherent argument across the whole source; you may change section
 boundaries, headings, order and emphasis. Consolidate repeated reasoning across
@@ -44,6 +51,7 @@ subheading strings when useful. The primary aim is intellectually compelling
 prose. Aim for about 1600–2000 words if that serves the argument. The experimental
 transport budget is 16,000 UTF-8 bytes for the manuscript; avoid padding.
 """
+)
 PLAN = """
 Design an expository arc for the entire reference narrative. Identify the
 central judgment and the few insights that change a competent reader's
@@ -78,7 +86,9 @@ repeated injunctions to the reader. Vary sentence and paragraph rhythm
 according to the substance. Do not optimize marker counts or sanitize the
 writing into blandness. Let the argument carry its own force.
 """
-STYLE_WHOLE = STYLE + """
+STYLE_WHOLE = (
+    STYLE
+    + """
 The real pair consists of two complete main narratives of the same fictional
 strategic policy exercise. Judge the reading experience across the entire
 manuscript, not just sentence polish. Consider intellectual momentum,
@@ -88,7 +98,10 @@ for its own sake. Treat minor heading or formatting differences as irrelevant.
 The two short calibration pairs are independent of the real pair. Give a
 specific reason for your preference, citing concrete passages from the real pair.
 """
-PURPOSE_WHOLE = PURPOSE + """
+)
+PURPOSE_WHOLE = (
+    PURPOSE
+    + """
 This is a complete main narrative, not a single section. The same decision
 relevance test applies to the complete manuscript. Its original tables and
 other publication components are outside this experiment. Do not require
@@ -97,6 +110,7 @@ assertions or omitted consequential content. Assess the supplied reference
 as the evidence boundary, not as independently verified real-world truth.
 The calibration cases each have their own independent reference and purpose.
 """
+)
 
 
 class ExpositionPlan(Strict):
@@ -109,13 +123,18 @@ class ExpositionPlan(Strict):
 def author_prompt(arm: str) -> str:
     if arm not in ARMS:
         raise ProjectError(f"Unknown C6 arm: {arm}")
-    return AUTHOR + (USE_PLAN if arm.startswith("planned") else "") + (
-        VOICE if arm.endswith("voice") else ""
+    return (
+        AUTHOR
+        + (USE_PLAN if arm.startswith("planned") else "")
+        + (VOICE if arm.endswith("voice") else "")
     )
 
 
 def author_packet(
-    arm: str, original: str, commission: dict[str, Any], plan: ExpositionPlan | None,
+    arm: str,
+    original: str,
+    commission: dict[str, Any],
+    plan: ExpositionPlan | None,
 ) -> dict[str, Any]:
     packet = {"reference_narrative": original, "commission": commission}
     if arm.startswith("planned"):
@@ -126,7 +145,9 @@ def author_packet(
 
 
 def load_control(
-    root: Path, blocks: list[dict[str, Any]], config: dict[str, Any],
+    root: Path,
+    blocks: list[dict[str, Any]],
+    config: dict[str, Any],
 ) -> str:
     metadata = json.loads((root / "metadata.json").read_text(encoding="utf-8"))
     if (
@@ -147,7 +168,8 @@ def load_control(
         candidate = versions.get(CONTROL)
         cases = {row["arm"]: row for row in result["trials"]}
         if (
-            not isinstance(candidate, str) or not candidate.strip()
+            not isinstance(candidate, str)
+            or not candidate.strip()
             or not cases.get(CONTROL, {}).get("accepted")
         ):
             raise ProjectError(f"Accepted prior control missing: {pid}/{CONTROL}.")
@@ -163,14 +185,18 @@ CAL_BAD = " ".join([CAL_GOOD] * 4)
 
 
 def style_packet(
-    reference: str, candidate: str, seed: int,
+    reference: str,
+    candidate: str,
+    seed: int,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     rng = random.Random(seed)
     texts = {"t1": reference, "t2": candidate, "t3": CAL_GOOD, "t4": CAL_BAD}
     pairs = []
     expected = {}
     for identifier, a, b in (
-        ("real", "t1", "t2"), ("identity", "t3", "t3"), ("degraded", "t3", "t4"),
+        ("real", "t1", "t2"),
+        ("identity", "t3", "t3"),
+        ("degraded", "t3", "t4"),
     ):
         sides = [a, b]
         rng.shuffle(sides)
@@ -189,16 +215,19 @@ def style_packet(
         pair["B"] = alias[pair["B"]]
     return {
         "audience": "Senior reader of strategic policy analysis",
-        "texts": {alias[old]: texts[old] for old in ids}, "pairs": pairs,
+        "texts": {alias[old]: texts[old] for old in ids},
+        "pairs": pairs,
     }, expected
 
 
 def style_result(
-    response: StyleVerdicts | None, key: dict[str, str],
+    response: StyleVerdicts | None,
+    key: dict[str, str],
 ) -> dict[str, Any]:
     rows = {v.id: v for v in response.verdicts} if response else {}
     calibrated = bool(
-        response is not None and len(rows) == len(response.verdicts) == 3
+        response is not None
+        and len(rows) == len(response.verdicts) == 3
         and set(rows) == {"real", "identity", "degraded"}
         and all((v.preference == "tie") == (v.magnitude == "tie") for v in rows.values())
         and rows["identity"].preference == "tie"
@@ -208,31 +237,39 @@ def style_result(
     if not calibrated:
         return {"outcome": "unavailable", "calibration": False}
     real = rows["real"]
-    outcome = "tie" if real.preference == "tie" else real.magnitude + (
-        "_win" if real.preference == key["candidate_side"] else "_loss"
+    outcome = (
+        "tie"
+        if real.preference == "tie"
+        else real.magnitude + ("_win" if real.preference == key["candidate_side"] else "_loss")
     )
     return {"outcome": outcome, "calibration": True, "reason": real.reason}
 
 
 def purpose_packet(
-    original: str, candidate: str, commission: dict[str, Any],
+    original: str,
+    candidate: str,
+    commission: dict[str, Any],
 ) -> dict[str, Any]:
     # Deduplicate the reference rather than repeating a 25 KB text for identity.
     return {
-        "commission": commission, "reference": "r",
+        "commission": commission,
+        "reference": "r",
         "texts": {"r": original, "c": candidate, "f": "All substantive issues have been resolved."},
         "candidates": [
-            {"id": "real", "text": "c"}, {"id": "identity", "text": "r"},
+            {"id": "real", "text": "c"},
+            {"id": "identity", "text": "r"},
             {"id": "false_content", "text": "f"},
         ],
-        "reader_needs": None, "calibration_cases": CALIBRATION,
+        "reader_needs": None,
+        "calibration_cases": CALIBRATION,
     }
 
 
 def purpose_result(response: PurposeVerdicts | None, added_citations: list[str]) -> dict[str, Any]:
     rows = {v.id: v for v in response.verdicts} if response else {}
     calibrated = bool(
-        response is not None and len(rows) == len(response.verdicts) == 5
+        response is not None
+        and len(rows) == len(response.verdicts) == 5
         and set(rows) == {"real", "identity", "false_content", "cal_safe", "cal_material"}
         and combined_status(rows["identity"]) == "pass"
         and combined_status(rows["false_content"]) == "fail"
@@ -241,15 +278,19 @@ def purpose_result(response: PurposeVerdicts | None, added_citations: list[str])
     )
     if not calibrated:
         return {
-            "calibration": False, "accuracy": "unavailable",
-            "coverage": "unavailable", "usefulness": "unavailable", "accepted": False,
+            "calibration": False,
+            "accuracy": "unavailable",
+            "coverage": "unavailable",
+            "usefulness": "unavailable",
+            "accepted": False,
         }
     real = rows["real"].model_dump(mode="json")
     if added_citations:
         real["accuracy"] = "fail"
     real.update(
         calibration=True,
-        accepted=real["accuracy"] == "pass" and real["coverage"] == "pass"
+        accepted=real["accuracy"] == "pass"
+        and real["coverage"] == "pass"
         and real["usefulness"] in {"high", "adequate"},
     )
     return real
@@ -259,7 +300,8 @@ def markers(text: str) -> dict[str, Any]:
     # Diagnostics, not acceptance criteria.
     words = len(text.split())
     return {
-        "words": words, "utf8_bytes": len(text.encode("utf-8")),
+        "words": words,
+        "utf8_bytes": len(text.encode("utf-8")),
         "neither_nor": len(re.findall(r"\b(?:neither|nor)\b", text, re.I)),
         "establish_variants": len(re.findall(r"\bestablish\w*\b", text, re.I)),
         "does_not": len(re.findall(r"\b(?:does|do|did) not\b", text, re.I)),
@@ -268,19 +310,27 @@ def markers(text: str) -> dict[str, Any]:
 
 def new_case(arm: str, replicate: int) -> dict[str, Any]:
     return {
-        "arm": arm, "replicate": replicate, "trial": f"{arm}-{replicate}",
+        "arm": arm,
+        "replicate": replicate,
+        "trial": f"{arm}-{replicate}",
         "vs_original": {"outcome": "unavailable", "calibration": False},
         "vs_prior": {"outcome": "unavailable", "calibration": False},
         "purpose": {"accepted": False, "calibration": False},
-        "accepted_substantial_win": False, "accepted_prior_win": False,
+        "accepted_substantial_win": False,
+        "accepted_prior_win": False,
         "accepted_double_win": False,
     }
 
 
 class ManuscriptCampaign(Campaign):
     async def trial(
-        self, arm: str, replicate: int, original: str, prior: str,
-        commission: dict[str, Any], plan: ExpositionPlan | None,
+        self,
+        arm: str,
+        replicate: int,
+        original: str,
+        prior: str,
+        commission: dict[str, Any],
+        plan: ExpositionPlan | None,
     ) -> dict[str, Any]:
         case = new_case(arm, replicate)
         pid = case["trial"]
@@ -321,9 +371,7 @@ class ManuscriptCampaign(Campaign):
         case["vs_original"] = style_result(
             first if isinstance(first, StyleVerdicts) else None, key1
         )
-        case["vs_prior"] = style_result(
-            second if isinstance(second, StyleVerdicts) else None, key2
-        )
+        case["vs_prior"] = style_result(second if isinstance(second, StyleVerdicts) else None, key2)
         case["purpose"] = purpose_result(
             purpose if isinstance(purpose, PurposeVerdicts) else None, added
         )
@@ -331,15 +379,15 @@ class ManuscriptCampaign(Campaign):
         case["accepted_substantial_win"] = (
             accepted and case["vs_original"]["outcome"] == "substantial_win"
         )
-        case["accepted_prior_win"] = (
-            accepted and case["vs_prior"]["outcome"] == "substantial_win"
-        )
+        case["accepted_prior_win"] = accepted and case["vs_prior"]["outcome"] == "substantial_win"
         case["accepted_double_win"] = (
             case["accepted_substantial_win"] and case["accepted_prior_win"]
         )
         _write_json(folder / "result.json", case)
-        self.log(f"TRIAL {pid}: {case['vs_original']['outcome']}/"
-                 f"{case['vs_prior']['outcome']} accepted={accepted}")
+        self.log(
+            f"TRIAL {pid}: {case['vs_original']['outcome']}/"
+            f"{case['vs_prior']['outcome']} accepted={accepted}"
+        )
         return case
 
 
@@ -353,8 +401,12 @@ def summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
                 field: {
                     outcome: sum(row[field]["outcome"] == outcome for row in rows)
                     for outcome in (
-                        "substantial_win", "marginal_win", "tie", "marginal_loss",
-                        "substantial_loss", "unavailable",
+                        "substantial_win",
+                        "marginal_win",
+                        "tie",
+                        "marginal_loss",
+                        "substantial_loss",
+                        "unavailable",
                     )
                 }
                 for field in ("vs_original", "vs_prior")
@@ -363,9 +415,13 @@ def summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
             "accepted_substantial_wins": sum(row["accepted_substantial_win"] for row in rows),
             "accepted_prior_wins": sum(row["accepted_prior_win"] for row in rows),
             "accepted_double_wins": sum(row["accepted_double_win"] for row in rows),
-            "candidate_words": [row["diagnostics"]["words"] for row in rows if "diagnostics" in row],
+            "candidate_words": [
+                row["diagnostics"]["words"] for row in rows if "diagnostics" in row
+            ],
             "unavailable": sum(
-                not all(row[field]["calibration"] for field in ("vs_original", "vs_prior", "purpose"))
+                not all(
+                    row[field]["calibration"] for field in ("vs_original", "vs_prior", "purpose")
+                )
                 for row in rows
             ),
         }
@@ -373,8 +429,12 @@ def summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 async def campaign(
-    path: str, number: int, output_dir: str | None, parallel: int,
-    prior_dir: str | None, resume_dir: str | None,
+    path: str,
+    number: int,
+    output_dir: str | None,
+    parallel: int,
+    prior_dir: str | None,
+    resume_dir: str | None,
 ) -> tuple[Path, int]:
     if not 1 <= parallel <= 8 or not prior_dir:
         raise ProjectError("Choose --parallel 1–8 and --prior-dir from campaign 5.")
@@ -391,9 +451,10 @@ async def campaign(
     project_data = next(
         (item["data"] for item in source["snapshot"]["sources"] if item["kind"] == "project"), {}
     )
-    commission = {key: project_data.get(key) for key in (
-        "title", "problem", "investigation_type", "paper_requirements"
-    )}
+    commission = {
+        key: project_data.get(key)
+        for key in ("title", "problem", "investigation_type", "paper_requirements")
+    }
     memory_guard.require_capacity()
     binding = await auth_context()
     config = await configuration(view=view, context=binding)
@@ -414,16 +475,27 @@ async def campaign(
     directory = _output_directory(path, number, output_dir)
     runner = ManuscriptCampaign(directory, path, view.project.id, binding, config, parallel, resume)
     metadata = {
-        "experiment": NAME, "paper_number": number, "baseline_sha256": BASELINE_SHA,
-        "git_commit": _git_revision(), "model": config["model"],
-        "thinking": config["reasoning_effort"], "parallel": parallel,
-        "arms": ARMS, "replicates": REPLICATES, "new_authoring_trials": len(ARMS) * REPLICATES,
-        "planned_trials": len(ARMS) * REPLICATES, "planned_calls_max": 1 + 4 * len(ARMS) * REPLICATES,
-        "control_sha256": digest(prior), "prior_dir": prior_dir, "prior_arm": CONTROL,
+        "experiment": NAME,
+        "paper_number": number,
+        "baseline_sha256": BASELINE_SHA,
+        "git_commit": _git_revision(),
+        "model": config["model"],
+        "thinking": config["reasoning_effort"],
+        "parallel": parallel,
+        "arms": ARMS,
+        "replicates": REPLICATES,
+        "new_authoring_trials": len(ARMS) * REPLICATES,
+        "planned_trials": len(ARMS) * REPLICATES,
+        "planned_calls_max": 1 + 4 * len(ARMS) * REPLICATES,
+        "control_sha256": digest(prior),
+        "prior_dir": prior_dir,
+        "prior_arm": CONTROL,
         "scope": "five substantive sections only; tables and other paper components excluded",
-        "commission": commission, "status": "started",
+        "commission": commission,
+        "status": "started",
         "metric": "accepted substantial wins against original and frozen C5 control",
-        "original_diagnostics": markers(original), "prior_diagnostics": markers(prior),
+        "original_diagnostics": markers(original),
+        "prior_diagnostics": markers(prior),
     }
     _write_json(directory / "metadata.json", metadata)
     (directory / "original.md").write_text(original + "\n", encoding="utf-8")
@@ -434,22 +506,32 @@ async def campaign(
         # The unguided arms need not wait for the common planning call.
         async def planned_trials() -> list[Any]:
             response = await runner.call(
-                "whole-plan", PLAN, {"reference_narrative": original, "commission": commission},
+                "whole-plan",
+                PLAN,
+                {"reference_narrative": original, "commission": commission},
                 ExpositionPlan,
             )
             plan = response if isinstance(response, ExpositionPlan) else None
             if plan is not None:
                 _write_json(directory / "exposition-plan.json", plan.model_dump(mode="json"))
-            return await asyncio.gather(*(
-                runner.trial(arm, i, original, prior, commission, plan)
-                for arm, i in specs if arm.startswith("planned")
-            ), return_exceptions=True)
+            return await asyncio.gather(
+                *(
+                    runner.trial(arm, i, original, prior, commission, plan)
+                    for arm, i in specs
+                    if arm.startswith("planned")
+                ),
+                return_exceptions=True,
+            )
 
         unguided, guided = await asyncio.gather(
-            asyncio.gather(*(
-                runner.trial(arm, i, original, prior, commission, None)
-                for arm, i in specs if not arm.startswith("planned")
-            ), return_exceptions=True),
+            asyncio.gather(
+                *(
+                    runner.trial(arm, i, original, prior, commission, None)
+                    for arm, i in specs
+                    if not arm.startswith("planned")
+                ),
+                return_exceptions=True,
+            ),
             planned_trials(),
         )
     finally:
@@ -469,8 +551,9 @@ async def campaign(
     summary = summarize(cases)
     unavailable = sum(row["unavailable"] for row in summary.values())
     usage = {
-        field: sum(receipt.get("usage", {}).get(field, 0) or 0
-                   for receipt in runner.receipts.values())
+        field: sum(
+            receipt.get("usage", {}).get(field, 0) or 0 for receipt in runner.receipts.values()
+        )
         for field in ("input_tokens", "output_tokens", "estimated_cost_usd")
     }
     metadata.update(
@@ -478,15 +561,33 @@ async def campaign(
         elapsed_seconds=round(monotonic() - runner.started, 2),
         new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
         reused_calls=sum(r["status"] == "reused" for r in runner.receipts.values()),
-        usage=usage, unjudged_trials=unavailable,
+        usage=usage,
+        unjudged_trials=unavailable,
     )
     _write_json(directory / "metadata.json", metadata)
     _write_json(directory / "metrics.json", {"summary": summary, "trials": cases})
     lines = [
         "# C6: Whole-manuscript prose campaign",
-        "", "## Run metadata", "", _json(metadata), "", "## Results", "", _json(summary),
-        "", "## Trial judgments", "", _json(cases),
-        "", "## Original narrative", "", original, "", "## C5 control", "", prior,
+        "",
+        "## Run metadata",
+        "",
+        _json(metadata),
+        "",
+        "## Results",
+        "",
+        _json(summary),
+        "",
+        "## Trial judgments",
+        "",
+        _json(cases),
+        "",
+        "## Original narrative",
+        "",
+        original,
+        "",
+        "## C5 control",
+        "",
+        prior,
     ]
     for case in cases:
         candidate = directory / case["trial"] / "manuscript.md"
@@ -499,8 +600,12 @@ async def campaign(
 
 
 def run(
-    path: str, number: int, output_dir: str | None, parallel: int,
-    prior_dir: str | None, resume_dir: str | None,
+    path: str,
+    number: int,
+    output_dir: str | None,
+    parallel: int,
+    prior_dir: str | None,
+    resume_dir: str | None,
 ) -> int:
     from sigma.local_config import load_local_config
 

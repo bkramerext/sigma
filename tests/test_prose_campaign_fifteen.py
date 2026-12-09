@@ -1,4 +1,5 @@
 """Check the C15 preservation gate independently of provider access."""
+
 from copy import deepcopy
 
 from sigma.prose_campaign_fifteen import PROTECTED_HASHES, REPAIRS, preservation_gate
@@ -13,8 +14,10 @@ def fixture():
         "comparisons": {str(i): "tie" for i in range(5)},
     }
     audit = {
-        "valid": True, "comparisons": {"personification": "tie"},
-        "introduced_defects": {}, "residual_known_defect": False,
+        "valid": True,
+        "comparisons": {"personification": "tie"},
+        "introduced_defects": {},
+        "residual_known_defect": False,
     }
     return case, audit
 

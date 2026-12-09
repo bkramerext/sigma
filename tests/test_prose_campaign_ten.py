@@ -1,4 +1,5 @@
 """Provider-free tests for C10 comparison and candidate acceptance."""
+
 import unittest
 
 from sigma.prose_campaign_five import PurposeVerdict, PurposeVerdicts
@@ -19,22 +20,38 @@ class ReaderRefinementTests(unittest.TestCase):
     def test_advance_requires_no_new_misunderstanding_or_warnings(self):
         key = {"candidate_side": "B", "good_side": "A"}
         review = ReaderReview(
-            style=StyleVerdicts(verdicts=[
-                StyleVerdict(id="real", preference="B", magnitude="substantial", reason="better"),
-                StyleVerdict(id="identity", preference="tie", magnitude="tie", reason="same"),
-                StyleVerdict(id="degraded", preference="A", magnitude="substantial", reason="repeat"),
-            ]),
-            purpose=PurposeVerdicts(verdicts=[
-                self.verdict(i, "fail" if i in {"false_content", "cal_material"} else "pass")
-                for i in ("A", "B", "identity", "false_content", "cal_safe", "cal_material")
-            ]),
+            style=StyleVerdicts(
+                verdicts=[
+                    StyleVerdict(
+                        id="real", preference="B", magnitude="substantial", reason="better"
+                    ),
+                    StyleVerdict(id="identity", preference="tie", magnitude="tie", reason="same"),
+                    StyleVerdict(
+                        id="degraded", preference="A", magnitude="substantial", reason="repeat"
+                    ),
+                ]
+            ),
+            purpose=PurposeVerdicts(
+                verdicts=[
+                    self.verdict(i, "fail" if i in {"false_content", "cal_material"} else "pass")
+                    for i in ("A", "B", "identity", "false_content", "cal_safe", "cal_material")
+                ]
+            ),
             readings=[
-                ReaderPath(side=s, takeaways=["insight"], material_misunderstandings=[],
-                           unnecessary_reasoning=[]) for s in ("A", "B")
+                ReaderPath(
+                    side=s,
+                    takeaways=["insight"],
+                    material_misunderstandings=[],
+                    unnecessary_reasoning=[],
+                )
+                for s in ("A", "B")
             ],
-            comprehension_preference="tie", progression_preference="B",
-            economy_preference="B", naturalness_preference="B",
-            persuasive_force_preference="B", comparison_reason="fixture",
+            comprehension_preference="tie",
+            progression_preference="B",
+            economy_preference="B",
+            naturalness_preference="B",
+            persuasive_force_preference="B",
+            comparison_reason="fixture",
         )
         self.assertTrue(assessment(review, key, [], [])["advance"])
         self.assertFalse(assessment(review, key, ["C999"], [])["advance"])
@@ -45,7 +62,12 @@ class ReaderRefinementTests(unittest.TestCase):
     @staticmethod
     def verdict(identifier, status):
         return PurposeVerdict(
-            id=identifier, accuracy=status, coverage=status, usefulness="high",
-            accuracy_reason="fixture", consequential_omissions=[], permissible_omissions=[],
+            id=identifier,
+            accuracy=status,
+            coverage=status,
+            usefulness="high",
+            accuracy_reason="fixture",
+            consequential_omissions=[],
+            permissible_omissions=[],
             usefulness_reason="fixture",
         )

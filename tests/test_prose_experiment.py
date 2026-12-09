@@ -1,12 +1,29 @@
 """Provider-free tests of the preregistered prose experiment metric."""
+
 import unittest
 
 from sigma import papers
 from sigma.projects import ProjectError
 from sigma.prose_experiment import (
-    Alternatives, Ledgers, PairVerdict, PairVerdicts, Rating, Ratings, blind, metrics,
-    compact_pairs, pair_metrics, pair_packets, section_cluster, section_citations,
-    Omission, PurposeRevision, STYLE_EXEMPLARS, TARGETED_EDIT, TRANSFER_EDIT, validate_omissions,
+    Alternatives,
+    Ledgers,
+    PairVerdict,
+    PairVerdicts,
+    Rating,
+    Ratings,
+    blind,
+    metrics,
+    compact_pairs,
+    pair_metrics,
+    pair_packets,
+    section_cluster,
+    section_citations,
+    Omission,
+    PurposeRevision,
+    STYLE_EXEMPLARS,
+    TARGETED_EDIT,
+    TRANSFER_EDIT,
+    validate_omissions,
 )
 
 
@@ -39,15 +56,18 @@ class ProseStudyTests(unittest.TestCase):
         verdicts = []
         for identifier, pair in key.items():
             a, b = pair["A"], pair["B"]
-            verdicts.append(PairVerdict(
-                id=identifier,
-                fidelity_a="fail" if a == "reconstruction" else "pass",
-                fidelity_b="fail" if b == "reconstruction" else "pass",
-                fidelity_reason_a="fixture", fidelity_reason_b="fixture",
-                preference="tie" if a == b else "A",
-                magnitude="tie" if a == b else "substantial",
-                editorial_reason="fixture",
-            ))
+            verdicts.append(
+                PairVerdict(
+                    id=identifier,
+                    fidelity_a="fail" if a == "reconstruction" else "pass",
+                    fidelity_b="fail" if b == "reconstruction" else "pass",
+                    fidelity_reason_a="fixture",
+                    fidelity_reason_b="fixture",
+                    preference="tie" if a == b else "A",
+                    magnitude="tie" if a == b else "substantial",
+                    editorial_reason="fixture",
+                )
+            )
         result = pair_metrics(PairVerdicts(verdicts=verdicts), key, versions)
         self.assertTrue(result["calibration_passed"])
         self.assertEqual(
@@ -67,10 +87,14 @@ class ProseStudyTests(unittest.TestCase):
         self.assertEqual(len(packets), 4)
         verdicts = [
             PairVerdict(
-                id=identifier, fidelity_a="pass",
+                id=identifier,
+                fidelity_a="pass",
                 fidelity_b="fail" if pair["B"] == "fidelity_control" else "pass",
-                fidelity_reason_a="fixture", fidelity_reason_b="fixture",
-                preference="tie", magnitude="tie", editorial_reason="fixture",
+                fidelity_reason_a="fixture",
+                fidelity_reason_b="fixture",
+                preference="tie",
+                magnitude="tie",
+                editorial_reason="fixture",
             )
             for identifier, pair in key.items()
         ]
@@ -97,10 +121,9 @@ class ProseStudyTests(unittest.TestCase):
             self.assertEqual(before["id"], after["id"])
 
     def test_transfer_cluster_and_control(self):
-        draft = {"sections": [
-            {"heading": str(i), "paragraphs": [f"Text {i} [C{i}]"]}
-            for i in range(4)
-        ]}
+        draft = {
+            "sections": [{"heading": str(i), "paragraphs": [f"Text {i} [C{i}]"]} for i in range(4)]
+        }
         cluster = section_cluster(draft, start=2)
         self.assertNotIn("Text 0", cluster)
         self.assertIn("Text 2", cluster)
@@ -134,9 +157,9 @@ class ProseStudyTests(unittest.TestCase):
         packets, key = pair_packets(rows, versions, "style_edit")
         self.assertEqual(len(packets), 4)
         self.assertEqual(len(key), 4)
-        self.assertTrue(any(
-            {row["A"], row["B"]} == {"purpose_edit", "style_edit"} for row in key.values()
-        ))
+        self.assertTrue(
+            any({row["A"], row["B"]} == {"purpose_edit", "style_edit"} for row in key.values())
+        )
 
     def test_omission_audit_is_grounded(self):
         item = Omission(
@@ -147,10 +170,12 @@ class ProseStudyTests(unittest.TestCase):
             validate_omissions([item], "Different source.")
 
     def test_section_cluster_control(self):
-        draft = {"sections": [
-            {"heading": "First", "paragraphs": ["one", "two", "three", "four", "five [C1]"]},
-            {"heading": "Second", "paragraphs": ["a", "b", "c", "d", "e", "f [C2]"]},
-        ]}
+        draft = {
+            "sections": [
+                {"heading": "First", "paragraphs": ["one", "two", "three", "four", "five [C1]"]},
+                {"heading": "Second", "paragraphs": ["a", "b", "c", "d", "e", "f [C2]"]},
+            ]
+        }
         before = section_cluster(draft)
         after = section_cluster(draft, {"s2": "revised [C1]", "s3": "edited [C2]"})
         self.assertIn("## First", before)
@@ -181,12 +206,19 @@ class ProseStudyTests(unittest.TestCase):
         ratings = []
         for label, method in key["s1"].items():
             value = 2 if method == "original" else 4
-            ratings.append(Rating(
-                id="s1", option=label,
-                fidelity="fail" if method == "demonstration" else "pass",
-                fidelity_reason="fixture", clarity=value, naturalness=value,
-                density=value, coherence=value, editorial_reason="fixture",
-            ))
+            ratings.append(
+                Rating(
+                    id="s1",
+                    option=label,
+                    fidelity="fail" if method == "demonstration" else "pass",
+                    fidelity_reason="fixture",
+                    clarity=value,
+                    naturalness=value,
+                    density=value,
+                    coherence=value,
+                    editorial_reason="fixture",
+                )
+            )
         result = metrics(Ratings(ratings=ratings), key, versions)["summary"]
         self.assertEqual(result["original"]["mean_quality"], 50)
         self.assertEqual(result["direct"]["mean_gated_quality"], 100)

@@ -3,6 +3,7 @@
 Cross two frozen selective seeds with surgical and integrated restoration.
 Reassess both seeds and the strict brief independently using campaign 2's judges.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -79,7 +80,9 @@ def prompt(arm: str) -> str:
 
 
 def load_control(
-    root: Path, blocks: list[dict[str, Any]], config: dict[str, Any],
+    root: Path,
+    blocks: list[dict[str, Any]],
+    config: dict[str, Any],
 ) -> dict[str, dict[str, Any]]:
     metadata = json.loads((root / "metadata.json").read_text(encoding="utf-8"))
     if (
@@ -119,12 +122,15 @@ def load_control(
 
 
 def repair_packet(
-    block: dict[str, Any], commission: dict[str, Any],
-    control: dict[str, Any], arm: str,
+    block: dict[str, Any],
+    commission: dict[str, Any],
+    control: dict[str, Any],
+    arm: str,
 ) -> dict[str, Any]:
     seed = seed_for(arm)
     return {
-        "commission": commission, "reference_section": block["original"],
+        "commission": commission,
+        "reference_section": block["original"],
         "selective_draft": control["versions"][seed],
         "prior_fidelity_diagnostic": control["diagnostics"][seed],
         "unchanged_tables": block["tables"],
@@ -133,7 +139,10 @@ def repair_packet(
 
 class RestorationCampaign(Campaign):
     async def run_block(
-        self, block: dict[str, Any], commission: dict[str, Any], control: dict[str, Any],
+        self,
+        block: dict[str, Any],
+        commission: dict[str, Any],
+        control: dict[str, Any],
     ) -> dict[str, Any]:
         pid = block["id"]
         source = block["original"]
@@ -143,11 +152,17 @@ class RestorationCampaign(Campaign):
         versions = {"original": source, **control["versions"]}
         _write_json(folder / "versions.json", versions)
         cases = {
-            arm: {"section": pid, "arm": arm, "original_words": len(source.split()),
-                  "style": "unavailable", "fidelity": "unavailable",
-                  "faithful_substantial_win": False}
+            arm: {
+                "section": pid,
+                "arm": arm,
+                "original_words": len(source.split()),
+                "style": "unavailable",
+                "fidelity": "unavailable",
+                "faithful_substantial_win": False,
+            }
             for arm in ALL_ARMS
         }
+
         async def author(arm: str) -> None:
             packet = repair_packet(block, commission, control, arm)
             result = await self.call(f"{pid}-{arm}", prompt(arm), packet, AuthoredSection)
@@ -187,8 +202,10 @@ class RestorationCampaign(Campaign):
                 self.call(f"{pid}-fidelity-{index}", FIDELITY, fidelity_packet, FidelityVerdicts),
             )
             calibrated = evaluate(
-                key, st if isinstance(st, StyleVerdicts) else None,
-                fi if isinstance(fi, FidelityVerdicts) else None, cases,
+                key,
+                st if isinstance(st, StyleVerdicts) else None,
+                fi if isinstance(fi, FidelityVerdicts) else None,
+                cases,
             )
             _write_json(folder / f"judge-{index}-calibration.json", calibrated)
 
@@ -201,9 +218,10 @@ class RestorationCampaign(Campaign):
         )
         result = {"section": pid, "trials": list(cases.values()), "versions": versions}
         _write_json(folder / "result.json", result)
-        self.log(f"SECTION {pid}: " + ", ".join(
-            f"{arm}={cases[arm]['style']}/{cases[arm]['fidelity']}" for arm in ALL_ARMS
-        ))
+        self.log(
+            f"SECTION {pid}: "
+            + ", ".join(f"{arm}={cases[arm]['style']}/{cases[arm]['fidelity']}" for arm in ALL_ARMS)
+        )
         return result
 
 
@@ -216,8 +234,12 @@ def summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
             "style": {
                 outcome: sum(row.get("style") == outcome for row in rows)
                 for outcome in (
-                    "substantial_win", "marginal_win", "tie", "marginal_loss",
-                    "substantial_loss", "unavailable",
+                    "substantial_win",
+                    "marginal_win",
+                    "tie",
+                    "marginal_loss",
+                    "substantial_loss",
+                    "unavailable",
                 )
             },
             "fidelity": {
@@ -234,8 +256,12 @@ def summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 async def campaign(
-    path: str, number: int, output_dir: str | None, parallel: int,
-    prior_dir: str | None, resume_dir: str | None,
+    path: str,
+    number: int,
+    output_dir: str | None,
+    parallel: int,
+    prior_dir: str | None,
+    resume_dir: str | None,
 ) -> tuple[Path, int]:
     if not 1 <= parallel <= 8 or not prior_dir:
         raise ProjectError("Choose --parallel 1–8 and --prior-dir from campaign 2.")
@@ -251,9 +277,10 @@ async def campaign(
     project_data = next(
         (item["data"] for item in source["snapshot"]["sources"] if item["kind"] == "project"), {}
     )
-    commission = {key: project_data.get(key) for key in (
-        "title", "problem", "investigation_type", "paper_requirements"
-    )}
+    commission = {
+        key: project_data.get(key)
+        for key in ("title", "problem", "investigation_type", "paper_requirements")
+    }
     memory_guard.require_capacity()
     binding = await auth_context()
     config = await configuration(view=view, context=binding)
@@ -272,16 +299,25 @@ async def campaign(
         ):
             raise ProjectError("Resume directory is not a matching campaign 3 run.")
     directory = _output_directory(path, number, output_dir)
-    runner = RestorationCampaign(directory, path, view.project.id, binding, config, parallel, resume)
+    runner = RestorationCampaign(
+        directory, path, view.project.id, binding, config, parallel, resume
+    )
     metadata = {
-        "experiment": NAME, "paper_number": number, "baseline_sha256": BASELINE_SHA,
-        "git_commit": _git_revision(), "model": config["model"],
-        "thinking": config["reasoning_effort"], "parallel": parallel,
-        "arms": ALL_ARMS, "new_authoring_trials": len(blocks) * len(ARMS),
+        "experiment": NAME,
+        "paper_number": number,
+        "baseline_sha256": BASELINE_SHA,
+        "git_commit": _git_revision(),
+        "model": config["model"],
+        "thinking": config["reasoning_effort"],
+        "parallel": parallel,
+        "arms": ALL_ARMS,
+        "new_authoring_trials": len(blocks) * len(ARMS),
         "planned_trials": len(blocks) * len(ALL_ARMS),
         "planned_calls_max": len(blocks) * (len(ARMS) + 6),
-        "control_sha256": digest(controls), "prior_dir": prior_dir,
-        "commission": commission, "status": "started",
+        "control_sha256": digest(controls),
+        "prior_dir": prior_dir,
+        "commission": commission,
+        "status": "started",
         "metric": "independent calibrated style preferences and fidelity verdicts",
     }
     _write_json(directory / "metadata.json", metadata)
@@ -301,19 +337,25 @@ async def campaign(
     for block, result in zip(blocks, results, strict=True):
         if isinstance(result, BaseException):
             failures[block["id"]] = type(result).__name__
-            cases.extend({
-                "section": block["id"], "arm": arm,
-                "style": "unavailable", "fidelity": "unavailable",
-                "original_words": len(block["original"].split()),
-                "faithful_substantial_win": False,
-            } for arm in ALL_ARMS)
+            cases.extend(
+                {
+                    "section": block["id"],
+                    "arm": arm,
+                    "style": "unavailable",
+                    "fidelity": "unavailable",
+                    "original_words": len(block["original"].split()),
+                    "faithful_substantial_win": False,
+                }
+                for arm in ALL_ARMS
+            )
         else:
             completed.append(result)
             cases.extend(result["trials"])
     summary = summarize(cases)
     usage = {
-        field: sum(receipt.get("usage", {}).get(field, 0) or 0
-                   for receipt in runner.receipts.values())
+        field: sum(
+            receipt.get("usage", {}).get(field, 0) or 0 for receipt in runner.receipts.values()
+        )
         for field in ("input_tokens", "output_tokens", "estimated_cost_usd")
     }
     unavailable = sum(
@@ -324,15 +366,27 @@ async def campaign(
         elapsed_seconds=round(monotonic() - runner.started, 2),
         new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
         reused_calls=sum(r["status"] == "reused" for r in runner.receipts.values()),
-        usage=usage, unjudged_trials=unavailable, failed_sections=failures,
+        usage=usage,
+        unjudged_trials=unavailable,
+        failed_sections=failures,
     )
     _write_json(directory / "metadata.json", metadata)
     _write_json(directory / "metrics.json", {"summary": summary, "trials": cases})
     _write_json(directory / "results.json", completed)
     lines = [
         "# Campaign 3: selective draft × restoration method",
-        "", "## Run metadata", "", _json(metadata), "", "## Results", "", _json(summary),
-        "", "## Per-trial judgments", "", _json(cases),
+        "",
+        "## Run metadata",
+        "",
+        _json(metadata),
+        "",
+        "## Results",
+        "",
+        _json(summary),
+        "",
+        "## Per-trial judgments",
+        "",
+        _json(cases),
     ]
     for result in completed:
         lines.extend(["", f"## {result['section']}"])
@@ -345,8 +399,12 @@ async def campaign(
 
 
 def run(
-    path: str, number: int, output_dir: str | None, parallel: int,
-    prior_dir: str | None, resume_dir: str | None,
+    path: str,
+    number: int,
+    output_dir: str | None,
+    parallel: int,
+    prior_dir: str | None,
+    resume_dir: str | None,
 ) -> int:
     from sigma.local_config import load_local_config
 

@@ -2,6 +2,7 @@
 
 One calibrated review against C21, with the original evidence boundary.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -80,10 +81,14 @@ def repair(source: dict):
         if paragraphs[paragraph].count(anchor) != 1:
             raise ProjectError(f"Unexpected C22 repair anchor at {section + 1}/{paragraph + 1}.")
         paragraphs[paragraph] = paragraphs[paragraph].replace(anchor, replacement, 1)
-        edits.append({
-            "section": section + 1, "paragraph": paragraph + 1,
-            "before": anchor, "after": replacement,
-        })
+        edits.append(
+            {
+                "section": section + 1,
+                "paragraph": paragraph + 1,
+                "before": anchor,
+                "after": replacement,
+            }
+        )
     if any(quote in reading_text(candidate) for quote in (DEFECT, LEGAL, RECORD)):
         raise ProjectError("A targeted redundancy survived C22.")
     return candidate, edits
@@ -106,9 +111,10 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
         raise ProjectError("Original Paper 17 has changed.")
     package = source["snapshot"]
     project_data = next((s["data"] for s in package["sources"] if s["kind"] == "project"), {})
-    commission = {k: project_data.get(k) for k in (
-        "title", "problem", "investigation_type", "paper_requirements"
-    )}
+    commission = {
+        k: project_data.get(k)
+        for k in ("title", "problem", "investigation_type", "paper_requirements")
+    }
     memory_guard.require_capacity()
     binding = await auth_context()
     config = await configuration(view=view, context=binding)
@@ -129,9 +135,13 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
     if new_warnings or added:
         raise ProjectError("C22 deterministic validation failed before review.")
     identity = {
-        "experiment": NAME, "baseline_sha256": BASELINE_SHA, "working_sha256": C21_SHA,
-        "accepted_incumbent_sha256": C15_SHA, "candidate_sha256": digest(candidate),
-        "model": config["model"], "thinking": config["reasoning_effort"],
+        "experiment": NAME,
+        "baseline_sha256": BASELINE_SHA,
+        "working_sha256": C21_SHA,
+        "accepted_incumbent_sha256": C15_SHA,
+        "candidate_sha256": digest(candidate),
+        "model": config["model"],
+        "thinking": config["reasoning_effort"],
     }
     resume = Path(resume_dir).expanduser().resolve() if resume_dir else None
     if resume:
@@ -141,16 +151,26 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
     directory = _output_directory(path, number, output_dir)
     runner = Campaign(directory, path, view.project.id, binding, config, 1, resume)
     metadata = {
-        **identity, "git_commit": _git_revision(), "paper_number": number,
-        "baseline_trial": "C21 verified proposal", "parallel": 1, "planned_calls_max": 1,
-        "status": "started", "commission": commission, "input_bytes": INPUT_BYTES,
-        "original_diagnostics": markers(reference), "baseline_diagnostics": markers(working),
+        **identity,
+        "git_commit": _git_revision(),
+        "paper_number": number,
+        "baseline_trial": "C21 verified proposal",
+        "parallel": 1,
+        "planned_calls_max": 1,
+        "status": "started",
+        "commission": commission,
+        "input_bytes": INPUT_BYTES,
+        "original_diagnostics": markers(reference),
+        "baseline_diagnostics": markers(working),
         "proposal_diagnostics": markers(reading_text(proposal)),
     }
     _write_json(directory / "metadata.json", metadata)
     for name, value in (
-        ("original", original), ("baseline", proposal), ("incumbent", incumbent),
-        ("revised", candidate), ("edits", edits),
+        ("original", original),
+        ("baseline", proposal),
+        ("incumbent", incumbent),
+        ("revised", candidate),
+        ("edits", edits),
     ):
         _write_json(directory / f"{name}.json", value)
     (directory / "baseline.md").write_text(working + "\n", encoding="utf-8")
@@ -163,39 +183,59 @@ async def campaign(path, number, output_dir, prior_dir, resume_dir):
     heartbeat = asyncio.create_task(runner.heartbeat())
     try:
         review = await runner.call(
-            "review", REVIEW + """
+            "review",
+            REVIEW
+            + """
 Audit all fourteen categories across the complete publication for actual
 residual defects, even those shared by both paths. Distinguish necessary
 conditions and consequential uncertainty from obvious qualifications.
 Keep the full evidence boundary, original claims and substantive reasoning.
 Evaluate independently without presuming either path is preferable.
-""", pp, FullReview, max_input_bytes=INPUT_BYTES,
+""",
+            pp,
+            FullReview,
+            max_input_bytes=INPUT_BYTES,
         )
         case = assessment(
             review if isinstance(review, FullReview) else None,
-            key, added, new_warnings, targeted=True,
+            key,
+            added,
+            new_warnings,
+            targeted=True,
         )
         audit = (
             antipattern_gate(review, key, pp)
-            if isinstance(review, FullReview) else {"valid": False, "passed": False}
+            if isinstance(review, FullReview)
+            else {"valid": False, "passed": False}
         )
         residual = (
             absolute_gate(review, key, pp)
-            if isinstance(review, FullReview) else {"valid": False, "passed": False}
+            if isinstance(review, FullReview)
+            else {"valid": False, "passed": False}
         )
         passed = bool(
-            case.get("advance") and audit.get("passed")
-            and preservation_gate(case, audit) and all_clear(residual)
+            case.get("advance")
+            and audit.get("passed")
+            and preservation_gate(case, audit)
+            and all_clear(residual)
         )
         case.update(
-            advance=passed, status="accepted" if passed else (
-                "not_advanced" if case.get("calibrated") and audit.get("valid")
-                and residual.get("valid") else "unavailable"
+            advance=passed,
+            status="accepted"
+            if passed
+            else (
+                "not_advanced"
+                if case.get("calibrated") and audit.get("valid") and residual.get("valid")
+                else "unavailable"
             ),
-            structure="pass", antipattern_audit=audit, absolute_audit=residual,
+            structure="pass",
+            antipattern_audit=audit,
+            absolute_audit=residual,
             all_categories_clear=all_clear(residual),
-            diagnostics=markers(revised), new_validation_warnings=new_warnings,
-            added_citations=added, candidate_sha256=digest(candidate),
+            diagnostics=markers(revised),
+            new_validation_warnings=new_warnings,
+            added_citations=added,
+            candidate_sha256=digest(candidate),
         )
         if passed:
             _write_json(directory / "accepted.json", candidate)
@@ -208,17 +248,24 @@ Evaluate independently without presuming either path is preferable.
         for field in ("input_tokens", "output_tokens", "estimated_cost_usd")
     }
     metadata.update(
-        status=case["status"], elapsed_seconds=round(monotonic() - runner.started, 2),
-        usage=usage, new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
+        status=case["status"],
+        elapsed_seconds=round(monotonic() - runner.started, 2),
+        usage=usage,
+        new_calls=sum(r["status"] != "reused" for r in runner.receipts.values()),
         reused_calls=sum(r["status"] == "reused" for r in runner.receipts.values()),
         baseline_advanced=case["advance"],
     )
     _write_json(directory / "metadata.json", metadata)
     report = directory / "review.md"
     report.write_text(
-        "# C22: zero residual defects\n\n" + _json(metadata)
-        + "\n\n" + _json(case) + "\n\n## C21 baseline\n\n" + working
-        + "\n\n## C22 candidate\n\n" + revised,
+        "# C22: zero residual defects\n\n"
+        + _json(metadata)
+        + "\n\n"
+        + _json(case)
+        + "\n\n## C21 baseline\n\n"
+        + working
+        + "\n\n## C22 candidate\n\n"
+        + revised,
         encoding="utf-8",
     )
     runner.log(f"FINAL ONP={case['status']} {usage}")

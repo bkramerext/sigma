@@ -3,6 +3,7 @@
 The demonstration examples are synthetic, not a claim of expert human authorship.
 The judge sees anonymized alternatives, including the original, and a fidelity reference.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -443,7 +444,9 @@ defect. Assess whether the improvements are substantial across both sections.
 """
 
 
-SECTION_JUDGE = PAIR_JUDGE + """
+SECTION_JUDGE = (
+    PAIR_JUDGE
+    + """
 For this two-section experiment, assess the entire combined argument. Do not
 require each original paragraph or sentence to have a one-to-one replacement.
 Reordering, consolidation and removal of duplicated propositions are permissible.
@@ -456,18 +459,21 @@ logical scaffolding is actually gone. Judge the prose, not the formatting.
 Identify specific lost distinctions, rather than simply saying fidelity is
 uncertain. Treat the same text as identical even when paragraph formatting varies.
 """
+)
 
 
 def section_cluster(
-    draft: dict[str, Any], replacements: dict[str, str] | None = None,
-    *, start: int = 0,
+    draft: dict[str, Any],
+    replacements: dict[str, str] | None = None,
+    *,
+    start: int = 0,
 ) -> str:
     if start != 0 and replacements is not None:
         raise ProjectError("Local compression control is defined only for sections 1 and 2.")
     if len(draft["sections"]) < start + 2:
         raise ProjectError("The required two-section cluster is unavailable.")
     parts = []
-    for index, section in enumerate(draft["sections"][start:start + 2]):
+    for index, section in enumerate(draft["sections"][start : start + 2]):
         paragraphs = list(section["paragraphs"])
         if replacements is not None:
             target = "s2" if index == 0 else "s3"
@@ -477,13 +483,16 @@ def section_cluster(
     return "\n\n".join(parts)
 
 
-SECTION_COMPACT_JUDGE = SECTION_JUDGE + """
+SECTION_COMPACT_JUDGE = (
+    SECTION_JUDGE
+    + """
 The input uses a shared text dictionary to avoid duplicating long passages.
 Each row's A, B and source_reference are keys into texts, not the actual prose.
 Resolve all three keys before making any judgment. Evaluate each pair separately
 and return one verdict for every row ID. The shared text keys are arbitrary
 and convey no authorship, preference or quality information.
 """
+)
 
 
 def compact_pairs(packets: list[dict[str, Any]]) -> dict[str, Any]:
@@ -504,7 +513,9 @@ def compact_pairs(packets: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def recover_section_edit(
-    resume_dir: str, versions: dict[str, dict[str, str]], prior_sha: str,
+    resume_dir: str,
+    versions: dict[str, dict[str, str]],
+    prior_sha: str,
 ) -> str:
     root = Path(resume_dir)
     metadata = json.loads((root / "metadata.json").read_text(encoding="utf-8"))
@@ -583,7 +594,8 @@ def prior_versions(
         raise ProjectError(f"Prior experiment is not a complete matching {previous} baseline.")
     for method, passages in versions.items():
         if (
-            not isinstance(passages, dict) or set(passages) != set(original)
+            not isinstance(passages, dict)
+            or set(passages) != set(original)
             or any(not isinstance(text, str) or not text.strip() for text in passages.values())
         ):
             raise ProjectError(f"Invalid prior passages for {method}.")
@@ -591,7 +603,8 @@ def prior_versions(
 
 
 def pair_packets(
-    rows: list[dict[str, Any]], versions: dict[str, dict[str, str]],
+    rows: list[dict[str, Any]],
+    versions: dict[str, dict[str, str]],
     challenger: str = "reconstruction",
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
     rng = random.Random(1306)
@@ -603,8 +616,11 @@ def pair_packets(
     elif challenger == "compression":
         pairs.extend([("original", "reference"), ("reference", challenger)])
     elif challenger == "section_edit":
-        pairs = [("original", "compression_control"), ("original", challenger),
-                 ("compression_control", challenger)]
+        pairs = [
+            ("original", "compression_control"),
+            ("original", challenger),
+            ("compression_control", challenger),
+        ]
     elif challenger in {"transfer_edit", "targeted_edit", "purpose_edit"}:
         pairs = [("original", challenger)]
     elif challenger == "style_edit":
@@ -615,36 +631,54 @@ def pair_packets(
             rng.shuffle(methods)
             identifier = f"pair-{len(key) + 1:02d}"
             key[identifier] = {"passage": row["id"], "A": methods[0], "B": methods[1]}
-            packets.append({
-                "id": identifier,
-                "heading": row["heading"],
-                "source_reference": row["text"],
-                "A": versions[methods[0]][row["id"]],
-                "B": versions[methods[1]][row["id"]],
-            })
+            packets.append(
+                {
+                    "id": identifier,
+                    "heading": row["heading"],
+                    "source_reference": row["text"],
+                    "A": versions[methods[0]][row["id"]],
+                    "B": versions[methods[1]][row["id"]],
+                }
+            )
     row = rows[0]
     identifier = f"pair-{len(key) + 1:02d}"
     key[identifier] = {"passage": row["id"], "A": "original", "B": "original"}
-    packets.append({
-        "id": identifier, "heading": row["heading"], "source_reference": row["text"],
-        "A": row["text"], "B": row["text"],
-    })
+    packets.append(
+        {
+            "id": identifier,
+            "heading": row["heading"],
+            "source_reference": row["text"],
+            "A": row["text"],
+            "B": row["text"],
+        }
+    )
     if challenger in {
-        "question_led", "compression", "section_edit", "transfer_edit", "targeted_edit",
-        "purpose_edit", "style_edit",
+        "question_led",
+        "compression",
+        "section_edit",
+        "transfer_edit",
+        "targeted_edit",
+        "purpose_edit",
+        "style_edit",
     }:
         identifier = f"pair-{len(key) + 1:02d}"
         key[identifier] = {"passage": row["id"], "A": "original", "B": "fidelity_control"}
-        packets.append({
-            "id": identifier, "heading": row["heading"], "source_reference": row["text"],
-            "A": row["text"], "B": "All substantive questions have already been resolved.",
-        })
+        packets.append(
+            {
+                "id": identifier,
+                "heading": row["heading"],
+                "source_reference": row["text"],
+                "A": row["text"],
+                "B": "All substantive questions have already been resolved.",
+            }
+        )
     rng.shuffle(packets)
     return packets, key
 
 
 def pair_metrics(
-    response: PairVerdicts, key: dict[str, dict[str, str]],
+    response: PairVerdicts,
+    key: dict[str, dict[str, str]],
     versions: dict[str, dict[str, str]],
 ) -> dict[str, Any]:
     verdicts = {v.id: v for v in response.verdicts}
@@ -661,7 +695,8 @@ def pair_metrics(
             continue
         if a == b:
             calibration.append(
-                v.preference == "tie" and v.magnitude == "tie"
+                v.preference == "tie"
+                and v.magnitude == "tie"
                 and v.fidelity_a == v.fidelity_b == "pass"
             )
             continue
@@ -672,18 +707,25 @@ def pair_metrics(
         ):
             calibration.append(False)
         winner = (
-            "blocked" if "uncertain" in (v.fidelity_a, v.fidelity_b)
-            else "blocked" if v.fidelity_a == v.fidelity_b == "fail"
-            else b if v.fidelity_a == "fail"
-            else a if v.fidelity_b == "fail"
-            else "tie" if v.preference == "tie" or v.magnitude == "marginal"
+            "blocked"
+            if "uncertain" in (v.fidelity_a, v.fidelity_b)
+            else "blocked"
+            if v.fidelity_a == v.fidelity_b == "fail"
+            else b
+            if v.fidelity_a == "fail"
+            else a
+            if v.fidelity_b == "fail"
+            else "tie"
+            if v.preference == "tie" or v.magnitude == "marginal"
             else mapping[v.preference]
         )
         comparison = " vs ".join(sorted((a, b)))
         bucket = counts.setdefault(comparison, {})
         bucket[winner] = bucket.get(winner, 0) + 1
         comparisons[identifier] = {
-            **v.model_dump(mode="json"), **mapping, "gated_winner": winner,
+            **v.model_dump(mode="json"),
+            **mapping,
+            "gated_winner": winner,
         }
     diagnostics = {}
     for method, passages in versions.items():
@@ -771,15 +813,17 @@ def blind(
         choices = list(versions)
         rng.shuffle(choices)
         key[identifier] = dict(zip(("A", "B", "C"), choices, strict=True))
-        packets.append({
-            "id": identifier,
-            "heading": row["heading"],
-            "source_reference": row["text"],
-            "options": [
-                {"option": label, "text": versions[method][identifier]}
-                for label, method in key[identifier].items()
-            ],
-        })
+        packets.append(
+            {
+                "id": identifier,
+                "heading": row["heading"],
+                "source_reference": row["text"],
+                "options": [
+                    {"option": label, "text": versions[method][identifier]}
+                    for label, method in key[identifier].items()
+                ],
+            }
+        )
     return packets, key
 
 
@@ -811,8 +855,7 @@ def metrics(
             baseline = scores["original"][identifier]["quality"]
             gain = row["quality"] - baseline
             outcome = (
-                "loss" if row["fidelity"] != "pass" or gain < -5
-                else "win" if gain > 5 else "tie"
+                "loss" if row["fidelity"] != "pass" or gain < -5 else "win" if gain > 5 else "tie"
             )
             row["gain"] = gain
             row["outcome_vs_original"] = outcome
@@ -820,9 +863,7 @@ def metrics(
         n = len(cases)
         summary[method] = {
             "mean_quality": round(sum(row["quality"] for row in cases.values()) / n, 2),
-            "mean_gated_quality": round(
-                sum(row["gated_quality"] for row in cases.values()) / n, 2
-            ),
+            "mean_gated_quality": round(sum(row["gated_quality"] for row in cases.values()) / n, 2),
             "fidelity_passes": sum(row["fidelity"] == "pass" for row in cases.values()),
             "passages": n,
             "outcomes_vs_original": outcomes,
@@ -832,8 +873,11 @@ def metrics(
 
 
 async def experiment(
-    path: str, number: int, output_dir: str | None,
-    study: str = "prose-v1", prior_dir: str | None = None,
+    path: str,
+    number: int,
+    output_dir: str | None,
+    study: str = "prose-v1",
+    prior_dir: str | None = None,
     resume_dir: str | None = None,
 ) -> tuple[Path, int]:
     if resume_dir and study != "prose-v5":
@@ -850,8 +894,10 @@ async def experiment(
     versions = {"original": {row["id"]: row["text"] for row in rows}}
     if study in {"prose-v2", "prose-v3", "prose-v4", "prose-v5"}:
         previous = {
-            "prose-v2": "prose-v1", "prose-v3": "prose-v2",
-            "prose-v4": "prose-v3", "prose-v5": "prose-v4",
+            "prose-v2": "prose-v1",
+            "prose-v3": "prose-v2",
+            "prose-v4": "prose-v3",
+            "prose-v5": "prose-v4",
         }[study]
         if not prior_dir:
             raise ProjectError(f"{study} requires --prior-dir from completed {previous}.")
@@ -866,13 +912,18 @@ async def experiment(
     if study in {"prose-v5", "prose-v6", "prose-v7", "prose-v8", "prose-v9"}:
         start = 0 if study == "prose-v5" else 2
         original_cluster = section_cluster(draft, start=start)
-        rows = [{
-            "id": "cluster1", "heading": f"Adjacent sections {start + 1} and {start + 2}",
-            "path": ["sections", start, start + 1], "text": original_cluster,
-        }]
+        rows = [
+            {
+                "id": "cluster1",
+                "heading": f"Adjacent sections {start + 1} and {start + 2}",
+                "path": ["sections", start, start + 1],
+                "text": original_cluster,
+            }
+        ]
         control = (
             {"compression_control": {"cluster1": section_cluster(draft, versions["compression"])}}
-            if study == "prose-v5" else {}
+            if study == "prose-v5"
+            else {}
         )
         versions = {"original": {"cluster1": original_cluster}, **control}
         if study == "prose-v9":
@@ -880,11 +931,14 @@ async def experiment(
             versions = load_purpose_control(prior_dir, original_cluster)
             prior_sha = digest(versions)
         table_context = [
-            {"section": section["heading"], "tables": [
-                {key: table[key] for key in ("caption", "headers", "rows", "claim_ids")}
-                for table in section.get("tables", [])
-            ]}
-            for section in draft["sections"][start:start + 2]
+            {
+                "section": section["heading"],
+                "tables": [
+                    {key: table[key] for key in ("caption", "headers", "rows", "claim_ids")}
+                    for table in section.get("tables", [])
+                ],
+            }
+            for section in draft["sections"][start : start + 2]
         ]
     if resume_dir:
         versions["section_edit"] = {
@@ -930,7 +984,8 @@ async def experiment(
         metadata["unit"] = "two adjacent sections; not comparable to four-passage totals"
         metadata["control"] = (
             "original sections with only v4 s2 and s3 replacements"
-            if study == "prose-v5" else "previously reserved sections, unchanged original"
+            if study == "prose-v5"
+            else "previously reserved sections, unchanged original"
         )
         if study in {"prose-v6", "prose-v7", "prose-v8", "prose-v9"}:
             metadata["reserved_paths"] = []
@@ -963,20 +1018,29 @@ async def experiment(
         schema = "sigma_editorial_study_" + label
         usage: dict[str, Any] = {}
         started = monotonic()
-        trace.event("provider_start", {
-            "call": serial,
-            "schema": schema,
-            "model": config["model"],
-            "thinking": config["reasoning_effort"],
-            "deadline_seconds": papers._long_paper_call_timeout(schema),
-            "payload": packet,
-            "instructions": prompt,
-            "response_schema": papers._paper_response_schema(model),
-        })
+        trace.event(
+            "provider_start",
+            {
+                "call": serial,
+                "schema": schema,
+                "model": config["model"],
+                "thinking": config["reasoning_effort"],
+                "deadline_seconds": papers._long_paper_call_timeout(schema),
+                "payload": packet,
+                "instructions": prompt,
+                "response_schema": papers._paper_response_schema(model),
+            },
+        )
         try:
             response, _ = await papers._provider_structured(
-                packet, binding, config, instructions=prompt, schema_name=schema,
-                response_model=model, project_id=view.project.id, project_path_value=path,
+                packet,
+                binding,
+                config,
+                instructions=prompt,
+                schema_name=schema,
+                response_model=model,
+                project_id=view.project.id,
+                project_path_value=path,
                 usage_sink=usage,
                 on_transport_phase=lambda detail: trace.event(
                     "provider_transport", {"call": serial, "detail": detail}
@@ -986,18 +1050,27 @@ async def experiment(
                 ),
             )
         except (Exception, asyncio.CancelledError) as exc:
-            trace.event("provider_failed", {
-                "call": serial, "error_type": type(exc).__name__,
-                "message": str(exc) if isinstance(exc, ProjectError) else type(exc).__name__,
-                "elapsed_seconds": monotonic() - started,
-            })
+            trace.event(
+                "provider_failed",
+                {
+                    "call": serial,
+                    "error_type": type(exc).__name__,
+                    "message": str(exc) if isinstance(exc, ProjectError) else type(exc).__name__,
+                    "elapsed_seconds": monotonic() - started,
+                },
+            )
             raise
         finally:
             usage_records.append({"method": label, "usage": usage})
-        trace.event("provider_response", {
-            "call": serial, "elapsed_seconds": monotonic() - started,
-            "usage": usage, "response": response.model_dump(mode="json"),
-        })
+        trace.event(
+            "provider_response",
+            {
+                "call": serial,
+                "elapsed_seconds": monotonic() - started,
+                "usage": usage,
+                "response": response.model_dump(mode="json"),
+            },
+        )
         return response
 
     code = 2
@@ -1016,13 +1089,17 @@ async def experiment(
                     trace.line("Recovered existing section rewrite; no generation call needed.")
                 else:
                     generation_packet = {
-                        "commission": commission, "rows": rows, "unchanged_tables": table_context,
+                        "commission": commission,
+                        "rows": rows,
+                        "unchanged_tables": table_context,
                     }
                     if study == "prose-v9":
                         generation_packet["style_exemplars"] = list(STYLE_EXEMPLARS)
                     audited = study in {"prose-v8", "prose-v9"}
                     response = await call(
-                        challenger, prompt, generation_packet,
+                        challenger,
+                        prompt,
+                        generation_packet,
                         PurposeRevision if audited else Alternatives,
                     )
                     if isinstance(response, PurposeRevision) and audited:
@@ -1040,7 +1117,8 @@ async def experiment(
                 _write_json(directory / "blind-review.json", packets)
                 _write_json(directory / "blind-key.json", key)
                 judge_packet = {
-                    "commission": commission, **compact_pairs(packets),
+                    "commission": commission,
+                    **compact_pairs(packets),
                     "unchanged_tables": table_context,
                 }
                 _write_json(directory / "compact-review.json", judge_packet)
@@ -1050,7 +1128,10 @@ async def experiment(
                 elif study in {"prose-v8", "prose-v9"}:
                     judge_prompt += PURPOSE_JUDGE
                 response = await call(
-                    "section_judge", judge_prompt, judge_packet, PairVerdicts,
+                    "section_judge",
+                    judge_prompt,
+                    judge_packet,
+                    PairVerdicts,
                 )
                 if not isinstance(response, PairVerdicts):
                     raise ProjectError("Wrong section-judge response type.")
@@ -1073,8 +1154,11 @@ async def experiment(
                 if study == "prose-v7":
                     results["targeted_edit_structure"] = {
                         method: {
-                            "headings": [line for line in texts["cluster1"].splitlines()
-                                         if line.startswith("## ")],
+                            "headings": [
+                                line
+                                for line in texts["cluster1"].splitlines()
+                                if line.startswith("## ")
+                            ],
                             "paragraphs": sum(
                                 bool(block.strip()) and not block.lstrip().startswith("## ")
                                 for block in texts["cluster1"].split("\n\n")
@@ -1094,7 +1178,9 @@ async def experiment(
                     raise ProjectError("Reference control does not match the development sample.")
                 _write_json(directory / "versions.json", versions)
                 response = await call(
-                    "compression", COMPRESSION, {"commission": commission, "rows": rows},
+                    "compression",
+                    COMPRESSION,
+                    {"commission": commission, "rows": rows},
                     Alternatives,
                 )
                 if not isinstance(response, Alternatives):
@@ -1105,7 +1191,9 @@ async def experiment(
                 _write_json(directory / "blind-review.json", packets)
                 _write_json(directory / "blind-key.json", key)
                 response = await call(
-                    "pair_judge", PAIR_JUDGE, {"commission": commission, "rows": packets},
+                    "pair_judge",
+                    PAIR_JUDGE,
+                    {"commission": commission, "rows": packets},
                     PairVerdicts,
                 )
                 if not isinstance(response, PairVerdicts):
@@ -1130,7 +1218,9 @@ async def experiment(
                         )
                     write_rows.append(target)
                 response = await call(
-                    "question_led", QUESTION_LED, {"commission": commission, "rows": write_rows},
+                    "question_led",
+                    QUESTION_LED,
+                    {"commission": commission, "rows": write_rows},
                     Alternatives,
                 )
                 if not isinstance(response, Alternatives):
@@ -1141,7 +1231,9 @@ async def experiment(
                 _write_json(directory / "blind-review.json", packets)
                 _write_json(directory / "blind-key.json", key)
                 response = await call(
-                    "pair_judge", PAIR_JUDGE, {"commission": commission, "rows": packets},
+                    "pair_judge",
+                    PAIR_JUDGE,
+                    {"commission": commission, "rows": packets},
                     PairVerdicts,
                 )
                 if not isinstance(response, PairVerdicts):
@@ -1154,8 +1246,9 @@ async def experiment(
                 )
                 trace.line(f"CALIBRATION: {results['calibration_passed']}")
             elif study == "prose-v2":
-                response = await call("extract", EXTRACT, {"commission": commission, "rows": rows},
-                                      Ledgers)
+                response = await call(
+                    "extract", EXTRACT, {"commission": commission, "rows": rows}, Ledgers
+                )
                 if not isinstance(response, Ledgers):
                     raise ProjectError("Wrong ledger response type.")
                 ledgers = {row.id: row for row in response.ledgers}
@@ -1173,7 +1266,9 @@ async def experiment(
                     for row in rows
                 ]
                 response = await call(
-                    "reconstruct", RECONSTRUCT, {"commission": commission, "rows": write_rows},
+                    "reconstruct",
+                    RECONSTRUCT,
+                    {"commission": commission, "rows": write_rows},
                     Alternatives,
                 )
                 if not isinstance(response, Alternatives):
@@ -1184,7 +1279,9 @@ async def experiment(
                 _write_json(directory / "blind-review.json", packets)
                 _write_json(directory / "blind-key.json", key)
                 response = await call(
-                    "pair_judge", PAIR_JUDGE, {"commission": commission, "rows": packets},
+                    "pair_judge",
+                    PAIR_JUDGE,
+                    {"commission": commission, "rows": packets},
                     PairVerdicts,
                 )
                 if not isinstance(response, PairVerdicts):
@@ -1198,10 +1295,12 @@ async def experiment(
                 trace.line(f"CALIBRATION: {results['calibration_passed']}")
             else:
                 for method, prompt in (
-                    ("direct", DIRECT), ("demonstration", DIRECT + DEMONSTRATIONS)
+                    ("direct", DIRECT),
+                    ("demonstration", DIRECT + DEMONSTRATIONS),
                 ):
-                    response = await call(method, prompt, {"commission": commission, "rows": rows},
-                                          Alternatives)
+                    response = await call(
+                        method, prompt, {"commission": commission, "rows": rows}, Alternatives
+                    )
                     if not isinstance(response, Alternatives):
                         raise ProjectError("Wrong experiment response type.")
                     versions[method] = check_alternatives(response, rows)
@@ -1210,8 +1309,9 @@ async def experiment(
                 packets, key = blind(rows, versions)
                 _write_json(directory / "blind-review.json", packets)
                 _write_json(directory / "blind-key.json", key)
-                response = await call("judge", JUDGE, {"commission": commission, "rows": packets},
-                                      Ratings)
+                response = await call(
+                    "judge", JUDGE, {"commission": commission, "rows": packets}, Ratings
+                )
                 if not isinstance(response, Ratings):
                     raise ProjectError("Wrong judge response type.")
                 _write_json(directory / "ratings.json", response.model_dump(mode="json"))
@@ -1251,8 +1351,11 @@ async def experiment(
 
 
 def run(
-    path: str, number: int, output_dir: str | None,
-    study: str = "prose-v1", prior_dir: str | None = None,
+    path: str,
+    number: int,
+    output_dir: str | None,
+    study: str = "prose-v1",
+    prior_dir: str | None = None,
     resume_dir: str | None = None,
 ) -> int:
     from sigma.local_config import load_local_config
