@@ -171,9 +171,31 @@ specific reason for each replacement; return empty lists if no safe gains.
 
 DIRECTNESS_AUTHOR = """
 The accepted C12 text already reflects several successful editorial passes.
-Keep those gains. Make at most eight targeted paragraph or heading replacements
-in total, using one-based indices. Leave every other passage and attachment
-unchanged. Narrative growth must not exceed 3 percent. No length target.
+Keep those gains. Inspect EVERY heading and paragraph against the entire
+catalog together. Return replacements for ALL safe, worthwhile improvements
+in this single pass, using one-based indices. There is no edit-count limit.
+Do not rewrite sound passages simply for variety. Leave other text and
+attachments unchanged. Narrative growth must not exceed 3 percent, a guard
+against expansion rather than a word-count target.
+
+Use ordinary professional language throughout. The user explicitly endorsed
+this exact sentence as the positive voice benchmark, which must remain verbatim
+in section 4 paragraph 2:
+"Manila’s refusal can reasonably be understood as defending Philippine authority
+to set its own policy on continued presence at the shoal."
+Study its substantive observation, ordinary wording, concrete actor, and
+meaningful qualification. Do not turn that pattern into another template.
+
+Integrate the rules as a coherent editorial practice. Read the whole argument
+before editing; examine every passage for redundant reasoning, formulaic
+contrast, rhythm, abstractions, artificial symmetry, empty transitions and
+every other catalog category at once. Do not devote the run to only one
+category or stop after a quota. Revise across sections where this improves
+the narrative. In the coverage field, account for every heading (paragraph
+index zero) and paragraph exactly once as "edited" or "retained"; the status
+must match the actual replacement lists. Coverage is an inventory, not a
+requirement to change good writing. Check the final reading path for coherent
+flow, accurate references, and newly introduced rhetorical defects.
 
 The next challenge is sustained direct exposition across paragraphs. Look for
 clusters of independently defensible sentences that collectively read like
@@ -188,7 +210,7 @@ to announce the same point. Prefer a coherent paragraph to piecemeal synonym
 substitution. Do not repeat a qualification already established elsewhere.
 
 The following verified C12 passages are promising opportunities, not required
-edits. Choose the highest-value safe improvements within the budget.
+edits. Choose the highest-value safe improvements across the entire manuscript.
 - Section 1 paragraphs 1-2: multiple "neither...nor" clauses and a stack of
   disclaimers. Preserve the real distinction between urgent concern, blame,
   legal duties, and evidence for care; make the central judgment easier to read.
@@ -223,9 +245,11 @@ class ParagraphEdits(Strict):
     edits: list[ParagraphEdit]
 
 
-def apply_paragraph_edits(original: dict, response: ParagraphEdits) -> dict:
-    """Apply bounded replacements without changing any other draft fields."""
-    if len(response.edits) > MAX_EDITS:
+def apply_paragraph_edits(
+    original: dict, response: ParagraphEdits, *, max_edits: int | None = MAX_EDITS,
+) -> dict:
+    """Apply targeted replacements without changing any other draft fields."""
+    if max_edits is not None and len(response.edits) > max_edits:
         raise ProjectError("Targeted edit budget exceeded.")
     candidate = deepcopy(original)
     seen = set()
@@ -259,11 +283,49 @@ class AntipatternEdits(ParagraphEdits):
     headings: list[HeadingEdit]
 
 
+class CoverageEntry(Strict):
+    section_index: int
+    paragraph_index: int
+    status: Literal["edited", "retained"]
+
+
+class ComprehensiveEdits(AntipatternEdits):
+    coverage: list[CoverageEntry]
+
+
+PROTECTED_VOICE = (
+    "Manila’s refusal can reasonably be understood as defending Philippine authority "
+    "to set its own policy on continued presence at the shoal."
+)
+
+
+def verify_coverage(original: dict, response: ComprehensiveEdits) -> dict:
+    expected = {
+        (i, j)
+        for i, section in enumerate(original["sections"], 1)
+        for j in range(len(section["paragraphs"]) + 1)
+    }
+    edited = {(e.section_index, e.paragraph_index) for e in response.edits}
+    edited.update((e.section_index, 0) for e in response.headings)
+    coverage = {(e.section_index, e.paragraph_index): e.status for e in response.coverage}
+    if len(coverage) != len(response.coverage) or set(coverage) != expected:
+        raise ProjectError("Comprehensive review must cover each heading and paragraph exactly once.")
+    if {key for key, status in coverage.items() if status == "edited"} != edited:
+        raise ProjectError("Coverage does not agree with the actual edits.")
+    return {"reviewed": len(expected), "edited": len(edited), "retained": len(expected - edited)}
+
+
 def apply_antipattern_edits(original: dict, response: AntipatternEdits) -> dict:
-    if len(response.edits) + len(response.headings) > MAX_EDITS:
+    comprehensive = isinstance(response, ComprehensiveEdits)
+    if comprehensive:
+        verify_coverage(original, response)
+    if not comprehensive and len(response.edits) + len(response.headings) > MAX_EDITS:
         raise ProjectError("Combined edit budget exceeded.")
     # Apply paragraph guard once to the complete candidate, including headings.
-    candidate = apply_paragraph_edits(original, ParagraphEdits(edits=response.edits))
+    candidate = apply_paragraph_edits(
+        original, ParagraphEdits(edits=response.edits),
+        max_edits=None if comprehensive else MAX_EDITS,
+    )
     heading_map = {}
     seen = set()
     for edit in response.headings:
@@ -289,6 +351,11 @@ def apply_antipattern_edits(original: dict, response: AntipatternEdits) -> dict:
         markers(narrative(original))["words"] * (100 + MAX_GROWTH_PERCENT)
     ):
         raise ProjectError("Combined revision exceeded the growth guard.")
+    if comprehensive:
+        old_paragraph = original["sections"][3]["paragraphs"][1]
+        new_paragraph = candidate["sections"][3]["paragraphs"][1]
+        if PROTECTED_VOICE not in old_paragraph or PROTECTED_VOICE not in new_paragraph:
+            raise ProjectError("User-endorsed voice benchmark must remain verbatim.")
     return candidate
 
 
@@ -663,7 +730,7 @@ async def campaign(
             ]
         if antipatterns:
             author_prompt = DIRECTNESS_AUTHOR if directness else ANTIPATTERN_AUTHOR
-            author_schema = AntipatternEdits
+            author_schema = ComprehensiveEdits if directness else AntipatternEdits
         response = await runner.call(
             "author", author_prompt, packet, author_schema, max_input_bytes=INPUT_BYTES
         )
@@ -671,6 +738,8 @@ async def campaign(
             targeted and isinstance(response, ParagraphEdits) and not response.edits
             and not getattr(response, "headings", [])
         ):
+            if isinstance(response, ComprehensiveEdits):
+                case["coverage"] = verify_coverage(baseline, response)
             case.update(status="no_edits", structure="unchanged")
         elif isinstance(response, author_schema):
             try:
@@ -703,6 +772,8 @@ async def campaign(
                     review if isinstance(review, ReaderReview) else None,
                     key, added, new_warnings, targeted=targeted,
                 )
+                if isinstance(response, ComprehensiveEdits):
+                    case["coverage"] = verify_coverage(baseline, response)
                 if antipatterns:
                     audit = (
                         antipattern_gate(review, key, pp)
