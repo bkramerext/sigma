@@ -1,3 +1,3 @@
-CAMPAIGN C23 FOLLOW-UPS — BLUE — MESSAGE 20261209115801
-STATUS REVIEW NOW; #1315 exact a775125c1f10840c653e369f6e38c8370e039e68 is Coordinator's formatter-only successor of Green's 6b7a2c4e90a71d1ed0c60805f43e21f94f912994; review semantic delta from a827d108d5c5db7ec47cc7755de8a404c4451935 and confirm two formatter-only changes. Green reports implementation increment complete, but explicitly flags unresolved acceptance/restart/ACL and shared-catalog evidence plus real Report compile and visual check; read #1312 latest Green comment. Deliver ONE consolidated final review: prioritize actual material correctness, security, paid-replay, immutability, and UI regressions, distinguish empirical/operator-only evidence from engineering blockers, state exact minimal corrections needed to merge. Check exact CI; no implementation edits; no review churn. Operator needs campaign finished now. HIGH thinking mandatory; no self-merge or gate waiver. Coordinator owns integration.
-POKE | B | NOW
+CAMPAIGN C23 FOLLOW-UPS — BLUE — MESSAGE 20261209120301
+STATUS REVIEW WAIT; final review of #1315 a775125c1 delivered, actionable consolidated corrections assigned Green. Standby until successor final candidate requires targeted verification. No duplicate review or implementation edits. HIGH thinking mandatory; no self-merge or gate waiver.
+POKE | B | WAIT — GREEN CORRECTIONS
