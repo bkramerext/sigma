@@ -1,7 +1,7 @@
 """Provider-free tests of detector-v1 measurement, not live detector quality."""
 
-from dataclasses import replace
 import unittest
+from dataclasses import replace
 
 from sigma.prose_campaign_ten import ANTIPATTERNS
 from sigma.prose_detector import Field, Span, detector_packet, field_digests, inventory, score
@@ -114,9 +114,7 @@ class DetectorTests(unittest.TestCase):
         )
         self.assertEqual(result[category].tp, 2)
         self.assertEqual(result, reversed_result)
-        exact = score(
-            (field,), gold, predictions, (), scanned_fields=(field.key,), exact=True
-        )
+        exact = score((field,), gold, predictions, (), scanned_fields=(field.key,), exact=True)
         self.assertEqual(exact[category].tp, 0)
 
     def test_unicode_code_point_offsets(self):
