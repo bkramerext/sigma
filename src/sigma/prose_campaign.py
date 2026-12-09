@@ -314,11 +314,25 @@ class Campaign:
         self.binding = binding
         self.config = config
         self.parallel = parallel
-        self.resume = resume
+        self.resume = resume.resolve() if resume is not None else None
         self.semaphore = asyncio.Semaphore(parallel)
         self.active: set[str] = set()
         self.receipts: dict[str, dict[str, Any]] = {}
         self.started = monotonic()
+        # Persist ancestry before creating any job. A missing marker in a legacy
+        # archive is not evidence that its omitted labels were never dispatched.
+        lineage = directory / "resume-lineage.json"
+        _write_json(
+            lineage, {"version": 1, "parent": str(self.resume) if self.resume else None}
+        )
+        with lineage.open("rb") as stream:
+            os.fsync(stream.fileno())
+        for parent in (directory, directory.parent):
+            fd = os.open(parent, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         (directory / "jobs").mkdir()
 
     def log(self, message: str) -> None:
@@ -347,57 +361,110 @@ class Campaign:
         _write_json(folder / "receipt.json", receipt)
         _write_json(self.directory / "receipts.json", self.receipts)
 
+    def _resume_chain(self) -> tuple[list[Path], bool]:
+        """Return newest-first roots and whether an original run is proven."""
+        roots: list[Path] = []
+        seen = {self.directory.resolve()}
+        current = self.resume
+        while current is not None:
+            root = current.resolve(strict=True)
+            if root in seen:
+                raise ValueError("Cyclic resume lineage")
+            seen.add(root)
+            jobs = root / "jobs"
+            if not jobs.is_dir() or jobs.is_symlink():
+                raise ValueError("Missing or invalid prior job inventory")
+            roots.append(root)
+            marker = root / "resume-lineage.json"
+            try:
+                marker.lstat()
+            except FileNotFoundError:
+                # Older campaigns did not consistently record their parents.
+                # Permit verified response reuse, but never infer an absent
+                # job in such a chain is safe to dispatch.
+                return roots, False
+            if marker.is_symlink():
+                raise ValueError("Invalid resume lineage marker")
+            lineage = json.loads(marker.read_text(encoding="utf-8"))
+            if (
+                not isinstance(lineage, dict)
+                or lineage.get("version") != 1
+                or "parent" not in lineage
+            ):
+                raise ValueError("Invalid resume lineage")
+            parent = lineage["parent"]
+            if parent is None:
+                return roots, True
+            if not isinstance(parent, str):
+                raise TypeError("Invalid resume parent type")
+            current = Path(parent)
+            if not current.is_absolute():
+                raise ValueError("Resume parent must be an absolute path")
+        return roots, True
+
+    def _read_prior_response(
+        self, prior: Path, fingerprint: str, model: type[BaseModel]
+    ) -> tuple[BaseModel, dict[str, Any], dict[str, Any]] | None:
+        try:
+            prior.lstat()
+        except FileNotFoundError:
+            return None
+        if not prior.is_dir() or prior.is_symlink():
+            raise ValueError("Invalid prior job directory")
+        old = json.loads((prior / "receipt.json").read_text(encoding="utf-8"))
+        if not isinstance(old, dict) or old.get("request_sha256") != fingerprint:
+            raise ValueError("Saved request digest mismatch")
+        request_path = prior / "request.json"
+        if (
+            request_path.exists()
+            and digest(json.loads(request_path.read_text(encoding="utf-8"))) != fingerprint
+        ):
+            raise ValueError("Saved request content mismatch")
+        if old.get("status") == "queued" and old.get("dispatch_protocol") == 1:
+            # Only the new protocol can prove a persisted queued job was undispatched.
+            if (
+                {path.name for path in prior.iterdir()} == {"request.json", "receipt.json"}
+                and not old.get("usage")
+                and not old.get("response_sha256")
+            ):
+                return None
+            raise ValueError("Ambiguous queued job")
+        trace_failure = (
+            old.get("status") == "failed"
+            and old.get("error_type") == "KeyError"
+            and bool(old.get("response_sha256"))
+        )
+        if old.get("status") not in {"complete", "reused"} and not trace_failure:
+            raise ValueError("Prior dispatch outcome is not safely reusable")
+        saved = json.loads((prior / "response.json").read_text(encoding="utf-8"))
+        response = model.model_validate(saved)
+        if old.get("response_sha256") != digest(saved):
+            raise ValueError("Saved response digest mismatch")
+        original_usage = old.get("original_usage", old.get("usage", {}))
+        if not isinstance(original_usage, dict):
+            raise TypeError("Saved usage is invalid")
+        return response, saved, original_usage
+
     def _resume_response(
         self, label: str, fingerprint: str, model: type[BaseModel]
     ) -> tuple[BaseModel, dict[str, Any], dict[str, Any]] | None:
         if self.resume is None:
             return None
-        jobs = self.resume / "jobs"
-        prior = jobs / label
         try:
-            if not jobs.is_dir() or jobs.is_symlink():
-                raise ValueError("Missing or invalid prior job inventory")
-            try:
-                prior.lstat()
-            except FileNotFoundError:
-                # No prior job directory means this label never began.
-                return None
-            if not prior.is_dir() or prior.is_symlink():
-                raise ValueError("Invalid prior job directory")
-            old = json.loads((prior / "receipt.json").read_text(encoding="utf-8"))
-            if not isinstance(old, dict) or old.get("request_sha256") != fingerprint:
-                raise ValueError("Saved request digest mismatch")
-            request_path = prior / "request.json"
-            if (
-                request_path.exists()
-                and digest(json.loads(request_path.read_text(encoding="utf-8"))) != fingerprint
-            ):
-                raise ValueError("Saved request content mismatch")
-            if old.get("status") == "queued" and old.get("dispatch_protocol") == 1:
-                # Only the new protocol can prove a persisted queued job was undispatched.
-                if (
-                    {path.name for path in prior.iterdir()} == {"request.json", "receipt.json"}
-                    and not old.get("usage")
-                    and not old.get("response_sha256")
-                ):
-                    return None
-                raise ValueError("Ambiguous queued job")
-            trace_failure = (
-                old.get("status") == "failed"
-                and old.get("error_type") == "KeyError"
-                and bool(old.get("response_sha256"))
-            )
-            if old.get("status") not in {"complete", "reused"} and not trace_failure:
-                raise ValueError("Prior dispatch outcome is not safely reusable")
-            saved = json.loads((prior / "response.json").read_text(encoding="utf-8"))
-            response = model.model_validate(saved)
-            if old.get("response_sha256") != digest(saved):
-                raise ValueError("Saved response digest mismatch")
-            original_usage = old.get("original_usage", old.get("usage", {}))
-            if not isinstance(original_usage, dict):
-                raise TypeError("Saved usage is invalid")
-            return response, saved, original_usage
-        except (OSError, ValueError, TypeError, KeyError) as exc:
+            roots, original_proven = self._resume_chain()
+            reusable: tuple[BaseModel, dict[str, Any], dict[str, Any]] | None = None
+            for root in roots:
+                candidate = self._read_prior_response(root / "jobs" / label, fingerprint, model)
+                if candidate is None:
+                    continue
+                if reusable is None:
+                    reusable = candidate
+                elif digest(candidate[1]) != digest(reusable[1]) or candidate[2] != reusable[2]:
+                    raise ValueError("Conflicting saved responses or usage in resume lineage")
+            if reusable is None and not original_proven:
+                raise ValueError("Legacy archive does not prove the job was never dispatched")
+            return reusable
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
             raise ProjectError(
                 f"Prior job {label} cannot be verified; refusing a paid retry."
             ) from exc

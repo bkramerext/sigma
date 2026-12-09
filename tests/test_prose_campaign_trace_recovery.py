@@ -98,9 +98,11 @@ class DispatchSafetyTests(unittest.IsolatedAsyncioTestCase):
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.jobs = self.root / "prior" / "jobs"
-        self.jobs.mkdir(parents=True)
+        prior = self.root / "prior"
+        prior.mkdir()
         self.config = {"model": "fixture", "reasoning_effort": "high"}
+        Campaign(prior, "fixture", "id", {}, self.config, 1, None)
+        self.jobs = prior / "jobs"
         self.packet = {"text": "Original."}
         self.value = {"heading": "Fixture", "paragraphs": ["Better."]}
         self.request = {
@@ -112,10 +114,10 @@ class DispatchSafetyTests(unittest.IsolatedAsyncioTestCase):
             "response_schema": papers._paper_response_schema(AuthoredSection),
         }
 
-    def runner(self, name="new"):
+    def runner(self, name="new", resume=None):
         output = self.root / name
         output.mkdir()
-        return Campaign(output, "fixture", "id", {}, self.config, 1, self.jobs.parent)
+        return Campaign(output, "fixture", "id", {}, self.config, 1, resume or self.jobs.parent)
 
     def prior(self, label, status=None, *, mismatch=False, response=False):
         folder = self.jobs / label
@@ -159,6 +161,68 @@ class DispatchSafetyTests(unittest.IsolatedAsyncioTestCase):
                     await runner.call(label, "fixture", self.packet, AuthoredSection)
                 self.assertEqual(runner.receipts[label]["status"], "blocked")
             provider.assert_not_awaited()
+
+    async def test_chained_resume_inherits_completed_and_unknown_jobs(self):
+        self.prior("complete", "complete", response=True)
+        self.prior("unknown", "dispatch_intent")
+        intermediate = self.runner("intermediate")
+        # Interrupt before the intermediate campaign reaches either label.
+        runner = self.runner(resume=intermediate.directory)
+        with patch.object(papers, "_provider_structured", new_callable=AsyncMock) as provider:
+            result = await runner.call("complete", "fixture", self.packet, AuthoredSection)
+            with self.assertRaisesRegex(ProjectError, "paid retry"):
+                await runner.call("unknown", "fixture", self.packet, AuthoredSection)
+            provider.assert_not_awaited()
+        self.assertIsNotNone(result)
+        self.assertEqual(runner.receipts["complete"]["original_usage"], {"input_tokens": 7})
+        self.assertEqual(runner.receipts["unknown"]["status"], "blocked")
+
+    async def test_missing_and_cyclic_ancestors_refuse_dispatch(self):
+        intermediate = self.runner("intermediate")
+        marker = intermediate.directory / "resume-lineage.json"
+        runner = self.runner(resume=intermediate.directory)
+        with patch.object(papers, "_provider_structured", new_callable=AsyncMock) as provider:
+            for label, parent in (
+                ("missing", str(self.root / "missing")),
+                ("cycle", str(intermediate.directory)),
+            ):
+                marker.write_text(json.dumps({"version": 1, "parent": parent}))
+                with self.subTest(label=label), self.assertRaisesRegex(ProjectError, "paid retry"):
+                    await runner.call(label, "fixture", self.packet, AuthoredSection)
+            provider.assert_not_awaited()
+
+    async def test_legacy_missing_job_cannot_authorize_dispatch(self):
+        (self.jobs.parent / "resume-lineage.json").unlink()
+        runner = self.runner()
+        with patch.object(papers, "_provider_structured", new_callable=AsyncMock) as provider:
+            with self.assertRaisesRegex(ProjectError, "paid retry"):
+                await runner.call("unknown", "fixture", self.packet, AuthoredSection)
+            provider.assert_not_awaited()
+
+    async def test_verified_queued_job_and_absent_label_in_complete_chain_can_dispatch(self):
+        folder = self.prior("queued")
+        (folder / "receipt.json").write_text(
+            json.dumps(
+                {
+                    "status": "queued",
+                    "dispatch_protocol": 1,
+                    "request_sha256": digest(self.request),
+                    "usage": {},
+                }
+            )
+        )
+        intermediate = self.runner("intermediate")
+        runner = self.runner(resume=intermediate.directory)
+        with patch.object(
+            papers,
+            "_provider_structured",
+            return_value=(AuthoredSection.model_validate(self.value), "fixture"),
+        ) as provider:
+            for label in ("queued", "fresh"):
+                result = await runner.call(label, "fixture", self.packet, AuthoredSection)
+                self.assertIsNotNone(result)
+                self.assertEqual(runner.receipts[label]["status"], "complete")
+            self.assertEqual(provider.await_count, 2)
 
     async def test_complete_reuse_preserves_original_usage(self):
         self.prior("complete", "complete", response=True)
