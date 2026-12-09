@@ -1604,15 +1604,19 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
     # Local single-user projects keep their existing checkpoint selection.
     shared = cloud_workspaces.current() is not None
     reservation: dict[str, Any] | None = None
-    run_id: str | None = None
+    run_id = (body.run_id or uuid4().hex) if shared else None
+    # Check the selected run's dependencies before allocating a run/number or
+    # creating a task. The generation entry point also rechecks direct callers.
+    with papers.paper_run_scope(run_id) if run_id is not None else nullcontext():
+        await run_in_threadpool(papers.require_publication_fonts, body.path, body.publication_style)
     if shared:
+        assert run_id is not None
         admission_view = (
             verified_view[0]
             if verified_view
             else await run_in_threadpool(inspect_project, body.path)
         )
         await run_in_threadpool(project_collaboration.register_owner, admission_view)
-        run_id = body.run_id or uuid4().hex
         account = verified_view[1] if verified_view else await auth_context()
         config = await papers.configuration(view=admission_view, context=account)
         if not config["available"]:

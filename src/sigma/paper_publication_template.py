@@ -4,10 +4,10 @@ import hashlib
 
 from sigma.publication_styles import PublicationStyle
 
-REPORT_TEMPLATE_REVISION = 1
+REPORT_TEMPLATE_REVISION = 2
 MARKER = "% SIGMA REPORT STYLE"
-_REPORT_PREFIX = r"\PassOptionsToPackage{table}{xcolor}% SIGMA REPORT STYLE OPTIONS v1" + "\n"
-REPORT_PREAMBLE = r"""% SIGMA REPORT STYLE BEGIN v1
+_REPORT_PREFIX_V1 = r"\PassOptionsToPackage{table}{xcolor}% SIGMA REPORT STYLE OPTIONS v1" + "\n"
+_REPORT_PREAMBLE_V1 = r"""% SIGMA REPORT STYLE BEGIN v1
 \usepackage{fontspec,caption,fancyhdr,etoolbox,colortbl}
 \setmainfont[BoldFont={Noto Serif Bold},ItalicFont={Noto Serif Italic},
   BoldItalicFont={Noto Serif Bold Italic}]{Noto Serif Regular}
@@ -56,7 +56,45 @@ _HEADER_END = r"""\noalign{\global\sigmaTableHeaderfalse}% SIGMA REPORT STYLE HE
 """
 
 
-def render_tex(canonical: str, style: PublicationStyle) -> str:
+# Revision 1 remains readable, byte-for-byte. Revision 2 uses exact static faces.
+_REPORT_PREFIX = _REPORT_PREFIX_V1.replace("v1", "v2")
+REPORT_PREAMBLE = (
+    _REPORT_PREAMBLE_V1.replace(
+        r"\setmainfont[BoldFont={Noto Serif Bold},ItalicFont={Noto Serif Italic},"
+        "\n"
+        r"  BoldItalicFont={Noto Serif Bold Italic}]{Noto Serif Regular}",
+        r"\setmainfont[Path=./,Extension=.ttf,UprightFont=*-Regular,BoldFont=*-Bold,"
+        "\n"
+        r"  ItalicFont=*-Italic,BoldItalicFont=*-BoldItalic]{NotoSerif}",
+    )
+    .replace(
+        r"\setsansfont[BoldFont={Lato Bold},ItalicFont={Lato Italic},"
+        "\n"
+        r"  BoldItalicFont={Lato Bold Italic}]{Lato Regular}",
+        r"\setsansfont[Path=./,Extension=.ttf,UprightFont=*-Regular,BoldFont=*-Bold,"
+        "\n"
+        r"  ItalicFont=*-Italic,BoldItalicFont=*-BoldItalic]{Lato}",
+    )
+    .replace("STYLE BEGIN v1", "STYLE BEGIN v2")
+    .replace("STYLE END v1", "STYLE END v2")
+)
+
+
+def uses_static_fonts(tex: str) -> bool:
+    return tex.startswith(_REPORT_PREFIX)
+
+
+def _overlay(revision: int) -> tuple[str, str]:
+    if revision == 1:
+        return _REPORT_PREFIX_V1, _REPORT_PREAMBLE_V1
+    if revision == REPORT_TEMPLATE_REVISION:
+        return _REPORT_PREFIX, REPORT_PREAMBLE
+    raise ValueError("Unknown publication style template revision")
+
+
+def render_tex(
+    canonical: str, style: PublicationStyle, *, revision: int = REPORT_TEMPLATE_REVISION
+) -> str:
     """Apply a deterministic overlay without rewriting any authored TeX line."""
     if MARKER in canonical:
         raise ValueError("Canonical TeX contains a reserved publication style marker")
@@ -68,11 +106,12 @@ def render_tex(canonical: str, style: PublicationStyle) -> str:
     lines = canonical.splitlines(keepends=True)
     if lines.count(begin) != 1:
         raise ValueError("Report style requires a verified document boundary")
-    result: list[str] = [_REPORT_PREFIX]
+    prefix, preamble = _overlay(revision)
+    result: list[str] = [prefix]
     tables = 0
     for line in lines:
         if line == begin:
-            result.append(REPORT_PREAMBLE)
+            result.append(preamble)
         if line.startswith((r"\begin{tabular}{", r"\begin{longtable}{")):
             tables += 1
         result.append(line)
@@ -95,23 +134,25 @@ def canonical_tex(rendered: str, style: PublicationStyle) -> str:
         if MARKER in rendered:
             raise ValueError("Academic TeX unexpectedly contains a Report overlay")
         return rendered
-    if (
-        style != "report"
-        or not rendered.startswith(_REPORT_PREFIX)
-        or rendered.count(REPORT_PREAMBLE) != 1
-    ):
+    if style != "report":
+        raise ValueError("Unknown publication style")
+    revision = 1 if rendered.startswith(_REPORT_PREFIX_V1) else REPORT_TEMPLATE_REVISION
+    prefix, preamble = _overlay(revision)
+    if not rendered.startswith(prefix) or rendered.count(preamble) != 1:
         raise ValueError("Unknown or altered publication style template")
     canonical = (
-        rendered.removeprefix(_REPORT_PREFIX)
-        .replace(REPORT_PREAMBLE, "", 1)
+        rendered.removeprefix(prefix)
+        .replace(preamble, "", 1)
         .replace(_HEADER, "")
         .replace(_HEADER_END, "")
     )
-    if render_tex(canonical, "report") != rendered:
+    if render_tex(canonical, "report", revision=revision) != rendered:
         raise ValueError("Publication style overlay does not reproduce the archived rendering")
     return canonical
 
 
-def render_key(canonical: str, style: PublicationStyle) -> str:
-    revision = REPORT_TEMPLATE_REVISION if style == "report" else 0
+def render_key(
+    canonical: str, style: PublicationStyle, *, revision: int = REPORT_TEMPLATE_REVISION
+) -> str:
+    revision = revision if style == "report" else 0
     return hashlib.sha256(f"{style}\0{revision}\0{canonical}".encode()).hexdigest()

@@ -16306,6 +16306,38 @@ def _admitted_publication_style(
     raise ProjectError("Unknown publication style")
 
 
+def require_publication_fonts(path: str, requested: PublicationStyle | None) -> None:
+    """Validate local dependencies before a Report authoring/render admission."""
+    work = _load_work(path)
+    if work and work.get("published_paper_id"):
+        return  # Finishing/scoring an existing PDF does not require the fonts.
+    previous = _read_queue_status(path) or _read_progress_status(path) or {}
+    style = requested or previous.get("admitted_settings", {}).get("publication_style")
+    if _admitted_publication_style(work, style) == "report":
+        from sigma.report_fonts import require_fonts
+
+        require_fonts()
+
+
+def _guard_pdf_only_restart(
+    work: Mapping[str, Any], *, raw_tex_sha256: str | None = None
+) -> None:
+    """An explicit PDF rewind cannot implicitly authorize new proofreading."""
+    if work.get("unfinished_restart_stage") != "pdf":
+        return
+    if raw_tex_sha256 is None:
+        raise ProjectError(
+            "PDF restart requires the saved typesetting options. "
+            "Restore them or restart at Proofread."
+        )
+    ready = work.get("proofread_ready")
+    if not isinstance(ready, dict) or ready["input_sha256"] != raw_tex_sha256:
+        raise ProjectError(
+            "PDF restart cannot verify the saved typesetting source. "
+            "Restore the previous rendering options or explicitly restart at Proofread."
+        )
+
+
 def _persist_admitted_publication_style(
     path: str, work: dict[str, Any], style: PublicationStyle
 ) -> None:
@@ -16891,11 +16923,7 @@ async def _generate_impl(
                 _save_work(path, work)
             _persist_admitted_publication_style(path, work, selected_style)
         if checkpoint is not None and work.get("include_diagrams") != include_diagrams:
-            if work.get("unfinished_restart_stage") == "pdf":
-                raise ProjectError(
-                    "PDF restart requires the saved typesetting options. "
-                    "Restore them or restart at Proofread."
-                )
+            _guard_pdf_only_restart(work)
             # Render-affecting option changes explicitly invalidate downstream
             # validation/TeX/PDF artifacts, but never paid authoring outputs.
             if not work.get("published_paper_id"):
@@ -17995,14 +18023,7 @@ async def _generate_impl(
             )
             raw_tex_sha256 = hashlib.sha256(tex.encode()).hexdigest()
             ready_proofreading = work.get("proofread_ready")
-            if work.get("unfinished_restart_stage") == "pdf" and (
-                not isinstance(ready_proofreading, dict)
-                or ready_proofreading["input_sha256"] != raw_tex_sha256
-            ):
-                raise ProjectError(
-                    "PDF restart cannot verify the saved typesetting source. "
-                    "Restore the previous rendering options or explicitly restart at Proofread."
-                )
+            _guard_pdf_only_restart(work, raw_tex_sha256=raw_tex_sha256)
             if (
                 isinstance(ready_proofreading, dict)
                 and ready_proofreading["input_sha256"] != raw_tex_sha256
@@ -18951,6 +18972,7 @@ async def generate(
     current = _generation_tasks.get(key)
     if current is not None and not current.done():
         raise ProjectError("A paper generation is already active for this project")
+    require_publication_fonts(path, publication_style)
     task = asyncio.create_task(
         _generate_impl(
             path,

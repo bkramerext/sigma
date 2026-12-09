@@ -276,6 +276,39 @@ class SavedPaperRewindTests(TestCase):
 
         asyncio.run(exercise())
 
+    def test_missing_report_fonts_reject_before_reservation_or_dispatch(self) -> None:
+        body = api.PaperGenerateRequest(
+            path=self.path,
+            expected_project_id=self.view.project.id,
+            expected_binding=self.binding["identity"],
+            expected_snapshot_sha256=papers._snapshot(self.path)[1],
+            publication_style="report",
+        )
+        with (
+            patch.object(api, "require_cloud_inference_binding", return_value=None),
+            patch.object(api.cloud_workspaces, "current", return_value=None),
+            patch.object(api.project_collaboration, "reserve_paper_draft") as reserve,
+            patch.object(api.project_collaboration, "reserve_execution_run") as reserve_run,
+            patch.object(papers, "_generate_impl") as dispatch,
+            patch(
+                "sigma.report_fonts.require_fonts",
+                side_effect=ProjectError("Required Report fonts are missing; run ./sigma setup."),
+            ) as require,
+        ):
+            with self.assertRaisesRegex(ProjectError, "Required Report fonts"):
+                asyncio.run(api.paper_generate_view(body, api.Request({"type": "http"})))
+            reserve.assert_not_called()
+            reserve_run.assert_not_called()
+            dispatch.assert_not_called()
+            self.assertIsNone(papers._read_queue_status(self.path))
+            self.assertIsNone(papers._load_work(self.path))
+            with self.assertRaisesRegex(ProjectError, "Required Report fonts"):
+                asyncio.run(papers.generate(self.path, publication_style="report"))
+            dispatch.assert_not_called()
+            self.assertEqual(require.call_count, 2)
+            papers.require_publication_fonts(self.path, "academic")
+            self.assertEqual(require.call_count, 2)
+
     def test_production_tex_report_roundtrip(self) -> None:
         from sigma import paper_publication_template
 

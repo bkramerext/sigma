@@ -48,9 +48,46 @@ def check_zstd_setup() -> None:
         assert _zstd_setup_steps() == []
 
 
+def check_macos_report_font_setup() -> None:
+    """Normal macOS setup verifies fonts even when npm is skipped."""
+    sync = ["uv", "sync", "--locked", "--group", "dev"]
+    fonts = ["uv", "run", "--locked", "--no-sync", "python", "-m", "sigma.report_fonts"]
+    with (
+        patch.dict(os.environ, {"CI": "false", "SIGMA_SETUP_SKIP_NPM": "1"}),
+        patch("sigma.tooling.sys.platform", "darwin"),
+        patch("sigma.tooling.shutil.which", return_value="tool"),
+        patch(
+            "sigma.tooling.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 0),
+        ) as run,
+    ):
+        for _ in range(2):
+            run.reset_mock()
+            assert run_tooling("setup") == 0
+            commands = [item.args[0] for item in run.call_args_list]
+            assert commands.count(fonts) == 1
+            assert commands.index(sync) < commands.index(fonts)
+            assert not any(command[0] == "npm" for command in commands)
+
+        def fail_fonts(command, **_kwargs):
+            return subprocess.CompletedProcess(command, 9 if command == fonts else 0)
+
+        run.reset_mock()
+        run.side_effect = fail_fonts
+        assert run_tooling("setup") == 9
+        assert [item.args[0] for item in run.call_args_list] == [sync, fonts]
+
+        run.reset_mock()
+        run.side_effect = None
+        with patch.dict(os.environ, {"CI": "true"}):
+            assert run_tooling("setup") == 0
+        assert fonts not in [item.args[0] for item in run.call_args_list]
+
+
 def check_failures() -> None:
     check_ci_rebalance_inventory()
     check_zstd_setup()
+    check_macos_report_font_setup()
     assert _safe_independent_test_step(
         ["uv", "run", "--locked", "--no-sync", "python", "tests/gce_host.py"]
     )

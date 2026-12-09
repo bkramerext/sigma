@@ -6194,6 +6194,7 @@ def _run_publication_checkpoint_recovery_scenario(
             resumed_events.append(event)
 
         with (
+            patch("sigma.report_fonts.require_fonts", return_value=()),
             patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=credential)),
             patch.object(
                 papers, "configuration", new=lambda **_kwargs: asyncio.sleep(0, result=config)
