@@ -968,9 +968,9 @@ with sync_playwright() as playwright:
     # not to the padded title row (which used to move it down and inward).
     new_paper.click()
     settings_paper.click()
-    paper_options = page.get_by_role("dialog", name="Paper settings", exact=True)
+    paper_options = page.get_by_role("dialog", name="Paper Settings", exact=True)
     expect(paper_options).to_be_visible()
-    paper_close = paper_options.get_by_role("button", name="Close paper settings")
+    paper_close = paper_options.get_by_role("button", name="Close Paper Settings", exact=True)
     style = paper_options.get_by_role("combobox", name="Publication style")
     expect(style).to_be_visible()
     style.click()
