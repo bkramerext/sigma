@@ -8369,9 +8369,6 @@ function ProjectClassificationDialog({ initial, collaborationRevision, onSaved, 
         </fieldset>
         {loading && <p className="settings-hint">Loading shared settings…</p>}
         {error && <p role="alert" className="error">{error}</p>}
-        {cloudIdentity?.target === 'local' && <p className="project-destination">
-          <span>Project location</span><code>{initial.path}</code>
-        </p>}
       </div>
     </form>
   </dialog>;
@@ -8576,7 +8573,7 @@ function ProjectSettingsDialog({ initial, onSaved, onCancel }: { initial?: Proje
       <div className="new-project-field"><label htmlFor="project-paper-requirements">Paper Requirements</label><p className="settings-hint">What should the finished publication contain?</p><textarea id="project-paper-requirements" maxLength={20000} rows={4} value={values.paper_requirements} onChange={event => change('paper_requirements', event.target.value)}/></div></>}
       {initial && <div className="settings-classification-row"><div><label id="project-mode-label">Research type</label><ResearchTypePicker fieldLabel="Research type" value={values.investigation_type} onChange={value => change('investigation_type', value)}/></div>
       <div><label id="sigma-project-difficulty-label">Difficulty</label><DifficultyPicker value={values.difficulty} onChange={value => change('difficulty', value)}/></div></div>}
-      {initial && cloud?.target === 'local' && <p className="project-destination"><span>Project location</span><code>{initial.path}</code><small>Editing the display name never renames or moves this directory.</small></p>}
+      {initial && <p className="project-destination"><span>Project location</span><code>{initial.path}</code><small>Editing the display name never renames or moves this directory.</small></p>}
       {locationError && <p className="error" role="alert">{locationError}</p>}
       {destination?.exists && <p className="error" role="alert">That name is already used by another project, or the location is occupied. Choose another name.</p>}
       {error && <p className="error" role="alert">{error}</p>}

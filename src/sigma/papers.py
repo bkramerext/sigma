@@ -11862,6 +11862,20 @@ def _editorial_raw_envelope(raw: Any) -> dict[str, Any]:
     }
 
 
+_EditorialDiagnostic = TypeVar("_EditorialDiagnostic")
+
+
+def _emit_editorial_diagnostic(
+    callback: Callable[[_EditorialDiagnostic], None], value: _EditorialDiagnostic
+) -> None:
+    try:
+        callback(value)
+    except Exception as exc:  # noqa: BLE001 - diagnostic sink must not affect inference
+        logging.getLogger("sigma.lifecycle").warning(
+            "paper.editorial_diagnostic_failed error_type=%s", type(exc).__name__
+        )
+
+
 async def _read_structured_http_body(
     response: httpx.Response,
     binding: Mapping[str, Any],
@@ -11890,7 +11904,8 @@ async def _read_structured_http_body(
     if response.status_code != 200:
         if on_editorial_raw is not None:
             error = raw.get("error") if isinstance(raw, dict) else None
-            on_editorial_raw(
+            _emit_editorial_diagnostic(
+                on_editorial_raw,
                 {
                     "http_status": response.status_code,
                     "error_code": error.get("code") if isinstance(error, dict) else None,
@@ -11976,9 +11991,12 @@ async def _provider_structured(
 
     def transport_phase(detail: str) -> None:
         if on_transport_phase is not None:
-            on_transport_phase(
-                detail.replace("scoring", "editorial") if editorial_trace else detail
-            )
+            if editorial_trace:
+                _emit_editorial_diagnostic(
+                    on_transport_phase, detail.replace("scoring", "editorial")
+                )
+            else:
+                on_transport_phase(detail)
 
     if proofread_call:
         logging.getLogger("sigma.lifecycle").info(
@@ -12214,7 +12232,7 @@ async def _provider_structured(
                     )
         transport_phase("Validating scoring response")
         if on_editorial_raw is not None:
-            on_editorial_raw(_editorial_raw_envelope(raw))
+            _emit_editorial_diagnostic(on_editorial_raw, _editorial_raw_envelope(raw))
             editorial_raw_reported = True
         cloud_research.settle_provider_attempt(attempt, raw)
         raw = _validated_stage_response(raw, config["model"], schema_name)
@@ -12283,7 +12301,9 @@ async def _provider_structured(
         raise ProjectError(str(exc)) from exc
     finally:
         if on_editorial_raw is not None and editorial_text and not editorial_raw_reported:
-            on_editorial_raw({"partial_output_text": "".join(editorial_text)})
+            _emit_editorial_diagnostic(
+                on_editorial_raw, {"partial_output_text": "".join(editorial_text)}
+            )
         if schema_name == "sigma_long_paper_section" and binding["mode"] == "chatgpt":
             stream_log.info(
                 "paper.provider_stream_finished project_id=%s section=%s "
@@ -15749,7 +15769,10 @@ async def _revise_paper_manuscript(
 
     def emit(event: str, **data: Any) -> None:
         if trace is not None:
-            trace(event, data)
+            try:
+                trace(event, data)
+            except Exception as exc:  # noqa: BLE001 - experimental diagnostics only
+                log.warning("paper.editorial_diagnostic_failed error_type=%s", type(exc).__name__)
 
     emit(
         "editorial_context",

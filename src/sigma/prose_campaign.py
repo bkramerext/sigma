@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
 import random
 import sys
 from collections.abc import Mapping
@@ -321,15 +323,22 @@ class Campaign:
 
     def log(self, message: str) -> None:
         line = f"[+{monotonic() - self.started:7.1f}s] {message}"
-        print(line, file=sys.stderr, flush=True)
-        with (self.directory / "run.log").open("a", encoding="utf-8") as stream:
-            stream.write(line + "\n")
+        try:
+            print(line, file=sys.stderr, flush=True)
+            with (self.directory / "run.log").open("a", encoding="utf-8") as stream:
+                stream.write(line + "\n")
+        except OSError as exc:
+            logging.getLogger(__name__).warning("Campaign log unavailable: %s", type(exc).__name__)
 
     async def heartbeat(self) -> None:
         while True:
             await asyncio.sleep(10)
+            terminal = sum(
+                receipt["status"] not in {"queued", "dispatch_intent"}
+                for receipt in self.receipts.values()
+            )
             self.log(
-                f"completed={len(self.receipts)} active={len(self.active)}/{self.parallel}: "
+                f"completed={terminal} active={len(self.active)}/{self.parallel}: "
                 + ", ".join(sorted(self.active))
             )
 
@@ -337,6 +346,72 @@ class Campaign:
         self.receipts[label] = receipt
         _write_json(folder / "receipt.json", receipt)
         _write_json(self.directory / "receipts.json", self.receipts)
+
+    def _resume_response(
+        self, label: str, fingerprint: str, model: type[BaseModel]
+    ) -> tuple[BaseModel, dict[str, Any], dict[str, Any]] | None:
+        if self.resume is None:
+            return None
+        jobs = self.resume / "jobs"
+        prior = jobs / label
+        try:
+            if not jobs.is_dir() or jobs.is_symlink():
+                raise ValueError("Missing or invalid prior job inventory")
+            try:
+                prior.lstat()
+            except FileNotFoundError:
+                # No prior job directory means this label never began.
+                return None
+            if not prior.is_dir() or prior.is_symlink():
+                raise ValueError("Invalid prior job directory")
+            old = json.loads((prior / "receipt.json").read_text(encoding="utf-8"))
+            if not isinstance(old, dict) or old.get("request_sha256") != fingerprint:
+                raise ValueError("Saved request digest mismatch")
+            request_path = prior / "request.json"
+            if request_path.exists():
+                if digest(json.loads(request_path.read_text(encoding="utf-8"))) != fingerprint:
+                    raise ValueError("Saved request content mismatch")
+            if old.get("status") == "queued" and old.get("dispatch_protocol") == 1:
+                # Only the new protocol can prove a persisted queued job was undispatched.
+                if {path.name for path in prior.iterdir()} == {"request.json", "receipt.json"}:
+                    if not old.get("usage") and not old.get("response_sha256"):
+                        return None
+                raise ValueError("Ambiguous queued job")
+            trace_failure = (
+                old.get("status") == "failed"
+                and old.get("error_type") == "KeyError"
+                and bool(old.get("response_sha256"))
+            )
+            if old.get("status") not in {"complete", "reused"} and not trace_failure:
+                raise ValueError("Prior dispatch outcome is not safely reusable")
+            saved = json.loads((prior / "response.json").read_text(encoding="utf-8"))
+            response = model.model_validate(saved)
+            if old.get("response_sha256") != digest(saved):
+                raise ValueError("Saved response digest mismatch")
+            original_usage = old.get("original_usage", old.get("usage", {}))
+            if not isinstance(original_usage, dict):
+                raise ValueError("Saved usage is invalid")
+            return response, saved, original_usage
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise ProjectError(
+                f"Prior job {label} cannot be verified; refusing a paid retry."
+            ) from exc
+
+    def _persist_dispatch_intent(
+        self, label: str, folder: Path, receipt: dict[str, Any]
+    ) -> None:
+        receipt["status"] = "dispatch_intent"
+        self.save_receipt(label, folder, receipt)
+        # The request and atomic receipt must survive before provider admission.
+        for name in ("request.json", "receipt.json"):
+            with (folder / name).open("rb") as stream:
+                os.fsync(stream.fileno())
+        for directory in (folder, folder.parent, self.directory):
+            fd = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
 
     async def call(
         self,
@@ -366,55 +441,48 @@ class Campaign:
         }
         fingerprint = digest(request)
         _write_json(folder / "request.json", request)
-        receipt = {"request_sha256": fingerprint, "status": "queued", "usage": {}}
-        if self.resume is not None:
-            prior = self.resume / "jobs" / label
-            try:
-                old = json.loads((prior / "receipt.json").read_text(encoding="utf-8"))
-                # The response is schema-validated and persisted before diagnostic logging.
-                # Recover a completed result misclassified by the legacy trace logger.
-                trace_failure = (
-                    old.get("status") == "failed"
-                    and old.get("error_type") == "KeyError"
-                    and bool(old.get("response_sha256"))
-                )
-                if (old.get("status") in {"complete", "reused"} or trace_failure) and (
-                    old.get("request_sha256") == fingerprint
-                ):
-                    saved = json.loads((prior / "response.json").read_text(encoding="utf-8"))
-                    response = model.model_validate(saved)
-                    if old.get("response_sha256") != digest(saved):
-                        raise ValueError("Saved response digest mismatch")
-                    _write_json(folder / "response.json", saved)
-                    receipt.update(
-                        status="reused",
-                        response_sha256=digest(saved),
-                        original_usage=old.get("original_usage", old.get("usage", {})),
-                    )
-                    self.save_receipt(label, folder, receipt)
-                    self.log(
-                        f"REUSED {label}" + (" (recovered saved response)" if trace_failure else "")
-                    )
-                    return response
-                if trace_failure:
-                    raise ProjectError(
-                        f"Saved trace-failed response for {label} has a mismatched request."
-                    )
-            except (OSError, ValueError, TypeError, KeyError) as exc:
-                if (prior / "response.json").exists():
-                    raise ProjectError(
-                        f"Saved response for {label} cannot be verified; refusing a paid retry."
-                    ) from exc
-                # A missing saved response may be replaced by an explicit new run.
+        receipt: dict[str, Any] = {
+            "request_sha256": fingerprint,
+            "status": "queued",
+            "dispatch_protocol": 1,
+            "usage": {},
+        }
+        try:
+            reusable = self._resume_response(label, fingerprint, model)
+        except ProjectError:
+            receipt["status"] = "blocked"
+            self.save_receipt(label, folder, receipt)
+            raise
+        if reusable is not None:
+            response, saved, original_usage = reusable
+            _write_json(folder / "response.json", saved)
+            receipt.update(
+                status="reused", response_sha256=digest(saved), original_usage=original_usage
+            )
+            self.save_receipt(label, folder, receipt)
+            self.log(f"REUSED {label}")
+            return response
+        self.save_receipt(label, folder, receipt)
         async with self.semaphore:
             self.active.add(label)
             started = monotonic()
             trace = JobTrace(folder, label)
             usage: dict[str, Any] = {}
+
+            def trace_event(name: str, data: dict[str, Any]) -> None:
+                try:
+                    trace.event(name, data)
+                except Exception as exc:  # noqa: BLE001 - diagnostics are not provider outcomes
+                    receipt.setdefault("trace_warning", type(exc).__name__)
+                    logging.getLogger(__name__).warning(
+                        "Campaign diagnostic failed: %s", type(exc).__name__
+                    )
+
             try:
                 # Check the actual compact wire limit before dispatch.
                 papers._provider_input_text(packet, schema_name, max_input_bytes)
-                trace.event(
+                self._persist_dispatch_intent(label, folder, receipt)
+                trace_event(
                     "provider_start",
                     {
                         "call": 1,
@@ -435,29 +503,27 @@ class Campaign:
                         project_id=self.project_id,
                         project_path_value=self.path,
                         usage_sink=usage,
-                        on_transport_phase=lambda detail: trace.event(
+                        on_transport_phase=lambda detail: trace_event(
                             "provider_transport", {"call": 1, "detail": detail}
                         ),
-                        on_editorial_raw=lambda raw: trace.event(
+                        on_editorial_raw=lambda raw: trace_event(
                             "provider_raw", {"call": 1, "response": raw}
                         ),
                     )
                 value = response.model_dump(mode="json")
                 _write_json(folder / "response.json", value)
                 receipt.update(status="complete", response_sha256=digest(value))
-                try:
-                    trace.event(
-                        "provider_response",
-                        {
-                            "call": 1,
-                            "elapsed_seconds": monotonic() - started,
-                            "usage": usage,
-                            "response": value,
-                        },
-                    )
-                except (KeyError, TypeError, ValueError, OSError) as exc:
-                    # Diagnostic failure cannot invalidate a durable, validated response.
-                    receipt["trace_warning"] = type(exc).__name__
+                receipt["usage"] = usage
+                self.save_receipt(label, folder, receipt)
+                trace_event(
+                    "provider_response",
+                    {
+                        "call": 1,
+                        "elapsed_seconds": monotonic() - started,
+                        "usage": usage,
+                        "response": value,
+                    },
+                )
                 return response
             except asyncio.CancelledError:
                 receipt["status"] = "interrupted"
@@ -468,7 +534,7 @@ class Campaign:
                     error_type=type(exc).__name__,
                     error_message=str(exc) if isinstance(exc, ProjectError) else type(exc).__name__,
                 )
-                trace.event("provider_failed", {"call": 1, **receipt})
+                trace_event("provider_failed", {"call": 1, **receipt})
                 return None
             finally:
                 self.active.discard(label)
