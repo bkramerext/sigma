@@ -244,6 +244,56 @@ def test_report_layout_failure_categories_are_private_and_checkpoint_retry_is_lo
             raise AssertionError("An incomplete checkpoint must not trigger authoring")
 
 
+def test_report_reversible_math_recovery() -> None:
+    from sigma import paper_publication_template as template
+    from sigma.project_reports import _latex
+
+    math = _latex("$n=0$")
+    exponent = _latex("$x^2=1$")
+    fraction = _latex(r"$x=\frac{1}{2}$")
+    unsafe = _latex(r"$x=\input{private-file}$")
+    currency = _latex("$5 for x=1 and $7 for x=2")
+    code = r"\texttt{" + math + "}"
+    multiline_code = "\\texttt{\n" + math + "\n}"
+    existing_math = "$a+" + math + "+b$"
+    canonical = "\n".join(
+        [
+            r"\documentclass{article}",
+            r"\begin{document}",
+            f"Boundary case {math}.",
+            f"Another equation {exponent}.",
+            f"Fraction {fraction}.",
+            currency,
+            code,
+            multiline_code,
+            existing_math,
+            unsafe,
+            r"\end{document}",
+            "",
+        ]
+    )
+    old = template.render_tex(canonical, "report", revision=2)
+    repaired = template.render_tex(canonical, "report")
+    assert repaired.count("SIGMA REPORT STYLE MATH v3") == 3
+    assert "\n$n=0$." in repaired
+    assert "\n$x^2=1$." in repaired
+    assert "\n$x=\\frac{1}{2}$." in repaired
+    for literal in (currency, code, multiline_code, existing_math, unsafe):
+        assert literal in repaired
+    assert template.canonical_tex(repaired, "report") == canonical
+    assert template.canonical_tex(old, "report") == canonical
+    assert template.render_tex(canonical, "academic") == canonical
+    assert template.render_key(canonical, "report", revision=2) != template.render_key(
+        canonical, "report"
+    )
+    try:
+        template.canonical_tex(repaired.replace("\n$n=0$.", "\n$n=1$."), "report")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("An altered repair receipt must not reverse")
+
+
 def test_report_font_failure_and_revision_roundtrip() -> None:
     from sigma import paper_publication_template as template
     from sigma.project_reports import _safe_tectonic_failure_summary
@@ -679,6 +729,7 @@ def main() -> None:
     test_macos_report_fonts_verified_setup_and_read_only_staging()
     test_linux_report_fonts_reject_missing_corrupt_and_wrong_faces()
     test_report_layout_failure_categories_are_private_and_checkpoint_retry_is_local()
+    test_report_reversible_math_recovery()
     test_report_font_failure_and_revision_roundtrip()
     test_pdf_compiler_unrecognized_error_never_echoes_manuscript()
     test_pdf_compiler_architecture_failure_is_classified_without_source_leak()

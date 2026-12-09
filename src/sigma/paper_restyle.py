@@ -327,6 +327,7 @@ async def create(
             )
             if style == "report" and revision not in (
                 1,
+                2,
                 paper_publication_template.REPORT_TEMPLATE_REVISION,
             ):
                 raise ProjectError("Restyle request has an unknown publication template revision.")
