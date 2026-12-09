@@ -274,7 +274,6 @@ def trial_totals(planned: tuple[str, ...], trials: tuple[Trial, ...]) -> TrialTo
     )
 
 
-
 @dataclass(frozen=True)
 class Agreement:
     compared: int
