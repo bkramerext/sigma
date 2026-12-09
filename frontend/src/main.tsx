@@ -3756,14 +3756,17 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   const [paperPlayIntent, setPaperPlayIntent] = useState<'starting' | 'resuming'>('starting');
   const [paperStopReconciliation, setPaperStopReconciliation] = useState(false);
   const pendingRemovals = useRef<Set<string>>(new Set());
+  const removedPaperIds = useRef<Set<string>>(new Set());
   const [papers, writePapers] = useState<PaperSummary[]>(() => initialPaperListing.current?.papers ?? []);
   const [paperRuns, writePaperRuns] = useState<PaperRun[]>(() => initialPaperListing.current?.runs ?? []);
   const setPapers: Dispatch<SetStateAction<PaperSummary[]>> = useCallback(update => {
-    writePapers(current => retainPendingRows(typeof update === 'function' ? update(current) : update,
+    writePapers(current => retainPendingRows((typeof update === 'function' ? update(current) : update)
+      .filter(item => !removedPaperIds.current.has(item.paper_id)),
       current, pendingRemovals.current, item => item.paper_id));
   }, []);
   const setPaperRuns: Dispatch<SetStateAction<PaperRun[]>> = useCallback(update => {
-    writePaperRuns(current => retainPendingRows(typeof update === 'function' ? update(current) : update,
+    writePaperRuns(current => retainPendingRows((typeof update === 'function' ? update(current) : update)
+      .filter(item => !removedPaperIds.current.has(item.run_id)),
       current, pendingRemovals.current, item => item.run_id));
   }, []);
   const selectedRunIdRef = useRef<string | null>(null);
@@ -3815,7 +3818,10 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   }
   function finishPaperRemoval(id: string, successful: boolean) {
     pendingRemovals.current.delete(id);
-    if (successful) setHiddenRemovalIds(current => new Set(current).add(id));
+    if (successful) {
+      removedPaperIds.current.add(id);
+      setHiddenRemovalIds(current => new Set(current).add(id));
+    }
   }
   const [paperRemovalErrors, setPaperRemovalErrors] = useState<Record<string, string>>({});
   const [scoreDialog, setScoreDialog] = useState<{ paperId: string; score: PaperScore } | null>(null);
@@ -4188,7 +4194,8 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       const currentReserved = runs.find(run => run.run_id === selectedRunIdRef.current);
       if (currentReserved?.number) setReservedPaperNumber({ runId: currentReserved.run_id, number: currentReserved.number });
       let currentId = selectedRunIdRef.current;
-      const selectable = runs.filter(run => run.can_control && run.status !== 'complete');
+      const selectable = runs.filter(run => run.can_control && run.status !== 'complete' &&
+        !pendingRemovals.current.has(run.run_id) && !removedPaperIds.current.has(run.run_id));
       const justPublished = publishedFinished || paperPublishedHandoff.current !== null ||
         Boolean(keepId && (list.papers as PaperSummary[]).some(paper => paper.paper_id === keepId));
       if (shouldAutoSelectUnfinishedPaper(currentId, newPaperRequested, selectable.length, justPublished)) {
@@ -4196,7 +4203,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
         selectPaperRun(currentId);
       }
       const own = runs.find(run => run.run_id === currentId);
-      if (own?.paper_id && publishedRunReadyForHandoff(
+      if (own?.paper_id && !pendingRemovals.current.has(own.run_id) && publishedRunReadyForHandoff(
         own, list.papers as PaperSummary[],
         own?.paper_id && terminalGenerationPaperIds.current.has(own.paper_id) ? own.paper_id : null,
       )) {
@@ -4216,7 +4223,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       }
       // A background collaborator refresh must not undo the newly selected
       // restart step's optimistic checkmark state before admission returns.
-      if (!paperRewindAdmissionPending.current &&
+      if (!paperRewindAdmissionPending.current && !pendingRemovals.current.has(currentId ?? 'legacy') &&
           !(hasPaperStopIntent(currentId) && ['active', 'queued'].includes(ownedProgress?.status ?? '')))
         setPaperProgress(ownedProgress as PaperProgress | null);
       setPapers(list.papers as PaperSummary[]);
@@ -4362,7 +4369,8 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
             setPaperProgress(next);
           if (paperCollapseGeneration.current === 0 && !hasPaperStopIntent(runId) && (next?.status === 'active' || next?.status === 'queued')) setDraftPaperExpanded(true);
         } else if (!runId) {
-          const own = runs.filter(run => run.can_control && run.status !== 'complete');
+          const own = runs.filter(run => run.can_control && run.status !== 'complete' &&
+            !pendingRemovals.current.has(run.run_id) && !removedPaperIds.current.has(run.run_id));
           if (shouldAutoSelectUnfinishedPaper(
             runId, newPaperRequested, own.length, publishedFinished || paperPublishedHandoff.current !== null,
           )) {
@@ -4963,7 +4971,6 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
     if (!dismissal) return;
     setConfirmDeleteId('');
     setPaperRemovalErrors(current => ({ ...current, [id]: '' }));
-    const wasExpanded = expandedPaperId === id;
     try {
       const response = await fetch(`/api/projects/papers/${encodeURIComponent(id)}?${new URLSearchParams({ path })}`, {
         method: 'DELETE', headers: { 'X-Sigma-Error-Handled': 'true' },
@@ -4972,13 +4979,12 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       if (!response.ok) throw new Error(result.error ?? 'Could not remove this paper version.');
       await dismissal.accept();
       finishPaperRemoval(id, true);
-      if (wasExpanded) setExpandedPaperId(current => current === id ? '' : current);
+      if (expandedPaperIdRef.current === id) setExpandedPaperId('');
       setSelected(current => current?.paper_id === id ? null : current);
       setPapers(current => current.filter(item => item.paper_id !== id));
     } catch (cause) {
       dismissal.reject();
       finishPaperRemoval(id, false);
-      if (wasExpanded) setExpandedPaperId(id);
       setPaperRemovalErrors(current => ({ ...current, [id]: errorMessage(cause) }));
     }
   }
@@ -5156,6 +5162,8 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       setNewPaperRequested(false); setConfirmDiscardDraft(false); setResetConfirm(false);
       return;
     }
+    if (pendingRemovals.current.has('legacy')) return;
+    pendingRemovals.current.add('legacy');
     const dismissal = beginRowDismissal(document.querySelector<HTMLElement>('.paper-draft-card:not([data-paper-run])'));
     setBusy(true); setError('');
     try {
@@ -5173,7 +5181,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       setResetConfirm(false); setConfirmDiscardDraft(false); setSuccess('');
       await refresh(selected?.paper_id);
     } catch (cause) { dismissal.reject(); setError(errorMessage(cause)); }
-    finally { setBusy(false); setRemovingLegacyDraft(false); }
+    finally { pendingRemovals.current.delete('legacy'); setBusy(false); setRemovingLegacyDraft(false); }
   }
 
   // A published-but-not-yet-hydrated card is a saved paper, not an
@@ -5200,6 +5208,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
         setNewPaperRequested(false);
         setPaperProgress(null);
       }
+      removedPaperIds.current.add(paperId);
       setPaperRuns(current => current.filter(item => item.run_id !== runId));
       setPapers(current => current.filter(item => item.paper_id !== paperId));
       void refresh(undefined, true);
@@ -5625,7 +5634,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   const hasDraftIdentity = hasActualDraftIdentity(selectedRunId, continuationAvailable,
     !!checkpointMismatch, !!restartableCheckpoint, restartReady, busy,
     paperProgress?.status ?? null, publishedFinished);
-  const showDraftPaper = !guest && !removingLegacyDraft && hasDraftIdentity &&
+  const showDraftPaper = !guest && !removingLegacyDraft && (hasDraftIdentity || pendingRemovals.current.has(selectedRunId ?? 'legacy')) &&
     (!selectedRun?.paper_id || selectedPublicationPending) &&
     !hiddenRemovalIds.has(selectedRunId ?? '') && (
     selectedPublicationPending || newPaperRequested || generating || restartReady || continuationAvailable ||

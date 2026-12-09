@@ -13,12 +13,16 @@ export function retainPendingRows<T>(next: T[], previous: T[], pending: Readonly
 export function beginRowDismissal(row: HTMLElement | null) {
   const focus = row?.contains(document.activeElement)
     ? row.querySelector<HTMLElement>('.session-remove-link, .paper-remove-button') : null;
+  const fallbackFocus = row?.closest('.session-table, .saved-paper-library')?.parentElement
+    ?.querySelector<HTMLElement>('.sigma-heading-icon-action, .saved-paper-expand, .session-row-disclosure');
   if (row) {
     row.inert = true;
     row.dataset.removalPending = 'true';
   }
   return {
     async accept() {
+      if (focus && fallbackFocus?.isConnected && !row?.contains(fallbackFocus) && document.activeElement === document.body)
+        fallbackFocus.focus({ preventScroll: true });
       if (!row?.isConnected || row.getBoundingClientRect().height === 0 ||
           window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       const style = getComputedStyle(row);

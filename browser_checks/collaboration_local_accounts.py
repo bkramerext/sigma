@@ -1008,7 +1008,7 @@ def exercise(ui: str, workspaces: Path) -> None:
         assert second_delete_fixture.status == 200, second_delete_fixture.text()
         next_stopped_run = get_json(second_delete_fixture)
         # Delay only the first browser request, not the backend, to verify
-        # optimistic dismissal and a second removal before the first finishes.
+        # pending protection and a second removal before the first finishes.
         owner.evaluate(
             """firstId => {
               const original = window.fetch.bind(window);
@@ -1037,7 +1037,9 @@ def exercise(ui: str, workspaces: Path) -> None:
         expect(confirm).to_be_enabled()
         confirm.click()
         expect(confirmation).not_to_be_visible(timeout=500)
-        expect(remove).to_have_count(0, timeout=500)
+        first_row = owner.locator(f'[data-paper-run="{stopped_run["run_id"]}"]')
+        expect(first_row).to_have_attribute("data-removal-pending", "true", timeout=500)
+        expect(first_row).not_to_have_attribute("data-removal-phase", "exiting")
         # The second confirmation must open and complete without waiting for
         # the previous delayed request; no project-wide removal-busy flag.
         remove_second = owner.get_by_role(
@@ -1050,7 +1052,9 @@ def exercise(ui: str, workspaces: Path) -> None:
         )
         confirm_second.get_by_role("button", name="Confirm", exact=True).click()
         expect(confirm_second).not_to_be_visible(timeout=500)
-        expect(remove_second).to_have_count(0, timeout=500)
+        second_row = owner.locator(f'[data-paper-run="{next_stopped_run["run_id"]}"]')
+        expect(second_row).to_have_count(0, timeout=5000)
+        expect(first_row).to_have_count(0, timeout=6000)
         owner.wait_for_function(
             """async removed => {
               const response = await fetch('/api/projects/papers?' +

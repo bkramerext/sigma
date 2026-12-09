@@ -1158,7 +1158,9 @@ def main():
                     if deletion_attempts[kind] == 1:
                         route.fulfill(status=403, json={"error": "Fixture removal denied"})
                     else:
-                        route.fulfill(json={"removed": True, "session_number": session["session_number"]})
+                        route.fulfill(
+                            json={"removed": True, "session_number": session["session_number"]}
+                        )
 
                 page.route(
                     "**/api/projects/papers/no-auto-score-fixture?*",
@@ -1177,7 +1179,7 @@ def main():
                     (
                         "session",
                         page.locator(f'li[data-session-id="{session["id"]}"]'),
-                        re.compile(r"^Remove Session \\d+$"),
+                        re.compile(r"^Remove Session \d+$"),
                     ),
                 ):
                     expect(target).to_be_visible()
