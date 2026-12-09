@@ -289,6 +289,12 @@ def check_ci_rebalance_inventory() -> None:
         '            [*python, "python", "tests/test_paper_editorial_revision.py"],\n',
         "",
     )
+    # #1310: reverse exactly the standalone provider-free benchmark registration.
+    tooling = _replace_once(
+        tooling,
+        '            [*python, "python", "tests/prose_benchmarks.py"],\n',
+        "",
+    )
     assert _blob_digest(tooling) == inventory["baseline"]["tooling"]
 
     # The wrapper must not mask failing scripts or change shell/trap semantics.

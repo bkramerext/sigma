@@ -29,8 +29,7 @@ class BenchmarkTests(unittest.TestCase):
     def test_corpus_gate_rejects_unverified_quotes_and_detects_no_improvement(self):
         edits = SampleEdits(
             cases=[
-                SampleEdit(id=identifier, text=case["text"])
-                for identifier, case in CASES.items()
+                SampleEdit(id=identifier, text=case["text"]) for identifier, case in CASES.items()
             ]
         )
         packet, key = judge_packet(edits)
