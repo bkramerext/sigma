@@ -187,7 +187,9 @@ class SavedPaperRewindTests(TestCase):
         metadata = builtin.record()
         metadata.pop("publication_style_default", None)
         original.update(investigation_type="physics", project_type_snapshot=metadata)
-        with patch.object(api, "export_project_view", return_value={**exported, "project": original}):
+        with patch.object(
+            api, "export_project_view", return_value={**exported, "project": original}
+        ):
             before = papers._snapshot(self.path)
         for style in ("academic", "report"):
             changed = {

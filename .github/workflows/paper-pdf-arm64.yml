@@ -40,6 +40,7 @@ jobs:
             'tectonic --untrusted --outdir /tmp /tmp/report.tex && test -s /tmp/report.pdf'
 
       - name: Compile both publication styles with pinned Tectonic and packaged fonts
+        timeout-minutes: 8
         shell: bash
         run: |
           set -euo pipefail
@@ -49,16 +50,20 @@ jobs:
             -v "$PWD/tests/fixtures/report-style-smoke.tex:/canonical.tex:ro" \
             -v /tmp/sigma-style-smoke:/output \
             --entrypoint /bin/sh sigma-tectonic-arm64:ci -ec '
-              apt-get update
-              apt-get install -y --no-install-recommends fontconfig fonts-noto-core fonts-lato
+              echo "Installing pinned compiler smoke fonts"
+              apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
+              apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends fontconfig fonts-noto-core fonts-lato
               PYTHONPATH=/sigma-src python -c "from pathlib import Path; from sigma.paper_publication_template import render_tex, canonical_tex; s=Path(\"/canonical.tex\").read_text(); r=render_tex(s,\"report\"); assert canonical_tex(r,\"report\")==s; Path(\"/output/academic.tex\").write_text(s); Path(\"/output/report.tex\").write_text(r)"
-              tectonic --untrusted --outdir /output /output/academic.tex
-              tectonic --untrusted --outdir /output /output/report.tex
+              echo "Compiling Academic smoke"
+              timeout 240 tectonic --untrusted --outdir /output /output/academic.tex
+              echo "Compiling Report smoke"
+              timeout 240 tectonic --untrusted --outdir /output /output/report.tex
               test -s /output/academic.pdf
               test -s /output/report.pdf
             '
       - uses: astral-sh/setup-uv@v6
       - name: Validate both styles through production compiler and layout checks
+        timeout-minutes: 12
         shell: bash
         run: |
           set -euo pipefail

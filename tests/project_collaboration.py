@@ -1826,9 +1826,11 @@ class CollaborationTests(TestCase):
             self.path, "paper", first, 0, model="deterministic-render", thinking="none"
         )
         assert owner is not None
-        with papers.paper_run_scope(first, number=owner["number"] + 1):
-            with self.assertRaisesRegex(ProjectError, "reservation changed"):
-                paper_restyle._fence_reservation(self.path, first)
+        with (
+            papers.paper_run_scope(first, number=owner["number"] + 1),
+            self.assertRaisesRegex(ProjectError, "reservation changed"),
+        ):
+            paper_restyle._fence_reservation(self.path, first)
         collaborator = Workspace(
             workspace_id="collaborator-workspace",
             subject_hash="collaborator-hash",
@@ -1849,13 +1851,17 @@ class CollaborationTests(TestCase):
             )
             assert other is not None
             self.assertNotEqual(owner["number"], other["number"])
-            with papers.paper_run_scope(first, number=owner["number"]):
-                with self.assertRaisesRegex(ProjectError, "another executor"):
-                    paper_restyle._fence_reservation(self.path, first)
+            with (
+                papers.paper_run_scope(first, number=owner["number"]),
+                self.assertRaisesRegex(ProjectError, "another executor"),
+            ):
+                paper_restyle._fence_reservation(self.path, first)
             shared.discard_execution_run(self.path, "paper", second)
-            with papers.paper_run_scope(second, number=other["number"]):
-                with self.assertRaisesRegex(ProjectError, "discarded"):
-                    paper_restyle._fence_reservation(self.path, second)
+            with (
+                papers.paper_run_scope(second, number=other["number"]),
+                self.assertRaisesRegex(ProjectError, "discarded"),
+            ):
+                paper_restyle._fence_reservation(self.path, second)
         with papers.paper_run_scope(first, number=owner["number"]):
             with shared.write_guard(self.path):
                 paper_restyle._fence_reservation(self.path, first)
