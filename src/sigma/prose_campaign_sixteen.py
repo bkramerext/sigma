@@ -145,9 +145,12 @@ def project(source: dict, response: PublicationEdits) -> tuple[dict, dict]:
             continue
         if row.action == "remove":
             if row.replacement is not None or not (
-                identifier.startswith("s") and ".p" in identifier
+                (identifier.startswith("s") and ".p" in identifier)
+                or identifier.startswith("conclusions.")
             ):
-                raise ProjectError(f"Only redundant body paragraphs may be removed: {identifier}.")
+                raise ProjectError(
+                    f"Only redundant body or conclusion paragraphs may be removed: {identifier}."
+                )
             removed.add(identifier)
         else:
             text = row.replacement
@@ -161,7 +164,12 @@ def project(source: dict, response: PublicationEdits) -> tuple[dict, dict]:
     for field in ("title", "abstract"):
         candidate[field] = revised[field]
     for field in FIELDS:
-        candidate[field] = [revised[f"{field}.{i}"] for i in range(1, len(source[field]) + 1)]
+        candidate[field] = [
+            revised[f"{field}.{i}"] for i in range(1, len(source[field]) + 1)
+            if f"{field}.{i}" not in removed
+        ]
+        if source[field] and not candidate[field]:
+            raise ProjectError(f"Cannot remove the entire {field} field.")
     heading_map = {}
     for s, section in enumerate(candidate["sections"], 1):
         old_heading = section["heading"]
@@ -329,6 +337,7 @@ place. The original reference is the complete publication prose.
                     _write_json(directory / "accepted.json", candidate)
     except (ProjectError, ValueError) as exc:
         case.update(status="structural_failure", advance=False, diagnostic=str(exc))
+        runner.log(f"STRUCTURAL FAILURE: {exc}")
     finally:
         heartbeat.cancel()
         await asyncio.gather(heartbeat, return_exceptions=True)
