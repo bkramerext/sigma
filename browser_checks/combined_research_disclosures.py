@@ -611,6 +611,9 @@ def main():
                 )
                 paper_settings.click()
                 settings = page.get_by_role("dialog", name="Paper Settings")
+                expect(
+                    settings.get_by_text("Paper generation can be restarted from various steps.")
+                ).to_be_visible()
                 expect(settings).to_be_visible()
                 geometry = settings.evaluate(
                     """el => {

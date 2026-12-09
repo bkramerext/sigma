@@ -4679,13 +4679,18 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
     if (stage !== 'typesetting') return false;
     const stored = storedPaperSettings(paper.paper_id);
     if (!stored.publication_style || stored.publication_style === (paper.generation.publication_style ?? 'academic')) return false;
-    // A changed style at Proofread always takes the deterministic path; the
-    // confirmation explicitly preserves the accepted manuscript and settings.
-    return true;
+    return !editorialAttentionChanged(paper);
+  }
+  function editorialAttentionChanged(paper: PaperSummary): boolean {
+    const requested = storedPaperSettings(paper.paper_id).editorial_attention;
+    return requested !== undefined && requested !== (paper.generation.editorial_attention ?? 'document');
+  }
+  function editorialRestartRequired(paper: PaperSummary, stage: SavedPaperRestartStage): boolean {
+    return editorialAttentionChanged(paper) && (stage === 'validation' || stage === 'typesetting');
   }
   async function confirmPaperStepRestart() {
     const proposed = paperStepRestart;
-    if (!proposed?.options || paperStepRestartBusy) return;
+    if (!proposed?.options || paperStepRestartBusy || editorialRestartRequired(proposed.paper, proposed.stage)) return;
     if (styleOnlyRestart(proposed.paper, proposed.stage)) {
       const settings = nextPaperSettings(proposed.paper.paper_id);
       const key = 'sigma.paper.restyle:' + projectId + ':' + proposed.paper.paper_id + ':' + settings.publication_style + ':' + proposed.options.source_pdf_sha256;
@@ -5810,7 +5815,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
     (settingsRun != null && !settingsRun.can_control && !settingsRun.can_resume)
   ));
   const settingsFrozen = settingsTarget !== 'new' && !papers.some(item => item.paper_id === settingsTarget);
-  const settingsValues = settingsReadOnly ? paperSettingsSource(settingsTarget) : settingsFrozen ? { ...paperSettingsSource(settingsTarget), publication_style: nextPaperSettings(settingsTarget).publication_style } : nextPaperSettings(settingsTarget);
+  const settingsValues = settingsReadOnly ? paperSettingsSource(settingsTarget) : settingsFrozen ? { ...paperSettingsSource(settingsTarget), publication_style: nextPaperSettings(settingsTarget).publication_style, editorial_attention: nextPaperSettings(settingsTarget).editorial_attention } : nextPaperSettings(settingsTarget);
   function settingsControl(id: string, number: number | null, permitted = true) {
     if (!permitted || guest) return null;
     return <button type="button" className="text-view-link text-view-icon workspace-icon-button session-settings-action"
@@ -5857,8 +5862,10 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
     </header>
 
     {includeOptionsOpen && <SettingsDialogShell title="Paper Settings" titleId="paper-settings-title" className="paper-settings-dialog" onClose={closePaperSettings}>
+      <p className="settings-hint">Paper generation can be restarted from various steps.</p>
       {settingsReadOnly && <p className="settings-hint">Admitted settings are read-only during generation.</p>}
-      {!settingsReadOnly && settingsFrozen && <p className="settings-hint">Existing checkpoint generation settings are frozen. Publication style may be selected for the next render.</p>}
+      {!settingsReadOnly && settingsFrozen && <p className="settings-hint">Include and assessment settings are frozen. Changes to editorial attention apply on Resume before editorial work begins; otherwise restart at Write sections or earlier.</p>}
+      {!settingsReadOnly && settingsTarget !== 'new' && !settingsFrozen && <p className="settings-hint">To apply changed editorial attention, restart at Editorial Revision (if available) or Write sections.</p>}
       <div className="paper-settings-field-grid">
         <div className="ai-paper-options paper-settings-field">
         <label htmlFor="paper-publication-style">Publication style</label>
@@ -5870,7 +5877,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
         </div>
         <div className="ai-paper-options paper-settings-field">
         <label htmlFor="paper-editorial-attention">Editorial attention</label>
-        {settingsValues.editorial_attention ? <SigmaSelect id="paper-editorial-attention" ariaLabel="Editorial attention" describedBy="paper-editorial-attention-help" className="sigma-select-compact" value={settingsValues.editorial_attention} disabled={settingsReadOnly || settingsFrozen}
+        {settingsValues.editorial_attention ? <SigmaSelect id="paper-editorial-attention" ariaLabel="Editorial attention" describedBy="paper-editorial-attention-help" className="sigma-select-compact" value={settingsValues.editorial_attention} disabled={settingsReadOnly}
           options={[{ value: 'none', label: 'None' }, { value: 'local', label: 'Local' }, { value: 'document', label: 'Document' }]}
           onChange={value => savePaperSetting(settingsTarget, { editorial_attention: value as EditorialAttention })}/> : <p className="settings-hint">Not recorded</p>}
         {settingsValues.editorial_attention && <p id="paper-editorial-attention-help" className="settings-hint">{editorialAttentionHelp[settingsValues.editorial_attention]}</p>}
@@ -6162,9 +6169,10 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
                 : paperStepRestart.stage === 'started'
                 ? 'Restart paper from beginning?'
                 : `Restart paper ${paper.paper_version} at ${paperRestartStepName(paperStepRestart.stage)}?`}</p>
+              {editorialRestartRequired(paper, paperStepRestart.stage) && <p role="alert" className="ai-paper-warning">Editorial attention has changed. Restart at Editorial Revision or Write sections to apply it. Restore the original attention to render a style-only PDF.</p>}
               {paperStepRestart.error && <p role="alert" className="ai-paper-warning">{paperUserMessage(paperStepRestart.error)}</p>}
               <div className="session-remove-confirm-actions">
-                <button type="button" className="text-view-link" disabled={!paperStepRestart.options || paperStepRestartBusy || (!binding && !styleOnlyRestart(paper, paperStepRestart.stage))} onClick={() => void confirmPaperStepRestart()}>Confirm</button>
+                <button type="button" className="text-view-link" disabled={!paperStepRestart.options || paperStepRestartBusy || editorialRestartRequired(paper, paperStepRestart.stage) || (!binding && !styleOnlyRestart(paper, paperStepRestart.stage))} onClick={() => void confirmPaperStepRestart()}>Confirm</button>
                 <button type="button" className="text-view-link" onClick={dismissPaperStepRestart}>Cancel</button>
               </div>
             </div>, document.body

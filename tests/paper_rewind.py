@@ -995,6 +995,26 @@ class SavedPaperRewindTests(TestCase):
             self.assertEqual(saved["prior_runs"][-1]["provider_calls_attempted"], 4)
             self.assertEqual(saved["provider_calls_total"], 4)
 
+    def test_editorial_attention_admission_preserves_checkpoint_boundary(self) -> None:
+        work = {
+            "editorial_stage_version": 1,
+            "editorial_attention": "none",
+            "optional_stages": {"editorial_revision": "skipped", "scoring": "pending"},
+            "provider_calls": 3,
+            "section_drafts": {"1": {"text": "saved"}},
+        }
+        self.assertEqual(papers._admitted_editorial_attention(work, "document"), "document")
+        self.assertTrue(papers._apply_admitted_editorial_attention(work, "document"))
+        self.assertTrue(work["editorial_two_pass"])
+        self.assertEqual(work["optional_stages"], {"scoring": "pending"})
+        self.assertEqual(work["provider_calls"], 3)
+        self.assertEqual(work["section_drafts"], {"1": {"text": "saved"}})
+        work["editorial_revision"] = {}
+        before = json.dumps(work, sort_keys=True)
+        with self.assertRaisesRegex(ProjectError, "Restart at Write sections"):
+            papers._apply_admitted_editorial_attention(work, "local")
+        self.assertEqual(json.dumps(work, sort_keys=True), before)
+
     def test_unfinished_proofreading_restart_clears_later_outputs(self) -> None:
         run_id = uuid4().hex
         with papers.paper_run_scope(run_id):

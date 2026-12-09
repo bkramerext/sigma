@@ -687,6 +687,59 @@ def _valid_admitted_settings(value: Any) -> bool:
     )
 
 
+def _admitted_editorial_attention(
+    work: Mapping[str, Any] | None, requested: str | None
+) -> str:
+    saved = (work or {}).get("editorial_attention", "document")
+    selected = requested or saved
+    if selected not in {"none", "local", "document"}:
+        raise ProjectError("Unknown editorial attention.")
+    if work is None or selected == saved:
+        return selected
+    # Never reinterpret a paid receipt or an already accepted manuscript.
+    if (
+        work.get("editorial_stage_version") != 1
+        or any(
+            work.get(field) is not None
+            for field in (
+                "editorial_revision",
+                "editorial_document",
+                "validated_draft",
+                "proofread_ready",
+                "pdf_checkpoint",
+                "published_paper_id",
+            )
+        )
+        or work.get("editorial_provider_calls", 0)
+        or work.get("editorial_document_calls", 0)
+        or work.get("optional_stages", {}).get("editorial_revision") in {"complete", "failed"}
+    ):
+        raise ProjectError(
+            "Editorial attention changed. Restart at Write sections or an earlier step "
+            "to apply it, or restore the previous attention to Resume."
+        )
+    return selected
+
+
+def _apply_admitted_editorial_attention(work: dict[str, Any], attention: str) -> bool:
+    saved = work.get("editorial_attention", "document")
+    if attention == saved:
+        return False
+    _admitted_editorial_attention(work, attention)
+    work["editorial_attention"] = attention
+    if attention == "document":
+        work["editorial_two_pass"] = True
+    else:
+        work.pop("editorial_two_pass", None)
+    stages = dict(work.get("optional_stages", {}))
+    if attention == "none":
+        stages["editorial_revision"] = "skipped"
+    elif saved == "none" and stages.get("editorial_revision") == "skipped":
+        stages.pop("editorial_revision")
+    work["optional_stages"] = stages
+    return True
+
+
 def admission_settings(path: str, requested: Mapping[str, Any]) -> dict[str, Any]:
     """Freeze the actual configuration of this admission, not another run's preferences."""
     work = _load_work(path)
@@ -702,10 +755,8 @@ def admission_settings(path: str, requested: Mapping[str, Any]) -> dict[str, Any
         "publication_style"
     )
     result["publication_style"] = _admitted_publication_style(work, style)
-    result["editorial_attention"] = (
-        (work or {}).get("editorial_attention")
-        or requested.get("editorial_attention")
-        or "document"
+    result["editorial_attention"] = _admitted_editorial_attention(
+        work, requested.get("editorial_attention")
     )
     if not _valid_admitted_settings(result):
         raise ProjectError("Paper admission settings are invalid.")
@@ -16838,6 +16889,8 @@ async def _generate_impl(
                     "A paper checkpoint exists for different frozen evidence or paper type. Resume using the saved evidence or explicitly restart while preserving prior attempt accounting."
                 )
         if checkpoint is not None:
+            if _apply_admitted_editorial_attention(work, settings["editorial_attention"]):
+                _save_work(path, work)
             _persist_admitted_publication_style(path, work, selected_style)
         if checkpoint is not None and work.get("include_diagrams") != include_diagrams:
             # Render-affecting option changes explicitly invalidate downstream
@@ -19099,6 +19152,10 @@ def preflight(
         else None
     )
     work = existing
+    if work is not None and editorial_attention is not None:
+        # Estimate the next admission without mutating the durable checkpoint.
+        work = dict(work)
+        _apply_admitted_editorial_attention(work, editorial_attention)
     work_state = work if work is not None else (reset_ledger or {})
     same_project_and_snapshot = (
         bool(
