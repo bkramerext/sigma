@@ -1202,6 +1202,29 @@ def main():
                     assert {"duration": 960, "easing": "ease"} in animation, animation
                     expect(target).to_have_count(0)
                     assert deletion_attempts[kind] == 2
+                # Reduced motion removes an accepted row without any animated exit.
+                page.emulate_media(reduced_motion="reduce")
+                page.route(
+                    "**/api/projects/papers/collapse-fixture?*",
+                    lambda route: route.fulfill(json={"removed": True})
+                    if route.request.method == "DELETE"
+                    else route.fallback(),
+                )
+                reduced_row = page.locator("[data-paper-id='collapse-fixture']")
+                expect(reduced_row).to_be_visible()
+                reduced_row.evaluate(
+                    """el => {
+                      const observer = new MutationObserver(() => {
+                        if (el.dataset.removalPhase === 'exiting')
+                          window.__reducedMotionExit = true;
+                      });
+                      observer.observe(el, {attributes: true});
+                    }"""
+                )
+                reduced_row.get_by_role("button", name="Remove Paper 1").click()
+                reduced_row.get_by_role("button", name="Confirm", exact=True).click()
+                expect(reduced_row).to_have_count(0)
+                assert page.evaluate("window.__reducedMotionExit ?? false") is False
                 assert session_file.read_bytes() == baseline, "Disclosure mutated saved session"
                 assert not prohibited, prohibited
                 assert not errors, errors

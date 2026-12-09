@@ -3810,7 +3810,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   const [hiddenRemovalIds, setHiddenRemovalIds] = useState<Set<string>>(() => new Set());
   const [removingLegacyDraft, setRemovingLegacyDraft] = useState(false);
   function beginPaperRemoval(id: string) {
-    if (pendingRemovals.current.has(id)) return null;
+    if (pendingRemovals.current.has(id) || removedPaperIds.current.has(id)) return null;
     pendingRemovals.current.add(id);
     const row = document.querySelector<HTMLElement>(`[data-paper-id="${CSS.escape(id)}"], [data-paper-run="${CSS.escape(id)}"]`)
       ?? (selectedRunIdRef.current === id ? document.querySelector<HTMLElement>('.paper-draft-card[data-paper-version]') : null);
@@ -4135,6 +4135,8 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   }
 
   function finishPaperHandoff(paperId: string) {
+    if (pendingRemovals.current.has(selectedRunIdRef.current ?? 'legacy') ||
+        removedPaperIds.current.has(paperId)) return;
     if (draftPaperExpanded && !expandedPaperIdRef.current) setExpandedPaperId(paperId);
     setPublishedFinished(true);
     selectPaperRun(null);
@@ -4228,6 +4230,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
         setPaperProgress(ownedProgress as PaperProgress | null);
       setPapers(list.papers as PaperSummary[]);
       setNextPaperNumber(typeof list.next_paper_number === 'number' ? list.next_paper_number : null);
+      if (pendingRemovals.current.has(currentId ?? 'legacy')) return;
       if (!configResponse.ok || !config.available) { setBinding(''); setModel(config.model ?? ''); setMode(config.mode ?? ''); setEffort(config.reasoning_effort ?? ''); setCheckpointMismatch(null); setRestartableCheckpoint(null); setRestartReady(false); setResetConfirm(false); setContinuationAvailable(false); setResumeDetails(null); }
       else {
         setBinding(config.binding); setModel(config.model); setMode(config.mode); setEffort(config.reasoning_effort);
@@ -5634,13 +5637,14 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   const hasDraftIdentity = hasActualDraftIdentity(selectedRunId, continuationAvailable,
     !!checkpointMismatch, !!restartableCheckpoint, restartReady, busy,
     paperProgress?.status ?? null, publishedFinished);
-  const showDraftPaper = !guest && !removingLegacyDraft && (hasDraftIdentity || pendingRemovals.current.has(selectedRunId ?? 'legacy')) &&
-    (!selectedRun?.paper_id || selectedPublicationPending) &&
-    !hiddenRemovalIds.has(selectedRunId ?? '') && (
-    selectedPublicationPending || newPaperRequested || generating || restartReady || continuationAvailable ||
-    (paperProgress != null && paperProgress.status !== 'complete') ||
-    (selectedRun != null && selectedRun.status !== 'complete')
-  );
+  const selectedDraftRemovalPending = pendingRemovals.current.has(selectedRunId ?? 'legacy');
+  const showDraftPaper = !guest && !removingLegacyDraft && !hiddenRemovalIds.has(selectedRunId ?? '') &&
+    (selectedDraftRemovalPending || (hasDraftIdentity &&
+      (!selectedRun?.paper_id || selectedPublicationPending) && (
+      selectedPublicationPending || newPaperRequested || generating || restartReady || continuationAvailable ||
+      (paperProgress != null && paperProgress.status !== 'complete') ||
+      (selectedRun != null && selectedRun.status !== 'complete')
+    )));
   // Run-owned failures stay with their Paper card. Only an error without
   // any visible owner falls back to the project-level notice.
   const noticeRunId = ownedGenerationFailure?.runId || selectedRunId;

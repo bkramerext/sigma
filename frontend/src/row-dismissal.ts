@@ -13,16 +13,21 @@ export function retainPendingRows<T>(next: T[], previous: T[], pending: Readonly
 export function beginRowDismissal(row: HTMLElement | null) {
   const focus = row?.contains(document.activeElement)
     ? row.querySelector<HTMLElement>('.session-remove-link, .paper-remove-button') : null;
-  const fallbackFocus = row?.closest('.session-table, .saved-paper-library')?.parentElement
-    ?.querySelector<HTMLElement>('.sigma-heading-icon-action, .saved-paper-expand, .session-row-disclosure');
+  const fallbackFocus = row && [row.nextElementSibling, row.previousElementSibling]
+    .map(sibling => sibling?.querySelector<HTMLElement>('.saved-paper-expand, .session-row-disclosure'))
+    .find(candidate => candidate && !candidate.closest('[inert]'));
+  const headingFocus = row?.closest('.papers-pane, .sessions-pane')
+    ?.querySelector<HTMLElement>('.sigma-heading-icon-action');
   if (row) {
     row.inert = true;
     row.dataset.removalPending = 'true';
   }
   return {
     async accept() {
-      if (focus && fallbackFocus?.isConnected && !row?.contains(fallbackFocus) && document.activeElement === document.body)
-        fallbackFocus.focus({ preventScroll: true });
+      if (focus && document.activeElement === document.body) {
+        const candidate = fallbackFocus?.isConnected && !fallbackFocus.closest('[inert]') ? fallbackFocus : headingFocus;
+        if (candidate?.isConnected && !row?.contains(candidate)) candidate.focus({ preventScroll: true });
+      }
       if (!row?.isConnected || row.getBoundingClientRect().height === 0 ||
           window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       const style = getComputedStyle(row);
@@ -32,7 +37,8 @@ export function beginRowDismissal(row: HTMLElement | null) {
         ? parseFloat(getComputedStyle(parent).rowGap) || 0 : 0;
       row.dataset.removalPhase = 'exiting';
       row.style.overflow = 'hidden';
-      const animation = row.animate([
+      try {
+        const animation = row.animate([
         { height: `${height}px`, boxSizing: 'border-box', minHeight: '0', opacity: 1, transform: 'translateY(0)',
           paddingTop: style.paddingTop, paddingBottom: style.paddingBottom, borderTopWidth: style.borderTopWidth,
           borderBottomWidth: style.borderBottomWidth, marginBottom: style.marginBottom },
@@ -40,13 +46,14 @@ export function beginRowDismissal(row: HTMLElement | null) {
           paddingTop: '0px', paddingBottom: '0px', borderTopWidth: '0px', borderBottomWidth: '0px',
           marginBottom: `${-gap}px` },
       ], { duration: REQUEST_TOAST_EXIT_MS, easing: 'ease', fill: 'forwards' });
-      try { await animation.finished; } catch { /* Detached or cancelled animation does not undo deletion. */ }
+        await animation.finished;
+      } catch { /* Unsupported, detached or cancelled animation does not undo deletion. */ }
     },
     reject() {
       if (!row?.isConnected) return;
       row.inert = false;
       delete row.dataset.removalPending;
-      if (focus?.isConnected) focus.focus({ preventScroll: true });
+      if (focus?.isConnected && document.activeElement === document.body) focus.focus({ preventScroll: true });
     },
   };
 }
