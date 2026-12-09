@@ -219,6 +219,10 @@ class ProjectTypeBody(BaseModel):
     )
     origin: str | None = None
     behavior: dict[str, bool] = Field(default_factory=dict)
+    # Derived catalog metadata may round-trip through an editor, but is not editable.
+    publication_style_default: Literal["academic", "report"] | None = Field(
+        default=None, exclude=True
+    )
 
 
 class ProjectTypeCatalogBody(BaseModel):
