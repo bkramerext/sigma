@@ -35,6 +35,8 @@ from sigma.standalone_paper_revision import _git_revision, _json, _output_direct
 
 NAME = "prose-campaign-10"
 TARGETED_NAME = "prose-campaign-11"
+ANTIPATTERN_NAME = "prose-campaign-12"
+C11_SHA = "f336faecfa7a01af14a69a2c1dbff46ff60819b41d62a65bf83631ba363e6983"
 MAX_EDITS = 8
 MAX_GROWTH_PERCENT = 3
 BASELINE_TRIAL = "paper-17-direct_fixed-1"
@@ -111,6 +113,60 @@ already says something well, leave it alone. Return only the edit schema.
 """ + READER
 
 
+# Versioned experimental catalog, based on issue #1305. The descriptions
+# distinguish rhetorical defects from legitimate analytical constructions.
+ANTIPATTERNS = {
+    "forced_contrast": "Manufactured antithesis, X-not-Y, not only X, but Y, "
+                       "and stacked negatives. State the actual insight directly. "
+                       "Retain distinctions that carry substantive legal or analytical meaning.",
+    "manufactured_profundity": "Aphorisms and balanced maxims that sound deep but teach nothing.",
+    "defensive_qualification": "Preemptive objections, repeated disclaimers, and needless "
+                               "accounts of what a claim does not imply. Preserve material limits.",
+    "signposting": "Announcing a distinction, transition, or conclusion already apparent.",
+    "clever_heading": "Rhetorical or theatrical headings instead of descriptive headings.",
+    "personification": "Attributing agency to abstractions instead of responsible actors.",
+    "manufactured_enthusiasm": "Calling something elegant, remarkable, or significant "
+                               "rather than demonstrating why it matters.",
+    "theatrical_prose": "Trailer-like suspense, dramatic declarations, and decorative metaphors.",
+    "choppy_rhythm": "Repetitive short emphatic sentences or monotonous sentence structures.",
+    "overstructure": "Unnecessary lists, rigid templates, or enumerations within the prose.",
+    "excessive_neutrality": "Listing viewpoints without supported synthesis or judgment.",
+    "artificial_symmetry": "Forced balance, symmetrical qualifications, or formulaic triads.",
+    "empty_ending": "A paragraph ending that merely restates or advertises its lesson.",
+    "abstract_accumulation": "Dense chains of abstract nouns where concrete actors and verbs "
+                             "would communicate the same insight more naturally.",
+}
+CATALOG = "\n".join(f"- {name}: {description}" for name, description in ANTIPATTERNS.items())
+ANTIPATTERN_AUTHOR = """
+Refine the accepted C11 narrative, not the original draft. Apply a maximum of
+eight targeted replacements total, including any heading edits. Preserve all
+other text, section order, attachments, existing claims, and consequential
+evidence boundaries. The whole narrative may grow by at most 3 percent, but
+there is no incentive to lengthen or mechanically compress it. Use the
+catalog below to find the highest-value edits. Before returning a replacement,
+challenge every new clause against the entire catalog. Do not exchange one
+AI-ism for another, and never remove a useful distinction merely because
+it uses a negative, contrast, list or qualification.
+
+Specific regressions or residual defects observed in accepted C11:
+- The agency sentence contains "the issue is who decides Philippine policy,
+  not only where its personnel remain." Preserve the insight about sovereign
+  decision-making but express it directly, with appropriate qualification.
+- "Each government retains its own judgment within applicable duties."
+  and "This disciplines both concession and resistance." may be redundant.
+- "The governing insight is not that every objective can be reconciled,
+  but that uncertainty about protection must remain part of the justification
+  for choosing." Test a direct expression of the actual insight.
+- Audit defensive stacks and formulaic symmetry throughout the paper.
+- Consider replacing rhetorical headings with concrete descriptive ones.
+Do not undo C11's improved conclusion or the distinction between justified
+decisions and achieved protection. Preserve the source's uncertainty and
+precise legal conditions. Do not turn a plausible interpretation into a
+categorical legal or factual assertion. Provide one-based indices and a
+specific reason for each replacement; return empty lists if no safe gains.
+""" + READER + "\nCatalog:\n" + CATALOG
+
+
 class ParagraphEdit(Strict):
     section_index: int
     paragraph_index: int
@@ -145,6 +201,49 @@ def apply_paragraph_edits(original: dict, response: ParagraphEdits) -> dict:
     new_words = markers(narrative(candidate))["words"]
     if new_words * 100 > old_words * (100 + MAX_GROWTH_PERCENT):
         raise ProjectError("Targeted revision exceeded the narrative growth guard.")
+    return candidate
+
+
+class HeadingEdit(Strict):
+    section_index: int
+    replacement: str
+    reason: str
+
+
+class AntipatternEdits(ParagraphEdits):
+    headings: list[HeadingEdit]
+
+
+def apply_antipattern_edits(original: dict, response: AntipatternEdits) -> dict:
+    if len(response.edits) + len(response.headings) > MAX_EDITS:
+        raise ProjectError("Combined edit budget exceeded.")
+    # Apply paragraph guard once to the complete candidate, including headings.
+    candidate = apply_paragraph_edits(original, ParagraphEdits(edits=response.edits))
+    heading_map = {}
+    seen = set()
+    for edit in response.headings:
+        index = edit.section_index
+        if not 1 <= index <= len(candidate["sections"]) or index in seen:
+            raise ProjectError("Unknown or duplicate heading identity.")
+        section = candidate["sections"][index - 1]
+        replacement = edit.replacement.strip()
+        if not replacement or not edit.reason.strip() or replacement == section["heading"]:
+            raise ProjectError("Empty or unchanged heading edit.")
+        heading_map[section["heading"]] = replacement
+        section["heading"] = replacement
+        seen.add(index)
+    headings = [section["heading"] for section in candidate["sections"]]
+    if len(headings) != len(set(headings)):
+        raise ProjectError("Duplicate heading after refinement.")
+    for key in ("diagrams", "maps"):
+        for item in candidate.get(key, []):
+            anchor = item.get("placement_after_section")
+            if anchor in heading_map:
+                item["placement_after_section"] = heading_map[anchor]
+    if markers(narrative(candidate))["words"] * 100 > (
+        markers(narrative(original))["words"] * (100 + MAX_GROWTH_PERCENT)
+    ):
+        raise ProjectError("Combined revision exceeded the growth guard.")
     return candidate
 
 
@@ -188,6 +287,107 @@ class ReaderReview(Strict):
     naturalness_preference: Literal["A", "B", "tie"]
     persuasive_force_preference: Literal["A", "B", "tie"]
     comparison_reason: str
+
+
+class CategoryReview(Strict):
+    category: str
+    preference: Literal["A", "B", "tie"]
+    examples_a: list[str]
+    examples_b: list[str]
+    unique_defects_a: list[str]
+    unique_defects_b: list[str]
+    reason: str
+
+
+class AntipatternReview(ReaderReview):
+    antipatterns: list[CategoryReview]
+
+
+ANTIPATTERN_REVIEW = REVIEW + """
+Additionally audit the real A/B pair against EVERY category in the catalog.
+Return exactly one antipatterns row for each category identifier. Preference
+means which path has fewer or less disruptive instances of this specific
+defect, not which is more convincing overall. Use tie when there is no
+demonstrable difference. Examples must be exact contiguous quotations from
+the relevant path, not paraphrases. For a non-tie, quote at least one
+instance from the less successful path. Unique defects are exact quotes of
+actual defects present in that path's changed material, whose rhetorical
+defect is not present in the other path. Do not count unchanged flaws,
+necessary legal qualifications, meaningful contrasts or legitimate lists
+as unique defects. Report unique defects even if a path has fewer defects
+overall: an improved insight cannot excuse a new rhetorical defect.
+Do not infer which draft is the candidate or judge by frequency alone.
+""" + "\nCatalog:\n" + CATALOG
+
+
+def antipattern_gate(
+    review: AntipatternReview, key: dict, packet: dict,
+) -> dict:
+    rows = {row.category: row for row in review.antipatterns}
+    result: dict[str, Any] = {"valid": False, "passed": False}
+    if len(rows) != len(review.antipatterns) or set(rows) != set(ANTIPATTERNS):
+        return result
+    pair = next(p for p in packet["pairs"] if p["id"] == "real")
+    texts = {side: packet["texts"][pair[side]] for side in ("A", "B")}
+    candidate = key["candidate_side"]
+    other = "B" if candidate == "A" else "A"
+    comparisons = {}
+    introduced = {}
+    for category, row in rows.items():
+        if not row.reason.strip():
+            return result
+        for side in ("A", "B"):
+            examples = getattr(row, "examples_" + side.lower())
+            unique = getattr(row, "unique_defects_" + side.lower())
+            opposite = "B" if side == "A" else "A"
+            if any(not quote.strip() or quote not in texts[side] for quote in examples + unique):
+                return result
+            if any(quote in texts[opposite] for quote in unique):
+                return result
+        if row.preference != "tie":
+            worse = "B" if row.preference == "A" else "A"
+            if not (getattr(row, "examples_" + worse.lower()) or
+                    getattr(row, "unique_defects_" + worse.lower())):
+                return result
+        comparisons[category] = (
+            "tie" if row.preference == "tie" else "win" if row.preference == candidate else "loss"
+        )
+        defects = getattr(row, "unique_defects_" + candidate.lower())
+        if defects:
+            introduced[category] = defects
+    # A known user-identified construction is an explicit regression case,
+    # not a global phrase ban.
+    known_defect = "the issue is who decides Philippine policy, not only where its personnel remain."
+    residual_known_defect = known_defect in texts[candidate]
+    result.update(
+        valid=True, comparisons=comparisons, introduced_defects=introduced,
+        residual_known_defect=residual_known_defect,
+        passed=(
+            "loss" not in comparisons.values() and "win" in comparisons.values()
+            and not introduced and not residual_known_defect
+        ),
+        evidence=[row.model_dump(mode="json") for row in review.antipatterns],
+        candidate_side=candidate, baseline_side=other,
+    )
+    return result
+
+
+def load_c11(root: Path, original: dict, config: dict) -> dict:
+    meta = json.loads((root / "metadata.json").read_text(encoding="utf-8"))
+    result = json.loads((root / "metrics.json").read_text(encoding="utf-8"))
+    saved = json.loads((root / "accepted.json").read_text(encoding="utf-8"))
+    archived = json.loads((root / "original.json").read_text(encoding="utf-8"))
+    if (
+        meta.get("experiment") != TARGETED_NAME
+        or meta.get("model") != config["model"]
+        or meta.get("thinking") != config["reasoning_effort"]
+        or archived != original or digest(saved) != C11_SHA
+        or result.get("status") != "accepted" or not result.get("advance")
+        or result.get("structure") != "pass" or result.get("new_validation_warnings")
+        or result.get("candidate_sha256") != C11_SHA
+    ):
+        raise ProjectError("C11 accepted baseline does not match the frozen candidate or model.")
+    return papers.PaperDraft.model_validate(saved).model_dump(mode="json")
 
 
 def load_baseline(root: Path, original: dict[str, Any], config: dict[str, Any]) -> dict:
@@ -309,11 +509,13 @@ def assessment(
 
 async def campaign(
     path: str, number: int, output_dir: str | None, prior_dir: str | None,
-    resume_dir: str | None, *, targeted: bool = False,
+    resume_dir: str | None, *, targeted: bool = False, antipatterns: bool = False,
 ) -> tuple[Path, int]:
-    name = TARGETED_NAME if targeted else NAME
+    targeted = targeted or antipatterns
+    name = ANTIPATTERN_NAME if antipatterns else TARGETED_NAME if targeted else NAME
+    baseline_dir = "out-campaign11" if antipatterns else "out-campaign9"
     if number != 17 or not prior_dir:
-        raise ProjectError(f"{name} requires Paper 17 and --prior-dir out-campaign9.")
+        raise ProjectError(f"{name} requires Paper 17 and --prior-dir {baseline_dir}.")
     view = inspect_project(path)
     matches = [row for row in papers.list_papers(path) if row.get("paper_version") == number]
     if len(matches) != 1:
@@ -332,12 +534,14 @@ async def campaign(
     config = await configuration(view=view, context=binding)
     if not config["available"]:
         raise ProjectError(config["message"])
-    baseline = load_baseline(Path(prior_dir).expanduser(), original, config)
+    loader = load_c11 if antipatterns else load_baseline
+    baseline = loader(Path(prior_dir).expanduser(), original, config)
+    working_sha = C11_SHA if antipatterns else C9_SHA
     reference, working = narrative(original), narrative(baseline)
     baseline_warnings = papers._validate(papers.PaperDraft.model_validate(baseline), package)
     resume = Path(resume_dir).expanduser().resolve() if resume_dir else None
     identity = {
-        "experiment": name, "baseline_sha256": BASELINE_SHA, "working_sha256": C9_SHA,
+        "experiment": name, "baseline_sha256": BASELINE_SHA, "working_sha256": working_sha,
         "model": config["model"], "thinking": config["reasoning_effort"],
     }
     if resume:
@@ -348,7 +552,8 @@ async def campaign(
     runner = Campaign(directory, path, view.project.id, binding, config, 1, resume)
     metadata = {
         **identity, "git_commit": _git_revision(), "paper_number": number,
-        "baseline_trial": BASELINE_TRIAL, "parallel": 1, "planned_calls_max": 2,
+        "baseline_trial": "C11 accepted" if antipatterns else BASELINE_TRIAL,
+        "parallel": 1, "planned_calls_max": 2,
         "status": "started", "commission": commission, "input_bytes": INPUT_BYTES,
         "original_diagnostics": markers(reference), "baseline_diagnostics": markers(working),
     }
@@ -367,7 +572,7 @@ async def campaign(
             ],
         }
         author_prompt = AUTHOR
-        author_schema = StructuredRevision
+        author_schema: type[Strict] = StructuredRevision
         if targeted:
             author_prompt = TARGETED_AUTHOR
             author_schema = ParagraphEdits
@@ -383,17 +588,28 @@ async def campaign(
                 }
                 for i, section in enumerate(baseline["sections"], 1)
             ]
+        if antipatterns:
+            author_prompt = ANTIPATTERN_AUTHOR
+            author_schema = AntipatternEdits
         response = await runner.call(
             "author", author_prompt, packet, author_schema, max_input_bytes=INPUT_BYTES
         )
-        if targeted and isinstance(response, ParagraphEdits) and not response.edits:
+        if (
+            targeted and isinstance(response, ParagraphEdits) and not response.edits
+            and not getattr(response, "headings", [])
+        ):
             case.update(status="no_edits", structure="unchanged")
         elif isinstance(response, author_schema):
             try:
                 if isinstance(response, ParagraphEdits):
                     _write_json(directory / "edits.json", response.model_dump(mode="json"))
-                    candidate = apply_paragraph_edits(baseline, response)
-                    if papers.PaperDraft.model_validate(candidate).model_dump(mode="json") != candidate:
+                    candidate = (
+                        apply_antipattern_edits(baseline, response)
+                        if isinstance(response, AntipatternEdits)
+                        else apply_paragraph_edits(baseline, response)
+                    )
+                    canonical = papers.PaperDraft.model_validate(candidate).model_dump(mode="json")
+                    if canonical != candidate:
                         raise ProjectError("Targeted projection was not canonical.")
                 else:
                     candidate = project_revision(baseline, response, flexible=False)
@@ -406,12 +622,24 @@ async def campaign(
                 pp, key = review_packet(reference, working, revised, commission, baseline)
                 _write_json(directory / "blind-key.json", key)
                 review = await runner.call(
-                    "review", REVIEW, pp, ReaderReview, max_input_bytes=INPUT_BYTES
+                    "review", ANTIPATTERN_REVIEW if antipatterns else REVIEW, pp,
+                    AntipatternReview if antipatterns else ReaderReview,
+                    max_input_bytes=INPUT_BYTES,
                 )
                 case = assessment(
                     review if isinstance(review, ReaderReview) else None,
                     key, added, new_warnings, targeted=targeted,
                 )
+                if antipatterns:
+                    audit = (
+                        antipattern_gate(review, key, pp)
+                        if isinstance(review, AntipatternReview)
+                        else {"valid": False, "passed": False}
+                    )
+                    case["antipattern_audit"] = audit
+                    if not audit["passed"]:
+                        case["advance"] = False
+                        case["status"] = "not_advanced" if audit["valid"] else "unavailable"
                 case.update(
                     structure="pass", diagnostics=markers(revised),
                     new_validation_warnings=new_warnings, added_citations=added,
@@ -439,7 +667,7 @@ async def campaign(
     _write_json(directory / "metrics.json", case)
     report = directory / "review.md"
     text = f"# {name}: Reader-aware refinement\n\n" + _json(metadata) + "\n\n" + _json(case)
-    text += "\n\n## C9 baseline\n\n" + working
+    text += f"\n\n## {baseline_dir} baseline\n\n" + working
     if (directory / "revised.md").is_file():
         text += "\n\n## Candidate\n\n" + (directory / "revised.md").read_text(encoding="utf-8")
     report.write_text(text + "\n", encoding="utf-8")
@@ -449,14 +677,15 @@ async def campaign(
 
 def run(
     path: str, number: int, output_dir: str | None, prior_dir: str | None,
-    resume_dir: str | None, *, targeted: bool = False,
+    resume_dir: str | None, *, targeted: bool = False, antipatterns: bool = False,
 ) -> int:
     from sigma.local_config import load_local_config
 
     try:
         load_local_config()
         report, code = asyncio.run(campaign(
-            path, number, output_dir, prior_dir, resume_dir, targeted=targeted,
+            path, number, output_dir, prior_dir, resume_dir,
+            targeted=targeted, antipatterns=antipatterns,
         ))
         print(report)
         return code
