@@ -1146,6 +1146,60 @@ def main():
                 )
                 expect(pdf_row).not_to_contain_text("correcting layout warnings")
                 expect(pdf_row).not_to_contain_text("Checking PDF;")
+                # Deletion acknowledgement is controlled; never modify the archived fixture.
+                # Failure keeps the same row, while success uses the toast's exit timing.
+                deletion_attempts = {"paper": 0, "session": 0}
+
+                def delete_fixture(route, kind):
+                    if route.request.method != "DELETE":
+                        route.fallback()
+                        return
+                    deletion_attempts[kind] += 1
+                    if deletion_attempts[kind] == 1:
+                        route.fulfill(status=403, json={"error": "Fixture removal denied"})
+                    else:
+                        route.fulfill(json={"removed": True, "session_number": session["session_number"]})
+
+                page.route(
+                    "**/api/projects/papers/no-auto-score-fixture?*",
+                    lambda route: delete_fixture(route, "paper"),
+                )
+                page.route(
+                    f"**/api/projects/research-sessions/{session['id']}",
+                    lambda route: delete_fixture(route, "session"),
+                )
+                for kind, target, remove_name in (
+                    (
+                        "paper",
+                        page.locator("[data-paper-id='no-auto-score-fixture']"),
+                        re.compile(r"^Remove Paper 2$"),
+                    ),
+                    (
+                        "session",
+                        page.locator(f'li[data-session-id="{session["id"]}"]'),
+                        re.compile(r"^Remove Session \\d+$"),
+                    ),
+                ):
+                    expect(target).to_be_visible()
+                    remove = target.get_by_role("button", name=remove_name)
+                    remove.click()
+                    target.get_by_role("button", name="Confirm", exact=True).click()
+                    expect(target).to_be_visible()
+                    expect(target).not_to_have_attribute("data-removal-pending", "true")
+                    expect(target).not_to_have_attribute("data-removal-phase", "exiting")
+                    assert deletion_attempts[kind] == 1
+                    remove.click()
+                    target.get_by_role("button", name="Confirm", exact=True).click()
+                    expect(target).to_have_attribute("data-removal-phase", "exiting")
+                    animation = target.evaluate(
+                        """el => el.getAnimations().map(a => ({
+                            duration: a.effect.getTiming().duration,
+                            easing: a.effect.getTiming().easing
+                        }))"""
+                    )
+                    assert {"duration": 960, "easing": "ease"} in animation, animation
+                    expect(target).to_have_count(0)
+                    assert deletion_attempts[kind] == 2
                 assert session_file.read_bytes() == baseline, "Disclosure mutated saved session"
                 assert not prohibited, prohibited
                 assert not errors, errors
