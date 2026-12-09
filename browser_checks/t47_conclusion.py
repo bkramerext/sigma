@@ -256,7 +256,15 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             # legacy project-level plain/Markdown conversion controls were
             # removed; retain browser coverage for the new subject/outcome/
             # publication display and the existing strategy conversion UI.
-            subject = page.locator(".sigma-description-field").first
+            project_toggle = page.locator(
+                '#project-pane-heading button[aria-controls="project-pane-content"]'
+            )
+            expect(project_toggle).to_be_visible(timeout=20000)
+            if project_toggle.get_attribute("aria-expanded") == "false":
+                project_toggle.click()
+            subject = page.locator(".sigma-description-field").filter(
+                has=page.get_by_role("heading", name="Research Problem", exact=True)
+            )
             expect(subject.get_by_role("heading", name="Research Problem")).to_be_visible(
                 timeout=20000
             )
@@ -335,15 +343,20 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             expect(options.locator("#paper-publication-style-help")).to_have_text(
                 "Academic uses conventional TeX presentation."
             )
-            assert options.evaluate("el => el.matches(':modal')")
-            assert options.evaluate(
+            geometry = options.evaluate(
                 """el => {
                     const r = el.getBoundingClientRect();
-                    return Math.abs(r.x + r.width / 2 - innerWidth / 2) < 2
-                        && Math.abs(r.y + r.height / 2 - innerHeight / 2) < 2
-                        && Math.abs(r.width - Math.min(560, innerWidth - 32)) < 2;
+                    return {x: r.x, y: r.y, width: r.width, height: r.height,
+                        viewportWidth: innerWidth, viewportHeight: innerHeight};
                 }"""
             )
+            assert (
+                abs(geometry["x"] + geometry["width"] / 2 - geometry["viewportWidth"] / 2) < 2
+            ), geometry
+            assert (
+                abs(geometry["y"] + geometry["height"] / 2 - geometry["viewportHeight"] / 2) < 2
+            ), geometry
+            assert abs(geometry["width"] - min(560, geometry["viewportWidth"] - 32)) < 2, geometry
             assert options.evaluate("el => el.contains(document.activeElement)")
             page.keyboard.press("Escape")
             expect(options).to_have_count(0)

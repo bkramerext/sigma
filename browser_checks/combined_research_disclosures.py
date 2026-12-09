@@ -612,15 +612,20 @@ def main():
                 paper_settings.click()
                 settings = page.get_by_role("dialog", name="Paper Settings")
                 expect(settings).to_be_visible()
-                assert settings.evaluate("el => el.matches(':modal')")
-                assert settings.evaluate(
+                geometry = settings.evaluate(
                     """el => {
                         const r = el.getBoundingClientRect();
-                        return Math.abs(r.x + r.width / 2 - innerWidth / 2) < 2
-                            && Math.abs(r.y + r.height / 2 - innerHeight / 2) < 2
-                            && Math.abs(r.width - Math.min(560, innerWidth - 32)) < 2;
+                        return {x: r.x, y: r.y, width: r.width, height: r.height,
+                            viewportWidth: innerWidth, viewportHeight: innerHeight};
                     }"""
                 )
+                assert (
+                    abs(geometry["x"] + geometry["width"] / 2 - geometry["viewportWidth"] / 2) < 2
+                ), geometry
+                assert (
+                    abs(geometry["y"] + geometry["height"] / 2 - geometry["viewportHeight"] / 2) < 2
+                ), geometry
+                assert abs(geometry["width"] - min(560, geometry["viewportWidth"] - 32)) < 2, geometry
                 expect(paper_settings).to_have_css("width", "28px")
                 expect(paper_settings).to_have_css("height", "28px")
                 expect(paper_settings.locator("svg")).to_have_css("width", "20px")

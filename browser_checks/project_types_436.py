@@ -968,9 +968,9 @@ with sync_playwright() as playwright:
     # not to the padded title row (which used to move it down and inward).
     new_paper.click()
     settings_paper.click()
-    paper_options = page.get_by_role("dialog", name="Paper settings", exact=True)
+    paper_options = page.get_by_role("dialog", name="Paper Settings", exact=True)
     expect(paper_options).to_be_visible()
-    paper_close = paper_options.get_by_role("button", name="Close paper settings")
+    paper_close = paper_options.get_by_role("button", name="Close Paper Settings", exact=True)
     style = paper_options.get_by_role("combobox", name="Publication style")
     expect(style).to_be_visible()
     style.click()
@@ -1622,8 +1622,8 @@ with sync_playwright() as playwright:
     assert cards_style["cardRadius"] >= 5, cards_style
     assert cards_style["cardBackground"] != "rgba(0, 0, 0, 0)", cards_style
 
-    # Stop -> Play: a compatible checkpoint must offer BOTH Resume and
-    # provider-free Start over. No tooltip should claim a generation conflict
+    # Stop -> Play: a compatible checkpoint must offer Resume, without the
+    # removed standalone Start over action. No tooltip should claim a conflict
     # while Play is enabled. All paper endpoints below are local fixtures.
     paper_fixture = {
         "checkpoint": True,
@@ -1781,8 +1781,7 @@ with sync_playwright() as playwright:
     published_disclosure.click()
     expect(published_steps).to_be_visible()
     assert play.locator("xpath=..").get_attribute("data-tooltip") == "Resume paper generation"
-    restart = page.get_by_role("button", name="Start over on paper generation")
-    expect(restart).to_be_enabled()
+    expect(page.get_by_role("button", name="Start over on paper generation")).to_have_count(0)
 
     # Saved-paper score actions follow the metadata rather than floating
     # right, and do not inherit the busy/generation disable state.
@@ -1833,114 +1832,25 @@ with sync_playwright() as playwright:
         route.fulfill(json={"snapshot_sha256": "a" * 64})
 
     page.route("**/api/projects/papers/restart", simulate_restart)
-    restart.click()
-    confirm_restart = page.get_by_role("dialog", name="Confirm start over on paper generation")
-    expect(confirm_restart).to_be_visible()
-    # Start over uses an anchored popup, not a card inserted into the Paper.
-    bounds = confirm_restart.bounding_box()
-    assert bounds is not None
-    viewport = page.viewport_size
-    assert viewport is not None
-    assert 0 <= bounds["x"] and bounds["x"] + bounds["width"] <= viewport["width"]
-    assert 0 <= bounds["y"] and bounds["y"] + bounds["height"] <= viewport["height"]
-    assert reset_calls == [], reset_calls
-    confirm_restart.get_by_role("button", name="Cancel").click()
-    expect(confirm_restart).to_have_count(0)
-    assert reset_calls == [], reset_calls
-    restart.click()
-    page.keyboard.press("Escape")
-    expect(confirm_restart).to_have_count(0)
-    assert reset_calls == [], reset_calls
-    restart.click()
-    expect(confirm_restart).to_be_visible()
-    # The timeline remains visible when details are collapsed; dismiss the
-    # popup from a guaranteed outside point, not the collapsed details.
-    meta.click(position={"x": 5, "y": 5})
-    expect(confirm_restart).to_have_count(0)
-    assert reset_calls == [], reset_calls
-    restart.click()
-    # Hold the reset response to prove that Confirm dismisses and Restarting
-    # renders BEFORE the server responds, not merely after a fast fixture.
-    page.evaluate("""() => {
-      const originalFetch = window.fetch.bind(window);
-      window.fetch = (...args) => {
-        if (args[0] !== '/api/projects/papers/restart') return originalFetch(...args);
-        return new Promise((resolve, reject) => {
-          window.__releasePaperRestart = () => {
-            window.fetch = originalFetch;
-            originalFetch(...args).then(resolve, reject);
-          };
-        });
-      };
-    }""")
-    confirm_restart.get_by_role("button", name="Confirm").click()
-    expect(confirm_restart).to_have_count(0, timeout=1500)
-    expect(
-        page.locator(".papers-pane .paper-draft-card").first.locator(".paper-timeline-message")
-    ).to_contain_text("Restarting...", timeout=1500)
-    assert reset_calls == [], reset_calls
-    page.evaluate("window.__releasePaperRestart()")
+    # Cancelled queue receipts have no saved checkpoint. Play can dispatch
+    # without resetting paid work, and the removed control stays absent.
+    paper_fixture["checkpoint"] = False
+    paper_fixture["stopped"] = True
+    page.reload()
+    queued_play = page.get_by_role("button", name="Generate paper")
+    expect(queued_play).to_be_enabled(timeout=10000)
+    expect(page.get_by_role("button", name="Start over on paper generation")).to_have_count(0)
+    queued_play.click()
     for _ in range(80):
         if len(dispatched) >= 2:
             break
         page.wait_for_timeout(100)
-    assert reset_calls == ["POST"], reset_calls
+    assert reset_calls == [], reset_calls
     assert dispatched == ["POST"] * 2, dispatched
-    expect(page.get_by_role("button", name="Generate paper")).to_be_enabled(timeout=10000)
-    expect(page.get_by_role("button", name="Start over on paper generation")).to_have_count(0)
-    # A real reload must not resurrect Start over from the reset receipt.
-    page.reload()
-    expect(page.get_by_role("button", name="Generate paper")).to_be_enabled(timeout=10000)
-    expect(page.get_by_role("button", name="Start over on paper generation")).to_have_count(0)
-    # Play and subsequent Stop can create new discardable work.
-    page.get_by_role("button", name="Generate paper").click()
-    # The frontend refreshes preflight before dispatch; wait for the
-    # intercepted request rather than racing React's async handler.
-    for _ in range(50):
-        if len(dispatched) == 3:
-            break
-        page.wait_for_timeout(100)
-    assert dispatched == ["POST"] * 3, dispatched
-    expect(page.get_by_role("button", name="Generate paper")).to_be_enabled(timeout=10000)
-    paper_fixture["reset_ready"] = False
-    paper_fixture["checkpoint"] = True
-    paper_fixture["stopped"] = True
-    page.reload()
-    expect(page.get_by_role("button", name="Start over on paper generation")).to_be_enabled(
-        timeout=10000
-    )
-    paper_fixture["checkpoint"] = False
-
-    # Queue cancellation may leave only a stopped receipt (no saved checkpoint).
-    # Confirming restart clears the receipt and dispatches a fresh attempt.
-    paper_fixture["stopped"] = True
-    page.reload()
-    start_over = page.get_by_role("button", name="Start over on paper generation")
-    expect(start_over).to_be_enabled(timeout=10000)
-    discard_calls: list[str] = []
-
-    def simulate_discard(route):
-        discard_calls.append(route.request.method)
-        paper_fixture["stopped"] = False
-        route.fulfill(json={"discarded": True})
-
-    page.route("**/api/projects/papers/discard", simulate_discard)
-    start_over.click()
-    queued_confirm = page.get_by_role("dialog", name="Confirm start over on paper generation")
-    expect(queued_confirm).to_be_visible()
-    assert discard_calls == [], discard_calls
-    queued_confirm.get_by_role("button", name="Confirm").click()
-    for _ in range(80):
-        if len(dispatched) >= 4:
-            break
-        page.wait_for_timeout(100)
-    assert discard_calls == ["POST"], discard_calls
-    assert dispatched == ["POST"] * 4, dispatched
-    expect(page.get_by_role("button", name="Generate paper")).to_be_enabled(timeout=10000)
 
     # A stopped paid one-shot call with no saved draft cannot resume. Play
     # remains enabled but requires confirmation before restarting and making
-    # another potentially billable provider request. Start over is unchanged.
+    # another potentially billable provider request.
     paper_fixture["checkpoint"] = True
     paper_fixture["resume"] = False
     paper_fixture["stopped"] = True
@@ -1948,31 +1858,32 @@ with sync_playwright() as playwright:
     page.reload()
     fresh_play = page.get_by_role("button", name="Generate paper")
     expect(fresh_play).to_be_enabled(timeout=10000)
-    expect(page.get_by_role("button", name="Start over on paper generation")).to_be_enabled()
+    expect(page.get_by_role("button", name="Start over on paper generation")).to_have_count(0)
     expect(fresh_play.locator("xpath=..")).to_have_attribute(
         "data-tooltip", "Start a new paper attempt (confirmation required)", timeout=10000
     )
     fresh_play.click()
     play_confirm = page.get_by_role("group", name="Confirm new paper generation attempt")
     expect(play_confirm).to_be_visible()
-    assert reset_calls == ["POST"], reset_calls
-    assert dispatched == ["POST"] * 4, dispatched
+    assert reset_calls == [], reset_calls
+    assert dispatched == ["POST"] * 2, dispatched
     play_confirm.get_by_role("button", name="Cancel").click()
     expect(play_confirm).to_have_count(0)
     fresh_play.click()
     page.keyboard.press("Escape")
     expect(play_confirm).to_have_count(0)
-    assert reset_calls == ["POST"], reset_calls
-    # Switching to Start over dismisses Play's popup without changing the
-    # original Start over confirmation or causing provider requests.
+    assert reset_calls == [], reset_calls
+    # Outside clicks still dismiss the confirmation without any dispatch.
     fresh_play.click()
     expect(play_confirm).to_be_visible()
-    page.get_by_role("button", name="Start over on paper generation").click()
+    bounds = play_confirm.bounding_box()
+    viewport = page.viewport_size
+    assert bounds and viewport
+    assert 0 <= bounds["x"] and bounds["x"] + bounds["width"] <= viewport["width"]
+    assert 0 <= bounds["y"] and bounds["y"] + bounds["height"] <= viewport["height"]
+    meta.click(position={"x": 5, "y": 5})
     expect(play_confirm).to_have_count(0)
-    original_confirm = page.get_by_role("dialog", name="Confirm start over on paper generation")
-    expect(original_confirm).to_be_visible()
-    original_confirm.get_by_role("button", name="Cancel").click()
-    assert reset_calls == ["POST"], reset_calls
+    assert reset_calls == [], reset_calls
     fresh_play.click()
     actions = play_confirm.locator(".session-remove-confirm-actions button")
     assert actions.count() == 2
@@ -2005,14 +1916,14 @@ with sync_playwright() as playwright:
     expect(
         page.locator(".papers-pane .paper-draft-card").first.locator(".paper-timeline-message")
     ).to_contain_text("Restarting...", timeout=1500)
-    assert reset_calls == ["POST"], reset_calls
+    assert reset_calls == [], reset_calls
     page.evaluate("window.__releasePlayRestart()")
     for _ in range(80):
-        if len(dispatched) == 5:
+        if len(dispatched) == 3:
             break
         page.wait_for_timeout(100)
-    assert reset_calls == ["POST", "POST"], reset_calls
-    assert dispatched == ["POST"] * 5, dispatched
+    assert reset_calls == ["POST"], reset_calls
+    assert dispatched == ["POST"] * 3, dispatched
     expect(page.get_by_role("button", name="Generate paper")).to_be_enabled(timeout=10000)
     expect(page.get_by_role("button", name="Start over on paper generation")).to_have_count(0)
 

@@ -2,7 +2,16 @@
    Unlike a tabbed project editor, this short form must remain content-height. */
 .project-settings-dialog.session-settings-dialog {
   box-sizing: border-box;
+  /* Native auto margins center within the stable scrollbar gutter, not
+     the viewport. Anchor to viewport units to keep both axes centered. */
+  position: fixed;
+  inset: auto;
+  left: 50vw;
+  top: 50dvh;
+  transform: translate(-50%, -50%);
+  margin: 0;
   width: min(560px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
   min-width: 0;
   height: fit-content;
   max-height: calc(100dvh - 32px);
