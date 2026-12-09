@@ -4720,8 +4720,9 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
     if (stage !== 'typesetting') return false;
     const stored = storedPaperSettings(paper.paper_id);
     if (!stored.publication_style || stored.publication_style === (paper.generation.publication_style ?? 'academic')) return false;
-    return Object.keys(stored).every(key => key === 'publication_style' ||
-      stored[key as keyof PaperSettingsValues] === paper.generation[key as keyof PaperSettingsValues]);
+    // A changed style at Proofread always takes the deterministic path; the
+    // confirmation explicitly preserves the accepted manuscript and settings.
+    return true;
   }
   async function confirmPaperStepRestart() {
     const proposed = paperStepRestart;
@@ -5944,7 +5945,8 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
     (settingsTarget === selectedRunId && generating) ||
     (settingsRun != null && !settingsRun.can_control && !settingsRun.can_resume)
   ));
-  const settingsValues = settingsReadOnly ? paperSettingsSource(settingsTarget) : nextPaperSettings(settingsTarget);
+  const settingsFrozen = settingsTarget !== 'new' && !papers.some(item => item.paper_id === settingsTarget);
+  const settingsValues = settingsReadOnly ? paperSettingsSource(settingsTarget) : settingsFrozen ? { ...paperSettingsSource(settingsTarget), publication_style: nextPaperSettings(settingsTarget).publication_style } : nextPaperSettings(settingsTarget);
   function settingsControl(id: string, number: number | null, permitted = true) {
     if (!permitted || guest) return null;
     return <button type="button" className="text-view-link text-view-icon workspace-icon-button session-settings-action"
@@ -5995,6 +5997,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       style={{ position: 'fixed', left: includePopupPlacement.left, top: includePopupPlacement.top, right: 'auto', bottom: 'auto', maxHeight: includePopupPlacement.maxHeight, width: 'min(340px, calc(100vw - 32px))', zIndex: 1000 }}>
       <div className="paper-includes-dialog-heading"><h3>Paper settings</h3><DialogDismissButton label="Close paper settings" onClick={() => { setIncludeOptionsOpen(false); includeButtonRef.current?.focus(); }}/></div>
       {settingsReadOnly && <p className="settings-hint">Admitted settings are read-only during generation.</p>}
+      {!settingsReadOnly && settingsFrozen && <p className="settings-hint">Existing checkpoint generation settings are frozen. Publication style may be selected for the next render.</p>}
       <div className="ai-paper-options">
         <label htmlFor="paper-publication-style">Publication style</label>
         {settingsValues.publication_style ? <SigmaSelect id="paper-publication-style" ariaLabel="Publication style" describedBy="paper-publication-style-help" className="sigma-select-compact"
@@ -6004,19 +6007,19 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
         <p id="paper-publication-style-help" className="settings-hint">Academic uses conventional TeX presentation; Report uses left-aligned serif text, sans-serif headings and shaded tables. Project default: {publicationStyleDefault === 'academic' ? 'Academic' : 'Report'}.</p>
       </div>
       <div className="paper-includes-dialog-heading paper-options-heading"><h3 id="paper-includes-title">Include</h3></div>
-      <fieldset className="ai-paper-includes" aria-labelledby="paper-includes-title" disabled={settingsReadOnly}>
+      <fieldset className="ai-paper-includes" aria-labelledby="paper-includes-title" disabled={settingsReadOnly || settingsFrozen}>
         <div className="ai-paper-options">{includeFields.map(([key, label]) =>
           <label key={key} className="ai-paper-details"><input type="checkbox" checked={settingsValues[key] === true}
-            disabled={settingsReadOnly || settingsValues[key] === undefined} onChange={event => savePaperSetting(settingsTarget, { [key]: event.target.checked })}/>{label}{settingsValues[key] === undefined ? ' (not recorded)' : ''}</label>)}</div>
+            disabled={settingsReadOnly || settingsFrozen || settingsValues[key] === undefined} onChange={event => savePaperSetting(settingsTarget, { [key]: event.target.checked })}/>{label}{settingsValues[key] === undefined ? ' (not recorded)' : ''}</label>)}</div>
       </fieldset>
       <div className="paper-includes-dialog-heading paper-options-heading"><h3>Generation</h3></div>
       <div className="ai-paper-options">
         <label htmlFor="paper-editorial-attention">Editorial attention</label>
-        {settingsValues.editorial_attention ? <SigmaSelect id="paper-editorial-attention" ariaLabel="Editorial attention" describedBy="paper-editorial-attention-help" className="sigma-select-compact" value={settingsValues.editorial_attention} disabled={settingsReadOnly}
+        {settingsValues.editorial_attention ? <SigmaSelect id="paper-editorial-attention" ariaLabel="Editorial attention" describedBy="paper-editorial-attention-help" className="sigma-select-compact" value={settingsValues.editorial_attention} disabled={settingsReadOnly || settingsFrozen}
           options={[{ value: 'none', label: 'None' }, { value: 'local', label: 'Local' }, { value: 'document', label: 'Document' }]}
           onChange={value => savePaperSetting(settingsTarget, { editorial_attention: value as EditorialAttention })}/> : <p className="settings-hint">Not recorded</p>}
         {settingsValues.editorial_attention && <p id="paper-editorial-attention-help" className="settings-hint">{editorialAttentionHelp[settingsValues.editorial_attention]}</p>}
-        <label className="ai-paper-details"><input type="checkbox" checked={settingsValues.automatically_score_paper === true} disabled={settingsReadOnly || settingsValues.automatically_score_paper === undefined}
+        <label className="ai-paper-details"><input type="checkbox" checked={settingsValues.automatically_score_paper === true} disabled={settingsReadOnly || settingsFrozen || settingsValues.automatically_score_paper === undefined}
           onChange={event => savePaperSetting(settingsTarget, { automatically_score_paper: event.target.checked })}/>Automatically score paper{settingsValues.automatically_score_paper === undefined ? ' (not recorded)' : ''}</label>
       </div>
     </div>, document.body)}
@@ -6296,7 +6299,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
                 ? { left: paperStepRestartPlacement.left, top: paperStepRestartPlacement.top }
                 : { left: 12, top: 12, visibility: 'hidden' }}>
               <p>{styleOnlyRestart(paper, paperStepRestart.stage)
-                ? 'Render a new PDF in the selected publication style without AI calls?'
+                ? 'Render a new PDF in the selected publication style without AI calls? Existing manuscript and generation settings will be preserved.'
                 : paperStepRestart.stage === 'started'
                 ? 'Restart paper from beginning?'
                 : `Restart paper ${paper.paper_version} at ${paperRestartStepName(paperStepRestart.stage)}?`}</p>

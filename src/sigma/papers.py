@@ -703,7 +703,9 @@ def admission_settings(path: str, requested: Mapping[str, Any]) -> dict[str, Any
     )
     result["publication_style"] = _admitted_publication_style(work, style)
     result["editorial_attention"] = (
-        (work or {}).get("editorial_attention") or requested.get("editorial_attention") or "document"
+        (work or {}).get("editorial_attention")
+        or requested.get("editorial_attention")
+        or "document"
     )
     if not _valid_admitted_settings(result):
         raise ProjectError("Paper admission settings are invalid.")
@@ -16346,7 +16348,9 @@ async def _generate_impl(
         last_output_write = 0.0
         output_delta_count = 0
         incoming_checkpoint = _load_work(path)
-        selected_style = _admitted_publication_style(incoming_checkpoint, settings["publication_style"])
+        selected_style = _admitted_publication_style(
+            incoming_checkpoint, settings["publication_style"]
+        )
         try:
             admission_status = _read_progress_status(path) or {}
         except (OSError, ProjectError):

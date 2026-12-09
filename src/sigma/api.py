@@ -1433,10 +1433,6 @@ async def paper_restyle_view(paper_id: str, body: PaperRestyleRequest):
             body.publication_style,
             body.request_id,
         )
-    if reservation is not None:
-        project_collaboration.note_execution_artifact_author(
-            body.path, "paper", body.request_id, body.request_id
-        )
     return result
 
 

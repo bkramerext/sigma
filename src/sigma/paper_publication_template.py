@@ -6,6 +6,7 @@ from sigma.publication_styles import PublicationStyle
 
 REPORT_TEMPLATE_REVISION = 1
 MARKER = "% SIGMA REPORT STYLE"
+_REPORT_PREFIX = r"\PassOptionsToPackage{table}{xcolor}% SIGMA REPORT STYLE OPTIONS v1" + "\n"
 REPORT_PREAMBLE = r"""% SIGMA REPORT STYLE BEGIN v1
 \usepackage{fontspec,caption,fancyhdr,etoolbox,colortbl}
 \setmainfont[BoldFont={Noto Serif Bold},ItalicFont={Noto Serif Italic},
@@ -67,7 +68,7 @@ def render_tex(canonical: str, style: PublicationStyle) -> str:
     lines = canonical.splitlines(keepends=True)
     if lines.count(begin) != 1:
         raise ValueError("Report style requires a verified document boundary")
-    result: list[str] = []
+    result: list[str] = [_REPORT_PREFIX]
     tables = 0
     for line in lines:
         if line == begin:
@@ -94,10 +95,17 @@ def canonical_tex(rendered: str, style: PublicationStyle) -> str:
         if MARKER in rendered:
             raise ValueError("Academic TeX unexpectedly contains a Report overlay")
         return rendered
-    if style != "report" or rendered.count(REPORT_PREAMBLE) != 1:
+    if (
+        style != "report"
+        or not rendered.startswith(_REPORT_PREFIX)
+        or rendered.count(REPORT_PREAMBLE) != 1
+    ):
         raise ValueError("Unknown or altered publication style template")
     canonical = (
-        rendered.replace(REPORT_PREAMBLE, "", 1).replace(_HEADER, "").replace(_HEADER_END, "")
+        rendered.removeprefix(_REPORT_PREFIX)
+        .replace(REPORT_PREAMBLE, "", 1)
+        .replace(_HEADER, "")
+        .replace(_HEADER_END, "")
     )
     if render_tex(canonical, "report") != rendered:
         raise ValueError("Publication style overlay does not reproduce the archived rendering")

@@ -630,7 +630,7 @@ def main():
                 expect(
                     settings.get_by_role("checkbox", name="Automatically score paper")
                 ).not_to_be_checked()
-                for heading in settings.locator(".paper-includes-dialog-heading").all():
+                for heading in settings.locator(".paper-options-heading").all():
                     expect(heading).to_have_css("border-bottom-style", "solid")
                 page.get_by_role("button", name="Close paper settings").click()
                 expect(opted_out.locator('[data-paper-step="Score"]')).to_have_count(0)

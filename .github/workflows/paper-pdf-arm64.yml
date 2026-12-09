@@ -57,6 +57,30 @@ jobs:
               test -s /output/academic.pdf
               test -s /output/report.pdf
             '
+      - uses: astral-sh/setup-uv@v6
+      - name: Validate both styles through production compiler and layout checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fontconfig fonts-noto-core fonts-lato
+          container=$(docker create sigma-tectonic-arm64:ci)
+          docker cp "$container:/usr/local/bin/tectonic" /tmp/sigma-tectonic
+          docker rm "$container"
+          export SIGMA_TECTONIC=/tmp/sigma-tectonic
+          uv sync --locked --no-dev
+          uv run --no-sync python - <<'PY'
+          import asyncio
+          from pathlib import Path
+          from sigma.paper_restyle import compile_style
+          canonical = Path("tests/fixtures/report-style-smoke.tex").read_text()
+          async def main():
+              for style in ("academic", "report"):
+                  _, pdf, receipt = await compile_style(canonical, style)
+                  assert receipt["page_count"] >= 1
+                  Path(f"/tmp/sigma-style-smoke/{style}.pdf").write_bytes(pdf)
+          asyncio.run(main())
+          PY
       - name: Retain synthetic visual acceptance evidence
         uses: actions/upload-artifact@v4
         with:

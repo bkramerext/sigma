@@ -4,12 +4,50 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import time
 from copy import deepcopy
 from typing import Any
 
-from sigma import paper_publication_template, paper_rewind, papers
-from sigma.projects import ProjectError, project_write_lock
+from sigma import paper_publication_template, paper_rewind, papers, project_collaboration
+from sigma.projects import ProjectError, project_path, project_write_lock
 from sigma.publication_styles import PublicationStyle
+
+
+def _fence_reservation(path: str, request_id: str, *, published: bool = False) -> None:
+    """Validate and finalize under the enclosing project's SQLite write transaction."""
+    number = papers._paper_run_number.get()
+    if number is None:
+        return
+    if papers._paper_run_id.get() != request_id:
+        raise ProjectError("Restyle publication identity changed.")
+    canonical_path = str(project_path(path))
+    with project_collaboration.write_guard(canonical_path, advance_revision=False) as db:
+        if db is None:
+            raise ProjectError("Restyle reservation is unavailable.")
+        row = db.execute(
+            """SELECT number, creator_email, model, status, artifact_id
+               FROM shared_run_reservations WHERE path=? AND kind='paper' AND run_id=?""",
+            (canonical_path, request_id),
+        ).fetchone()
+        if (
+            row is None
+            or row["number"] != number
+            or row["model"] != "deterministic-render"
+            or row["status"] == "discarded"
+            or row["artifact_id"] not in (None, request_id)
+        ):
+            raise ProjectError("Restyle reservation changed or was discarded.")
+        if published:
+            db.execute(
+                """INSERT OR IGNORE INTO shared_artifact_authors
+                   (path,kind,artifact_id,email,updated_at) VALUES (?,'paper',?,?,?)""",
+                (canonical_path, request_id, row["creator_email"], time.time()),
+            )
+            db.execute(
+                """UPDATE shared_run_reservations SET artifact_id=?,status='complete'
+                   WHERE path=? AND kind='paper' AND run_id=?""",
+                (request_id, canonical_path, request_id),
+            )
 
 
 async def compile_style(
@@ -126,6 +164,8 @@ async def create(
                 raise ProjectError("Restyle request identity was reused for different work.")
             if hashlib.sha256(papers.get_pdf(path, request_id)).hexdigest() != prior["pdf_sha256"]:
                 raise ProjectError("Restyled PDF checksum changed.")
+            with project_write_lock(path):
+                _fence_reservation(path, request_id, published=True)
             return {"paper_id": request_id, "created": False, "generation": prior["generation"]}
 
         tex, pdf, diagnostics = await compile_style(canonical, style)
@@ -172,6 +212,7 @@ async def create(
         # Historical proofread and generation counters describe authorship,
         # not this local render. Never replace their original source hashes.
         with project_write_lock(path):
+            _fence_reservation(path, request_id)
             current = paper_rewind.source_checkpoint(path, paper_id, project_id)
             if (
                 current["paper"]["pdf_sha256"] != source_pdf_sha256
@@ -181,4 +222,5 @@ async def create(
             ):
                 raise ProjectError("Published Paper changed during restyling.")
             papers._save(path, record, pdf)
+            _fence_reservation(path, request_id, published=True)
         return {"paper_id": request_id, "created": True, "generation": generation}

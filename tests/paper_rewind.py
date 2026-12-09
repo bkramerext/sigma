@@ -232,6 +232,7 @@ class SavedPaperRewindTests(TestCase):
         canonical = papers._tex(draft, [], source["snapshot_sha256"], math_style=True)
         styled = paper_publication_template.render_tex(canonical, "report")
         self.assertEqual(paper_publication_template.canonical_tex(styled, "report"), canonical)
+        self.assertTrue(styled.startswith(r"\PassOptionsToPackage{table}{xcolor}"))
         self.assertIn(draft.title, styled)
         self.assertNotEqual(
             paper_publication_template.render_key(canonical, "report"),
