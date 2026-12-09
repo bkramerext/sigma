@@ -79,6 +79,79 @@ def test_tectonic_failure_hides_raw_output_but_records_backend_diagnostics() -> 
         assert logger.return_value.error.called
 
 
+def test_macos_report_fonts_verified_setup_and_read_only_staging() -> None:
+    from io import BytesIO
+
+    from sigma import report_fonts
+    from sigma.projects import ProjectError
+
+    data = {name: name.encode() for name in report_fonts._ASSETS}
+    assets = {
+        name: (f"https://example.invalid/{name}", report_fonts._identity(payload))
+        for name, payload in data.items()
+    }
+
+    def download(url: str, *, timeout: int) -> BytesIO:
+        assert timeout == 30
+        return BytesIO(data[url.rsplit("/", 1)[1]])
+
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        cache, staged = root / "fonts", root / "compiler"
+        staged.mkdir()
+        with (
+            patch.object(report_fonts.sys, "platform", "darwin"),
+            patch.object(report_fonts, "_cache", return_value=cache),
+            patch.object(report_fonts, "_ASSETS", assets),
+            patch.object(report_fonts, "urlopen", side_effect=download) as fetch,
+        ):
+            try:
+                report_fonts.require_fonts()
+            except ProjectError as exc:
+                assert "run ./sigma setup" in str(exc)
+            else:
+                raise AssertionError("Missing fonts must block Report before provider work")
+            assert fetch.call_count == 0
+            report_fonts.install_macos_fonts()
+            assert fetch.call_count == len(assets)
+            assert len(report_fonts.require_fonts()) == 8
+            report_fonts.stage_fonts(staged)
+            for name in report_fonts._FACES:
+                assert (staged / name).read_bytes() == data[name]
+            report_fonts.install_macos_fonts()
+            assert fetch.call_count == len(assets)
+            (cache / report_fonts._FACES[0]).write_bytes(b"corrupt")
+            try:
+                report_fonts.require_fonts()
+            except ProjectError:
+                pass
+            else:
+                raise AssertionError("Corrupt font must not reach the compiler")
+            assert fetch.call_count == len(assets)
+            report_fonts.install_macos_fonts()
+            assert fetch.call_count == len(assets) + 1
+            assert len(report_fonts.require_fonts()) == 8
+
+
+def test_report_font_failure_and_revision_roundtrip() -> None:
+    from sigma import paper_publication_template as template
+    from sigma.project_reports import _safe_tectonic_failure_summary
+
+    canonical = "\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n"
+    old = template.render_tex(canonical, "report", revision=1)
+    new = template.render_tex(canonical, "report")
+    assert old != new
+    assert template.canonical_tex(old, "report") == canonical
+    assert template.canonical_tex(new, "report") == canonical
+    assert "Path=./,Extension=.ttf" in new
+    assert "Noto Serif Regular" in old
+    assert template.render_key(canonical, "report", revision=1) != template.render_key(
+        canonical, "report"
+    )
+    output = 'error: report.tex:26: Package fontspec Error: The font "PRIVATE" cannot be found.'
+    assert _safe_tectonic_failure_summary(output, 1) == "missing TeX font near TeX line 26"
+
+
 def test_pdf_compiler_unrecognized_error_never_echoes_manuscript() -> None:
     """Unknown failures still include a stable status without source text."""
     from sigma.project_reports import _safe_tectonic_failure_summary
@@ -492,6 +565,8 @@ def test_computation_provenance_precedes_authored_claims() -> None:
 def main() -> None:
     test_cold_cache_collision_retries_once_without_provider_calls()
     test_tectonic_failure_hides_raw_output_but_records_backend_diagnostics()
+    test_macos_report_fonts_verified_setup_and_read_only_staging()
+    test_report_font_failure_and_revision_roundtrip()
     test_pdf_compiler_unrecognized_error_never_echoes_manuscript()
     test_pdf_compiler_architecture_failure_is_classified_without_source_leak()
     test_computation_provenance_precedes_authored_claims()

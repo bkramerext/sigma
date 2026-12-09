@@ -92,6 +92,10 @@ def run_tooling(command: str) -> int:
             return 2
         steps = [*install_zstd, ["uv", "sync", "--locked", "--group", "dev"]]
         if os.environ.get("CI") != "true":
+            if sys.platform == "darwin":
+                steps.append(
+                    ["uv", "run", "--locked", "--no-sync", "python", "-m", "sigma.report_fonts"]
+                )
             steps.extend(
                 [
                     ["uv", "sync", "--locked", "--group", "dev", "--extra", "context-compression"],

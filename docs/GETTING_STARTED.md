@@ -13,6 +13,14 @@ From an already cloned and configured local checkout:
 ./sigma start --navigate
 ~~~
 
+On macOS, setup also installs the eight static Noto Serif and Lato Report
+faces from pinned upstream font repositories into SIGMA's private font cache.
+No font downloads occur during paper generation. If you are using a local
+Debian/Ubuntu checkout, install `fonts-noto-core` and `fonts-lato` using your
+package manager; the deployed Linux image already includes them. If Report
+generation fails because its fonts are missing, repair the dependencies and
+retry Generate PDF without restarting the accepted manuscript.
+
 Open **http://127.0.0.1:5173** if needed. Press **Ctrl+C** to stop or run `./sigma shutdown` in another terminal. Manual project editing does not require an AI connection.
 
 To open the two-agent chat directly, run `./sigma chat`. It uses the selected
