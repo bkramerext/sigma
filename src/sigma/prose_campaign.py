@@ -325,7 +325,14 @@ class Campaign:
             prior = self.resume / "jobs" / label
             try:
                 old = json.loads((prior / "receipt.json").read_text(encoding="utf-8"))
-                if old.get("status") in {"complete", "reused"} and (
+                # The response is schema-validated and persisted before diagnostic logging.
+                # Recover a completed result misclassified by the legacy trace logger.
+                trace_failure = (
+                    old.get("status") == "failed"
+                    and old.get("error_type") == "KeyError"
+                    and bool(old.get("response_sha256"))
+                )
+                if (old.get("status") in {"complete", "reused"} or trace_failure) and (
                     old.get("request_sha256") == fingerprint
                 ):
                     saved = json.loads((prior / "response.json").read_text(encoding="utf-8"))
@@ -338,10 +345,16 @@ class Campaign:
                         original_usage=old.get("original_usage", old.get("usage", {})),
                     )
                     self.save_receipt(label, folder, receipt)
-                    self.log(f"REUSED {label}")
+                    self.log(f"REUSED {label}" + (" (recovered saved response)" if trace_failure else ""))
                     return response
-            except (OSError, ValueError, TypeError, KeyError):
-                pass  # explicit new run authorizes a replacement for unavailable output
+                if trace_failure:
+                    raise ProjectError(f"Saved trace-failed response for {label} has a mismatched request.")
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                if (prior / "response.json").exists():
+                    raise ProjectError(
+                        f"Saved response for {label} cannot be verified; refusing a paid retry."
+                    ) from exc
+                # A missing saved response may be replaced by an explicit new run.
         async with self.semaphore:
             self.active.add(label)
             started = monotonic()
@@ -372,10 +385,14 @@ class Campaign:
                 value = response.model_dump(mode="json")
                 _write_json(folder / "response.json", value)
                 receipt.update(status="complete", response_sha256=digest(value))
-                trace.event("provider_response", {
-                    "call": 1, "elapsed_seconds": monotonic() - started,
-                    "usage": usage, "response": value,
-                })
+                try:
+                    trace.event("provider_response", {
+                        "call": 1, "elapsed_seconds": monotonic() - started,
+                        "usage": usage, "response": value,
+                    })
+                except (KeyError, TypeError, ValueError, OSError) as exc:
+                    # Diagnostic failure cannot invalidate a durable, validated response.
+                    receipt["trace_warning"] = type(exc).__name__
                 return response
             except asyncio.CancelledError:
                 receipt["status"] = "interrupted"

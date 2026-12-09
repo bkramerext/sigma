@@ -168,15 +168,18 @@ class RunTrace:
             edits = response.get("edits", response.get("patches", []))
             decisions = response.get("decisions", [])
             self.proposed_ids.update(edit["id"] for edit in edits if "id" in edit)
-            self.decisions.update(row["outcome"] for row in decisions)
+            self.decisions.update(
+                row.get("outcome", row.get("action", "unspecified")) for row in decisions
+            )
             self.line(
                 f"CALL {data['call']} RESPONSE {data['elapsed_seconds']:.1f}s "
                 f"proposed_edits={len(edits)} decisions={len(decisions)} usage={data['usage']}"
             )
             for edit in edits:
-                self.line(f"  proposed {edit.get('id')}: {len(edit.get('replacement', ''))} chars")
+                self.line(f"  proposed {edit.get('id')}: {len(edit.get('replacement') or '')} chars")
             for row in decisions:
-                self.line(f"  review {row.get('id')}: {row.get('outcome')}")
+                action = row.get("outcome", row.get("action", "unspecified"))
+                self.line(f"  review {row.get('id')}: {action}")
         elif name in {"provider_failed", "provider_cancelled"}:
             self.pending = None
             self.line(f"CALL {data['call']} {name}: {_json(data)}")
