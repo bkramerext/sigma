@@ -3333,7 +3333,7 @@ function paperModelThinkingLabel(generation: PaperSummary['generation']): string
   return modelThinkingLabel(latest.model, latest.thinking);
 }
 
-type PaperProgress = Partial<PaperSettingsValues> & { optional_stages?: OptionalPaperStages; automatically_score_paper?: boolean; editorial_stage_version?: 1; run_id?: string; status: 'queued' | 'active' | 'interrupted' | 'failed' | 'cancelled' | 'complete'; resume_stage?: PaperProgress['stage'] | null; stage: 'queued' | 'snapshot' | 'source_material' | 'publication_compilation' | 'writing' | 'evidence' | 'consolidation' | 'planning' | 'sections' | 'editorial_revision' | 'retry' | 'validation' | 'proofreading' | 'compile' | 'pdf_check' | 'scoring' | 'score_failed' | 'finishing' | 'complete'; current: number | null; total: number | null; started_at: string; elapsed_seconds: number; sections_total?: number; last_progress_at?: string | null; output_delta_count?: number; substep_started_at?: string | null; detail?: string; failure_reason?: string; activity_state?: 'active' | 'milestone' | 'complete'; model?: string; reasoning_effort?: string };
+type PaperProgress = Partial<PaperSettingsValues> & { admitted_settings?: Partial<PaperSettingsValues>; optional_stages?: OptionalPaperStages; automatically_score_paper?: boolean; editorial_stage_version?: 1; run_id?: string; status: 'queued' | 'active' | 'interrupted' | 'failed' | 'cancelled' | 'complete'; resume_stage?: PaperProgress['stage'] | null; stage: 'queued' | 'snapshot' | 'source_material' | 'publication_compilation' | 'writing' | 'evidence' | 'consolidation' | 'planning' | 'sections' | 'editorial_revision' | 'retry' | 'validation' | 'proofreading' | 'compile' | 'pdf_check' | 'scoring' | 'score_failed' | 'finishing' | 'complete'; current: number | null; total: number | null; started_at: string; elapsed_seconds: number; sections_total?: number; last_progress_at?: string | null; output_delta_count?: number; substep_started_at?: string | null; detail?: string; failure_reason?: string; activity_state?: 'active' | 'milestone' | 'complete'; model?: string; reasoning_effort?: string };
 type PaperRun = { run_id: string; number: number; creator_email: string; model: string; thinking: string; created_at: number; status: PaperProgress['status']; progress: Partial<PaperProgress> | null; paper_id?: string | null; can_control: boolean; stop_pending?: boolean; can_resume?: boolean; can_remove?: boolean; preflight_needed?: boolean };
 
 type PaperRecord = PaperSummary & { eli5?: { version?: number; source_sha256: string; markdown: string }; pdf_sha256?: string; draft: { title: string; abstract: string; abstract_claim_ids: string[]; problem_framing: string[]; problem_framing_claim_ids: string[]; methods: string[]; methods_claim_ids: string[]; claims: { id: string; statement: string; status: string; evidence_refs: string[]; reasoning: string }[]; sections: { heading: string; paragraphs: string[]; claim_ids: string[] }[]; limitations: string[]; open_obligations: string[]; conclusions: string[]; conclusion_claim_ids: string[] }; obligation_reconciliation?: { text: string; source_refs: string[]; status: string }[]; publication_requirement_reconciliation?: { text: string; status: 'missing' | 'needs_review'; note: string }[]; editorial_overlap_warnings?: string[]; snapshot: { sources: { id: string; kind: string }[] } };
@@ -3860,7 +3860,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   const [includeValidationNotes] = useState(() => window.localStorage.getItem('sigma.paper.validation:' + projectId) === 'true');
   const [includeResearchExcerpts] = useState(() => window.localStorage.getItem('sigma.paper.excerpts:' + projectId) === 'true');
   const [includeSigmaIssues, setIncludeSigmaIssues] = useState(() => window.localStorage.getItem('sigma.paper.issues:' + projectId) === 'true');
-  const [includeDiagramsAndTables, setIncludeDiagramsAndTables] = useState(() => window.localStorage.getItem('sigma.paper.diagrams:' + projectId) !== 'false');
+  const [includeDiagramsAndTables] = useState(() => window.localStorage.getItem('sigma.paper.diagrams:' + projectId) !== 'false');
   const [automaticallyScorePaper] = useState(() => window.localStorage.getItem('sigma.paper.autoScore:' + projectId) !== 'false');
   const [editorialAttention] = useState<EditorialAttention>(() => {
     const saved = window.localStorage.getItem('sigma.paper.editorialAttention:' + projectId);
@@ -4812,8 +4812,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       setCheckpointMismatch(null);
       setRestartableCheckpoint(null);
       setContinuationAvailable(false);
-      setIncludeDiagramsAndTables(proposed.options.include_diagrams);
-      window.localStorage.setItem('sigma.paper.diagrams:' + projectId, String(proposed.options.include_diagrams));
+      // The new attempt already has a run-specific settings copy.
       // The restored attempt already has an authoritative run identity.
       // Skip the full list refresh here: it can reset selection before Play.
       setPaperStepRestartBusy(false);
@@ -5363,8 +5362,8 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
     if (id === 'new') return initialPaperSettings();
     const published = papers.find(item => item.paper_id === id);
     if (published) return { ...published.generation, publication_style: published.generation.publication_style ?? 'academic' };
-    const progress = id === selectedRunIdRef.current ? paperProgress : paperRuns.find(run => run.run_id === id)?.progress;
-    return progress ?? {};
+    const progress = paperRuns.find(run => run.run_id === id)?.progress ?? (id === selectedRunIdRef.current || id === "legacy" ? paperProgress : null);
+    return progress ? { ...progress, ...progress.admitted_settings } : {};
   }
   function nextPaperSettings(id: string): PaperSettingsValues {
     return { ...initialPaperSettings(), ...paperSettingsSource(id), ...storedPaperSettings(id) };
@@ -6044,7 +6043,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
             <SavedPaperTitle title={draftDisplayTitle} itemLabel="paper in progress" expanded={draftPaperExpanded} controls="paper-draft-content" onToggle={() => setDraftPaperExpanded(value => !value)} copyName="paper text" copied={false} onCopy={() => {}} copyInTitle={false}
               badge={selectedPaperActivity ? <span className={`research-running-indicator paper-title-activity${selectedPaperActivity === 'queued' ? ' paper-queued-indicator' : ''}`} aria-label={paperStepRestartBusy ? 'Preparing paper restart' : paperStartOptimistic ? (paperPlayIntent === 'resuming' ? 'Paper resuming' : 'Paper starting') : paperProgress?.status === 'queued' ? 'Paper queued' : 'Paper generating'} data-tooltip={paperStepRestartBusy ? 'Preparing paper restart' : paperStartOptimistic ? (paperPlayIntent === 'resuming' ? 'Resuming paper' : 'Starting paper') : formatRunAttribution({ kind: 'paper', number: assignedPaperNumber, creator: activeDraftCreator, model: paperProgress?.model || model, thinking: paperProgress?.reasoning_effort || effort, mode: 'hover' })}/> : undefined}
               actions={<>
-                {settingsControl(selectedRunId ?? "legacy", assignedPaperNumber, canControlDraft || canResumeDraft)}
+                {settingsControl(selectedRunId ?? "legacy", assignedPaperNumber)}
                 {!generationRunning && !stoppingSelectedPaper && canResumeDraft && <span className="paper-remove-anchor paper-play-tooltip" data-tooltip={paperPlayTooltip}><button type="button" className="text-view-link text-view-icon workspace-icon-button process-control session-mini-process-control paper-draft-process-control" aria-label={continuationAvailable ? (assignedPaperNumber !== null ? `Resume Paper ${assignedPaperNumber}` : 'Resume paper') : 'Generate paper'} disabled={paperPlayDisabled} onClick={event => beginPaperFromControl(event.currentTarget)}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.8v12.4L16 10 6 3.8Z"/></svg></button>
                   {confirmPlayRestartDraft && <div className="paper-remove-actions" style={paperPopupStyle}><div className="research-stop-confirm" role="group" aria-label="Confirm new paper generation attempt">
                     <p>Start a new paper attempt?</p>
@@ -6148,7 +6147,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
                   <div className="saved-paper-title-first-line">
                     <h4 className="saved-paper-title">Paper {run.number}</h4>
                     <span className="saved-paper-title-tools">
-              {settingsControl(run.run_id, run.number, run.can_control || !!run.can_resume)}
+              {settingsControl(run.run_id, run.number)}
               {!run.stop_pending && !hasPaperStopIntent(run.run_id) && (run.status === 'active' || run.status === 'queued') && <span className={`research-running-indicator paper-title-activity${run.status === 'queued' ? ' paper-queued-indicator' : ''}`}
                 aria-label={run.status === 'queued' ? 'Paper queued' : 'Paper generating'}
                 data-tooltip={formatRunAttribution({ kind: 'paper', number: run.number, creator: run.creator_email, model: run.progress?.model || run.model, thinking: run.progress?.reasoning_effort || run.thinking, mode: 'hover' })}/>}

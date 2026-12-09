@@ -1414,9 +1414,10 @@ async def paper_restyle_view(paper_id: str, body: PaperRestyleRequest):
         )
         if reservation is None:
             raise ProjectError("Paper reservation is unavailable.")
-        if reservation["model"] != "deterministic-render" or reservation.get(
-            "artifact_id"
-        ) not in (None, body.request_id):
+        if reservation["model"] != "deterministic-render" or reservation.get("artifact_id") not in (
+            None,
+            body.request_id,
+        ):
             raise ProjectError("Restyle identity already belongs to another operation.")
     with papers.paper_run_scope(
         body.request_id, number=reservation["number"] if reservation is not None else None
@@ -1630,6 +1631,11 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
         )
         # Determine restart eligibility from the durable run's own sidecar.
         # It is never inferred from a different paper's global busy state.
+        existing = await run_in_threadpool(
+            project_collaboration.execution_run, body.path, "paper", run_id, missing_ok=True
+        )
+        if existing is not None and existing["model"] == "deterministic-render":
+            raise ProjectError("Retry this deterministic render from its source Paper.")
         with papers.paper_run_scope(run_id):
             previous = await run_in_threadpool(papers.progress_status, body.path)
         resume_stopped = bool(
@@ -1652,6 +1658,8 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
         # read before it; a published run still cannot be dispatched twice.
         if reservation.get("artifact_id"):
             raise ProjectError("This Paper run is already published; open the PDF.")
+        if reservation["model"] == "deterministic-render":
+            raise ProjectError("Retry this deterministic render from its source Paper.")
     else:
         project_collaboration.reserve_paper_draft(
             body.path,
@@ -1711,7 +1719,10 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
         try:
             # Synchronous, durable receipt: an immediate Stop sees the task.
             papers.register_submission(
-                body.path, task, automatically_score_paper=body.automatically_score_paper
+                body.path,
+                task,
+                automatically_score_paper=body.automatically_score_paper,
+                admitted_settings=papers.admission_settings(body.path, body.model_dump()),
             )
         except BaseException:
             task.cancel()

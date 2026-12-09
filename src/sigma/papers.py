@@ -149,6 +149,7 @@ class PaperProgressEvent(TypedDict):
     run_id: NotRequired[str]
     automatically_score_paper: NotRequired[bool]
     publication_style: NotRequired[PublicationStyle]
+    admitted_settings: NotRequired[dict[str, Any]]
     optional_stages: NotRequired[dict[str, str]]
 
 
@@ -308,7 +309,11 @@ def _paper_gate() -> asyncio.Condition:
 
 @asynccontextmanager
 async def _paper_operation(
-    path: str, *, generating: bool, automatically_score_paper: bool | None = None
+    path: str,
+    *,
+    generating: bool,
+    automatically_score_paper: bool | None = None,
+    admitted_settings: dict[str, Any] | None = None,
 ):
     key = _paper_state_key(path)
     gate = _paper_gate()
@@ -332,6 +337,7 @@ async def _paper_operation(
                 now,
                 automatically_score_paper=automatically_score_paper,
                 optional_stages=pending_skips,
+                admitted_settings=admitted_settings,
             )
         _busy_paper_projects.add(key)
         if generating:
@@ -345,6 +351,7 @@ async def _paper_operation(
                 "updated_at": now,
                 "elapsed_seconds": 0,
                 **({"optional_stages": pending_skips} if pending_skips else {}),
+                **({"admitted_settings": admitted_settings} if admitted_settings else {}),
                 **(
                     {"automatically_score_paper": automatically_score_paper}
                     if automatically_score_paper is not None
@@ -387,6 +394,7 @@ async def _paper_operation(
                         {
                             **prior,
                             "automatically_score_paper": automatically_score_paper,
+                            **({"admitted_settings": admitted_settings} if admitted_settings else {}),
                             "optional_stages": {
                                 **prior.get("optional_stages", {}),
                                 **_queued_progress[key].get("optional_stages", {}),
@@ -435,6 +443,7 @@ async def _paper_operation(
                             else "Cancelled before paper generation began; no provider calls were made.",
                             automatically_score_paper=automatically_score_paper,
                             optional_stages=unadmitted_skips,
+                            admitted_settings=admitted_settings,
                         )
                     except (OSError, ProjectError):
                         logging.getLogger("sigma.lifecycle").error(
@@ -653,8 +662,56 @@ def _frozen_auto_score(path: str, requested: bool) -> bool:
     return requested
 
 
+_PAPER_SETTING_FLAGS = (
+    "include_research_details",
+    "include_claim_details",
+    "include_validation_notes",
+    "include_research_excerpts",
+    "include_sigma_issues",
+    "include_diagrams",
+    "automatically_score_paper",
+)
+
+
+def _valid_admitted_settings(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and set(value) <= {*_PAPER_SETTING_FLAGS, "publication_style", "editorial_attention"}
+        and all(type(value[key]) is bool for key in _PAPER_SETTING_FLAGS if key in value)
+        and value.get("publication_style", "academic") in ("academic", "report")
+        and value.get("editorial_attention", "document") in ("none", "local", "document")
+    )
+
+
+def admission_settings(path: str, requested: Mapping[str, Any]) -> dict[str, Any]:
+    """Freeze the actual configuration of this admission, not another run's preferences."""
+    work = _load_work(path)
+    result: dict[str, Any] = {
+        key: bool(requested.get(key, key in {"include_diagrams", "automatically_score_paper"}))
+        for key in _PAPER_SETTING_FLAGS
+    }
+    result["automatically_score_paper"] = _frozen_auto_score(
+        path, result["automatically_score_paper"]
+    )
+    previous = _read_queue_status(path) or _read_progress_status(path) or {}
+    style = requested.get("publication_style") or previous.get("admitted_settings", {}).get(
+        "publication_style"
+    )
+    result["publication_style"] = _admitted_publication_style(work, style)
+    result["editorial_attention"] = (
+        (work or {}).get("editorial_attention") or requested.get("editorial_attention") or "document"
+    )
+    if not _valid_admitted_settings(result):
+        raise ProjectError("Paper admission settings are invalid.")
+    return result
+
+
 def register_submission(
-    path: str, task: asyncio.Task[dict[str, Any]], *, automatically_score_paper: bool = True
+    path: str,
+    task: asyncio.Task[dict[str, Any]],
+    *,
+    automatically_score_paper: bool = True,
+    admitted_settings: dict[str, Any] | None = None,
 ) -> None:
     """Reserve the job and fsync its receipt before the HTTP response begins."""
     key = _paper_state_key(path)
@@ -670,6 +727,7 @@ def register_submission(
         "queued",
         started_at,
         automatically_score_paper=_frozen_auto_score(path, automatically_score_paper),
+        admitted_settings=admitted_settings,
     )
     receipt = _read_reset_ledger(path)
     if receipt is not None and not receipt["attempt_started"]:
@@ -707,6 +765,7 @@ def register_submission(
                 receipt["started_at"],
                 reason,
                 automatically_score_paper=receipt.get("automatically_score_paper", True),
+                admitted_settings=receipt.get("admitted_settings"),
             )
         except (OSError, ProjectError):
             logging.getLogger("sigma.lifecycle").error("paper.submission_receipt_recovery_failed")
@@ -5890,6 +5949,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
                         "substep_started_at",
                         "automatically_score_paper",
                         "publication_style",
+                        "admitted_settings",
                         "editorial_stage_version",
                         "optional_stages",
                     }
@@ -5897,6 +5957,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
             )
             or type(progress_state.get("automatically_score_paper", True)) is not bool
             or progress_state.get("publication_style", "academic") not in ("academic", "report")
+            or not _valid_admitted_settings(progress_state.get("admitted_settings", {}))
             or (
                 "editorial_stage_version" in progress_state
                 and (
@@ -6162,6 +6223,7 @@ def _write_progress_status(path: str, state: dict[str, Any]) -> None:
         "optional_stages",
         "automatically_score_paper",
         "publication_style",
+        "admitted_settings",
     )
     # Progress frames can arrive after the last durable checkpoint. Keep the
     # last committed resume plan unless this write provides a newer one.
@@ -6214,6 +6276,7 @@ def _read_progress_status(path: str) -> dict[str, Any] | None:
             or not _valid_optional_stages(state.get("optional_stages", {}))
             or type(state.get("automatically_score_paper", True)) is not bool
             or state.get("publication_style", "academic") not in ("academic", "report")
+            or not _valid_admitted_settings(state.get("admitted_settings", {}))
             or (
                 "resume_stage" in state
                 and state["resume_stage"] is not None
@@ -6422,6 +6485,7 @@ def _write_queue_status(
     *,
     automatically_score_paper: bool | None = None,
     optional_stages: dict[str, str] | None = None,
+    admitted_settings: dict[str, Any] | None = None,
 ) -> None:
     file = _queue_status_file(path, create=True)
     record: dict[str, Any] = {
@@ -6436,6 +6500,10 @@ def _write_queue_status(
         record["automatically_score_paper"] = automatically_score_paper
     if optional_stages:
         record["optional_stages"] = optional_stages
+    if admitted_settings is not None:
+        if not _valid_admitted_settings(admitted_settings):
+            raise ProjectError("Paper admission settings are invalid.")
+        record["admitted_settings"] = admitted_settings
     staged = _stage(file.parent, _json(record))
     try:
         os.replace(staged, file)
@@ -6480,6 +6548,7 @@ def _read_queue_status(path: str) -> dict[str, Any] | None:
             or not isinstance(value.get("updated_at"), str)
             or (value.get("detail") is not None and not isinstance(value["detail"], str))
             or type(value.get("automatically_score_paper", True)) is not bool
+            or not _valid_admitted_settings(value.get("admitted_settings", {}))
         ):
             raise ValueError("invalid queue status")
         if (
@@ -6559,6 +6628,23 @@ def run_progress_list(path: str) -> list[dict[str, Any]]:
     for row in rows:
         if row["status"] == "discarded":
             continue
+        if row.get("model") == "deterministic-render" and not row.get("artifact_id"):
+            # An interrupted render has no research checkpoint to resume.
+            # Its original request ID remains retryable by its creator.
+            try:
+                rendered = get_paper(path, row["run_id"], include_tex=False)
+                generation = rendered["generation"]
+                if (
+                    generation.get("progress_run_id") != row["run_id"]
+                    or not generation.get("restyle_origin")
+                    or rendered.get("paper_version") != row["number"]
+                    or hashlib.sha256(get_pdf(path, row["run_id"])).hexdigest()
+                    != rendered.get("pdf_sha256")
+                ):
+                    continue
+            except ProjectError:
+                continue
+            row = {**row, "status": "complete", "artifact_id": row["run_id"]}
         if row["status"] == "complete" and row.get("artifact_id"):
             # Read only the tiny, run-scoped progress receipt, never the PDF.
             # Otherwise the fast path erases a failed automatic Score step and
@@ -6839,6 +6925,11 @@ def progress_status(path: str) -> dict[str, Any] | None:
                         **prior.get("optional_stages", {}),
                         **receipt.get("optional_stages", {}),
                     },
+                    **(
+                        {"admitted_settings": receipt["admitted_settings"]}
+                        if "admitted_settings" in receipt
+                        else {}
+                    ),
                     "status": ("paused" if receipt["status"] == "queued" else receipt["status"]),
                     "detail": receipt.get("detail") or prior.get("detail"),
                 }
@@ -6882,6 +6973,11 @@ def progress_status(path: str) -> dict[str, Any] | None:
                     **(
                         {"failure_reason": receipt["detail"]}
                         if receipt["status"] == "failed" and receipt.get("detail")
+                        else {}
+                    ),
+                    **(
+                        {"admitted_settings": receipt["admitted_settings"]}
+                        if "admitted_settings" in receipt
                         else {}
                     ),
                     "detail": detail,
@@ -6941,6 +7037,11 @@ def progress_status(path: str) -> dict[str, Any] | None:
         **(
             {"publication_style": state["publication_style"]}
             if state.get("publication_style") in ("academic", "report")
+            else {}
+        ),
+        **(
+            {"admitted_settings": state["admitted_settings"]}
+            if "admitted_settings" in state
             else {}
         ),
         **({"paper_id": state["paper_id"]} if isinstance(state.get("paper_id"), str) else {}),
@@ -16200,10 +16301,27 @@ async def _generate_impl(
     editorial_attention: paper_editorial_revision.EditorialAttention | None = None,
     publication_style: PublicationStyle | None = None,
 ) -> dict[str, Any]:
-    automatically_score_paper = _frozen_auto_score(path, automatically_score_paper)
+    settings = admission_settings(
+        path,
+        {
+            "include_research_details": include_research_details,
+            "include_claim_details": include_claim_details,
+            "include_validation_notes": include_validation_notes,
+            "include_research_excerpts": include_research_excerpts,
+            "include_sigma_issues": include_sigma_issues,
+            "include_diagrams": include_diagrams,
+            "automatically_score_paper": automatically_score_paper,
+            "editorial_attention": editorial_attention,
+            "publication_style": publication_style,
+        },
+    )
+    automatically_score_paper = settings["automatically_score_paper"]
     async with (
         _paper_operation(
-            path, generating=True, automatically_score_paper=automatically_score_paper
+            path,
+            generating=True,
+            automatically_score_paper=automatically_score_paper,
+            admitted_settings=settings,
         ),
         _paper_model_selection_scope(),
     ):
@@ -16224,7 +16342,7 @@ async def _generate_impl(
         last_output_write = 0.0
         output_delta_count = 0
         incoming_checkpoint = _load_work(path)
-        selected_style = _admitted_publication_style(incoming_checkpoint, publication_style)
+        selected_style = _admitted_publication_style(incoming_checkpoint, settings["publication_style"])
         try:
             admission_status = _read_progress_status(path) or {}
         except (OSError, ProjectError):
@@ -16462,6 +16580,7 @@ async def _generate_impl(
                 "output_delta_count": output_delta_count,
                 "automatically_score_paper": automatically_score_paper,
                 "publication_style": selected_style,
+                "admitted_settings": settings,
                 **(
                     {"optional_stages": dict(work["optional_stages"])}
                     if "optional_stages" in work
@@ -16546,6 +16665,7 @@ async def _generate_impl(
                     "elapsed_seconds": elapsed,
                     "automatically_score_paper": automatically_score_paper,
                     "publication_style": selected_style,
+                    "admitted_settings": settings,
                     "detail": detail,
                     "sections_total": saved_progress.get("sections_total"),
                     "last_progress_at": saved_progress.get("last_progress_at"),

@@ -6,6 +6,9 @@ on:
       - 'Dockerfile'
       - 'src/sigma/project_reports.py'
       - 'src/sigma/papers.py'
+      - 'src/sigma/paper_publication_template.py'
+      - 'src/sigma/publication_styles.py'
+      - 'tests/fixtures/report-style-smoke.tex'
       - '.github/workflows/paper-pdf-arm64.yml'
   workflow_dispatch:
 
@@ -35,3 +38,27 @@ jobs:
             -v /tmp/sigma-paper-smoke.tex:/tmp/report.tex:ro \
             --entrypoint /bin/sh sigma-tectonic-arm64:ci -ec \
             'tectonic --untrusted --outdir /tmp /tmp/report.tex && test -s /tmp/report.pdf'
+
+      - name: Compile both publication styles with pinned Tectonic and packaged fonts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/sigma-style-smoke
+          docker run --rm \
+            -v "$PWD/src:/sigma-src:ro" \
+            -v "$PWD/tests/fixtures/report-style-smoke.tex:/canonical.tex:ro" \
+            -v /tmp/sigma-style-smoke:/output \
+            --entrypoint /bin/sh sigma-tectonic-arm64:ci -ec '
+              apt-get update
+              apt-get install -y --no-install-recommends fontconfig fonts-noto-core fonts-lato
+              PYTHONPATH=/sigma-src python -c "from pathlib import Path; from sigma.paper_publication_template import render_tex, canonical_tex; s=Path(\"/canonical.tex\").read_text(); r=render_tex(s,\"report\"); assert canonical_tex(r,\"report\")==s; Path(\"/output/academic.tex\").write_text(s); Path(\"/output/report.tex\").write_text(r)"
+              tectonic --untrusted --outdir /output /output/academic.tex
+              tectonic --untrusted --outdir /output /output/report.tex
+              test -s /output/academic.pdf
+              test -s /output/report.pdf
+            '
+      - name: Retain synthetic visual acceptance evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: publication-style-arm64-smoke
+          path: /tmp/sigma-style-smoke/*.pdf

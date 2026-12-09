@@ -603,10 +603,15 @@ def main():
                 expect(opted_out.locator('[data-paper-step="Score"]')).to_have_count(0)
                 expect(opted_out.locator('[data-paper-step="Finish"]')).to_contain_text("Finished")
                 expect(opted_out.get_by_role("button", name="No score", exact=True)).to_be_enabled()
-                paper_settings = page.get_by_role("button", name="Include in paper", exact=True)
+                expect(
+                    page.get_by_role("button", name="Include in paper", exact=True)
+                ).to_have_count(0)
+                paper_settings = opted_out.get_by_role("button", name=re.compile(r"Paper \d+ settings"))
                 paper_settings.click()
                 settings = page.get_by_role("dialog", name="Paper settings")
-                expect(settings.get_by_role("heading")).to_have_text(["Include", "Generation"])
+                expect(settings.get_by_role("heading")).to_have_text(
+                    ["Paper settings", "Include", "Generation"]
+                )
                 include_group = settings.get_by_role("group", name="Include", exact=True)
                 expect(include_group.locator("label")).to_have_text(
                     [
@@ -614,14 +619,18 @@ def main():
                         "Claim details",
                         "Research issues and limitations",
                         "Research excerpts",
+                        "Paper-generation diagnostics",
                     ]
+                )
+                expect(settings.get_by_role("combobox", name="Publication style")).to_have_text(
+                    "Academic"
                 )
                 expect(
                     settings.get_by_role("checkbox", name="Automatically score paper")
-                ).to_be_checked()
+                ).not_to_be_checked()
                 for heading in settings.locator(".paper-includes-dialog-heading").all():
                     expect(heading).to_have_css("border-bottom-style", "solid")
-                page.get_by_role("button", name="Close paper inclusion options").click()
+                page.get_by_role("button", name="Close paper settings").click()
                 expect(opted_out.locator('[data-paper-step="Score"]')).to_have_count(0)
                 title.click()
                 expect(headings[3]).to_have_attribute("aria-expanded", "false")

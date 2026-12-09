@@ -187,9 +187,56 @@ class SavedPaperRewindTests(TestCase):
         with (
             patch.object(papers, "_compile_pdf", side_effect=compiler),
             patch.object(papers, "_pdf_text_bounds_diagnostics", return_value=(1, [])),
+            self.assertRaisesRegex(ProjectError, "glyph warnings"),
         ):
-            with self.assertRaisesRegex(ProjectError, "glyph warnings"):
-                asyncio.run(paper_restyle.compile_style("canonical", "academic"))
+            asyncio.run(paper_restyle.compile_style("canonical", "academic"))
+
+    def test_admission_settings_survive_queue_and_interruption(self) -> None:
+        first, second = uuid4().hex, uuid4().hex
+        with papers.paper_run_scope(first):
+            settings = papers.admission_settings(
+                self.path,
+                {
+                    "publication_style": "report",
+                    "include_diagrams": False,
+                    "editorial_attention": "local",
+                    "include_claim_details": True,
+                },
+            )
+            papers._write_queue_status(
+                self.path, "queued", papers._now(), admitted_settings=settings
+            )
+            progress = papers.progress_status(self.path)
+            assert progress is not None
+            self.assertEqual(progress["admitted_settings"], settings)
+            self.assertEqual(settings["publication_style"], "report")
+            self.assertFalse(settings["include_diagrams"])
+            self.assertTrue(settings["include_claim_details"])
+            papers._write_queue_status(
+                self.path, "cancelled", papers._now(), admitted_settings=settings
+            )
+            progress = papers.progress_status(self.path)
+            assert progress is not None
+            self.assertEqual(progress["admitted_settings"], settings)
+        with papers.paper_run_scope(second):
+            other = papers.admission_settings(self.path, {"publication_style": "academic"})
+            self.assertEqual(other["publication_style"], "academic")
+            self.assertTrue(other["include_diagrams"])
+            self.assertIsNone(papers._read_queue_status(self.path))
+
+    def test_production_tex_report_roundtrip(self) -> None:
+        from sigma import paper_publication_template
+
+        source = papers.get_paper(self.path, self.paper_id)
+        draft = papers.PaperDraft.model_validate(source["draft"])
+        canonical = papers._tex(draft, [], source["snapshot_sha256"], math_style=True)
+        styled = paper_publication_template.render_tex(canonical, "report")
+        self.assertEqual(paper_publication_template.canonical_tex(styled, "report"), canonical)
+        self.assertIn(draft.title, styled)
+        self.assertNotEqual(
+            paper_publication_template.render_key(canonical, "report"),
+            paper_publication_template.render_key(canonical, "academic"),
+        )
 
     def test_publication_style_checkpoint_roundtrip_and_restart(self) -> None:
         with papers.paper_run_scope(uuid4().hex):

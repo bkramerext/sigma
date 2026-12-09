@@ -120,7 +120,8 @@ async def create(
                 or prior["generation"].get("publication_render_key") != key
                 or prior["draft"] != original["draft"]
                 or prior["generation"].get("publication_style") != style
-                or prior.get("tex_source") != paper_publication_template.render_tex(canonical, style)
+                or prior.get("tex_source")
+                != paper_publication_template.render_tex(canonical, style)
             ):
                 raise ProjectError("Restyle request identity was reused for different work.")
             if hashlib.sha256(papers.get_pdf(path, request_id)).hexdigest() != prior["pdf_sha256"]:
