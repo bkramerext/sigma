@@ -17,7 +17,9 @@ On macOS, setup also installs the eight static Noto Serif and Lato Report
 faces from pinned upstream font repositories into SIGMA's private font cache.
 No font downloads occur during paper generation. If you are using a local
 Debian/Ubuntu checkout, install `fonts-noto-core` and `fonts-lato` using your
-package manager; the deployed Linux image already includes them. If Report
+package manager; the deployed Linux image already includes them. Both use the
+same named static faces, but upstream and distro font versions can differ;
+PDF layout is not guaranteed byte-identical between operating systems. If Report
 generation fails because its fonts are missing, repair the dependencies and
 retry Generate PDF without restarting the accepted manuscript.
 

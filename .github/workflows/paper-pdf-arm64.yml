@@ -9,6 +9,7 @@ on:
       - 'src/sigma/paper_publication_template.py'
       - 'src/sigma/publication_styles.py'
       - 'src/sigma/paper_restyle.py'
+      - 'src/sigma/report_fonts.py'
       - 'tests/fixtures/report-style-smoke.tex'
       - '.github/workflows/paper-pdf-arm64.yml'
   workflow_dispatch:

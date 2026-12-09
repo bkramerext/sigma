@@ -133,6 +133,56 @@ def test_macos_report_fonts_verified_setup_and_read_only_staging() -> None:
             assert len(report_fonts.require_fonts()) == 8
 
 
+def test_linux_report_fonts_reject_missing_corrupt_and_wrong_faces() -> None:
+    from sigma import report_fonts
+    from sigma.projects import ProjectError
+
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        with (
+            patch.object(report_fonts.sys, "platform", "linux"),
+            patch.object(report_fonts, "_linux_font_root", return_value=root),
+        ):
+            for name in report_fonts._FACES:
+                family = "noto" if name.startswith("Noto") else "lato"
+                path = root / family / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(b"not a font")
+            try:
+                report_fonts.require_fonts()
+            except ProjectError as exc:
+                assert "install fonts-noto-core and fonts-lato" in str(exc)
+            else:
+                raise AssertionError("Corrupt Linux faces must not be admitted")
+
+            def load_face(path: str, _size: int) -> SimpleNamespace:
+                family, style = Path(path).stem.split("-", 1)
+                names = (
+                    "Noto Serif" if family == "NotoSerif" else family,
+                    style.replace("BoldItalic", "Bold Italic"),
+                )
+                return SimpleNamespace(getname=lambda: names)
+
+            with patch.object(report_fonts.ImageFont, "truetype", side_effect=load_face):
+                assert len(report_fonts.require_fonts()) == 8
+                regular = root / "noto" / "NotoSerif-Regular.ttf"
+                regular.unlink()
+                try:
+                    report_fonts.require_fonts()
+                except ProjectError as exc:
+                    assert regular.name in str(exc)
+                else:
+                    raise AssertionError("Missing Linux face must not be admitted")
+                regular.write_bytes(b"wrong face")
+
+            with patch.object(
+                report_fonts.ImageFont,
+                "truetype",
+                return_value=SimpleNamespace(getname=lambda: ("Wrong", "Regular")),
+            ):
+                assert not report_fonts._valid_linux_face(regular)
+
+
 def test_report_font_failure_and_revision_roundtrip() -> None:
     from sigma import paper_publication_template as template
     from sigma.project_reports import _safe_tectonic_failure_summary
@@ -566,6 +616,7 @@ def main() -> None:
     test_cold_cache_collision_retries_once_without_provider_calls()
     test_tectonic_failure_hides_raw_output_but_records_backend_diagnostics()
     test_macos_report_fonts_verified_setup_and_read_only_staging()
+    test_linux_report_fonts_reject_missing_corrupt_and_wrong_faces()
     test_report_font_failure_and_revision_roundtrip()
     test_pdf_compiler_unrecognized_error_never_echoes_manuscript()
     test_pdf_compiler_architecture_failure_is_classified_without_source_leak()

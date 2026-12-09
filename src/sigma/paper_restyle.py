@@ -71,7 +71,9 @@ async def compile_style(
     except RuntimeError as exc:
         hint = papers._paper_pdf_compiler_hint(diagnostics, exc)
         if hint and hint.startswith("missing TeX font"):
-            hint += "; run ./sigma setup on macOS or install fonts-noto-core and fonts-lato on Linux"
+            hint += (
+                "; run ./sigma setup on macOS or install fonts-noto-core and fonts-lato on Linux"
+            )
         detail = f" ({hint})" if hint else ""
         raise ProjectError(
             f"Publication style could not be compiled{detail}. "

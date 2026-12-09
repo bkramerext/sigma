@@ -9,6 +9,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 
+from PIL import ImageFont
+
 # Static faces and license files pinned to immutable upstream Git commits
 # and blob identities. Downloads happen only during explicit macOS setup.
 _NOTO = (
@@ -100,6 +102,26 @@ def install_macos_fonts() -> None:
             staged.unlink(missing_ok=True)
 
 
+def _linux_font_root() -> Path:
+    return Path("/usr/share/fonts/truetype")
+
+
+def _valid_linux_face(path: Path) -> bool:
+    """Check that a packaged face is readable and matches the required family/style."""
+    family, style = path.stem.split("-", 1)
+    expected = (
+        "Noto Serif" if family == "NotoSerif" else family,
+        style.replace("BoldItalic", "Bold Italic"),
+    )
+    try:
+        if not path.is_file() or path.stat().st_size > _MAX_ASSET:
+            return False
+        font = ImageFont.truetype(str(path), 12)
+        return font.getname() == expected
+    except (OSError, ValueError):
+        return False
+
+
 def require_fonts() -> tuple[Path, ...]:
     """Read-only, no network or provider work; fail before paid generation."""
     from sigma.projects import ProjectError
@@ -109,11 +131,11 @@ def require_fonts() -> tuple[Path, ...]:
         missing = [path.name for path in paths if not _verified(path, _ASSETS[path.name][1])]
         remedy = "run ./sigma setup"
     else:
-        root = Path("/usr/share/fonts/truetype")
+        root = _linux_font_root()
         paths = tuple(
             root / ("noto" if name.startswith("Noto") else "lato") / name for name in _FACES
         )
-        missing = [path.name for path in paths if not path.is_file()]
+        missing = [path.name for path in paths if not _valid_linux_face(path)]
         remedy = "install fonts-noto-core and fonts-lato"
     if missing:
         raise ProjectError(
