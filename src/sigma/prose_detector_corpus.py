@@ -98,16 +98,13 @@ def development_seed() -> tuple[tuple[Field, ...], tuple[Span, ...], tuple[Span,
     fields: list[Field] = []
     positives: list[Span] = []
     controls: list[Span] = []
-    for category, context, defect, control in CASES:
-        family = f"synthetic-{category}"
+    for index, (category, context, defect, control) in enumerate(CASES):
+        family = f"synthetic-{index:02d}"
         # Context is part of the input, not an extra scored span. The prefix
         # keeps the judgments grounded; only the excerpt is annotated.
-        for suffix, excerpt, labels in (
-            ("defect", defect, positives),
-            ("control", control, controls),
-        ):
+        for excerpt, labels in ((defect, positives), (control, controls)):
             text = f"{context}\n\n{excerpt}"
-            field = Field(f"{family}-{suffix}", family, "development", "body", text)
+            field = Field(f"m{len(fields):03d}", family, "development", "body", text)
             fields.append(field)
             labels.append(
                 Span(
