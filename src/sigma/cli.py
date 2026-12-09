@@ -33,6 +33,14 @@ COMMAND_DETAILS = {
         "./sigma score_paper /path/to/paper.pdf",
         "Uses your configured model/Thinking and AI account. This makes one paid/provider call; no SIGMA project is created or modified.",
     ),
+    "revise_paper": (
+        "Run the current Editorial Revision on a saved paper without publishing it.",
+        "./sigma revise_paper projects/demo.sigma 17",
+        (
+            "Uses configured AI provider calls. Writes a separate review artifact and checkpoint; "
+            "does not regenerate research, typeset, score, or publish."
+        ),
+    ),
     "init": (
         "Create and initialize a project at an explicit path.",
         "./sigma init projects/demo.sigma --title 'Demo' --problem 'What explains this result?'",
@@ -191,6 +199,55 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     score_pdf = add_command(commands, "score_paper")
     score_pdf.add_argument("path", help="Existing PDF to evaluate")
+    revise = add_command(commands, "revise_paper")
+    revise.add_argument("path", help="Existing SIGMA project")
+    revise.add_argument("paper_number", type=int, help="Published paper version number")
+    revise.add_argument("--attention", choices=("local", "document"), default="local")
+    revise.add_argument("--output-dir", help="New directory for review artifacts")
+    revise.add_argument(
+        "--experiment",
+        choices=(
+            "prose-v1",
+            "prose-v2",
+            "prose-v3",
+            "prose-v4",
+            "prose-v5",
+            "prose-v6",
+            "prose-v7",
+            "prose-v8",
+            "prose-v9",
+            "prose-campaign-1",
+            "prose-campaign-2",
+            "prose-campaign-3",
+            "prose-campaign-4",
+            "prose-campaign-5",
+            "prose-campaign-6",
+            "prose-campaign-7",
+            "prose-campaign-8",
+            "prose-campaign-9",
+            "prose-campaign-10",
+            "prose-campaign-11",
+            "prose-campaign-12",
+            "prose-campaign-13",
+            "prose-campaign-14",
+            "prose-campaign-15",
+            "prose-campaign-16",
+            "prose-campaign-17",
+            "prose-campaign-18",
+            "prose-campaign-19",
+            "prose-campaign-20",
+            "prose-campaign-21",
+            "prose-campaign-22",
+            "prose-campaign-23",
+            "prose-transfer-v1",
+        ),
+        help="Run a fixed-sample editorial methods study",
+    )
+    revise.add_argument("--prior-dir", help="Completed preceding experiment directory")
+    revise.add_argument("--resume-dir", help="Reuse saved experiment responses")
+    revise.add_argument(
+        "--parallel", type=int, default=4, help="Maximum concurrent campaign calls (1–8)"
+    )
     init = add_command(commands, "init")
     init.add_argument("path")
     init.add_argument("--title", required=True)
@@ -350,6 +407,327 @@ def main() -> None:
         from sigma.standalone_paper_score import run
 
         sys.exit(run(args.path))
+    if args.command == "revise_paper":
+        if args.experiment == "prose-transfer-v1":
+            from sigma.prose_transfer import run as run_prose_transfer
+
+            sys.exit(
+                run_prose_transfer(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-23":
+            from sigma.prose_campaign_twenty_three import run as run_campaign_twenty_three
+
+            sys.exit(
+                run_campaign_twenty_three(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-22":
+            from sigma.prose_campaign_twenty_two import run as run_campaign_twenty_two
+
+            sys.exit(
+                run_campaign_twenty_two(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-21":
+            from sigma.prose_campaign_twenty_one import run as run_campaign_twenty_one
+
+            sys.exit(
+                run_campaign_twenty_one(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-20":
+            from sigma.prose_campaign_twenty import run as run_campaign_twenty
+
+            sys.exit(
+                run_campaign_twenty(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-19":
+            from sigma.prose_campaign_nineteen import run as run_campaign_nineteen
+
+            sys.exit(
+                run_campaign_nineteen(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-18":
+            from sigma.prose_campaign_eighteen import run as run_campaign_eighteen
+
+            sys.exit(
+                run_campaign_eighteen(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-17":
+            from sigma.prose_campaign_seventeen import run as run_campaign_seventeen
+
+            sys.exit(
+                run_campaign_seventeen(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-16":
+            from sigma.prose_campaign_sixteen import run as run_campaign_sixteen
+
+            sys.exit(
+                run_campaign_sixteen(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-15":
+            from sigma.prose_campaign_fifteen import run as run_campaign_fifteen
+
+            sys.exit(
+                run_campaign_fifteen(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-14":
+            from sigma.prose_campaign_fourteen import run as run_campaign_fourteen
+
+            sys.exit(
+                run_campaign_fourteen(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-13":
+            from sigma.prose_campaign_ten import run as run_campaign_thirteen
+
+            sys.exit(
+                run_campaign_thirteen(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.prior_dir,
+                    args.resume_dir,
+                    directness=True,
+                )
+            )
+        if args.experiment == "prose-campaign-12":
+            from sigma.prose_campaign_ten import run as run_campaign_twelve
+
+            sys.exit(
+                run_campaign_twelve(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.prior_dir,
+                    args.resume_dir,
+                    antipatterns=True,
+                )
+            )
+        if args.experiment == "prose-campaign-11":
+            from sigma.prose_campaign_ten import run as run_campaign_eleven
+
+            sys.exit(
+                run_campaign_eleven(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.prior_dir,
+                    args.resume_dir,
+                    targeted=True,
+                )
+            )
+        if args.experiment == "prose-campaign-10":
+            from sigma.prose_campaign_ten import run as run_campaign_ten
+
+            sys.exit(
+                run_campaign_ten(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-9":
+            from sigma.prose_campaign_nine import run as run_campaign_nine
+
+            if args.prior_dir:
+                sys.exit("prose-campaign-9 does not need --prior-dir")
+            sys.exit(
+                run_campaign_nine(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.parallel,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-8":
+            from sigma.prose_campaign_eight import run as run_campaign_eight
+
+            if args.prior_dir:
+                sys.exit("prose-campaign-8 does not need --prior-dir")
+            sys.exit(
+                run_campaign_eight(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.parallel,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-7":
+            from sigma.prose_campaign_seven import run as run_campaign_seven
+
+            if args.prior_dir:
+                sys.exit("prose-campaign-7 does not need --prior-dir")
+            sys.exit(
+                run_campaign_seven(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.parallel,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-6":
+            from sigma.prose_campaign_six import run as run_campaign_six
+
+            sys.exit(
+                run_campaign_six(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.parallel,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-5":
+            from sigma.prose_campaign_five import run as run_campaign_five
+
+            sys.exit(
+                run_campaign_five(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.parallel,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-4":
+            from sigma.prose_campaign_four import run as run_campaign_four
+
+            sys.exit(
+                run_campaign_four(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.parallel,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-3":
+            from sigma.prose_campaign_three import run as run_campaign_three
+
+            sys.exit(
+                run_campaign_three(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.parallel,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-2":
+            from sigma.prose_campaign_two import run as run_campaign_two
+
+            sys.exit(
+                run_campaign_two(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.parallel,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment == "prose-campaign-1":
+            from sigma.prose_campaign import run as run_campaign
+
+            if args.prior_dir:
+                sys.exit("prose-campaign-1 uses --resume-dir rather than --prior-dir")
+            sys.exit(
+                run_campaign(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.parallel,
+                    args.resume_dir,
+                )
+            )
+        if args.experiment is not None:
+            from sigma.prose_experiment import run as run_experiment
+
+            sys.exit(
+                run_experiment(
+                    args.path,
+                    args.paper_number,
+                    args.output_dir,
+                    args.experiment,
+                    args.prior_dir,
+                    args.resume_dir,
+                )
+            )
+        from sigma.standalone_paper_revision import run
+
+        sys.exit(run(args.path, args.paper_number, args.attention, args.output_dir))
     if args.command == "make_sample":
         from pathlib import Path
 

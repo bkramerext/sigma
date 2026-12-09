@@ -19,6 +19,9 @@ def cli(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def main() -> None:
+    revision_help = cli("revise_paper", "--help")
+    assert revision_help.returncode == 0, revision_help.stderr
+    assert "--attention" in revision_help.stdout and "--output-dir" in revision_help.stdout
     start_help = cli("start", "--help")
     assert start_help.returncode == 0, start_help.stderr
     assert "--prod" in start_help.stdout
