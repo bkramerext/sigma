@@ -82,7 +82,7 @@
 .workspace-page .papers-pane .saved-paper-row { display: block; min-width: 0; }
 .workspace-page .papers-pane .saved-paper-heading { gap: 4px; }
 .workspace-page .papers-pane .saved-paper-heading > p { margin: 3px 0 0 28px; font-size: 12px; }
-.workspace-page .papers-pane .saved-paper-title-tools { display: inline-flex; gap: 9px; align-items: center; margin-left: 12px; vertical-align: middle; }
+.workspace-page .papers-pane .saved-paper-title-tools { display: inline-flex; align-items: center; vertical-align: middle; }
 .workspace-page .papers-pane .saved-paper-title-tools :is(.paper-remove-button,.paper-download-button,.paper-view-pdf-icon,.ai-paper-eli5-balloon) { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 28px; min-width: 28px; height: 28px; min-height: 28px; padding: 4px; margin: 0; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--sigma-copper-foreground); box-shadow: none; text-decoration: none; vertical-align: middle; }
 .workspace-page .papers-pane .saved-paper-title-tools .paper-view-pdf-icon svg,
 .workspace-page .papers-pane .saved-paper-title-tools .paper-download-button svg { display: block; width: 20px; height: 20px; }
@@ -239,7 +239,6 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 10px;
   min-width: 0;
 }
 .workspace-page .papers-pane .saved-paper-title-first-line .saved-paper-title {
@@ -254,13 +253,11 @@
   flex: 0 1 auto;
   align-items: center;
   flex-wrap: wrap;
-  column-gap: 4px;
-  row-gap: 6px;
   min-width: 0;
   margin-left: 0;
 }
-/* Close X stays beside the preceding paper action while retaining its click target. */
-.workspace-page .papers-pane .saved-paper-title-tools .paper-remove-anchor { margin-left: -4px; }
+/* Keep wrapper edges flush with their buttons, like Session actions. */
+.workspace-page .papers-pane .saved-paper-title-tools .paper-remove-anchor { margin: 0; }
 .workspace-page .papers-pane .saved-paper-second-line {
   display: block;
   min-width: 0;
@@ -295,7 +292,6 @@
 .workspace-page .papers-pane .saved-paper-card .ai-paper-progress { margin: 0; }
 .workspace-page .papers-pane .saved-paper-card .ai-paper-restart-notice { margin: 0 0 10px; }
 @media (max-width: 700px) {
-  .workspace-page .papers-pane .saved-paper-title-tools { column-gap: 4px; row-gap: 6px; }
   .workspace-page .papers-pane .paper-draft-card .paper-draft-content { margin-left: 0; }
 }
 
@@ -550,19 +546,6 @@
 .paper-rewind-footer .text-view-link:focus-visible { outline: 2px solid #edbc77; outline-offset: 3px; }
 
 /* Unfinished Paper controls share the title line, without a framed Remove X. */
-.workspace-page .papers-pane .paper-draft-card .saved-paper-title-first-line {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.workspace-page .papers-pane .paper-draft-card .saved-paper-title-tools {
-  display: inline-flex;
-  align-items: center;
-  column-gap: 4px;
-  row-gap: 6px;
-  margin: 0;
-}
 .workspace-page .papers-pane .paper-draft-card .saved-paper-title-tools .paper-remove-button,
 .workspace-page .papers-pane .paper-draft-card .saved-paper-title-tools .paper-remove-button:is(:hover, :focus-visible) {
   border-color: transparent;

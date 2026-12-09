@@ -391,6 +391,23 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             )
             # The simplified Outcome hint directly enables the saved project preference.
             first_row = page.locator(f'li[data-session-id="{session["id"]}"]')
+            paper_tools = papers_pane.locator(".paper-draft-card .saved-paper-title-tools")
+            session_tools = first_row.locator(".session-heading-actions")
+            for prop in ("column-gap", "row-gap"):
+                expect(paper_tools).to_have_css(
+                    prop,
+                    session_tools.evaluate(
+                        "(el, prop) => getComputedStyle(el).getPropertyValue(prop)", prop
+                    ),
+                )
+            paper_line = papers_pane.locator(".paper-draft-card .saved-paper-title-first-line")
+            session_line = first_row.locator(".session-title-line")
+            expect(paper_line).to_have_css(
+                "column-gap",
+                session_line.evaluate("el => getComputedStyle(el).columnGap"),
+            )
+            for wrapper in paper_tools.locator(":scope > .paper-remove-anchor").all():
+                expect(wrapper).to_have_css("margin-left", "0px")
             first_disclosure = first_row.locator("button.session-row-disclosure")
             if first_disclosure.get_attribute("aria-expanded") != "true":
                 first_disclosure.click()

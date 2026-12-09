@@ -1335,8 +1335,9 @@
 .workspace-page .sessions-pane-heading .sessions-new-action:disabled { opacity: .5; cursor: default; }
 .workspace-page .sessions-pane-heading .sessions-new-action:focus-visible { outline: 2px solid #edbc77; outline-offset: 3px; }
 .workspace-page .sessions-pane-heading .section-count { margin-left: 0; flex: 0 0 auto; }
-/* Match compact spacing between session title and first control; avoid oversized icon gaps. */
-.workspace-page .session-summary .session-heading-actions { column-gap: 4px; row-gap: 6px; }
+/* Paper and Session rows share the same title-to-actions and inter-control spacing. */
+.workspace-page :is(.session-summary .session-title-line, .papers-pane .saved-paper-title-first-line) { gap: 8px 12px; }
+.workspace-page :is(.session-summary .session-heading-actions, .papers-pane .saved-paper-title-tools) { column-gap: 4px; row-gap: 6px; }
 
 /* Research errors keep the existing card appearance with the standard remove X. */
 .workspace-page .sigma-dismissible-error {
