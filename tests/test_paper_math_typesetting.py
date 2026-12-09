@@ -244,8 +244,12 @@ Preserve the original source.
         self.assertEqual(report.count(r"\rowcolor{sigmaHeader}"), 2)
         self.assertIn(r"\(1+n(n+1)/2\)", report)
         self.assertIn(r"Row two & b\\", report)
-        self.assertNotEqual(template.render_key(source, "academic"), template.render_key(source, "report"))
-        self.assertNotEqual(template.render_key(source, "report"), template.render_key(source + "\n", "report"))
+        self.assertNotEqual(
+            template.render_key(source, "academic"), template.render_key(source, "report")
+        )
+        self.assertNotEqual(
+            template.render_key(source, "report"), template.render_key(source + "\n", "report")
+        )
         with self.assertRaises(ValueError):
             template.canonical_tex(report.replace("F2F5F6", "FFFFFF"), "report")
         with self.assertRaises(ValueError):

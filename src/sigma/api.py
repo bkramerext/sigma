@@ -759,6 +759,7 @@ class PaperGenerateRequest(OpenRequest):
     include_diagrams: bool = True
     automatically_score_paper: bool = True
     editorial_attention: Literal["none", "local", "document"] | None = None
+    publication_style: Literal["academic", "report"] | None = None
     # Only an affirmative, section-specific user action may replay a paid
     # request that was dispatched but not saved. This is never a default.
     authorized_recovery_section: int | None = Field(default=None, ge=1, le=48)
@@ -1619,6 +1620,11 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
                 **(
                     {"editorial_attention": body.editorial_attention}
                     if body.editorial_attention is not None
+                    else {}
+                ),
+                **(
+                    {"publication_style": body.publication_style}
+                    if body.publication_style is not None
                     else {}
                 ),
                 authorized_recovery_section=body.authorized_recovery_section,

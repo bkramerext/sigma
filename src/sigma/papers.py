@@ -45,6 +45,7 @@ from sigma import (
     login_activity,
     paper_editorial_revision,
     paper_passages,
+    paper_publication_template,
     paper_source_citations,
     paper_writing_sources,
     project_collaboration,
@@ -64,6 +65,7 @@ from sigma.plan_stream import (
 from sigma.project_reports import _compile_pdf, _latex
 from sigma.projects import ProjectError, _stage, inspect_project, project_path
 from sigma.proposals import configuration
+from sigma.publication_styles import PublicationStyle
 
 MAX_ONE_SHOT_CONTEXT_BYTES = 100_000
 # An easy project with at most one research session should not jump from one
@@ -146,6 +148,7 @@ class PaperProgressEvent(TypedDict):
     substep_started_at: NotRequired[str | None]
     run_id: NotRequired[str]
     automatically_score_paper: NotRequired[bool]
+    publication_style: NotRequired[PublicationStyle]
     optional_stages: NotRequired[dict[str, str]]
 
 
@@ -5305,6 +5308,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "planning_fallback_reason",
         "visual_selection",
         "paper_render_revision",
+        "publication_style",
         "section_dispatches",
         "legacy_ambiguous_sections",
         "include_diagrams",
@@ -5332,6 +5336,8 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "unfinished_restart_request_id",
         "unfinished_restart_stage",
     }
+    if value.get("publication_style", "academic") not in ("academic", "report"):
+        raise ProjectError("Paper publication style is invalid")
     if "paper_render_revision" in value and (
         type(value["paper_render_revision"]) is not int
         or value["paper_render_revision"] not in set(range(1, 15))
@@ -6019,6 +6025,11 @@ def _save_work(path: str, state: dict[str, Any]) -> None:
                     ),
                     "model": state.get("model"),
                     "reasoning_effort": state.get("reasoning_effort"),
+                    **(
+                        {"publication_style": state["publication_style"]}
+                        if "publication_style" in state
+                        else {}
+                    ),
                     **(
                         {"automatically_score_paper": state["automatically_score_paper"]}
                         if "automatically_score_paper" in state
@@ -6917,6 +6928,11 @@ def progress_status(path: str) -> dict[str, Any] | None:
             if "automatically_score_paper" in state
             else {}
         ),
+        **(
+            {"publication_style": state["publication_style"]}
+            if state.get("publication_style") in ("academic", "report")
+            else {}
+        ),
         **({"paper_id": state["paper_id"]} if isinstance(state.get("paper_id"), str) else {}),
         **({"resume_stage": resume_stage} if resume_stage is not None else {}),
         "current": state["current"],
@@ -7547,6 +7563,7 @@ async def restart_unfinished_step(
         next_work["unfinished_restart_request_id"] = request_id
         next_work["unfinished_restart_stage"] = stage
         next_work["include_diagrams"] = bool(work.get("include_diagrams", True))
+        next_work["publication_style"] = work.get("publication_style", "academic")
         next_work["automatically_score_paper"] = work.get("automatically_score_paper", True)
         next_work["editorial_attention"] = work.get("editorial_attention", "document")
         if work.get("editorial_two_pass"):
@@ -16131,6 +16148,7 @@ async def _generate_impl(
     automatically_score_paper: bool = True,
     authorized_editorial_recovery_unit: str | None = None,
     editorial_attention: paper_editorial_revision.EditorialAttention | None = None,
+    publication_style: PublicationStyle | None = None,
 ) -> dict[str, Any]:
     automatically_score_paper = _frozen_auto_score(path, automatically_score_paper)
     async with (
@@ -16156,6 +16174,14 @@ async def _generate_impl(
         last_output_write = 0.0
         output_delta_count = 0
         incoming_checkpoint = _load_work(path)
+        # Only an admitted operation can change an unfinished render choice.
+        # A published/scoring checkpoint is immutable, including its style.
+        saved_style = (incoming_checkpoint or {}).get("publication_style", "academic")
+        selected_style: PublicationStyle = publication_style or saved_style
+        if (incoming_checkpoint or {}).get("published_paper_id"):
+            selected_style = saved_style
+        if selected_style not in ("academic", "report"):
+            raise ProjectError("Unknown publication style")
         try:
             admission_status = _read_progress_status(path) or {}
         except (OSError, ProjectError):
@@ -16392,6 +16418,7 @@ async def _generate_impl(
                 "elapsed_seconds": elapsed,
                 "output_delta_count": output_delta_count,
                 "automatically_score_paper": automatically_score_paper,
+                "publication_style": selected_style,
                 **(
                     {"optional_stages": dict(work["optional_stages"])}
                     if "optional_stages" in work
@@ -16475,6 +16502,7 @@ async def _generate_impl(
                     "run_id": run_id,
                     "elapsed_seconds": elapsed,
                     "automatically_score_paper": automatically_score_paper,
+                    "publication_style": selected_style,
                     "detail": detail,
                     "sections_total": saved_progress.get("sections_total"),
                     "last_progress_at": saved_progress.get("last_progress_at"),
@@ -16638,6 +16666,10 @@ async def _generate_impl(
                 raise ProjectError(
                     "A paper checkpoint exists for different frozen evidence or paper type. Resume using the saved evidence or explicitly restart while preserving prior attempt accounting."
                 )
+        if checkpoint is not None and not work.get("published_paper_id"):
+            if work.get("publication_style") != selected_style:
+                work["publication_style"] = selected_style
+                _save_work(path, work)
         if checkpoint is not None and work.get("include_diagrams") != include_diagrams:
             # Render-affecting option changes explicitly invalidate downstream
             # validation/TeX/PDF artifacts, but never paid authoring outputs.
@@ -16715,6 +16747,7 @@ async def _generate_impl(
             work["frozen_package"] = package
             work["editorial_stage_version"] = 1
             work["editorial_attention"] = editorial_attention or "document"
+            work["publication_style"] = selected_style
             if editorial_attention == "document":
                 work["editorial_two_pass"] = True
             work["include_diagrams"] = include_diagrams
@@ -18599,6 +18632,25 @@ async def _generate_impl(
         record["generation"]["proofreading"]["final_tex_sha256"] = hashlib.sha256(
             tex.encode()
         ).hexdigest()
+        record["generation"]["publication_style"] = selected_style
+        record["generation"]["publication_template_revision"] = (
+            paper_publication_template.REPORT_TEMPLATE_REVISION
+            if selected_style == "report"
+            else 0
+        )
+        record["generation"]["publication_render_key"] = paper_publication_template.render_key(
+            tex, selected_style
+        )
+        record["generation"]["canonical_tex_sha256"] = hashlib.sha256(tex.encode()).hexdigest()
+        if selected_style == "report":
+            from sigma.paper_restyle import compile_style
+
+            # The original, accepted TeX and canonical PDF checkpoint remain
+            # authoritative. A presentation change never invalidates proofreading.
+            await report("pdf_check", 1, 1, detail="Typesetting Report publication style")
+            tex, pdf, style_diagnostics = await compile_style(tex, selected_style)
+            _abort_stopping_generation(path)
+            record["generation"]["publication_style_diagnostics"] = style_diagnostics
         record["tex_source"] = tex
         record["generation"]["generation_elapsed_seconds"] = whole_elapsed()
         # The identity and checksum are saved before publication. If the
@@ -18672,6 +18724,7 @@ async def generate(
     automatically_score_paper: bool = True,
     authorized_editorial_recovery_unit: str | None = None,
     editorial_attention: paper_editorial_revision.EditorialAttention | None = None,
+    publication_style: PublicationStyle | None = None,
 ) -> dict[str, Any]:
     """Run independently of a browser stream, with explicit cancellation only."""
     from sigma.memory_guard import require_capacity
@@ -18703,6 +18756,7 @@ async def generate(
             automatically_score_paper,
             authorized_editorial_recovery_unit,
             editorial_attention,
+            publication_style,
         )
     )
     _generation_tasks[key] = task

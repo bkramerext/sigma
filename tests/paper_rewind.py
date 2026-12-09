@@ -11,7 +11,7 @@ from unittest import TestCase, main
 from unittest.mock import patch
 from uuid import uuid4
 
-from sigma import api, paper_rewind, papers, project_transfer
+from sigma import api, paper_restyle, paper_rewind, papers, project_transfer
 from sigma.projects import ProjectError, initialize_project
 
 
@@ -115,6 +115,63 @@ class SavedPaperRewindTests(TestCase):
                 config=self.config,
             )
         )
+
+    def test_restyle_preserves_archived_manuscript_and_is_idempotent(self) -> None:
+        source = papers._read_one(self.path, self.paper_id)
+        source["paper_id"] = uuid4().hex
+        source["paper_version"] = None
+        source["tex_source"] = (
+            r"\documentclass[11pt]{article}" + "\n"
+            + r"\begin{document}" + "\n"
+            + r"Accepted manuscript. \(x^2\)." + "\n"
+            + r"\end{document}" + "\n"
+        )
+        original_tex = source["tex_source"]
+        papers._save(self.path, source, self.pdf)
+        source_id = source["paper_id"]
+        original = papers._read_one(self.path, source_id)
+        request = uuid4().hex
+        with (
+            patch.object(papers, "_compile_pdf", return_value=self.pdf) as compiler,
+            patch.object(papers, "_pdf_text_bounds_diagnostics", return_value=(1, [])),
+            patch.object(papers, "_provider_structured", side_effect=AssertionError("paid call")),
+        ):
+            args = (
+                self.path,
+                source_id,
+                self.view.project.id,
+                original["pdf_sha256"],
+                original["snapshot_sha256"],
+                "report",
+                request,
+            )
+            result = asyncio.run(paper_restyle.create(*args))
+            self.assertTrue(result["created"])
+            replay = asyncio.run(paper_restyle.create(*args))
+            self.assertFalse(replay["created"])
+            self.assertEqual(compiler.call_count, 1)
+            saved = papers.get_paper(self.path, request)
+            self.assertEqual(saved["draft"], original["draft"])
+            self.assertEqual(saved["snapshot_sha256"], original["snapshot_sha256"])
+            self.assertEqual(saved["generation"]["restyle_origin"]["provider_calls_attempted"], 0)
+            self.assertFalse(saved["generation"]["automatically_score_paper"])
+            self.assertIsNone(saved["score"])
+            academic = uuid4().hex
+            asyncio.run(
+                paper_restyle.create(
+                    self.path,
+                    request,
+                    self.view.project.id,
+                    saved["pdf_sha256"],
+                    saved["snapshot_sha256"],
+                    "academic",
+                    academic,
+                )
+            )
+            self.assertEqual(papers.get_paper(self.path, academic)["tex_source"], original_tex)
+            self.assertEqual(compiler.call_count, 2)
+        self.assertEqual(papers._read_one(self.path, source_id), original)
+        self.assertEqual(papers.get_pdf(self.path, source_id), self.pdf)
 
     def test_api_accepts_real_validation_restart_stage(self) -> None:
         request = api.PaperRewindRequest(

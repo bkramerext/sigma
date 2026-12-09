@@ -96,8 +96,8 @@ def canonical_tex(rendered: str, style: PublicationStyle) -> str:
         return rendered
     if style != "report" or rendered.count(REPORT_PREAMBLE) != 1:
         raise ValueError("Unknown or altered publication style template")
-    canonical = rendered.replace(REPORT_PREAMBLE, "", 1).replace(_HEADER, "").replace(
-        _HEADER_END, ""
+    canonical = (
+        rendered.replace(REPORT_PREAMBLE, "", 1).replace(_HEADER, "").replace(_HEADER_END, "")
     )
     if render_tex(canonical, "report") != rendered:
         raise ValueError("Publication style overlay does not reproduce the archived rendering")
