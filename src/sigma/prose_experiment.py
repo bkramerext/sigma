@@ -789,7 +789,7 @@ def samples(draft: dict[str, Any]) -> list[dict[str, Any]]:
         value: Any = draft
         for part in path:
             value = value[part]
-        heading = "Abstract" if path[0] == "abstract" else draft["sections"][path[1]]["heading"]
+        heading = "Abstract" if len(path) == 1 else draft["sections"][path[1]]["heading"]
         if not isinstance(value, str) or not value.strip():
             raise ProjectError("Invalid experimental passage.")
         result.append({"id": f"s{i}", "path": list(path), "heading": heading, "text": value})
@@ -914,8 +914,8 @@ async def experiment(
         raise ProjectError("--prior-dir is required only for prose-v2 through prose-v5 or v9.")
     prior_sha = digest(versions)
     table_context = []
+    start = 0 if study == "prose-v5" else 2
     if study in {"prose-v5", "prose-v6", "prose-v7", "prose-v8", "prose-v9"}:
-        start = 0 if study == "prose-v5" else 2
         original_cluster = section_cluster(draft, start=start)
         rows = [
             {

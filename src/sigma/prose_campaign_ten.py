@@ -12,7 +12,7 @@ import sys
 from copy import deepcopy
 from pathlib import Path
 from time import monotonic
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from pydantic import ValidationError
 
@@ -476,8 +476,12 @@ Do not infer which draft is the candidate or judge by frequency alone.
 )
 
 
+class AntipatternAudit(Protocol):
+    antipatterns: list[CategoryReview]
+
+
 def antipattern_gate(
-    review: AntipatternReview,
+    review: AntipatternAudit,
     key: dict,
     packet: dict,
 ) -> dict:

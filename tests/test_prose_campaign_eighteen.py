@@ -1,9 +1,14 @@
 """Provider-free coverage for the absolute residual gate."""
 
-from types import SimpleNamespace
+from dataclasses import dataclass
 
 from sigma.prose_campaign_eighteen import ResidualCategory, absolute_gate
 from sigma.prose_campaign_ten import ANTIPATTERNS
+
+
+@dataclass
+class ResidualFixture:
+    residuals: list[ResidualCategory]
 
 
 def fixture():
@@ -12,7 +17,7 @@ def fixture():
         for name in ANTIPATTERNS
     ]
     return (
-        SimpleNamespace(residuals=rows),
+        ResidualFixture(residuals=rows),
         {"candidate_side": "B"},
         {
             "pairs": [{"id": "real", "A": "a", "B": "b"}],

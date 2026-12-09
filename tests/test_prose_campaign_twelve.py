@@ -1,8 +1,13 @@
 """Provider-free C12 anti-pattern gate tests."""
 
-from types import SimpleNamespace
+from dataclasses import dataclass
 
 from sigma.prose_campaign_ten import ANTIPATTERNS, CategoryReview, antipattern_gate
+
+
+@dataclass
+class AntipatternFixture:
+    antipatterns: list[CategoryReview]
 
 
 def fixture():
@@ -21,7 +26,7 @@ def fixture():
         )
         for name in ANTIPATTERNS
     ]
-    return SimpleNamespace(antipatterns=rows), {"candidate_side": "B"}, packet
+    return AntipatternFixture(antipatterns=rows), {"candidate_side": "B"}, packet
 
 
 def test_gate_accepts_grounded_improvement():

@@ -83,6 +83,7 @@ def test_resume_recovers_validated_response_after_trace_keyerror():
             ) as provider:
                 result = await runner.call("author", "fixture", packet, PublicationEdits)
                 provider.assert_not_called()
+            assert result is not None
             assert result.model_dump(mode="json") == value
             assert runner.receipts["author"]["status"] == "reused"
             assert runner.receipts["author"]["usage"] == {}

@@ -1,6 +1,7 @@
 """Provider-free checks for C6 comparison and factor isolation."""
 
 import unittest
+from typing import Literal, cast
 
 from sigma.projects import ProjectError
 from sigma.prose_campaign_five import PurposeVerdict, PurposeVerdicts
@@ -39,14 +40,14 @@ class WholeManuscriptTests(unittest.TestCase):
             verdicts=[
                 StyleVerdict(
                     id="real",
-                    preference=key["candidate_side"],
+                    preference=cast(Literal["A", "B"], key["candidate_side"]),
                     magnitude="substantial",
                     reason="fixture",
                 ),
                 StyleVerdict(id="identity", preference="tie", magnitude="tie", reason="fixture"),
                 StyleVerdict(
                     id="degraded",
-                    preference=key["good_side"],
+                    preference=cast(Literal["A", "B"], key["good_side"]),
                     magnitude="substantial",
                     reason="fixture",
                 ),

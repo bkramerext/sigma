@@ -11836,6 +11836,32 @@ def _parse_structured_stage(
         raise
 
 
+def _editorial_raw_envelope(raw: Any) -> dict[str, Any]:
+    # Only public message content; never retain reasoning items or transport credentials.
+    envelope = raw if isinstance(raw, dict) else {}
+    output = envelope.get("output")
+    messages = []
+    for item in output if isinstance(output, list) else []:
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        content = item.get("content")
+        for part in content if isinstance(content, list) else []:
+            if isinstance(part, dict) and part.get("type") in {"output_text", "refusal"}:
+                messages.append(
+                    {
+                        "type": part["type"],
+                        "text": part.get("text", part.get("refusal", "")),
+                    }
+                )
+    return {
+        "status": envelope.get("status"),
+        "model": envelope.get("model"),
+        "incomplete_details": envelope.get("incomplete_details"),
+        "usage": envelope.get("usage"),
+        "messages": messages,
+    }
+
+
 async def _provider_structured(
     input_value: Any,
     binding: Mapping[str, Any],
@@ -12150,31 +12176,7 @@ async def _provider_structured(
                             raise
         transport_phase("Validating scoring response")
         if on_editorial_raw is not None:
-            # Only public message content; never retain reasoning items or transport credentials.
-            envelope = raw if isinstance(raw, dict) else {}
-            output = envelope.get("output")
-            messages = []
-            for item in output if isinstance(output, list) else []:
-                if not isinstance(item, dict) or item.get("type") != "message":
-                    continue
-                content = item.get("content")
-                for part in content if isinstance(content, list) else []:
-                    if isinstance(part, dict) and part.get("type") in {"output_text", "refusal"}:
-                        messages.append(
-                            {
-                                "type": part["type"],
-                                "text": part.get("text", part.get("refusal", "")),
-                            }
-                        )
-            on_editorial_raw(
-                {
-                    "status": envelope.get("status"),
-                    "model": envelope.get("model"),
-                    "incomplete_details": envelope.get("incomplete_details"),
-                    "usage": envelope.get("usage"),
-                    "messages": messages,
-                }
-            )
+            on_editorial_raw(_editorial_raw_envelope(raw))
             editorial_raw_reported = True
         cloud_research.settle_provider_attempt(attempt, raw)
         raw = _validated_stage_response(raw, config["model"], schema_name)

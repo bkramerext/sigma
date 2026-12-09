@@ -1,6 +1,7 @@
 """Provider-free checks for factorial campaign inputs and independent calibration."""
 
 import unittest
+from typing import Literal
 
 from sigma.prose_campaign_two import (
     FidelityVerdict,
@@ -31,8 +32,9 @@ class CampaignTwoTests(unittest.TestCase):
         for identifier, item in key.items():
             arm = item["arm"]
             side = item["candidate_side"]
+            assert side == "A" or side == "B"
             if arm != "false_content":
-                preference = (
+                preference: Literal["A", "B", "tie"] = (
                     "tie"
                     if arm == "identical"
                     else (("B" if side == "A" else "A") if arm == "degraded" else side)

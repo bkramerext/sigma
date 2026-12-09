@@ -1,6 +1,7 @@
 """Provider-free tests of purpose calibration and selective authorship."""
 
 import unittest
+from typing import Literal
 
 from sigma.projects import ProjectError
 from sigma.prose_campaign_five import (
@@ -34,8 +35,9 @@ class DecisionTests(unittest.TestCase):
         for identifier, item in key.items():
             arm = item["arm"]
             side = item["candidate_side"]
+            assert side == "A" or side == "B"
             if arm != "false_content":
-                preference = (
+                preference: Literal["A", "B", "tie"] = (
                     "tie"
                     if arm == "identical"
                     else (("B" if side == "A" else "A") if arm == "degraded" else side)

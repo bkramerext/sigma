@@ -212,7 +212,7 @@ def load_control(
     return controls
 
 
-def combined_status(verdict: PurposeVerdict) -> str:
+def combined_status(verdict: PurposeVerdict) -> Literal["pass", "fail", "uncertain"]:
     states = (verdict.accuracy, verdict.coverage)
     return "fail" if "fail" in states else "uncertain" if "uncertain" in states else "pass"
 

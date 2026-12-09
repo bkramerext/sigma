@@ -11,6 +11,7 @@ import sys
 from hashlib import sha256
 from pathlib import Path
 from time import monotonic
+from typing import Protocol
 
 from sigma import memory_guard, paper_rewind, papers
 from sigma.openai_connection import auth_context
@@ -221,7 +222,11 @@ def reading_text(draft: dict) -> str:
     return "\n\n".join(parts)
 
 
-def absolute_gate(review: FullReview, key: dict, packet: dict) -> dict:
+class ResidualAudit(Protocol):
+    residuals: list[ResidualCategory]
+
+
+def absolute_gate(review: ResidualAudit, key: dict, packet: dict) -> dict:
     rows = {row.category: row for row in review.residuals}
     invalid = {"valid": False, "passed": False}
     if len(rows) != len(review.residuals) or set(rows) != set(ANTIPATTERNS):
