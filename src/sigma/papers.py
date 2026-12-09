@@ -11862,6 +11862,94 @@ def _editorial_raw_envelope(raw: Any) -> dict[str, Any]:
     }
 
 
+async def _read_structured_http_body(
+    response: httpx.Response,
+    binding: Mapping[str, Any],
+    guard: str,
+    schema_name: str,
+    on_output_delta: Callable[[], Awaitable[None]] | None,
+    on_editorial_raw: Callable[[dict[str, Any]], None] | None,
+) -> Any:
+    """Read a bounded non-SSE stage response, preserving error classification."""
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        if (
+            schema_name == "sigma_paper_score_v4"
+            and on_output_delta is not None
+            and chunk
+            and not body
+        ):
+            await on_output_delta()
+        body.extend(chunk)
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise ProjectError("Long-paper stage exceeded the 1 MB API response limit")
+    try:
+        raw = json.loads(body)
+    except ValueError:
+        raw = {}
+    if response.status_code != 200:
+        if on_editorial_raw is not None:
+            error = raw.get("error") if isinstance(raw, dict) else None
+            on_editorial_raw(
+                {
+                    "http_status": response.status_code,
+                    "error_code": error.get("code") if isinstance(error, dict) else None,
+                }
+            )
+        try:
+            failure(response.status_code, raw, binding["mode"], guard)
+        except ProjectError as exc:
+            # A definite HTTP 503 response with no generated stream
+            # is unlike a broken HTTP 200 SSE stream. Only this
+            # pre-stream rejection may use the bounded retry loop;
+            # quota/billing rejections never qualify.
+            error = raw.get("error") if isinstance(raw, dict) else None
+            code = error.get("code") if isinstance(error, dict) else None
+            if (
+                response.status_code == 503
+                and code
+                not in {
+                    "subscription_sharing_usage_limit_exceeded",
+                    "insufficient_quota",
+                    "billing_hard_limit_reached",
+                }
+                and _retryable_paper_response_failure(exc)
+            ):
+                raise PaperServiceUnavailable(
+                    "Provider returned HTTP 503 before output streaming; "
+                    "a bounded retry is permitted."
+                ) from exc
+            raise
+    return raw
+
+
+def _record_structured_usage(raw: Any, model: str, usage_sink: dict[str, Any] | None) -> None:
+    if usage_sink is not None:
+        usage = raw.get("usage")
+        if isinstance(usage, dict):
+            input_tokens = usage.get("input_tokens")
+            output_tokens = usage.get("output_tokens")
+            details = usage.get("input_tokens_details", {})
+            cached = details.get("cached_tokens", 0) if isinstance(details, dict) else 0
+            if (
+                type(input_tokens) is int
+                and input_tokens >= 0
+                and type(output_tokens) is int
+                and output_tokens >= 0
+                and type(cached) is int
+                and 0 <= cached <= input_tokens
+            ):
+                from sigma.research_sessions import _estimate_cost
+
+                measured: dict[str, int | None] = {
+                    "input_tokens": input_tokens,
+                    "cached_input_tokens": cached,
+                    "output_tokens": output_tokens,
+                }
+                usage_sink.update(measured)
+                usage_sink["estimated_cost_usd"] = _estimate_cost(model, measured)
+
+
 async def _provider_structured(
     input_value: Any,
     binding: Mapping[str, Any],
@@ -12121,59 +12209,9 @@ async def _provider_structured(
                         ),
                     )
                 else:
-                    body = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        if (
-                            schema_name == "sigma_paper_score_v4"
-                            and on_output_delta is not None
-                            and chunk
-                            and not body
-                        ):
-                            await on_output_delta()
-                        body.extend(chunk)
-                        if len(body) > MAX_RESPONSE_BYTES:
-                            raise ProjectError(
-                                "Long-paper stage exceeded the 1 MB API response limit"
-                            )
-                    try:
-                        raw = json.loads(body)
-                    except ValueError:
-                        raw = {}
-                    if response.status_code != 200:
-                        if on_editorial_raw is not None:
-                            error = raw.get("error") if isinstance(raw, dict) else None
-                            on_editorial_raw(
-                                {
-                                    "http_status": response.status_code,
-                                    "error_code": error.get("code")
-                                    if isinstance(error, dict)
-                                    else None,
-                                }
-                            )
-                        try:
-                            failure(response.status_code, raw, binding["mode"], guard)
-                        except ProjectError as exc:
-                            # A definite HTTP 503 response with no generated stream
-                            # is unlike a broken HTTP 200 SSE stream. Only this
-                            # pre-stream rejection may use the bounded retry loop;
-                            # quota/billing rejections never qualify.
-                            error = raw.get("error") if isinstance(raw, dict) else None
-                            code = error.get("code") if isinstance(error, dict) else None
-                            if (
-                                response.status_code == 503
-                                and code
-                                not in {
-                                    "subscription_sharing_usage_limit_exceeded",
-                                    "insufficient_quota",
-                                    "billing_hard_limit_reached",
-                                }
-                                and _retryable_paper_response_failure(exc)
-                            ):
-                                raise PaperServiceUnavailable(
-                                    "Provider returned HTTP 503 before output streaming; "
-                                    "a bounded retry is permitted."
-                                ) from exc
-                            raise
+                    raw = await _read_structured_http_body(
+                        response, binding, guard, schema_name, on_output_delta, on_editorial_raw
+                    )
         transport_phase("Validating scoring response")
         if on_editorial_raw is not None:
             on_editorial_raw(_editorial_raw_envelope(raw))
@@ -12217,30 +12255,7 @@ async def _provider_structured(
                 output_tokens if type(output_tokens) is int else -1,
                 reasoning_tokens if type(reasoning_tokens) is int else -1,
             )
-        if usage_sink is not None:
-            usage = raw.get("usage")
-            if isinstance(usage, dict):
-                input_tokens = usage.get("input_tokens")
-                output_tokens = usage.get("output_tokens")
-                details = usage.get("input_tokens_details", {})
-                cached = details.get("cached_tokens", 0) if isinstance(details, dict) else 0
-                if (
-                    type(input_tokens) is int
-                    and input_tokens >= 0
-                    and type(output_tokens) is int
-                    and output_tokens >= 0
-                    and type(cached) is int
-                    and 0 <= cached <= input_tokens
-                ):
-                    from sigma.research_sessions import _estimate_cost
-
-                    measured: dict[str, int | None] = {
-                        "input_tokens": input_tokens,
-                        "cached_input_tokens": cached,
-                        "output_tokens": output_tokens,
-                    }
-                    usage_sink.update(measured)
-                    usage_sink["estimated_cost_usd"] = _estimate_cost(config["model"], measured)
+        _record_structured_usage(raw, config["model"], usage_sink)
         return parsed_response, config["model"]
     except ProjectError as exc:
         classified = _classify_stage_error(exc, schema_name)
