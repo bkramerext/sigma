@@ -322,9 +322,7 @@ class Campaign:
         # Persist ancestry before creating any job. A missing marker in a legacy
         # archive is not evidence that its omitted labels were never dispatched.
         lineage = directory / "resume-lineage.json"
-        _write_json(
-            lineage, {"version": 1, "parent": str(self.resume) if self.resume else None}
-        )
+        _write_json(lineage, {"version": 1, "parent": str(self.resume) if self.resume else None})
         with lineage.open("rb") as stream:
             os.fsync(stream.fileno())
         for parent in (directory, directory.parent):
