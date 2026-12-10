@@ -79,7 +79,30 @@ class EditorialFixture:
                     for category in prose_policy.ANTIPATTERNS
                 ],
                 "identity_control": "same",
-                "omission_control": "material_loss",
+                "control_1": (
+                    "material_loss"
+                    if "safety clearance" in packet["controls"]["case_1"]["reference"]
+                    else "preserved"
+                ),
+                "control_2": (
+                    "material_loss"
+                    if "safety clearance" in packet["controls"]["case_2"]["reference"]
+                    else "preserved"
+                ),
+                "takeaway_a": next(
+                    text
+                    for block in packet["path_a"]
+                    for text in block["paragraphs"]
+                    if len(text.strip()) >= 12
+                ),
+                "takeaway_b": next(
+                    text
+                    for block in packet["path_b"]
+                    for text in block["paragraphs"]
+                    if len(text.strip()) >= 12
+                ),
+                "usefulness_a": "adequate",
+                "usefulness_b": "adequate",
                 "reason": "The deterministic fixture retains the original manuscript.",
             }
         elif name == "diagnosis":

@@ -377,6 +377,8 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.reject = False
         self.incomplete = False
         self.bad_control = False
+        self.empty_findings = False
+        self.invalid_methods = False
         self.is_b = True
         self.expand = False
 
@@ -435,7 +437,9 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
                 continue
             examples = (
                 ["Where the evidence speaks"]
-                if category == "clever_heading" and "Where the evidence speaks" in before
+                if not self.empty_findings
+                and category == "clever_heading"
+                and "Where the evidence speaks" in before
                 else []
             )
             residual = [quote for quote in examples if quote in after]
@@ -462,7 +466,12 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
             ),
             categories=categories,
             identity_control="different" if self.bad_control else "same",
-            omission_control="material_loss",
+            control_1="preserved" if self.is_b else "material_loss",
+            control_2="material_loss" if self.is_b else "preserved",
+            takeaway_a="The response requires consent.",
+            takeaway_b="The response requires consent.",
+            usefulness_a="adequate",
+            usefulness_b="adequate",
             reason="Independent comparison of the candidate and original.",
         )
         return m.orient_review(review, self.is_b)
@@ -471,6 +480,11 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
         async def progress(*_args):
             pass
 
+        def validate(value):
+            if self.invalid_methods and not value["methods"]:
+                raise ValueError("Fixture: new material warning.")
+            return value
+
         return await e.revise(
             self.original,
             checkpoint=self.saved,
@@ -478,7 +492,7 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
             policy="Preserve evidence and material uncertainty.",
             commission={"problem": "Assess the recorded engineering evidence."},
             disclosures=self.disclosures,
-            validate=lambda value: value,
+            validate=validate,
             call=self.provider,
             save=self.save,
             progress=progress,
@@ -509,7 +523,8 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["sections"][0]["tables"], self.original["sections"][0]["tables"])
         self.assertEqual(result["diagrams"][0]["placement_after_section"], "Evidence and consent")
         self.assertEqual(self.saved["prose_audit"]["scope"], "reading_path")
-        self.assertEqual(self.saved["prose_audit"]["status"], "clear")
+        self.assertEqual(self.saved["prose_audit"]["status"], "observed_clear")
+        self.assertEqual(self.saved["prose_audit"]["treatment"], "improved")
         self.assertEqual(e.accepted_candidate(self.saved), result)
         forged = deepcopy(self.saved)
         forged["prose_audit"]["remaining"] = 1
@@ -576,6 +591,74 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["conclusions"], self.original["conclusions"])
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(self.saved["acceptance"]["disclosures_to_render"], ["consent"])
+
+    async def test_empty_findings_cannot_certify_a_changed_candidate(self):
+        self.empty_findings = True
+        self.assertEqual(await self.run_stage(), self.original)
+        assert self.saved is not None
+        self.assertEqual(self.saved["prose_audit"]["status"], "partial")
+        self.assertEqual(self.saved["prose_audit"]["treatment"], "retained")
+
+    async def test_material_warning_withholds_only_invalid_group(self):
+        self.invalid_methods = True
+        result = await self.run_stage()
+        assert self.saved is not None
+        self.assertEqual(result["methods"], self.original["methods"])
+        self.assertEqual(result["sections"][0]["heading"], "Evidence and consent")
+        self.assertEqual(e.accepted_candidate(self.saved), result)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_numeric_sign_units_and_exact_redundancy(self):
+        tokens = self.m.protected_tokens
+        for original, changed in (
+            ("The change is -12 ms.", "The change is +12 ms."),
+            ("The latency is 12 ms.", "The latency is 12 s."),
+            ("The change is −12 ms.", "The change is +12 ms."),
+            ("Speed is 12 m/s.", "Speed is 12 km/s."),
+            ("See [Smith 2020].", "See [Jones 2020]."),
+            ("Let $x<0$.", "Let $x>0$."),
+        ):
+            with self.subTest(original=original):
+                self.assertNotEqual(tokens(original), tokens(changed))
+        self.assertEqual(
+            tokens("The latency is 12 ms.\n\nThe latency is 12 ms."),
+            tokens("The latency is 12 ms."),
+        )
+
+    def test_c23_frozen_repairs_are_expressible_in_production(self):
+        from sigma import prose_campaign_twenty_three as campaign
+
+        original = deepcopy(self.original)
+        original["methods"] = [campaign.METHOD]
+        original["diagrams"] = []
+        original["sections"] = [
+            {
+                "heading": f"Section {index}",
+                "paragraphs": ["A supported finding."] * 4,
+                "claim_ids": ["C1"],
+                "tables": [],
+                "examples": [],
+            }
+            for index in range(1, 6)
+        ]
+        for section, paragraph, anchor, _ in campaign.REPAIRS:
+            original["sections"][section]["paragraphs"][paragraph] = (
+                "A supported finding." + anchor + " Further evidence is available."
+            )
+        expected, _ = campaign.repair(original)
+        identifiers = [row["id"] for row in self.m.reading_blocks(original)]
+        edits = self.m.ManuscriptEdits(
+            edits=[
+                self.m.Block.model_validate(after)
+                for before, after in zip(
+                    self.m.selected(original, identifiers),
+                    self.m.selected(expected, identifiers),
+                    strict=True,
+                )
+                if before != after
+            ]
+        )
+        self.assertEqual(self.m.project(original, identifiers, edits, []), expected)
 
     def test_large_manuscript_plan_reserves_comparison_capacity(self):
         original = deepcopy(self.original)

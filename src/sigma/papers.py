@@ -15904,6 +15904,13 @@ def _editorial_publication_receipt(work: Mapping[str, Any]) -> Mapping[str, Any]
 
 
 def _editorial_finished(work: Mapping[str, Any]) -> bool:
+    revision = work.get("editorial_revision") or {}
+    if (
+        revision.get("prose_protocol") == paper_editorial_revision.prose_policy.MANUSCRIPT_VERSION
+        and work.get("editorial_document") is None
+    ):
+        # v3 already performs document-aware revision and comparison.
+        return revision.get("status") == "accepted"
     if work.get("editorial_two_pass"):
         return (work.get("editorial_document") or {}).get("status") == "accepted" or bool(
             work.get("editorial_document_diagnostic")
@@ -16285,16 +16292,26 @@ async def _revise_paper_manuscript(
             if manuscript_protocol
             else commission
         )
-        baseline_warnings = set(_validate(original, package)) if manuscript_protocol else set()
+        def warning_keys(draft: PaperDraft) -> set[str]:
+            warnings = _validate(draft, package)
+            # Normalize only the known heading-dependent missing-link warning.
+            for index, section in enumerate(draft.sections, 1):
+                prefix = f"The section {section.heading} narrative has no linked claim IDs;"
+                warnings = [
+                    f"The section {index} narrative has no linked claim IDs;" + item[len(prefix) :]
+                    if item.startswith(prefix)
+                    else item
+                    for item in warnings
+                ]
+            return set(warnings)
+
+        baseline_warnings = warning_keys(original) if manuscript_protocol else set()
 
         def validate_revision(value: dict[str, Any]) -> dict[str, Any]:
             canonical = validate(value)
-            if (
-                manuscript_protocol
-                and canonical != original.model_dump(mode="json")
-            ):
+            if manuscript_protocol and canonical != original.model_dump(mode="json"):
                 try:
-                    warnings = set(_validate(PaperDraft.model_validate(canonical), package))
+                    warnings = warning_keys(PaperDraft.model_validate(canonical))
                 except ProjectError as exc:
                     raise ValueError("Editorial candidate failed manuscript validation.") from exc
                 if warnings - baseline_warnings:
@@ -19540,7 +19557,9 @@ def preflight(
         if long_form
         else size
     )
-    maximum_structured_input_bytes += editorial_remaining * MAX_PROVIDER_INPUT_BYTES
+    maximum_structured_input_bytes += editorial_remaining * max(
+        MAX_PROVIDER_INPUT_BYTES, paper_editorial_revision.manuscript.WIRE_BYTES
+    )
     return {
         "snapshot_sha256": fingerprint,
         "snapshot_bytes": size,

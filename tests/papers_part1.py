@@ -7396,7 +7396,12 @@ def test_manuscript_editorial_fresh_and_archived_restart_use_two_requests() -> N
                     ),
                     categories=categories,
                     identity_control="same",
-                    omission_control="material_loss",
+                    control_1="preserved" if is_b else "material_loss",
+                    control_2="material_loss" if is_b else "preserved",
+                    takeaway_a=body,
+                    takeaway_b=body,
+                    usefulness_a="adequate",
+                    usefulness_b="adequate",
                     reason="The candidate retains the finding and removes duplication.",
                 )
                 return manuscript.orient_review(review, is_b), settings["model"]
@@ -7425,7 +7430,7 @@ def test_manuscript_editorial_fresh_and_archived_restart_use_two_requests() -> N
             receipt = record["editorial_revision"]
             assert receipt["prose_protocol"] == prose_policy.MANUSCRIPT_VERSION
             assert receipt["prose_audit"]["scope"] == "reading_path"
-            assert receipt["prose_audit"]["status"] == "clear"
+            assert receipt["prose_audit"]["status"] == "observed_clear"
             assert record["draft"]["sections"][0]["heading"] == "Evidence reviewed"
             assert record["draft"]["sections"][0]["paragraphs"] == [body]
             assert record["draft"]["claims"] == authored.model_dump()["claims"]
@@ -7447,6 +7452,8 @@ def test_manuscript_editorial_fresh_and_archived_restart_use_two_requests() -> N
             mock_pdf_inspection(),
         ):
             assert_revised(generate("local"))
+            calls.clear()
+            assert_revised(generate("document"))
             calls.clear()
             baseline = generate("none")
             archived = papers.get_paper(path, baseline["paper_id"])

@@ -94,26 +94,37 @@ proposal is projected again within that capacity, retaining fitting atomic
 edits rather than silently abandoning the comparison. The reviewer sees
 counterbalanced anonymous A/B paths, two inexpensive calibration controls
 and complete evidence for all fourteen categories before an edit is accepted.
-A failed calibration or incomplete category response retains the incumbent.
-Each grouped request sees the current accepted outline, with cross-group
-deletions prohibited; unreviewed narrative blocks are explicit in the receipt.
+The C5 safe/material purpose controls and exact consequential reader takeaways
+help distinguish useful preservation from mere word-count reduction. A failed
+calibration, incomplete review or unsupported improvement retains the incumbent.
+Zero quoted residuals is labelled observed_clear, not proof of C23 equivalence;
+the treatment field distinguishes improvement, no edit, and fallback.
+Each grouped request sees the current accepted outline. Grouped edits keep
+headings and paragraph count, may not relocate material, and must preserve
+cross-group dependencies; unreviewed narrative blocks are explicit.
 Grouped assessments cannot certify whole-document fidelity or style. The
 authoritative disclosure renderer remains enabled instead of inferring
-coverage from a substring. New validation warnings withhold the candidate.
+coverage from a substring. New validation warnings withhold invalid atomic
+edits while retaining valid ones for the same independent comparison.
 An admitted fitting path uses at most two initial requests per pass. Larger
 papers use at most eight coherent groups within the existing attempt budget;
 individually oversized groups remain unchanged. The preflight checks both the
 author and comparison size, and rechecks the actual candidate size. Each group
 uses at most one author and one reviewer request. Grouped review is honestly
-partial, not a full-document clearance. The existing explicit two-pass Document
-setting remains a second pass on the accepted Local draft; None stays the default.
+partial, not a full-document clearance. A conservative 36 KB author-path
+planning limit reduces output-overflow risk but is not a tokenizer or completion
+guarantee. For v3, Document uses the existing document-aware pass rather than
+repeating it; legacy two-pass checkpoints retain their semantics. None stays
+the default.
 The new schema deadlines are bounded at 180 seconds per request. These are
 engineering limits, not measured latency improvements or a provider allowance.
 
 The author may consolidate paragraphs within a section and, for an explicit
 layout, absorb redundant methods into existing framing with deterministic claim
-link transfer. Protected numbers, notation, quotations, sources, attachment
-identity, example placement and required disclosure facts remain guarded.
+link transfer. Protected signed numbers, common measurement units, notation,
+quotations, sources, attachment identity, example placement and required
+disclosure facts remain guarded. Exact duplicate paragraphs can be consolidated;
+lexical guards do not establish semantic or mathematical equivalence.
 Unsafe block proposals are withheld; the reviewer evaluates the actual
 projected result. The original remains usable if a request is unavailable,
 the comparison does not support improvement, or capacity is insufficient.
