@@ -6171,6 +6171,8 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
             updated, updated["project_path"], check_deadline=False
         )
     verification_enabled(updated)
+    if previous.get("inference_admission_version") != updated.get("inference_admission_version"):
+        raise ProjectError("Research session admission protocol cannot change")
     if previous.get("backend_build_commit") != updated.get("backend_build_commit"):
         raise ProjectError("Research session creation build cannot change")
     if previous.get("iteration_contract_version") != updated.get("iteration_contract_version"):
@@ -9967,7 +9969,10 @@ async def control_session(
         raise ProjectError("Protocol completion can add at most twelve explicit call attempts.")
     arm_marker = None
     if action == "resume":
-        arm_marker = rq_bounded_admission.validate_execution_record(_read(path, session_id), path)
+        saved_for_resume = _read(path, session_id)
+        if "inference_admission_version" in saved_for_resume:
+            raise ProjectError("Resume requires fresh admitted research execution authority.")
+        arm_marker = rq_bounded_admission.validate_execution_record(saved_for_resume, path)
         if arm_marker is not None and (explicit_protocol_recovery or additional_calls):
             raise ProjectError("Bounded arm cannot extend or repair the frozen budget")
     if action == "resume" and cloud_research.billing_enabled():
@@ -17310,7 +17315,12 @@ async def _portfolio_role_call(
     semaphore: asyncio.Semaphore,
     state_lock: asyncio.Lock,
 ) -> bool | Literal["retry", "funding_wait"]:
-    arm_marker = rq_bounded_admission.validate_execution_record(_read(path, session_id), path)
+    initial_record = _read(path, session_id)
+    if "inference_admission_version" in initial_record:
+        from sigma.research_role_scheduler import admitted_role_call
+
+        return await admitted_role_call(session_id, path, strategy_id, role, cycle, state_lock)
+    arm_marker = rq_bounded_admission.validate_execution_record(initial_record, path)
     if role == "skeptic":
         await _complete_pending_python(session_id, path, strategy_id, cycle, state_lock)
     # Mandatory evidence guards must run BEFORE any credential/model preflight.
@@ -20360,6 +20370,11 @@ def _pause_for_stop_advisory(record: dict[str, Any], path: str) -> bool:
 
 
 async def _portfolio_worker(session_id: str, path: str) -> None:
+    initial = _read(path, session_id)
+    if "inference_admission_version" in initial:
+        from sigma.research_role_scheduler import require_admitted_session
+
+        require_admitted_session(initial, path)
     state_lock = _session_state_lock(session_id)
     # One in-flight call per strategy; the backend-wide gate protects provider
     # capacity, while the existing durable ledger reserves funded attempts.
@@ -21936,7 +21951,11 @@ async def _portfolio_strategy_pipeline(
                 step["finished_at"] = _now()
                 if isinstance(record.get("hard_budget_ledger"), dict):
                     mark_unknown(record["hard_budget_ledger"], call_id=step["id"])
-                if cloud_research.billing_enabled() and step.get("attempt_id"):
+                if (
+                    "inference_admission_version" not in record
+                    and cloud_research.billing_enabled()
+                    and step.get("attempt_id")
+                ):
                     try:
                         cloud_research.mark_call_unknown(session_id, step["attempt_id"])
                     except cloud_research.CloudResearchUnavailable:
@@ -22786,7 +22805,11 @@ def _record_worker_cancellation(record: dict[str, Any]) -> None:
         step["token_usage_status"] = "unavailable"
         if isinstance(step.get("provider_input_audit"), dict):
             step["provider_input_audit"]["status"] = "call_interrupted_dispatch_unknown"
-        if cloud_research.billing_enabled() and step.get("attempt_id"):
+        if (
+            "inference_admission_version" not in record
+            and cloud_research.billing_enabled()
+            and step.get("attempt_id")
+        ):
             step["attempt_status"] = "unknown"
             try:
                 cloud_research.mark_call_unknown(record["id"], step["attempt_id"])
@@ -25412,8 +25435,16 @@ async def _worker(session_id: str, path: str) -> None:
             _tasks.pop(session_id, None)
             _control.pop(session_id, None)
         return
+    admitted_session = False
     try:
         initial = _read(path, session_id)
+        admitted_session = "inference_admission_version" in initial
+        if admitted_session:
+            from sigma.research_role_scheduler import require_admitted_session
+
+            require_admitted_session(initial, path)
+            await _portfolio_worker(session_id, path)
+            return
         rq_bounded_admission.validate_execution_record(initial, path)
         log.info(
             "session.worker_start project_id=%s session_id=%s calls_used=%s",
@@ -26123,7 +26154,7 @@ async def _worker(session_id: str, path: str) -> None:
                     )
             except (OSError, ProjectError, ValueError, KeyError, TypeError) as exc:
                 log.warning("session.progress_email_skipped error_type=%s", type(exc).__name__)
-        if cloud_research.billing_enabled():
+        if not admitted_session and cloud_research.billing_enabled():
             try:
                 current = _read(path, session_id)
                 cloud_research.release_job(

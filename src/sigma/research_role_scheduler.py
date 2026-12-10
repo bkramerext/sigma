@@ -1,0 +1,406 @@
+"""Server-only admitted role execution through the real portfolio scheduler.
+
+No HTTP route registers this entrypoint. A trusted caller must supply a fresh
+per-attempt resolver and an originally admitted session. Neither persisted
+history nor a browser parameter can manufacture an execution authority.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass, replace
+from typing import Any
+from uuid import uuid4
+
+from sigma import research_role_ingress as ingress
+from sigma import research_sessions as rs
+from sigma.inference_adapter import (
+    AttemptAuthority,
+    AttemptReceipt,
+    CredentialLease,
+    IncompleteInference,
+    InferenceBinding,
+    InferenceObservation,
+    WireAdmission,
+)
+from sigma.projects import ProjectError, inspect_project
+
+TERMINAL = {"paused", "stopped", "ended", "completed", "failed"}
+
+
+@dataclass(frozen=True)
+class RoleIdentity:
+    path: str
+    project_id: str
+    session_id: str
+    strategy_id: str
+    role: str
+    cycle: int
+    attempt_id: str
+
+
+RouteResolver = Callable[[RoleIdentity], Awaitable[ingress.ResearchRoleRoute]]
+
+
+@dataclass(frozen=True)
+class _Execution:
+    path: str
+    session_id: str
+    resolver: RouteResolver
+
+
+_execution: ContextVar[_Execution | None] = ContextVar("admitted_research_execution", default=None)
+
+
+def require_admitted_session(record: dict[str, Any], path: str) -> _Execution:
+    execution = _execution.get()
+    if (
+        execution is None
+        or execution.path != path
+        or execution.session_id != record.get("id")
+        or record.get("inference_admission_version") != ingress.VERSION
+    ):
+        raise ProjectError("Fresh admitted research execution authority is required.")
+    # Unsupported auxiliary/provider paths must not silently spend using a
+    # historical connection. Preserve frozen policies; fail before any I/O.
+    settings = record.get("session_settings") or {}
+    compiler = record.get("reference_compilation") or {}
+    attention = record.get("obligation_attention") or {}
+    if (
+        not record.get("strategy_runs")
+        or record.get("research_context_version") == 3
+        or record.get("iteration_contract_version") is not None
+        or record.get("adaptive_schedule_version") is not None
+        or record.get("hard_budget_ledger") is not None
+        or record.get("cloud_sponsored") is True
+        or record.get("maximum_estimated_cost_usd") is not None
+        or record.get("maximum_input_tokens_per_session") is not None
+        or record.get("pending_source_material")
+        or record.get("supervisor_ceiling_calls", 0)
+        or settings.get("unlimited_turns")
+        or attention.get("model_curation_enabled")
+        or compiler.get("status") not in {None, "disabled", "not_needed", "completed"}
+        or rs.rq_bounded_admission.KEY in record
+    ):
+        raise ProjectError("This research configuration requires its existing execution path.")
+    if "context_optimization_config" in record:
+        from sigma.context_optimization import OptimizationConfig
+
+        if OptimizationConfig.from_snapshot(record["context_optimization_config"]).enabled:
+            raise ProjectError("This research configuration requires its existing optimized path.")
+    return execution
+
+
+async def run_admitted_portfolio(path: str, session_id: str, resolver: RouteResolver) -> None:
+    """Explicit worker entrypoint; existing OS worker lock remains authoritative."""
+    token = _execution.set(_Execution(path, session_id, resolver))
+    try:
+        await rs._worker(session_id, path)
+    finally:
+        _execution.reset(token)
+
+
+def _branch(record: dict[str, Any], strategy_id: str) -> dict[str, Any]:
+    return next(item for item in record["strategy_runs"] if item["strategy_id"] == strategy_id)
+
+
+def _slot_ready(
+    record: dict[str, Any], branch: dict[str, Any], role: str, cycle: int
+) -> bool:
+    strategy_id = branch["strategy_id"]
+    if (
+        record["status"] in TERMINAL
+        or branch["status"] not in {"queued", "running"}
+        or branch.get("protocol_repair_isolation")
+        or rs._accepted_role_slot(record, strategy_id, role, cycle)
+        or record["calls_used"] >= record["call_limit"]
+        or rs._call_timeout_seconds(record) <= 0
+        or any(
+            step.get("strategy_id") == strategy_id and step.get("status") == "running"
+            for step in record["steps"]
+        )
+    ):
+        return False
+    if role == "investigator":
+        return (
+            cycle == branch["cycle"] + 1
+            and cycle <= record["cycle_limit"]
+            and not record.get("turn_limit_stop_requested")
+            and branch.get("pending_investigation") is None
+            and branch.get("pending_skeptic") is None
+        )
+    return (
+        role == "skeptic"
+        and cycle == branch["cycle"]
+        and branch.get("pending_investigation") is not None
+        and branch.get("pending_skeptic") is None
+    )
+
+
+def _running_step(
+    record: dict[str, Any], identity: RoleIdentity, checkpoint: dict[str, Any]
+) -> dict[str, Any] | None:
+    if (
+        record.get("project_id") != identity.project_id
+        or record.get("id") != identity.session_id
+        or record.get("status") in TERMINAL
+        or rs._accepted_role_slot(record, identity.strategy_id, identity.role, identity.cycle)
+    ):
+        return None
+    matches = [
+        step
+        for step in record.get("steps", [])
+        if step.get("id") == identity.attempt_id
+        and step.get("status") == "running"
+        and step.get("strategy_id") == identity.strategy_id
+        and step.get("role") == identity.role
+        and step.get("cycle") == identity.cycle
+        and step.get("semantic_checkpoint") == checkpoint
+    ]
+    branch = _branch(record, identity.strategy_id)
+    if len(matches) != 1 or branch["status"] != "running" or branch["cycle"] != identity.cycle:
+        return None
+    return matches[0]
+
+
+@dataclass(frozen=True)
+class _SchedulerAuthority:
+    inner: AttemptAuthority
+    identity: RoleIdentity
+    checkpoint: dict[str, Any]
+    state_lock: asyncio.Lock
+
+    async def resolve(self, binding: InferenceBinding) -> CredentialLease:
+        return await self.inner.resolve(binding)
+
+    async def before_dispatch(
+        self, wire: WireAdmission, lease: CredentialLease, claim_id: str
+    ) -> None:
+        # Session state -> provider authority (vault -> auth DB -> ledger).
+        # Never hold this lock across provider I/O or credential resolution.
+        async with self.state_lock:
+            record = rs._read(self.identity.path, self.identity.session_id)
+            require_admitted_session(record, self.identity.path)
+            if (
+                _running_step(record, self.identity, self.checkpoint) is None
+                or rs._stop_advisory_requested(record, self.identity.path)
+                or rs._call_timeout_seconds(record) <= 0
+                or inspect_project(self.identity.path).project.id != self.identity.project_id
+            ):
+                raise ProjectError("Research attempt changed before dispatch.")
+            await self.inner.before_dispatch(wire, lease, claim_id)
+
+    async def finish(
+        self, binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str
+    ) -> None:
+        await self.inner.finish(binding, receipt, claim_id)
+
+
+def _observation(event: InferenceObservation) -> dict[str, Any]:
+    # Never persist the full binding, credential, native payload or raw response.
+    return {
+        "claim_id": event.claim_id,
+        "attempt_id": event.binding.attempt_id,
+        "provider": event.binding.family,
+        "model": event.binding.model,
+        "request_sha256": event.request_sha256,
+        "request_bytes": event.request_bytes,
+        "receipt_state": event.receipt.state,
+        "usage": asdict(event.receipt.usage),
+        "terminal_reason": event.terminal_reason,
+    }
+
+
+def _finish_step(record: dict[str, Any]) -> None:
+    record["current_steps"] = [
+        step["id"] for step in record["steps"] if step.get("status") == "running"
+    ]
+    record["current_step"] = record["current_steps"][-1] if record["current_steps"] else None
+    record["updated_at"] = rs._now()
+    rs._refresh_token_accounting(record)
+
+
+async def admitted_role_call(
+    session_id: str,
+    path: str,
+    strategy_id: str,
+    role: str,
+    cycle: int,
+    state_lock: asyncio.Lock,
+) -> bool:
+    async with state_lock:
+        record = rs._read(path, session_id)
+        execution = require_admitted_session(record, path)
+        branch = _branch(record, strategy_id)
+        if not _slot_ready(record, branch, role, cycle):
+            return False
+        if rs._stop_advisory_requested(record, path):
+            rs._save(path, record)
+            return False
+        identity = RoleIdentity(
+            path, record["project_id"], session_id, strategy_id, role, cycle, str(uuid4())
+        )
+    # Resolve fresh provider/model and explicit limits for each physical role.
+    route = await execution.resolver(identity)
+    binding = route.binding
+    if (
+        binding.project != identity.project_id
+        or binding.operation_id != session_id
+        or binding.attempt_id != identity.attempt_id
+    ):
+        raise ProjectError("Research route does not match its requested execution identity.")
+    tools = await asyncio.to_thread(rs.execution_capabilities)
+    async with state_lock:
+        record = rs._read(path, session_id)
+        require_admitted_session(record, path)
+        branch = _branch(record, strategy_id)
+        if not _slot_ready(record, branch, role, cycle):
+            return False
+        if rs._stop_advisory_requested(record, path):
+            rs._save(path, record)
+            return False
+        if inspect_project(path).project.id != identity.project_id:
+            raise ProjectError("Project identity changed before research preparation.")
+        context, _, guidance, _, _ = rs._portfolio_dispatch_context(
+            record, branch, role, cycle, strategy_id, None, tools
+        )
+        checkpoint = ingress.semantic_checkpoint(record, role, context)
+        record["calls_used"] += 1
+        branch["calls_used"] += 1
+        branch.update(status="running", current_action=role.title(), cycle=cycle)
+        record.update(
+            status="running",
+            cycle=max(item["cycle"] for item in record["strategy_runs"]),
+            current_action=f"{role.title()} · {branch['strategy_title']}",
+            current_question=branch["current_question"],
+            message=f"{role.title()} agent call in progress.",
+        )
+        step = {
+            "id": identity.attempt_id,
+            "attempt_id": identity.attempt_id,
+            "inference_admission_version": ingress.VERSION,
+            "semantic_checkpoint": checkpoint,
+            "backend_build_commit": rs.build_commit(),
+            "execution_settings": rs._steering_execution_settings(record),
+            "resume_sequence": rs.session_observability.resume_sequence(record),
+            "cycle": cycle,
+            "role": role,
+            "strategy_id": strategy_id,
+            "strategy_title": branch["strategy_title"],
+            "model": binding.model,
+            "reasoning_effort": binding.effort,
+            "status": "running",
+            "started_at": rs._now(),
+            "call_number": record["calls_used"],
+            "context_artifact_ids": context["context_artifact_ids"],
+            "context_manifest": context["context_manifest"],
+            "prior_session_artifact_ids": context["prior_session_artifact_ids"],
+            "execution_tools": context.get("execution_tools", []),
+            "human_intervention_ids": [item["intervention_id"] for item in guidance],
+        }
+        rs._record_guidance_delivery(
+            record, strategy_id=strategy_id, role=role, cycle=cycle,
+            step_id=identity.attempt_id, guidance=guidance,
+        )
+        record["steps"].append(step)
+        _finish_step(record)
+        rs._event(record, "call.started", record["message"], role)
+        rs._save(path, record)
+
+    observations: list[InferenceObservation] = []
+    try:
+        result = await ingress.dispatch_saved_role(
+            path,
+            role,
+            context,
+            replace(
+                route,
+                authority=_SchedulerAuthority(route.authority, identity, checkpoint, state_lock),
+            ),
+            on_observation=observations.append,
+        )
+    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - preserve failed attempts
+        async with state_lock:
+            record = rs._read(path, session_id)
+            # Stop may already have made the session terminal. Preserve its
+            # status but close this specific step, never publish its output.
+            saved = next(
+                (item for item in record["steps"] if item["id"] == identity.attempt_id), None
+            )
+            if saved is not None and saved["status"] == "running":
+                saved.update(
+                    status="incomplete" if isinstance(exc, IncompleteInference) else "interrupted",
+                    finished_at=rs._now(),
+                    failure_kind="admitted_attempt_not_accepted",
+                    token_usage_status="unavailable",
+                )
+                if len(observations) == 1 and observations[0].binding == binding:
+                    saved["inference_observation"] = _observation(observations[0])
+                rs._record_guidance_interruption(record, saved, "interrupted")
+                branch = _branch(record, strategy_id)
+                if record["status"] not in TERMINAL:
+                    branch.update(
+                        status="paused", current_action="Paused · provider attempt",
+                        reason="Provider attempt was not accepted; explicit recovery is required.",
+                    )
+                _finish_step(record)
+                rs._save(path, record)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        return False
+
+    async with state_lock:
+        record = rs._read(path, session_id)
+        saved = _running_step(record, identity, checkpoint)
+        if (
+            saved is None
+            or inspect_project(path).project.id != identity.project_id
+            or len(observations) != 1
+            or observations[0] != result.observation
+            or result.observation.binding != binding
+        ):
+            # Financial settlement already belongs to the original claim.
+            # A late response cannot resurrect a stopped or replaced step.
+            return False
+        branch = _branch(record, strategy_id)
+        rs._record_guidance_acknowledgments(
+            record, strategy_id=strategy_id, role=role, step_id=identity.attempt_id,
+            guidance=guidance, output=result.output,
+        )
+        saved.update(
+            status="completed",
+            finished_at=rs._now(),
+            output=result.output,
+            provenance=result.provenance,
+            inference_observation=_observation(result.observation),
+            token_usage_status="reported" if result.usage_status == "measured" else "unavailable",
+        )
+        if result.usage_status == "measured":
+            saved["token_usage"] = {
+                "input_tokens": result.usage.input_tokens,
+                "output_tokens": result.usage.output_tokens,
+                "cached_input_tokens": result.usage.cached_input_tokens,
+                "reasoning_tokens": result.usage.reasoning_output_tokens,
+            }
+        if result.transcript_accepted_response_digest is not None:
+            saved["transcript_accepted_response_digest"] = result.transcript_accepted_response_digest
+        saved["potential_truncation_fields"] = rs._potential_truncation_fields(
+            role, result.output, context_version=record.get("research_context_version")
+        )
+        if role == "investigator":
+            branch["pending_investigation"] = result.output
+            if branch.get("pending_peer_handoffs"):
+                branch["active_peer_handoffs"] = branch.pop("pending_peer_handoffs")
+                branch.pop("peer_handoff_base_question", None)
+            branch["current_action"] = "Skeptic"
+        else:
+            branch["pending_skeptic"] = result.output
+            branch["current_action"] = "Coordinator"
+        _finish_step(record)
+        rs._event(record, "call.completed", f"{role.title()} output saved.", role)
+        rs._save(path, record)
+    if role == "investigator":
+        await rs._complete_pending_python(session_id, path, strategy_id, cycle, state_lock)
+    return True
