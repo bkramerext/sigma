@@ -5436,9 +5436,7 @@ def _validate_editorial_checkpoint(
     return attempts_total
 
 
-def _valid_section_attempts(
-    work: Mapping[str, Any], sections: Mapping[str, Any]
-) -> dict[str, Any]:
+def _valid_section_attempts(work: Mapping[str, Any], sections: Mapping[str, Any]) -> dict[str, Any]:
     attempts = work.get("section_attempts")
     if not isinstance(attempts, dict):
         return {}
