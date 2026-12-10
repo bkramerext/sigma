@@ -79,6 +79,10 @@ jobs:
           if [[ -f src/sigma/paper_inference.py && -f src/sigma/provider_admission.py ]]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
+            if [[ "${{ github.event_name }}" == "pull_request" && "${{ github.event.pull_request.number }}" == "1355" ]]; then
+              echo "::error::Staged integration candidate prerequisites are missing."
+              exit 1
+            fi
             echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "::warning::Integrated paper/ledger evidence BLOCKED: B3/B4 ingress absent."
             echo "## BLOCKED: B3/B4 ingress not present" >> "$GITHUB_STEP_SUMMARY"
