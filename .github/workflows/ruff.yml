@@ -4,6 +4,14 @@ on:
   pull_request:
   push:
     branches: [main]
+    # Mailbox-only direct pushes contain no implementation changes. PRs still run every check.
+    paths-ignore:
+      - 'messages/blue.txt'
+      - 'messages/cyan.txt'
+      - 'messages/green.txt'
+      - 'messages/magenta.txt'
+      - 'messages/red.txt'
+      - 'messages/yellow.txt'
   workflow_dispatch:
 
 permissions:
