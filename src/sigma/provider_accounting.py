@@ -38,7 +38,7 @@ class Tariff:
                 not isinstance(rate, Decimal)
                 or not rate.is_finite()
                 or rate < 0
-                or rate > Decimal("1000000")
+                or rate > Decimal(1000000)
                 or len(rate.as_tuple().digits) > 24
                 or not isinstance(exponent, int)
                 or exponent < -18

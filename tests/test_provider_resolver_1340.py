@@ -15,7 +15,7 @@ class ResolverTests(unittest.TestCase):
     def test_new_attempt_changes_payer_only_for_fresh_selection(self):
         browser = BrowserAuthority("owner", "epoch", "proof")
         request = AttemptRequest(
-            "p", "/project.sigma", "job", "op", 10, 1000, Decimal("1"), "metered"
+            "p", "/project.sigma", "job", "op", 10, 1000, Decimal(1), "metered"
         )
         scope = CatalogScope("owner", "connection", "openai", "a", None, None, "g", "v")
         personal = SelectedProvider("connection", "chatgpt", "openai", "m", "high", scope)
@@ -35,7 +35,7 @@ class ResolverTests(unittest.TestCase):
     def test_foreign_scope_rejected(self):
         browser = BrowserAuthority("owner", "epoch", "proof")
         request = AttemptRequest(
-            "p", "/project.sigma", "job", "op", 10, 1000, Decimal("1"), "metered"
+            "p", "/project.sigma", "job", "op", 10, 1000, Decimal(1), "metered"
         )
         scope = CatalogScope("foreign", "c", "openai", "a", None, None, "g", "v")
         with self.assertRaises(ProjectError):

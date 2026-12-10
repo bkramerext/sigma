@@ -97,9 +97,7 @@ def _personal_context_from_state(
 
 
 @asynccontextmanager
-async def credential_fence(
-    browser: BrowserAuthority, kind: Kind
-) -> AsyncIterator[AuthContext]:
+async def credential_fence(browser: BrowserAuthority, kind: Kind) -> AsyncIterator[AuthContext]:
     """Re-read actual credential state under the same writer lock as disconnect.
 
     API-key sponsorship is an operator-owned configuration, not a user-owned

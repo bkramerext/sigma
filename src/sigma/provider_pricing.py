@@ -32,9 +32,7 @@ def reviewed_openai_bounds(wire: WireAdmission) -> ReviewedBounds:
     A caller must identify this as an upper estimate, not exact invoice cost.
     """
     binding = wire.binding
-    if binding.family != "openai" or binding.funding not in (
-        "personal", "sponsored", "api_key"
-    ):
+    if binding.family != "openai" or binding.funding not in ("personal", "sponsored", "api_key"):
         raise ValueError("No approved complete tariff for this provider.")
     prices = TOKEN_PRICES_PER_MILLION.get(binding.model)
     output_max = MODEL_OUTPUT_LIMITS.get(binding.model)
@@ -53,9 +51,10 @@ def reviewed_openai_bounds(wire: WireAdmission) -> ReviewedBounds:
         long_context = input_bound > 272_000
         input_multiplier = Decimal(2 if long_context else 1)
         output_multiplier = Decimal("1.5" if long_context else "1")
-        uncached = max(
-            Decimal(str(prices["input"])), Decimal(str(prices["cache_write"]))
-        ) * input_multiplier
+        uncached = (
+            max(Decimal(str(prices["input"])), Decimal(str(prices["cache_write"])))
+            * input_multiplier
+        )
         cached = Decimal(str(prices["cached_input"])) * input_multiplier
         output = Decimal(str(prices["output"])) * output_multiplier
     estimate_kind = (

@@ -170,7 +170,9 @@ async def discover_inventory(
             not forced,
             personal.get("account_label"),
         )
-        options.append(DiscoveredConnection(option, openai_scope(authority.owner, option, personal)))
+        options.append(
+            DiscoveredConnection(option, openai_scope(authority.owner, option, personal))
+        )
     if eligible:
         sponsor = await sponsored_auth_context(workspace.subject_hash)
         option = ConnectionOption(
@@ -295,6 +297,7 @@ def make_snapshot_fence(browser: BrowserAuthority, cache: CatalogCache) -> Snaps
     a selectable mutation. Other provider transports remain unavailable
     to this inactive adapter, never silently substitute a new credential.
     """
+
     @asynccontextmanager
     async def fence(session: VerifiedSession, connection_id: str | None):
         if (session.owner, session.generation) != (browser.owner, browser.generation):
@@ -307,14 +310,10 @@ def make_snapshot_fence(browser: BrowserAuthority, cache: CatalogCache) -> Snaps
         if selected is not None and selected.scope is not None:
             catalog = await discover_catalog(browser, selected, cache)
 
-        def snapshot(
-            live: FencedRole, current: DiscoveredConnection | None
-        ) -> ProviderSnapshot:
+        def snapshot(live: FencedRole, current: DiscoveredConnection | None) -> ProviderSnapshot:
             if _live_policy(live) != (eligible, forced):
                 raise ValueError("Provider eligibility changed.")
-            if selected is not None and (
-                current is None or current.scope != selected.scope
-            ):
+            if selected is not None and (current is None or current.scope != selected.scope):
                 raise ValueError("Provider connection scope changed.")
             options = []
             for row in discovered:
@@ -370,7 +369,7 @@ def make_snapshot_fence(browser: BrowserAuthority, cache: CatalogCache) -> Snaps
         ):
             # Import lazily to avoid a circular module dependency. Operator
             # configuration must be immutable across process admission.
-            from sigma.provider_openai_authority import credential_fence, context_scope
+            from sigma.provider_openai_authority import context_scope, credential_fence
 
             async with credential_fence(browser, "chatgpt_sponsored") as fresh:
                 scope = context_scope(browser, "chatgpt_sponsored", fresh)
