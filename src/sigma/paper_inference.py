@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 import httpx
@@ -139,9 +139,60 @@ class _ObserveReceipt:
 
 
 @dataclass(frozen=True)
+class PaperAttempt:
+    """Credential-free identity of the physical attempt producing an accepted result."""
+
+    provider: str
+    model: str
+    effort: str
+    attempt_id: str
+
+    @classmethod
+    def from_binding(cls, binding: InferenceBinding) -> PaperAttempt:
+        return cls(binding.family, binding.model, binding.effort, binding.attempt_id)
+
+    def metadata(self) -> dict[str, str]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class PaperResult:
     value: BaseModel
     usage: dict[str, Any]
+    attempt: PaperAttempt | None = None
+
+
+_accepted_attempt: ContextVar[dict[str, str] | None] = ContextVar(
+    "sigma_paper_accepted_attempt", default=None
+)
+
+
+@contextmanager
+def capture_attempt(sink: dict[str, str]) -> Iterator[None]:
+    """Capture one accepted short-draft result, not an admission or retry."""
+    sink.clear()
+    token = _accepted_attempt.set(sink)
+    try:
+        yield
+    finally:
+        _accepted_attempt.reset(token)
+
+
+def record_accepted_attempt(attempt: PaperAttempt | None) -> None:
+    sink = _accepted_attempt.get()
+    if sink is not None:
+        sink.clear()
+        if attempt is not None:
+            sink.update(attempt.metadata())
+
+
+def valid_attempt_metadata(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and set(value) == {"provider", "model", "effort", "attempt_id"}
+        and all(isinstance(item, str) and 0 < len(item) <= 256 for item in value.values())
+        and value["provider"] in {"openai", "vertex"}
+    )
 
 
 def _wire_model(model: type[BaseModel], schema: dict[str, Any]) -> type[BaseModel]:
@@ -288,7 +339,7 @@ async def dispatch(
                 )
         # B4 owns provider-specific tariff/accounting. Do not estimate a
         # Vertex charge using historical OpenAI prices, or invent zero usage.
-    return PaperResult(result, usage)
+    return PaperResult(result, usage, PaperAttempt.from_binding(binding))
 
 
 def replace_usage(sink: dict[str, Any], observation: Mapping[str, Any]) -> None:
@@ -300,6 +351,7 @@ def replace_usage(sink: dict[str, Any], observation: Mapping[str, Any]) -> None:
         "reasoning_output_tokens",
         "estimated_cost_usd",
         "usage_status",
+        "accepted_attempt",
     ):
         sink.pop(key, None)
     sink.update(observation)
