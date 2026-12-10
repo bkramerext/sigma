@@ -12417,6 +12417,8 @@ async def _provider_structured(
     if route is not None:
         login_activity.require_execution_access(project_path_value)
         transport_phase("Waiting for provider response")
+        if usage_sink is not None:
+            paper_inference.replace_usage(usage_sink, {"usage_status": "unavailable"})
         result = await paper_inference.dispatch(
             route,
             payload,
@@ -12437,7 +12439,7 @@ async def _provider_structured(
                 },
             )
         if usage_sink is not None:
-            usage_sink.update(result.usage)
+            paper_inference.replace_usage(usage_sink, result.usage)
         transport_phase("Validated structured response")
         return result.value, route.binding.model
 

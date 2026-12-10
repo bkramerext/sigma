@@ -2,6 +2,7 @@
 
 import unittest
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -141,7 +142,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 project_id="project",
             )
             self.assertEqual(model, OPENAI.model)
-            usage = {}
+            usage = {"estimated_cost_usd": 9, "cached_input_tokens": 88, "tag": "keep"}
             section, model = await papers._provider_structured(
                 {"accepted_review": review.model_dump()},
                 {},
@@ -155,6 +156,9 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(section.model_dump(), {"result": "section accepted"})
         self.assertEqual(model, VERTEX.model)
         self.assertEqual(usage["output_tokens"], 40)
+        self.assertEqual(usage["usage_status"], "measured")
+        self.assertEqual(usage["tag"], "keep")
+        self.assertNotIn("estimated_cost_usd", usage)
         old.before_dispatch.assert_awaited_once()
         new.before_dispatch.assert_awaited_once()
         old.finish.assert_awaited_once()
@@ -162,6 +166,90 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(old.finish.await_args.args[0], OPENAI)
         self.assertEqual(new.finish.await_args.args[0], VERTEX)
         self.assertIsNone(await paper_inference.route_for("project", None, "fixture"))
+
+    async def test_missing_and_invalid_usage_replace_previous_attempt(self):
+        for raw_usage, status in (({}, "unavailable"), ({"input_tokens": -1}, "invalid")):
+            with self.subTest(status=status):
+                authority = AsyncMock()
+                authority.resolve.return_value = CredentialLease(
+                    OPENAI, {"mode": "api_key", "status": "connected", "token": "synthetic"}
+                )
+
+                async def transport(request):
+                    return httpx.Response(
+                        200,
+                        json={
+                            "model": OPENAI.model,
+                            "status": "completed",
+                            "output": [
+                                {
+                                    "type": "message",
+                                    "content": [
+                                        {"type": "output_text", "text": '{"result":"accepted"}'}
+                                    ],
+                                }
+                            ],
+                            "usage": raw_usage,
+                        },
+                    )
+
+                route = paper_inference.PaperRoute(
+                    OPENAI, authority, openai_transport=httpx.MockTransport(transport)
+                )
+                usage = {
+                    "input_tokens": 10,
+                    "output_tokens": 20,
+                    "cached_input_tokens": 3,
+                    "reasoning_output_tokens": 4,
+                    "estimated_cost_usd": 1,
+                    "usage_status": "measured",
+                    "tag": "keep",
+                }
+                with (
+                    paper_inference.use_route(AsyncMock(return_value=route)),
+                    patch("sigma.papers.login_activity.require_execution_access"),
+                ):
+                    await papers._provider_structured(
+                        {},
+                        {},
+                        {},
+                        instructions="Review",
+                        schema_name="sigma_fixture_review",
+                        response_model=Answer,
+                        project_id="project",
+                        usage_sink=usage,
+                    )
+                self.assertEqual(usage, {"usage_status": status, "tag": "keep"})
+
+    async def test_restart_rejects_other_project_without_auth(self):
+        view = SimpleNamespace(project=SimpleNamespace(id="project"))
+        with (
+            patch("sigma.papers.inspect_project", return_value=view),
+            patch("sigma.papers._snapshot", return_value=({}, "snapshot")),
+            patch("sigma.papers._load_work", return_value={"project_id": "other"}),
+            patch("sigma.papers.auth_context", side_effect=AssertionError("old provider")) as auth,
+            patch("sigma.papers._write_reset_ledger") as ledger,
+        ):
+            with self.assertRaisesRegex(ProjectError, "no resumable paper checkpoint"):
+                await papers._restart_work_locked("path", "project", "old", "snapshot", False)
+        auth.assert_not_awaited()
+        ledger.assert_not_called()
+
+    async def test_short_paper_uses_admitted_route(self):
+        draft = papers.PaperDraft.model_construct(title="Synthetic paper")
+        route = paper_inference.PaperRoute(OPENAI, AsyncMock())
+        dispatch = AsyncMock(return_value=paper_inference.PaperResult(draft, {}))
+        with (
+            paper_inference.use_route(AsyncMock(return_value=route)),
+            patch("sigma.papers.login_activity.require_execution_access"),
+            patch("sigma.paper_inference.dispatch", dispatch),
+            patch("sigma.papers._paper_connection_at_dispatch", side_effect=AssertionError("legacy")),
+        ):
+            result, model = await papers._provider({}, {}, {}, project_id="project")
+        self.assertIs(result, draft)
+        self.assertEqual(model, OPENAI.model)
+        self.assertIs(dispatch.await_args.args[0], route)
+        self.assertEqual(dispatch.await_args.args[1]["model"], OPENAI.model)
 
     async def test_read_only_selection_is_project_scoped(self):
         choice = paper_inference.PaperSelection(

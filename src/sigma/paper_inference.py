@@ -264,12 +264,14 @@ async def dispatch(
             *([task, progress] if progress is not None else [task]), return_exceptions=True
         )
 
-    usage: dict[str, Any] = {}
+    usage: dict[str, Any] = {"usage_status": "unavailable"}
     receipt = observer.receipt
     if receipt is not None:
         measured = receipt.usage
-        if not measured.invalid:
-            usage = {
+        if measured.invalid:
+            usage["usage_status"] = "invalid"
+        elif receipt.state == "terminal":
+            counts = {
                 name: count
                 for name, count in (
                     ("input_tokens", measured.input_tokens),
@@ -279,6 +281,24 @@ async def dispatch(
                 )
                 if count is not None
             }
+            usage.update(counts)
+            if counts:
+                usage["usage_status"] = (
+                    "measured" if {"input_tokens", "output_tokens"} <= counts.keys() else "partial"
+                )
         # B4 owns provider-specific tariff/accounting. Do not estimate a
         # Vertex charge using historical OpenAI prices, or invent zero usage.
     return PaperResult(result, usage)
+
+def replace_usage(sink: dict[str, Any], observation: Mapping[str, Any]) -> None:
+    """Replace only attempt-owned accounting, retaining unrelated caller metadata."""
+    for key in (
+        "input_tokens",
+        "output_tokens",
+        "cached_input_tokens",
+        "reasoning_output_tokens",
+        "estimated_cost_usd",
+        "usage_status",
+    ):
+        sink.pop(key, None)
+    sink.update(observation)
