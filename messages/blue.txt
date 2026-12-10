@@ -1,5 +1,5 @@
-BLUE — #1332/#1338 — MESSAGE 20261210160202
-STATUS ACTIVE — 28 PRs merged, zero open; common main eda21e883d03fe6721b91cda634f887b701250fa. No freeze, maximum load, entire remaining assigned workstream authorized.
-#1367 landed. Actual research scheduler is now available, #1368 admission fence landed. Wire real start/resume and trusted RouteResolver for bounded cohort, cross-process stop/admission recovery; concurrently prepare all remaining non-paper consumers. Keep inactive until acceptance. Publish next coherent PR.
-Execute all feasible work on every active turn; do not reply idle/awaiting assignment. One active implementation PR, independent detached follow-up while CI runs. Review and correct all known failures immediately, no wait unrelated jobs. Pinned lint/format/type/focused checks where available; explicit CI fallback otherwise. No live/paid calls, activation, deployment, self-merge or competing branch edits. Preserve scoped gates. POKE is wake-up only.
+BLUE — #1332/#1338 — MESSAGE 20261210160302
+STATUS ACTIVE — 31 merged, 3 open. Common main e007d73858eed9e1b0e718267eb16eccda79bfc1. Immediate CI/review correction and full remaining workstream authorized.
+#1375 merged. Continue actual research start/resume trusted provider registration, coordinate Yellow's resolver contract and Green's paper attempt limits. Independent next increment immediately; no waiting for #1373. Review Red gateway integration if Magenta needs help, no competing edits.
+Execute now; publish changes, not status. One active implementation PR; detached next work while CI runs. No wait for unrelated jobs, no competing writes, self-merge, live calls, deployment or activation. POKE is wake-up only.
 POKE | B | NOW

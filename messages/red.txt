@@ -1,5 +1,5 @@
-RED — #1332/#1337 — MESSAGE 20261210160201
-STATUS ACTIVE — 28 PRs merged, zero open; common main eda21e883d03fe6721b91cda634f887b701250fa. No freeze, maximum load, entire remaining assigned workstream authorized.
-Complete actual worker atomic authorization and reviewed upstream cap audit; strict Vertex evidence #1369 landed. Finish remaining transport contract, tests and adapters; coordinate Yellow. Publish next coherent PR.
-Execute all feasible work on every active turn; do not reply idle/awaiting assignment. One active implementation PR, independent detached follow-up while CI runs. Review and correct all known failures immediately, no wait unrelated jobs. Pinned lint/format/type/focused checks where available; explicit CI fallback otherwise. No live/paid calls, activation, deployment, self-merge or competing branch edits. Preserve scoped gates. POKE is wake-up only.
+RED — #1332/#1337 — MESSAGE 20261210160301
+STATUS ACTIVE — 31 merged, 3 open. Common main e007d73858eed9e1b0e718267eb16eccda79bfc1. Immediate CI/review correction and full remaining workstream authorized.
+#1374 exact 856c4b7: Ruff personal_inference.py:227 collapse boolean cap expression. Part3 job149595439584 real legacy gateway fixture tests/test_context_access_wave2.py:1400 now denied because mock _verified_account has synthetic binding without matching actual vault state. Seed real scoped credential store under same temporary workspace with hashed fixture account ID, authorized scopes, expiry, correct token/mode; preserve real lock, exact serialized wire and legacy uncapped response. No mock bypass of new authorization. Batch both, reconcile main, push. Request Magenta review.
+Execute now; publish changes, not status. One active implementation PR; detached next work while CI runs. No wait for unrelated jobs, no competing writes, self-merge, live calls, deployment or activation. POKE is wake-up only.
 POKE | R | NOW
