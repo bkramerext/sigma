@@ -98,18 +98,20 @@ async def run_admitted_portfolio(path: str, session_id: str, resolver: RouteReso
     token = _execution.set(_Execution(path, session_id, resolver))
     task = asyncio.current_task()
     if task is None:
+        _execution.reset(token)
         raise ProjectError("Research execution requires a worker task.")
     try:
         async with rs._session_state_lock(session_id):
             record = rs._read(path, session_id)
             require_admitted_session(record, path)
-            if record["status"] not in {"queued", "running"} or any(
-                step.get("status") == "running" for step in record["steps"]
-            ):
-                raise ProjectError("Research restart requires explicit attempt reconciliation.")
             existing = rs._tasks.get(session_id)
             if existing is not None and not existing.done():
                 raise ProjectError("Research worker already owns this session.")
+            if record["status"] not in {"queued", "running"} or any(
+                step.get("status") in {"running", "interrupted", "incomplete"}
+                for step in record["steps"]
+            ):
+                raise ProjectError("Research restart requires explicit attempt reconciliation.")
             rs._tasks[session_id] = task
         await rs._worker(session_id, path)
     finally:
@@ -322,8 +324,12 @@ async def admitted_role_call(
             "human_intervention_ids": [item["intervention_id"] for item in guidance],
         }
         rs._record_guidance_delivery(
-            record, strategy_id=strategy_id, role=role, cycle=cycle,
-            step_id=identity.attempt_id, guidance=guidance,
+            record,
+            strategy_id=strategy_id,
+            role=role,
+            cycle=cycle,
+            step_id=identity.attempt_id,
+            guidance=guidance,
         )
         record["steps"].append(step)
         record["estimated_cost_usd"] = None
@@ -359,13 +365,16 @@ async def admitted_role_call(
                     failure_kind="admitted_attempt_not_accepted",
                     token_usage_status="unavailable",
                 )
+                if isinstance(exc, IncompleteInference):
+                    saved["incomplete_reason"] = "max_output_tokens"
                 if len(observations) == 1 and observations[0].binding == binding:
                     saved["inference_observation"] = _observation(observations[0])
                 rs._record_guidance_interruption(record, saved, "interrupted")
                 branch = _branch(record, strategy_id)
                 if record["status"] not in TERMINAL:
                     branch.update(
-                        status="paused", current_action="Paused · provider attempt",
+                        status="paused",
+                        current_action="Paused · provider attempt",
                         reason="Provider attempt was not accepted; explicit recovery is required.",
                     )
                 _finish_step(record)
@@ -390,8 +399,12 @@ async def admitted_role_call(
                 return False
             branch = _branch(record, strategy_id)
             rs._record_guidance_acknowledgments(
-                record, strategy_id=strategy_id, role=role, step_id=identity.attempt_id,
-                guidance=guidance, output=result.output,
+                record,
+                strategy_id=strategy_id,
+                role=role,
+                step_id=identity.attempt_id,
+                guidance=guidance,
+                output=result.output,
             )
             saved.update(
                 status="completed",
@@ -399,7 +412,9 @@ async def admitted_role_call(
                 output=result.output,
                 provenance=result.provenance,
                 inference_observation=_observation(result.observation),
-                token_usage_status="reported" if result.usage_status == "measured" else "unavailable",
+                token_usage_status=(
+                    "reported" if result.usage_status == "measured" else "unavailable"
+                ),
             )
             if result.usage_status == "measured":
                 saved["token_usage"] = {

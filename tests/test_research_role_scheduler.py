@@ -22,14 +22,12 @@ from sigma.projects import ProjectError
 
 
 class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
-    async def test_actual_scheduler_switches_and_commits_saved_roles(self):
+    async def _start_fixture(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         view, strategy, credential, config = await setup(Path(directory.name) / "fixture.sigma")
         path = view.path
-        rs.save_limits(
-            path, {**rs.DEFAULT_LIMITS, "research_rounds": 2, "model_calls": 4}
-        )
+        rs.save_limits(path, {**rs.DEFAULT_LIMITS, "research_rounds": 2, "model_calls": 4})
         real_save = rs._save
 
         def save_new_session(project_path, record):
@@ -55,7 +53,10 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                 path, strategy.id, str(uuid4()), view.project.id, credential["identity"]
             )
             await asyncio.sleep(0)
+        return path, started["id"]
 
+    async def test_actual_scheduler_switches_and_commits_saved_roles(self):
+        path, session_id = await self._start_fixture()
         routes = []
         authorities = []
         physical = []
@@ -96,15 +97,18 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             routes.append(identity)
             capability = (
                 VertexCapability(
-                    binding.connection_id, binding.model, "global", "high", "HIGH",
-                    (binding.model,), False,
+                    binding.connection_id,
+                    binding.model,
+                    "global",
+                    "high",
+                    "HIGH",
+                    (binding.model,),
+                    False,
                 )
                 if vertex
                 else None
             )
-            return ingress.ResearchRoleRoute(
-                binding, authority, limits, vertex_capability=capability
-            )
+            return ingress.ResearchRoleRoute(binding, authority, limits, vertex_capability=capability)
 
         async def openai_fixture(prepared, **kwargs):
             binding = prepared.admission.binding
@@ -123,9 +127,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                     200, json={**provider_response(output), "model": binding.model}
                 )
 
-            return await dispatch_openai(
-                prepared, **kwargs, transport=httpx.MockTransport(handler)
-            )
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
 
         async def vertex_fixture(binding, **kwargs):
             async def handler(request):
@@ -156,9 +158,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                     },
                 )
 
-            return await dispatch_vertex_raw(
-                binding, **kwargs, transport=httpx2.MockTransport(handler)
-            )
+            return await dispatch_vertex_raw(binding, **kwargs, transport=httpx2.MockTransport(handler))
 
         with (
             patch.object(ingress, "dispatch_openai", side_effect=openai_fixture),
@@ -166,15 +166,17 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             patch.object(rs, "auth_context", side_effect=ProjectError("Old provider unavailable")),
             patch.object(rs, "configuration", side_effect=ProjectError("Old model unavailable")),
         ):
-            await scheduler.run_admitted_portfolio(path, started["id"], resolve)
-        finished = rs._read(path, started["id"])
+            await scheduler.run_admitted_portfolio(path, session_id, resolve)
+        finished = rs._read(path, session_id)
         self.assertEqual(len(finished["artifacts"]), 2, finished.get("message"))
-        self.assertEqual([step["role"] for step in finished["steps"]], [
-            "investigator", "skeptic", "investigator", "skeptic",
-        ])
-        self.assertEqual([step["provenance"]["provider"] for step in finished["steps"]], [
-            "openai", "vertex", "openai", "openai",
-        ])
+        self.assertEqual(
+            [step["role"] for step in finished["steps"]],
+            ["investigator", "skeptic", "investigator", "skeptic"],
+        )
+        self.assertEqual(
+            [step["provenance"]["provider"] for step in finished["steps"]],
+            ["openai", "vertex", "openai", "openai"],
+        )
         self.assertEqual(len(set(physical)), 4)
         self.assertEqual(finished["calls_used"], 4)
         for step, authority in zip(finished["steps"], authorities, strict=True):
@@ -187,8 +189,79 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(step["status"], "completed")
         self.assertIsNone(finished["estimated_cost_usd"])
         with self.assertRaisesRegex(ProjectError, "explicit attempt reconciliation"):
-            await scheduler.run_admitted_portfolio(path, started["id"], resolve)
+            await scheduler.run_admitted_portfolio(path, session_id, resolve)
         self.assertEqual(len(physical), 4)
+
+    async def test_stop_cancels_claim_without_accepting_or_replaying(self):
+        path, session_id = await self._start_fixture()
+        authority = AsyncMock()
+        sent = asyncio.Event()
+        never = asyncio.Event()
+        resolutions = []
+
+        async def resolve(identity):
+            resolutions.append(identity)
+            binding = InferenceBinding(
+                owner="fixture-owner",
+                project=identity.project_id,
+                operation_id=identity.session_id,
+                attempt_id=identity.attempt_id,
+                connection_id="fixture-connection",
+                family="openai",
+                kind="api_key",
+                funding="api_key",
+                inference_principal="fixture-account",
+                billing_project=None,
+                location=None,
+                authorization_generation="fixture-generation",
+                model="gpt-6.1-sol",
+                effort="high",
+            )
+            authority.resolve.return_value = CredentialLease(
+                binding,
+                {"mode": "api_key", "status": "connected", "token": "fixture-stop-opaque-794"},
+            )
+            return ingress.ResearchRoleRoute(binding, authority, Limits(30, 500_000, 1_000_000, 4000))
+
+        async def fixture(prepared, **kwargs):
+            async def handler(_request):
+                sent.set()
+                await never.wait()
+                raise AssertionError("Cancelled transport must not complete")
+
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+
+        with (
+            patch.object(ingress, "dispatch_openai", side_effect=fixture),
+            patch.object(rs, "auth_context", side_effect=ProjectError("Old provider unavailable")),
+        ):
+            worker = asyncio.create_task(scheduler.run_admitted_portfolio(path, session_id, resolve))
+            try:
+                await asyncio.wait_for(sent.wait(), timeout=10)
+                with self.assertRaisesRegex(ProjectError, "already owns"):
+                    await scheduler.run_admitted_portfolio(path, session_id, resolve)
+                stopped = await rs.control_session(path, session_id, "stop")
+                self.assertEqual(stopped["status"], "stopped")
+                with self.assertRaises(asyncio.CancelledError):
+                    await worker
+                with self.assertRaisesRegex(ProjectError, "explicit attempt reconciliation"):
+                    await scheduler.run_admitted_portfolio(path, session_id, resolve)
+            finally:
+                if not worker.done():
+                    worker.cancel()
+                    await asyncio.gather(worker, return_exceptions=True)
+
+        record = rs._read(path, session_id)
+        self.assertEqual(len(resolutions), 1)
+        self.assertEqual(record["status"], "stopped")
+        self.assertEqual(record["artifacts"], [])
+        self.assertEqual(len(record["steps"]), 1)
+        step = record["steps"][0]
+        self.assertNotIn("output", step)
+        self.assertEqual(step["status"], "interrupted")
+        authority.before_dispatch.assert_awaited_once()
+        authority.finish.assert_awaited_once()
+        self.assertEqual(authority.finish.await_args.args[1].state, "unknown")
 
 
 if __name__ == "__main__":
