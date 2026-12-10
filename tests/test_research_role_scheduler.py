@@ -3,7 +3,7 @@
 import asyncio
 import json
 import unittest
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
@@ -55,6 +55,77 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             )
             await asyncio.sleep(0)
         return path, started["id"]
+
+    async def test_legacy_reconnect_never_relaunches_admitted_queue(self):
+        path, session_id = await self._start_fixture()
+        with (
+            patch.object(rs.cloud_research, "billing_enabled", return_value=True),
+            patch.object(rs.cloud_research, "reconcile_orphaned_jobs") as reconcile,
+            patch.object(rs, "_worker", new_callable=AsyncMock) as legacy_worker,
+        ):
+            await rs.ensure_queued_workers(path)
+        reconcile.assert_not_called()
+        legacy_worker.assert_not_awaited()
+        self.assertEqual(rs._read(path, session_id)["status"], "queued")
+
+    async def test_stop_wins_before_running_checkpoint_transaction(self):
+        path, session_id = await self._start_fixture()
+        authority = AsyncMock()
+        real_lock = scheduler.project_write_lock
+        resolved = False
+        stopped = False
+
+        async def resolve(identity):
+            nonlocal resolved
+            resolved = True
+            binding = InferenceBinding(
+                owner="fixture-owner",
+                project=identity.project_id,
+                operation_id=identity.session_id,
+                attempt_id=identity.attempt_id,
+                connection_id="fixture-connection",
+                family="openai",
+                kind="api_key",
+                funding="api_key",
+                inference_principal="fixture-account",
+                billing_project=None,
+                location=None,
+                authorization_generation="fixture-generation",
+                model="gpt-6.1-sol",
+                effort="high",
+            )
+            return ingress.ResearchRoleRoute(
+                binding, authority, Limits(30, 500_000, 1_000_000, 4000)
+            )
+
+        @contextmanager
+        def stop_before_lock(project_path):
+            nonlocal stopped
+            if resolved and not stopped:
+                # Model a competing process winning the actual project lock
+                # immediately before the scheduler prepares its checkpoint.
+                with real_lock(project_path):
+                    record = rs._read(project_path, session_id)
+                    record["status"] = "stopped"
+                    for branch in record["strategy_runs"]:
+                        branch["status"] = "stopped"
+                    rs._save(project_path, record)
+                stopped = True
+            with real_lock(project_path):
+                yield
+
+        with (
+            patch.object(scheduler, "project_write_lock", side_effect=stop_before_lock),
+            patch.object(ingress, "dispatch_saved_role", new_callable=AsyncMock) as dispatch,
+        ):
+            await scheduler.run_admitted_portfolio(path, session_id, resolve)
+        self.assertTrue(stopped)
+        dispatch.assert_not_awaited()
+        authority.before_dispatch.assert_not_awaited()
+        record = rs._read(path, session_id)
+        self.assertEqual(record["status"], "stopped")
+        self.assertEqual(record["calls_used"], 0)
+        self.assertEqual(record["steps"], [])
 
     async def test_actual_scheduler_switches_and_commits_saved_roles(self):
         path, session_id = await self._start_fixture()
