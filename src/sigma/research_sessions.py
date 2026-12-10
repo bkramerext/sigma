@@ -26,7 +26,7 @@ from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID, uuid4
 
 import httpx
@@ -9060,6 +9060,10 @@ async def preview_bounded_arm(
     )
 
 
+if TYPE_CHECKING:
+    from sigma.research_role_scheduler import AdmittedSelection
+
+
 async def start_session(
     path: str,
     strategy_id: str,
@@ -9073,6 +9077,7 @@ async def start_session(
     session_settings: dict[str, Any] | None = None,
     matched_arm_slot: str | None = None,
     *,
+    _admitted_selection: AdmittedSelection | None = None,
     _bounded_preview: dict[str, Any] | None = None,
     _bounded_queued_capture: Callable[[dict[str, Any]], None] | None = None,
     _bounded_historical_restore: tuple[dict[str, Any] | None, str | None] | None = None,
@@ -9081,6 +9086,9 @@ async def start_session(
     from sigma.memory_guard import require_capacity
 
     preview_only = _bounded_preview is not None
+    admitted = _admitted_selection is not None
+    if admitted and (preview_only or matched_arm_slot is not None):
+        raise ProjectError("Admitted research cannot use a bounded experimental slot.")
     if _bounded_queued_capture is not None and (preview_only or matched_arm_slot is None):
         raise ProjectError("Queued capture is reserved for an explicit live bounded slot")
     if preview_only and matched_arm_slot is not None:
@@ -9217,6 +9225,7 @@ async def start_session(
             or existing.get("strategy_ids", [existing.get("strategy_id")]) != selected_ids
             or existing.get("browser_presence_required", False) != browser_presence_required
             or not _same_admission_settings(existing, frozen_session_settings)
+            or ("inference_admission_version" in existing) != admitted
         ):
             raise ProjectError("Idempotency key is already bound to a different research request")
         if arm_marker is not None:
@@ -9270,7 +9279,7 @@ async def start_session(
         # Integrated arms are explicitly opt-in, with no ordinary UI entrypoint.
         if not preview_only:
             rq_bounded_admission.require_integrated_ports()
-    if cloud_research.billing_enabled():
+    if not admitted and cloud_research.billing_enabled():
         try:
             cloud_research.reconcile_all_orphaned_jobs()
         except cloud_research.CloudResearchUnavailable as exc:
@@ -9278,23 +9287,37 @@ async def start_session(
     # Provider preflight may suspend on remote I/O. Never hold an exclusive
     # project flock across awaits: concurrent endpoints can block the event loop.
     _session_start_limits(get_limits(view.path), expected_limits, flat=session_settings is not None)
-    if preview_only:
-        from sigma.openai_connection import AuthContext
-
-        credential = AuthContext(token="", mode="api_key", status="connected", identity="api_key")
-    elif arm_marker is not None:
-        credential = await _bounded_arm_credential(arm_marker, require_claim=False)
+    if _admitted_selection is not None:
+        # This metadata is supplied only by a trusted server selection. No
+        # historical credential, discovery, or legacy billing is consulted.
+        credential = None
+        identity = _admitted_selection.connection_id
+        mode = "api_key"
+        config = {
+            "available": True,
+            "model": _admitted_selection.model,
+            "reasoning_effort": _admitted_selection.effort,
+        }
     else:
-        credential = await auth_context()
-    if credential["identity"] != expected_binding:
+        if preview_only:
+            from sigma.openai_connection import AuthContext
+
+            credential = AuthContext(token="", mode="api_key", status="connected", identity="api_key")
+        elif arm_marker is not None:
+            credential = await _bounded_arm_credential(arm_marker, require_claim=False)
+        else:
+            credential = await auth_context()
+        identity = credential["identity"]
+        mode = credential["mode"]
+        config = (
+            _bounded_arm_configuration(arm_marker)
+            if arm_marker is not None
+            else await configuration(view=view, context=credential)
+        )
+    if identity != expected_binding:
         raise ProjectError(
             "AI account or billing mode changed; review the connection before starting"
         )
-    config = (
-        _bounded_arm_configuration(arm_marker)
-        if arm_marker is not None
-        else await configuration(view=view, context=credential)
-    )
     if not config["available"]:
         raise ProjectError(config["message"])
     # References are advisory network inputs. Never hold the global async
@@ -9360,6 +9383,7 @@ async def start_session(
                     or existing.get("strategy_ids", [existing.get("strategy_id")]) != selected_ids
                     or existing.get("browser_presence_required", False) != browser_presence_required
                     or not _same_admission_settings(existing, frozen_session_settings)
+                    or ("inference_admission_version" in existing) != admitted
                 ):
                     raise ProjectError(
                         "Idempotency key is already bound to a different research request"
@@ -9393,7 +9417,7 @@ async def start_session(
             if len(active) >= 32:
                 raise ProjectError("Research session queue is full; retry after work finishes.")
             if (
-                credential["mode"] == "api_key"
+                mode == "api_key"
                 and limits["maximum_estimated_cost_usd"] is not None
                 and config["model"] not in TOKEN_PRICES_PER_MILLION
             ):
@@ -9403,17 +9427,22 @@ async def start_session(
             from sigma.model_dispatch import uses_personal_worker
             from sigma.openai_connection import cloud_credential
 
-            personal_worker = uses_personal_worker(credential)
+            personal_worker = credential is not None and uses_personal_worker(credential)
             if (
-                cloud_research.billing_enabled()
+                credential is not None
+                and cloud_research.billing_enabled()
                 and not personal_worker
                 and not cloud_credential(credential)
             ):
                 raise ProjectError("Sponsored research requires the configured sponsor credential.")
-            if cloud_research.billing_enabled() and config["model"] not in TOKEN_PRICES_PER_MILLION:
+            if (
+                not admitted
+                and cloud_research.billing_enabled()
+                and config["model"] not in TOKEN_PRICES_PER_MILLION
+            ):
                 raise ProjectError("Hosted research requires a model with a reviewed price.")
             if limits.get("maximum_input_tokens_per_session") is not None and (
-                (credential["mode"] != "api_key" and not cloud_research.billing_enabled())
+                (mode != "api_key" and not cloud_research.billing_enabled())
                 or limits.get("maximum_estimated_cost_usd") is None
                 or config["model"] not in TOKEN_PRICES_PER_MILLION
             ):
@@ -9567,8 +9596,8 @@ async def start_session(
                 is None,
                 "model": config["model"],
                 "reasoning_effort": config["reasoning_effort"],
-                "mode": credential["mode"],
-                "identity_hash": _digest(credential["identity"]),
+                "mode": mode,
+                "identity_hash": _digest(identity),
                 "guard_hash": guard,
                 "guard_state_hash": _project_guard_state(view.project),
                 "idempotency_key": idempotency_key,
@@ -9613,13 +9642,18 @@ async def start_session(
                 "token_usage_status": "pending",
                 "tokens_reserved": 0,
                 "maximum_estimated_cost_usd": limits["maximum_estimated_cost_usd"],
-                "funding_source": _funding_source_for(credential),
-                "cloud_sponsored": cloud_research.billing_enabled() and not personal_worker,
+                "funding_source": (
+                    _funding_source_for(credential) if credential is not None else "sponsored_chatgpt"
+                ),
+                "cloud_sponsored": (
+                    not admitted and cloud_research.billing_enabled() and not personal_worker
+                ),
                 "estimated_cost_usd": 0.0
-                if credential["mode"] == "api_key" or cloud_research.billing_enabled()
+                if not admitted and (mode == "api_key" or cloud_research.billing_enabled())
                 else None,
                 "cost_status": "available"
-                if (credential["mode"] == "api_key" or cloud_research.billing_enabled())
+                if not admitted
+                and (mode == "api_key" or cloud_research.billing_enabled())
                 and config["model"] in TOKEN_PRICES_PER_MILLION
                 else "unavailable",
                 "cycle": 0,
@@ -9680,7 +9714,7 @@ async def start_session(
             )
             reservation = (
                 None
-                if preview_only
+                if preview_only or admitted
                 else project_collaboration.reserve_execution_run(
                     view.path,
                     "session",
@@ -9882,13 +9916,30 @@ async def start_session(
                 elif _bounded_queued_capture is not None:
                     raise ProjectError("Mock bounded arm cannot use live queued capture")
                 rq_bounded_admission.claim_arm(arm_marker)
+                assert credential is not None
                 rq_bounded_admission.validate_credential(
                     arm_marker, credential["token"], credential["identity"]
                 )
                 record[rq_bounded_admission.KEY] = arm_marker
             record["observability_clock"] = session_observability.new_clock(record["started_at"])
             _event(record, "queued", record["message"])
-            if cloud_research.billing_enabled():
+            if admitted:
+                from sigma.research_role_ingress import VERSION
+                from sigma.research_role_scheduler import validate_admitted_configuration
+
+                record["inference_admission_version"] = VERSION
+                validate_admitted_configuration(record, view.path)
+                reservation = project_collaboration.reserve_execution_run(
+                    view.path,
+                    "session",
+                    record["id"],
+                    record["session_number"] - 1,
+                    model=config["model"],
+                    thinking=config["reasoning_effort"],
+                )
+                if reservation is not None:
+                    record["session_number"] = reservation["number"]
+            elif cloud_research.billing_enabled():
                 try:
                     cloud_research.prepare_job(record)
                 except cloud_research.CloudResearchUnavailable as exc:
@@ -9912,10 +9963,11 @@ async def start_session(
                 record["id"],
                 len(record["strategy_ids"]),
             )
-            event = asyncio.Event()
-            _control[record["id"]] = event
-            task = asyncio.create_task(_worker(record["id"], view.path))
-            _tasks[record["id"]] = task
+            if not admitted:
+                event = asyncio.Event()
+                _control[record["id"]] = event
+                task = asyncio.create_task(_worker(record["id"], view.path))
+                _tasks[record["id"]] = task
     return _public(record)
 
 
