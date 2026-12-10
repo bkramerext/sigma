@@ -223,9 +223,7 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(accepted, request.content.decode())
                 self.assertNotIn("old-fixture-secret", request.content.decode())
                 self.assertNotIn("old-openai-account", request.content.decode())
-                self.assertEqual(
-                    request.content, authority.before_dispatch.await_args.args[0].body
-                )
+                self.assertEqual(request.content, authority.before_dispatch.await_args.args[0].body)
                 return httpx2.Response(
                     200,
                     json={
@@ -276,9 +274,7 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         )
         vertex_native = NativeContinuation(BINDING.native_scope(), tuple(semantic_messages(turns)))
         self.assertIsNone(vertex_native.for_attempt(second_binding))
-        self.assertIsNotNone(
-            vertex_native.for_attempt(replace(BINDING, attempt_id="next-attempt"))
-        )
+        self.assertIsNotNone(vertex_native.for_attempt(replace(BINDING, attempt_id="next-attempt")))
         second = await replay(
             second_binding,
             replace(CAPABILITY, connection_id=second_binding.connection_id),
