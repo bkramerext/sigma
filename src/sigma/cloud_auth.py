@@ -1559,7 +1559,8 @@ async def middleware(request: Request, call_next):
             or (request.method == "GET" and path == "/api/ai/gemini/connections")
             or (
                 request.method == "POST"
-                and path in {
+                and path
+                in {
                     "/api/ai/gemini/start",
                     "/api/ai/gemini/status",
                     "/api/ai/gemini/projects",

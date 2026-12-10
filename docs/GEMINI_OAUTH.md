@@ -37,11 +37,45 @@ same-origin endpoints for status. No credential is returned to the UI.
   local development and the cookie-less local auto-admin shortcut require
   real SIGMA sign-in first. Hosted configuration remains unverified.
 
+## Callback logging release gate
+
+The app clears the callback query at response start. The offline router
+fixture observes the ASGI request target at that point and verifies that
+sentinel state and code do not appear in the response. This is not a
+test of a deployed ingress, actual Uvicorn access logger or Vite proxy.
+The checked-in Dockerfile starts Uvicorn with its default access logging;
+host Caddy, direct host Caddy and container Caddy proxy API traffic,
+and local Vite can proxy it. Their static files do not establish the
+effective deployed logging configuration.
+
+Before setting SIGMA_GEMINI_CALLBACK_LOGGING_VERIFIED=1 for hosted use,
+the release owner must:
+
+1. Identify every active ingress/reverse proxy, application process,
+   request tracing/error collector, and log forwarder. Configure query
+   omission/redaction for the exact Gemini callback path, including
+   rejected requests and upstream failures. Never use real OAuth codes
+   for verification.
+2. In the intended configuration, exercise the callback with distinct
+   synthetic state/code sentinels, including invalid state, missing
+   session, wrong Origin/Host and forced upstream error responses.
+3. Inspect all effective access/error/trace logs and forwarded copies
+   for both sentinels. Verify the callback response has no-store and
+   no-referrer, and no token/code/state. Retain sanitized evidence of
+   the test without the sentinels or other secrets.
+4. Record tested configuration/commit and explicit release signoff.
+   Repeat after logging or proxy changes; unset the gate if verification
+   is absent or stale. For local live authorization, verify Vite/local
+   server logging first as well.
+
+No deployment or live authorization was performed in Wave A.
+
 ## HTTP contract
 
 All selection/status operations use authenticated same-origin POST and
 the existing SIGMA window/session headers. GET connections is read-only.
-POST /api/ai/gemini/start returns authorization_url and attempt_id.
+POST /api/ai/gemini/start uses an empty JSON object body and returns
+authorization_url and attempt_id.
 POST status returns authorizing/project_selection/denied/failed/expired;
 project_selection includes pending_id and account_label. POST projects
 returns projects, discovery_status, manual_allowed, confirmation_required.

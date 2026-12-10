@@ -17,9 +17,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 from jwt.algorithms import RSAAlgorithm
 
-from sigma import cloud_auth
+from sigma import cloud_auth, gemini_router
 from sigma import gemini_connection as g
-from sigma import gemini_router
 from sigma.personal_vault import Vault
 
 
@@ -328,7 +327,6 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(g.GeminiConnectionError):
             self.other.connections()
 
-
     async def test_attempt_cancel_after_callback_and_before_confirmation(self):
         state = await self.start()
         await self.service.finish(self.browser, state, state, code="fixture-code")
@@ -339,7 +337,6 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["remote_revoked"])
         self.assertEqual(self.service.status(self.browser, state)["status"], "expired")
         self.assertEqual(self.service.connections(), [])
-
 
     async def test_same_google_subject_two_owners_local_only_disconnect(self):
         pending = await self.pending()
@@ -389,7 +386,6 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                 await self.service.begin(self.browser)
             self.assertEqual(error.exception.code, "busy")
         await self.start()
-
 
     async def test_bounded_stream_and_session_revalidation(self):
         class Oversized(httpx.AsyncByteStream):
@@ -475,7 +471,8 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(cloud_auth, "_admitted_selector", return_value=None),
                 patch.object(cloud_auth, "hosted_personal_enabled", return_value=False),
                 patch.object(
-                    g.httpx, "AsyncClient",
+                    g.httpx,
+                    "AsyncClient",
                     side_effect=lambda **_: real_client(transport=httpx.MockTransport(self.google)),
                 ),
             ):
@@ -494,7 +491,12 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                 browser.cookies.set(name, selector)
                 browser.cookies.set(cloud_auth._proof_cookie_name(cfg, selector), proof)
                 self.assertEqual(
-                    (await browser.post(prefix + "/start", headers={"origin": "https://evil.invalid", "x-sigma-window": window})).status_code,
+                    (
+                        await browser.post(
+                            prefix + "/start",
+                            headers={"origin": "https://evil.invalid", "x-sigma-window": window},
+                        )
+                    ).status_code,
                     403,
                 )
                 with patch.dict(os.environ, {"SIGMA_GEMINI_CALLBACK_LOGGING_VERIFIED": "0"}):
@@ -509,7 +511,9 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                 callback = "/api/ai/auth/callback/gemini"
                 # Callback does not inherit X-Sigma-Window. The state cookie
                 # carries the original window, whose selector/proof must match.
-                bad = await browser.get(callback, params={"state": "x" * 43, "code": "fixture-code"})
+                bad = await browser.get(
+                    callback, params={"state": "x" * 43, "code": "fixture-code"}
+                )
                 self.assertEqual(bad.status_code, 400)
                 self.assertEqual(self.token_calls, 0)
                 self.assertEqual(targets[-1], b"")
@@ -519,24 +523,37 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(state, good.text)
                 self.assertNotIn("fixture-code", good.text)
                 self.assertEqual(self.token_calls, 1)
-                replay = await browser.get(callback, params={"state": state, "code": "fixture-code"})
+                replay = await browser.get(
+                    callback, params={"state": state, "code": "fixture-code"}
+                )
                 self.assertEqual(replay.status_code, 400)
                 self.assertEqual(self.token_calls, 1)
-                status = await browser.post(prefix + "/status", headers=headers, json={"attempt_id": state})
+                status = await browser.post(
+                    prefix + "/status", headers=headers, json={"attempt_id": state}
+                )
                 self.assertEqual(status.json()["status"], "project_selection")
                 pending_id = status.json()["pending_id"]
-                projects = await browser.post(prefix + "/projects", headers=headers, json={"pending_id": pending_id})
+                projects = await browser.post(
+                    prefix + "/projects", headers=headers, json={"pending_id": pending_id}
+                )
                 self.assertTrue(projects.json()["confirmation_required"])
-                selection = {"pending_id": pending_id, "project_id": "first-project", "location": "global"}
+                selection = {
+                    "pending_id": pending_id,
+                    "project_id": "first-project",
+                    "location": "global",
+                }
                 confirmed = await browser.post(prefix + "/confirm", headers=headers, json=selection)
                 self.assertEqual(confirmed.status_code, 200, confirmed.text)
                 self.assertNotIn("fixture-access", confirmed.text)
                 self.assertNotIn("fixture-refresh", confirmed.text)
                 disconnected = await browser.post(
-                    prefix + "/disconnect", headers=headers,
+                    prefix + "/disconnect",
+                    headers=headers,
                     json={"connection_id": confirmed.json()["connection_id"]},
                 )
-                self.assertEqual(disconnected.json(), {"disconnected": True, "remote_revoked": False})
+                self.assertEqual(
+                    disconnected.json(), {"disconnected": True, "remote_revoked": False}
+                )
                 self.assertEqual(self.revoke_calls, 0)
                 self.assertEqual(sessions[binding], member)
 

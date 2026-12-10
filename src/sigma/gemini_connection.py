@@ -242,7 +242,8 @@ class GeminiService:
                     raise _fail("access_denied", "Google Cloud access could not be verified.")
                 if status == 400 and url == _TOKEN:
                     raise _fail(
-                        "reauthorize", "Gemini authorization expired or was denied. Reconnect Gemini."
+                        "reauthorize",
+                        "Gemini authorization expired or was denied. Reconnect Gemini.",
                     )
                 if not 200 <= status < 300:
                     raise _fail("request_failed", "Google Cloud rejected the request.")
@@ -253,7 +254,9 @@ class GeminiService:
                 raw = bytearray()
                 async for chunk in response.aiter_bytes(chunk_size=65536):
                     if len(raw) + len(chunk) > 2_000_000:
-                        raise _fail("response_invalid", "Google Cloud returned an invalid response.")
+                        raise _fail(
+                            "response_invalid", "Google Cloud returned an invalid response."
+                        )
                     raw.extend(chunk)
         except (httpx.HTTPError, TimeoutError):
             raise _fail("temporary", "Google Cloud is temporarily unavailable.") from None
