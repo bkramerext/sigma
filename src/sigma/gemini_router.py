@@ -27,12 +27,14 @@ class Pending(BaseModel):
 
 
 class Selection(Pending):
+    operation_id: str = Field(pattern="^" + gemini._OPERATION_ID.pattern.removesuffix(r"\Z") + "$")
     project_id: str = Field(max_length=30)
     location: str = Field(max_length=64)
 
 
 class Connection(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    operation_id: str = Field(pattern="^" + gemini._OPERATION_ID.pattern.removesuffix(r"\Z") + "$")
     connection_id: str = Field(min_length=20, max_length=128)
 
 
@@ -72,6 +74,8 @@ async def _service(request: Request) -> AsyncIterator[gemini.GeminiService]:
             "temporary": 503,
             "busy": 409,
             "confirmation_pending": 409,
+            "operation_conflict": 409,
+            "operation_limit": 409,
             "project_denied": 403,
             "access_denied": 403,
             "connection_unknown": 404,
@@ -158,7 +162,11 @@ async def projects(request: Request, body: Pending):
 async def confirm(request: Request, body: Selection):
     async with _service(request) as service:
         return await service.confirm(
-            body.pending_id, _browser(request), body.project_id, body.location
+            body.pending_id,
+            _browser(request),
+            body.project_id,
+            body.location,
+            operation_id=body.operation_id,
         )
 
 
@@ -181,7 +189,16 @@ async def cancel(request: Request, response: Response, body: Cancellation):
 @router.post(_PREFIX + "/disconnect")
 async def disconnect(request: Request, body: Connection):
     async with _service(request) as service:
-        return await service.disconnect(body.connection_id)
+        return await service.disconnect(
+            body.connection_id, _browser(request), operation_id=body.operation_id
+        )
+
+
+@router.get(_PREFIX + "/operations/{operation_id}")
+async def operation(request: Request, response: Response, operation_id: str):
+    response.headers["Cache-Control"] = "no-store"
+    async with _service(request) as service:
+        return service.operation(operation_id, _browser(request))
 
 
 @router.get(_PREFIX + "/connections")
