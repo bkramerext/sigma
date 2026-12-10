@@ -353,9 +353,7 @@ def orient_review(review: ManuscriptReview, is_b: bool) -> ManuscriptReview:
             "takeaway_b": review.takeaway_a,
             "usefulness_a": review.usefulness_b,
             "usefulness_b": review.usefulness_a,
-            "quality": {
-                key: inverse[value] for key, value in review.quality.model_dump().items()
-            },
+            "quality": {key: inverse[value] for key, value in review.quality.model_dump().items()},
             "categories": [
                 {
                     **row.model_dump(),
@@ -427,11 +425,15 @@ def protected_tokens(text: str) -> list[str]:
         r"USD|EUR|GBP|dollars?|percent)(?:[/·][\wµμ]+)?(?!\w)))?",
         text,
     )
-    return core._tokens(text) + quantities + re.findall(
-        r'“[^”]+”|‘[^’]+’|(?<!\w)"[^"\n]+"(?!\w)|\\[A-Za-z]+'
-        r"|\buploaded-pdf:[0-9a-fA-F]+|https?://[^\s<>]+"
-        r"|\[[^\]\n]+\]|\([^()\n]*\b(?:19|20)\d{2}[^()\n]*\)",
-        text,
+    return (
+        core._tokens(text)
+        + quantities
+        + re.findall(
+            r'“[^”]+”|‘[^’]+’|(?<!\w)"[^"\n]+"(?!\w)|\\[A-Za-z]+'
+            r"|\buploaded-pdf:[0-9a-fA-F]+|https?://[^\s<>]+"
+            r"|\[[^\]\n]+\]|\([^()\n]*\b(?:19|20)\d{2}[^()\n]*\)",
+            text,
+        )
     )
 
 
@@ -599,9 +601,9 @@ def project_for_review(
     structural = packet["scope"] == "reading_path"
     proposed = project(original, ids, edits, context["disclosures"], allow_structure=structural)
     try:
-        if fits(
-            review_packet(packet, proposed), REVIEW + context["policy"], ManuscriptReview
-        ) and (validate is None or validate(deepcopy(proposed)) == proposed):
+        if fits(review_packet(packet, proposed), REVIEW + context["policy"], ManuscriptReview) and (
+            validate is None or validate(deepcopy(proposed)) == proposed
+        ):
             return proposed
     except ValueError:
         pass
@@ -621,10 +623,11 @@ def replay_projection(original, ids, author, packet, context, saved_review):
     path = saved_review["path_b" if candidate_is_b(packet) else "path_a"]
     by_id = {block["id"]: block for block in packet["original"]}
     changed = {block["id"] for block in path if by_id.get(block["id"]) != block}
-    if any(block["id"] == "methods" and not block["paragraphs"] for block in path):
-        # Methods relocation and framing are one atomic proposal.
-        if "methods" in changed:
-            changed.add("problem_framing")
+    # Methods relocation and framing are one atomic proposal.
+    if "methods" in changed and any(
+        block["id"] == "methods" and not block["paragraphs"] for block in path
+    ):
+        changed.add("problem_framing")
     filtered = ManuscriptEdits(edits=[edit for edit in author.edits if edit.id in changed])
     return project_for_review(original, ids, filtered, packet, context)
 
@@ -637,9 +640,7 @@ def assess(review: ManuscriptReview, packet: dict, is_b: bool) -> dict:
     expected = set(prose_policy.ANTIPATTERNS)
     valid = {}
     seen = set()
-    expected_controls = (
-        ("preserved", "material_loss") if is_b else ("material_loss", "preserved")
-    )
+    expected_controls = ("preserved", "material_loss") if is_b else ("material_loss", "preserved")
     usefulness = {"low": 0, "adequate": 1, "high": 2}
     complete = (
         review.identity_control == "same"
@@ -782,7 +783,9 @@ def evaluate(checkpoint: dict, context: dict) -> tuple[dict, dict, list[str]]:
         if key not in units:
             complete = False
             continue
-        proposed = replay_projection(current, ids, author, packet, context, units[key]["prose_input"])
+        proposed = replay_projection(
+            current, ids, author, packet, context, units[key]["prose_input"]
+        )
         review_input = review_packet(packet, proposed)
         review = response(key, review_input, REVIEW + context["policy"], ManuscriptReview)
         if review is None:
@@ -812,9 +815,7 @@ def evaluate(checkpoint: dict, context: dict) -> tuple[dict, dict, list[str]]:
             "improved" if current != original else "no_edit" if full and complete else "retained"
         ),
         "unreviewed_blocks": [
-            block["id"]
-            for block in reading_blocks(original)
-            if block["id"] not in reviewed_blocks
+            block["id"] for block in reading_blocks(original) if block["id"] not in reviewed_blocks
         ],
         "count_kind": "quoted_examples",
         "detected": detected if reviewed else None,
@@ -881,9 +882,8 @@ async def revise(
         if not room([author_key, review_key]):
             continue
         packet = author_packet(current, ids, context)
-        if (
-            packet["candidate_max_bytes"] < len(wire(packet["original"]))
-            or not fits(packet, AUTHOR + context["policy"], ManuscriptEdits)
+        if packet["candidate_max_bytes"] < len(wire(packet["original"])) or not fits(
+            packet, AUTHOR + context["policy"], ManuscriptEdits
         ):
             continue
         state["phase"] = "manuscript revision"
@@ -894,9 +894,7 @@ async def revise(
         except core.LocalBatchUnavailable:
             continue
         try:
-            proposed = project_for_review(
-                current, ids, author, packet, context, validate=validate
-            )
+            proposed = project_for_review(current, ids, author, packet, context, validate=validate)
             if validate(deepcopy(proposed)) != proposed:
                 continue
         except ValueError:

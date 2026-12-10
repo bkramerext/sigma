@@ -427,7 +427,9 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
             raise e.LocalBatchUnavailable("timeout")
         before = m.reading_text(packet["path_a"] if self.is_b else packet["path_b"])
         after = m.reading_text(packet["path_b"] if self.is_b else packet["path_a"])
-        self.assertTrue(m.fits(packet, m.REVIEW + "Preserve evidence and material uncertainty.", model))
+        self.assertTrue(
+            m.fits(packet, m.REVIEW + "Preserve evidence and material uncertainty.", model)
+        )
         self.assertNotIn("No limits.", after)
         if "The latency is 12 ms." in before:
             self.assertIn("The latency is 12 ms.", after)

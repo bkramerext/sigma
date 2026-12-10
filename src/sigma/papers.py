@@ -16284,9 +16284,7 @@ async def _revise_paper_manuscript(
             else (work.get("editorial_revision") or {}).get("prose_protocol")
         )
 
-        manuscript_protocol = (
-            protocol == paper_editorial_revision.prose_policy.MANUSCRIPT_VERSION
-        )
+        manuscript_protocol = protocol == paper_editorial_revision.prose_policy.MANUSCRIPT_VERSION
         pass_commission = (
             {**commission, "desired_outcomes": project_data.get("desired_outcomes")}
             if manuscript_protocol
