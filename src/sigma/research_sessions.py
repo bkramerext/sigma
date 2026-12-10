@@ -7577,10 +7577,7 @@ async def ensure_queued_workers(path: str) -> None:
             # worker; an interrupted/uncertain dispatch is never auto-replayed.
             with _project_manager_lock(path):
                 latest = _recover(_read(path, record["id"]))
-                if (
-                    latest.get("status") != "queued"
-                    or "inference_admission_version" in latest
-                ):
+                if latest.get("status") != "queued" or "inference_admission_version" in latest:
                     continue
             event = asyncio.Event()
             _control[record["id"]] = event
