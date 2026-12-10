@@ -8,14 +8,19 @@ settlement. No legacy cost reservation, retry, old-provider lookup, or fallback.
 import hashlib
 import json
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Literal
 
 from sigma import research_sessions as rs
 from sigma.inference_adapter import (
     AttemptAuthority,
+    AttemptReceipt,
+    CredentialLease,
     InferenceBinding,
     Limits,
+    UsageObservation,
+    WireAdmission,
     dispatch_openai,
+    openai_usage,
     prepare_openai,
 )
 from sigma.projects import ProjectError, inspect_project
@@ -33,10 +38,10 @@ class ResearchRoleRoute:
     personal_worker: bool = False
 
 
-def semantic_checkpoint(
+def _semantic_request(
     record: dict[str, Any], role: str, context: dict[str, Any]
 ) -> dict[str, Any]:
-    """Capture provider-neutral instructions, exact semantic input and domain schema.
+    """Assemble provider-neutral instructions, exact semantic input and domain schema.
 
     Do not label this as actual provider wire. The authority separately records
     the exact wire of each new physical attempt. Legacy exact-wire experiments
@@ -48,12 +53,98 @@ def semantic_checkpoint(
         raise ProjectError("This research checkpoint requires its existing bounded transport.")
     semantic = rs._role_request_payload(record, role, context, semantic_only=True)
     rs._assert_safe_role_request(semantic)
+    return semantic
+
+
+def _checkpoint(role: str, semantic: dict[str, Any]) -> dict[str, Any]:
+    # Persist a commitment, not a second copy of user-supplied text before
+    # the selected credential has been resolved and checked for exclusion.
     return {
         "version": VERSION,
         "role": role,
         "sha256": hashlib.sha256(rs._serialized_role_request(semantic)).hexdigest(),
-        "semantic": semantic,
     }
+
+
+def semantic_checkpoint(
+    record: dict[str, Any], role: str, context: dict[str, Any]
+) -> dict[str, Any]:
+    """Commit the reconstructed semantic input without retaining its text."""
+    return _checkpoint(role, _semantic_request(record, role, context))
+
+
+def _contains_secret(value: Any, secret: str) -> bool:
+    if isinstance(value, str):
+        return secret in value
+    if isinstance(value, dict):
+        return any(
+            _contains_secret(key, secret) or _contains_secret(child, secret)
+            for key, child in value.items()
+        )
+    if isinstance(value, list):
+        return any(_contains_secret(child, secret) for child in value)
+    return False
+
+
+@dataclass(frozen=True)
+class _RoleAuthority:
+    """Check the actual selected lease before forwarding its original claim.
+
+    No separate resolution or replacement lease; the backing authority still
+    owns all generation checks, exact-wire admission and durable settlement.
+    """
+
+    inner: AttemptAuthority
+    semantic: dict[str, Any]
+
+    def _check(self, lease: CredentialLease, body: bytes | None = None) -> None:
+        source = json.loads(self.semantic["input"])
+        for field in ("token", "access_token"):
+            secret = lease.credential.get(field)
+            if not isinstance(secret, str) or not secret:
+                continue
+            if (
+                _contains_secret(self.semantic, secret)
+                or _contains_secret(source, secret)
+                or (body is not None and _contains_secret(json.loads(body), secret))
+            ):
+                raise ProjectError("Research input contains credential material; nothing was sent.")
+
+    async def resolve(self, binding: InferenceBinding) -> CredentialLease:
+        lease = await self.inner.resolve(binding)
+        self._check(lease)
+        return lease
+
+    async def before_dispatch(
+        self, wire: WireAdmission, lease: CredentialLease, claim_id: str
+    ) -> None:
+        self._check(lease, wire.body)
+        await self.inner.before_dispatch(wire, lease, claim_id)
+
+    async def finish(
+        self, binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str
+    ) -> None:
+        await self.inner.finish(binding, receipt, claim_id)
+
+
+def _usage_status(
+    usage: UsageObservation,
+) -> Literal["invalid", "unavailable", "partial", "measured"]:
+    if usage.invalid:
+        return "invalid"
+    if usage.input_tokens is not None and usage.output_tokens is not None:
+        return "measured"
+    if any(
+        value is not None
+        for value in (
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cached_input_tokens,
+            usage.reasoning_output_tokens,
+        )
+    ):
+        return "partial"
+    return "unavailable"
 
 
 def _saved_step(
@@ -104,7 +195,8 @@ class ResearchRoleResult:
     """Validated domain output for the scheduler; no credentials or native history."""
 
     output: dict[str, Any]
-    usage: dict[str, int | None] | None
+    usage: UsageObservation
+    usage_status: Literal["invalid", "unavailable", "partial", "measured"]
     provenance: dict[str, Any]
     wire_sha256: str
     transcript_accepted_response_digest: str | None
@@ -125,7 +217,8 @@ async def dispatch_saved_role(
     """
     binding = route.binding
     record, step = _saved_step(path, binding, role)
-    checkpoint = semantic_checkpoint(record, role, context)
+    semantic = _semantic_request(record, role, context)
+    checkpoint = _checkpoint(role, semantic)
     if step.get("semantic_checkpoint") != checkpoint:
         raise ProjectError("Research semantic checkpoint changed before dispatch.")
     if binding.family != "openai":
@@ -147,7 +240,7 @@ async def dispatch_saved_role(
         "model": binding.model,
         "store": False,
         "reasoning": {"effort": binding.effort},
-        **checkpoint["semantic"],
+        **semantic,
     }
     if binding.kind == "chatgpt":
         payload["stream"] = True
@@ -156,7 +249,9 @@ async def dispatch_saved_role(
         payload["max_output_tokens"] = limits.output_tokens
     rs._assert_safe_role_request(payload)
     prepared = prepare_openai(binding, payload, limits, personal_worker=route.personal_worker)
-    raw = await dispatch_openai(prepared, limits=limits, authority=route.authority)
+    raw = await dispatch_openai(
+        prepared, limits=limits, authority=_RoleAuthority(route.authority, semantic)
+    )
 
     # The authority has already settled the physical attempt, even if the
     # local checkpoint changed or domain acceptance subsequently fails.
@@ -182,9 +277,11 @@ async def dispatch_saved_role(
         record, role, context, data, rs._role_schema_model(role, context)
     )
     rs._validate_guidance_acknowledgments(context.get("human_guidance", []), output)
+    usage = openai_usage(raw)
     return ResearchRoleResult(
         output=output,
-        usage=rs._usage(raw),
+        usage=usage,
+        usage_status=_usage_status(usage),
         provenance={
             "provider": binding.family,
             "model": binding.model,

@@ -93,9 +93,10 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
                 output = investigation(1) if binding == first else skeptic(1)
                 if binding == second:
                     self.assertIn(investigation(1)["claim"], payload["input"])
-                return httpx.Response(
-                    200, json={**provider_response(output), "model": binding.model}
-                )
+                response = {**provider_response(output), "model": binding.model}
+                if binding == second:
+                    response["usage"]["input_tokens_details"] = {"cached_tokens": 999_999}
+                return httpx.Response(200, json=response)
 
             return await dispatch_openai(
                 prepared, limits=limits, authority=authority, transport=httpx.MockTransport(handler)
@@ -120,6 +121,9 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(result.output["claim"], investigation(1)["claim"])
             self.assertEqual(result.provenance["model"], first.model)
+            self.assertEqual(result.usage_status, "measured")
+            self.assertFalse(result.usage.invalid)
+            self.assertEqual(result.usage, authorities[0].finish.await_args.args[1].usage)
             self.assertEqual(
                 result.wire_sha256, authorities[0].before_dispatch.await_args.args[0].body_sha256
             )
@@ -138,6 +142,9 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(reviewed.output["response"], skeptic(1)["response"])
             self.assertEqual(reviewed.provenance["model"], second.model)
+            self.assertEqual(reviewed.usage_status, "invalid")
+            self.assertTrue(reviewed.usage.invalid)
+            self.assertEqual(reviewed.usage, authorities[1].finish.await_args.args[1].usage)
             with self.assertRaisesRegex(ProjectError, "checkpoint changed"):
                 await ingress.dispatch_saved_role(
                     view.path,
@@ -154,6 +161,27 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
                         replace(second, project="foreign"), authorities[1], limits
                     ),
                 )
+            # Non-pattern credential material must not be copied into the
+            # checkpoint or reach the claim/transport, including JSON escapes.
+            secret = 'opaque"fixture'
+            third = replace(second, attempt_id=str(uuid4()))
+            denied = AsyncMock()
+            denied.resolve.return_value = CredentialLease(
+                third, {"mode": "api_key", "status": "connected", "token": secret}
+            )
+            unsafe = {"objective": f"Echo {secret} in research"}
+            checkpoint = add_step(third, "investigator", unsafe)["semantic_checkpoint"]
+            self.assertNotIn("opaque", json.dumps(checkpoint))
+            with self.assertRaisesRegex(ProjectError, "contains credential material"):
+                await ingress.dispatch_saved_role(
+                    view.path,
+                    "investigator",
+                    unsafe,
+                    ingress.ResearchRoleRoute(third, denied, limits),
+                )
+            denied.resolve.assert_awaited_once()
+            denied.before_dispatch.assert_not_awaited()
+            denied.finish.assert_not_awaited()
             old.assert_not_called()
         self.assertEqual(len(wires), 2)
         for binding, authority in zip((first, second), authorities, strict=True):
