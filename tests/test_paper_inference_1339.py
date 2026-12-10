@@ -232,7 +232,9 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                     {
                         "usage_status": status,
                         "tag": "keep",
-                        "accepted_attempt": paper_inference.PaperAttempt.from_binding(OPENAI).metadata(),
+                        "accepted_attempt": paper_inference.PaperAttempt.from_binding(
+                            OPENAI
+                        ).metadata(),
                     },
                 )
 
