@@ -1,0 +1,204 @@
+# Multi-provider inference migration inventory and acceptance plan
+
+**Lane D, #1336 / parent #1332.** Source baseline: main
+`2739e394ba7300741cfe6d227a15ed6884b1489f` (Dec 10, 2026).
+Status: inspected named source seams and froze baseline fixture identities;
+acceptance oracle self-tested. This is not an assertion of production Gemini
+behavior, completed migration, or passing baseline CI.
+
+## Production call sites and ownership
+
+Line anchors below refer to the pinned baseline. Follow actual caller chains,
+not file names alone. B1 = #1337, B2 = #1338, B3 = #1339, B4 = #1340.
+A1/A2/A3 = #1333/#1334/#1335. C = #1341. Shared interface changes require
+Coordinator arbitration. D owns acceptance fixtures, not production code.
+
+| ID | Actual source seam at baseline | Invariant / migration owner |
+|---|---|---|
+| I01 | agentic.py:276 `_invoke`, 414 `agentic_events`; native Responses request, Candidate/Review schema; personal-worker interception | B2; candidate/review ordering, bounded calls, validated receipt and schema hashes |
+| I02 | proposals.py:969 `generate_proposal`, 1054 strict schema, 1091 personal worker, 1121 endpoint; proposal and strategy suggestion | B2; exact project snapshot, selected identity, no implicit funding fallback |
+| I03 | proposals.py:211 `begin_inference`, 289 `mark_inference_dispatched`, 305 `record_inference_candidate`, 330 `fail_inference`, 441 `commit_inference_candidate` | B2; inferred strategy idempotence, cancellation, ambiguous response and write-ahead ledger |
+| I04 | research_sessions.py:5197 `_role_request_payload`, 11151 `_call_provider`, 11784 `_call`, 17280 `_portfolio_role_call`, 19214 recovery | B2/B1; both legacy and portfolio Investigator/Skeptic paths, concurrency, pair order, evidence/context lineage |
+| I05 | research_sessions.py:4652 `_research_schema`, 4259 `_usage`, 4281 `_estimate_cost`, 4359 `_provider_failure_fields` | B2/B4; strict schema translation, normalized usage, accurate failure channel, pricing by actual provider/model |
+| I06 | research_sessions.py:21070 `_portfolio_supervisor_call`; chat.py:239 `ReservedSupervisorWire`, 269+ `respond`; session_supervisor.py:937 `parse_assessment` | B2; optional Supervisor, process-only constraints, exact reserved wire and no unbudgeted retry |
+| I07 | research_sessions.py:22965 `_ensure_reference_compilation`, 23315 request digest; research_reference_compiler.py; research_reference_content.py | B2; reference compiler is an auxiliary inference path, preserve accepted source evidence and independent spend |
+| I08 | research_curation_transport.py:36 `liability`, 60 `same_binding`, 80 `dispatch`; research_curation_service/port/requests/funding, research_sessions.py:17383 `validate_curation_wire` | B2/B4; auxiliary request identity, caps, known rejection vs unknown spend, no fallback from Personal |
+| I09 | chat.py:269+ `respond`, 139 `_response_text`, 477 direct endpoint; chat_supervisor.py | B2; manual/chat supervisor, streaming and transcript, selected account and model |
+| I10 | papers.py:11826 `_provider`, 12229 `_provider_structured`, 12914 `_generate_long_draft`, 13032 `call_with_safe_retry` | B3/B1; review/extract/plan/write/validate across short/long paths, structured outputs, safe checkpoints |
+| I11 | papers.py:15203 `_proofread_tex`, 15356 single pass, 15958 `_revise_paper_manuscript`, 16511 `_generate_impl`; paper_editorial_revision.py:1034 `revise` | B3; Local/Document revision, proofread, skip, cancellation, restart, accepted manuscript identity |
+| I12 | paper_scores.py:788 `score_paper`, 956 structured call; attempt persistence at 651–722; paper_eli5.py:158 `explain`, 185 structured call | B3; scoring exact saved PDF and ELI5 separate action, cached accepted score, no duplicate ambiguous scoring |
+| I13 | research_qa.py:1255 `_answer_locked`, 1360 papers._provider_structured; 1272 question hash, 1299 snapshot hash | B2/B3 contract; Q&A answer and archive remain evidence-bound and independently authorized |
+| I14 | standalone_paper_score.py:65 `score_file`, 75 structured call; standalone_paper_revision.py:307 `revise_file`; prose_experiment.py:880 `experiment`, 1040 structured call | B3; standalone CLI/research tooling cannot be missed; explicit fixture execution only |
+| I15 | plan_stream.py:95 `ChatGPTProviderRejection`, 475 delta, 482+ terminal events, 524 failed, 536 incomplete | B1; preserve distinction between valid terminal result, HTTP rejection, in-stream failure, partial text, EOF and invalid schema |
+| I16 | model_dispatch.py:21 `private_response_if_selected`; personal_inference.py:99 `_request`, 200 `respond` | B1/A1; Personal worker is credential-free dispatch, not provider protocol abstraction. No fallback on worker failure |
+| I17 | openai_connection.py:28 `provider_endpoint`, 192 `_check`, 301 `auth_context`, 441 `sponsored_auth_context`, 491 `connection`, 696 `models`; model_catalog.py:39–60 | B4/A1; distinguish persisted model validity from current reviewed catalog; discover capabilities per binding, no costly probes |
+| I18 | cloud_auth.py:918 model access, 939 selection, 1071 revalidate admission, 1092 selector, 1387 middleware, 2342 callback; cloud_workspaces / cloud_personal / cloud_sponsor | A2/B4; SIGMA sign-in independent of inference; principal/project scope, identity isolation, no new shared billing |
+| I19 | cloud_research.py:989 `ProviderAttempt`, 997 request input bytes, 1014 start, 1032 settle, 1070 finish, 1590 reserve, 1705 settle_call, 1807 unknown, 1821 not dispatched, 1841 provider rejected | B4; reservation prior to dispatch, release only proven unspent; retain unknown charge; immutable actual provider attribution |
+| I20 | research_budget.py:294 reserve, 387 settle, 505 cancel-before, 513 unknown, 526 rejected; rq_bounded_admission.py:617 exact reservation gate | B2/B4; hard limits, exact body hash, output cap, no undocumented alternative funding |
+| I21 | research_sessions.py:8149 live model selection, 8289 transport change, 8410 rebind; papers.py:207–265 model scope, 7340 resume choice, 7355 checkpoint rebind | B2/B3/B4; selected/default provider vs admitted attempt, explicit safe changes only at real boundaries |
+| I22 | project_bundle.py:278 normalized import, 289 imported papers, 342 independent import, 490 restore, 837 import_bundle; continuations.py:42 digest, 239 compact, 286 expand | B2/B3/B4; keep historical schema and artifacts, portable semantic context, never export credentials or native opaque tokens across scope |
+| I23 | api.py:344 `require_cloud_inference_binding`, 999 Q&A, 1467 score, 1489 ELI5, 1593 generate, 2411 start, 2476 control, 3087/3100/3213/3284 strategy, 3866 chat, 3918 chat supervisor | B2/B3/B4; actual API routes plus CLI and browser entry points must converge; no authorization bypass |
+| I24 | frontend/src/ai-connection.tsx, model-display.ts, main.tsx; persisted project/session/paper model controls and connection selection | A3/B4/C; provider menu, explicit preference, availability, four entries, account/project confirmation, model/effort compatibility |
+
+Additional audit required: inspect the full CLI, API dispatch/config
+and UI call chains, evaluation scripts (rq_live_review, RQ harnesses,
+supervisor_evaluation, score_packet_experiment), all storage/export
+serializers and pricing/capability references, and each direct HTTP or
+SDK call that survives a repository-wide scan. The above is a
+source-inspected migration seed, not an exhaustive negative assertion.
+On a checkout, start with:
+
+```sh
+rg -n 'api\.openai\.com|backend-api|provider_endpoint\(|private_response_if_selected|_provider_structured|_call_provider|response\.completed|previous_response_id|json_schema|request_body_sha256|input_tokens_details' src frontend scripts tests browser_checks
+rg -n 'model_catalog|auth_context\(|cloud_credential\(|sponsored_auth_context\(|reserve_call\(|settle_call\(|reserve_before_dispatch\(' src frontend scripts
+```
+
+Classify every result as production dispatch, delegated consumer, wire
+parser, accounting/admission, persistence, discovery, or fixture/tool;
+record the exact migrated owner and test. A search is a discovery aid,
+not proof of completeness. In particular auth, email, source-fetching,
+computational tools and unrelated HTTP are not automatically inference.
+
+## Wire identity, budget and replay must remain distinct
+
+- `research_sessions._serialized_role_request` (5427) is compact JSON
+  UTF-8 with ensure_ascii=False and separators comma/colon. Its
+  optimization audit binds reserved_request_sha256, request_body_sha256,
+  baseline_request_sha256 and final byte count; dispatch rechecks
+  canonical semantic equivalence and secret guards (5684–5735).
+- `rq_bounded_admission.validate_wire_reservation` checks one reserved
+  call_id, matching purpose, exact len(wire), exact SHA-256 of wire,
+  strict output cap and no blocked/integrity state. Moving serialization
+  inside Pydantic AI must not move dispatch before durable admission.
+  Either intercept prepared actual bytes or explicitly preserve the
+  existing guarded transport. A semantic hash is not a wire hash.
+- `chat.ReservedSupervisorWire.from_payload` binds the actual HTTPX JSON
+  request body SHA-256, byte length and output cap. The strict path
+  requires local API-key transport and rejects other modes. Do not
+  silently apply that old restriction to all future provider paths or
+  silently weaken it for old frozen sessions.
+- `tests/provider_replay.request_digest` rejects non-POST/non-OpenAI
+  endpoints and hashes actual request.content. StrictReplay uses
+  per-lane offsets, exact hash equality and full tape consumption.
+  Preserve this OpenAI-specific oracle; do not make it permissive to
+  pass Gemini. Introduce separate provider-specific wire fixtures and
+  an independent normalized observation oracle.
+- `cloud_research.start_provider_attempt` reserves input bytes from
+  billable OpenAI fields and output bound; `finish_provider_attempt`
+  retains unknown holds when dispatched but unsettled. This estimate
+  is protocol-specific, not an appropriate Gemini estimate by default.
+  Normalize usage after actual provider response, retain missing usage
+  as unknown; never infer free execution from invalid output.
+- Native continuation (if present) is a provider/connection/project
+  scoped opaque object; semantic evidence is the transferable artifact.
+  Hash only appropriate durable data, never publish credential hashes,
+  raw prompt captures or private response bodies.
+
+## Frozen representative OpenAI fixture inventory
+
+The following are exact Git **blob IDs** at the pinned baseline, not
+request hashes and not newly executed results. Preserve them as an
+independently retrievable baseline even if migrated test files later
+change. The replay suite captures synthetic exact runtime wire hashes
+and consumes its tape; no real customer data or live service needed.
+
+| Path | Baseline blob |
+|---|---|
+| tests/provider_replay.py | 8b7f2d13f0009b5f7af38f7bec080d1a8f5df378 |
+| tests/provider_replay_recovery.py | e8bc220c4001cbef10613eb5df123a0626660818 |
+| tests/test_provider_schema_contract.py | e97c159ac0f15e69cabbd5635387f0abe3602981 |
+| tests/test_research_curation_transport.py | fdfeb38a9387a1a8d5c6e354680c618869d3ccec |
+| tests/cloud_research.py | 978de8237b88912a12a0bdbba7e8487b6283afdf |
+| tests/project_bundle.py | 1410ce07c90d647b006393381c23099454569dec |
+| tests/paper_scores.py | 9506a525a99f8db3edef9e4197659e845fcef3da |
+| tests/test_paper_recovery_authorization.py | b3fa2c57fff8a7f9bca94b2d2255663352b5c804 |
+
+Run in a clean isolated baseline checkout, installed locked environment,
+temporary state and credentials, with no live network/provider calls:
+
+```sh
+uv run --locked --no-sync python tests/provider_replay.py --transport-only
+uv run --locked --no-sync python tests/provider_replay.py
+uv run --locked --no-sync python tests/provider_replay_recovery.py
+uv run --locked --no-sync python tests/test_provider_schema_contract.py
+uv run --locked --no-sync python tests/test_research_curation_transport.py
+uv run --locked --no-sync python tests/cloud_research.py
+uv run --locked --no-sync python tests/project_bundle.py
+uv run --locked --no-sync python tests/paper_scores.py
+uv run --locked --no-sync python tests/test_paper_recovery_authorization.py
+```
+
+Before wider execution, verify each fixture's environment setup and
+ensure no accidental real funding connection. Record baseline and
+candidate SHAs, actual test commands, exit codes, exact synthetic
+wire digests or equivalent durable replay evidence, and comparison.
+Existing verify.yml runs provider_replay.py and curation transport;
+new suite registration is Coordinator-owned, not silently changed here.
+
+## Provider-neutral observation harness
+
+`tests/inference_acceptance_harness.py --self-test` checks the
+test oracle. Its 15 scenarios are frozen synthetic labels, not
+a production data model or upstream catalog. For integration,
+drive actual product entrypoints with deterministic mock providers
+and independently capture each request at the transport boundary,
+read durable admission/attempt ledgers and accepted output state,
+then project to the harness's simple fixture rows. The projection
+must not consult expected results or fabricate outcomes. Count all
+dispatches including retries and restarts, not only successful ones.
+Run `python tests/inference_acceptance_harness.py CASE TRACE.json`
+on synthetic-only traces. Strict equality rejects extra operations,
+wrong identity/model, unexpected dispatch counts and invalid spend
+states. This oracle by itself does not run a provider or prove
+that the product observed the trace.
+
+| Acceptance case | Required actual evidence in Wave B/C |
+|---|---|
+| mixed_session | one real session, Investigator OpenAI, Skeptic Gemini, same logical project and accepted semantic evidence |
+| same_provider_two_connections | simultaneous different bindings; both mock endpoints/credentials independently observed, no global env mutation |
+| account_isolation / project_isolation | foreign principal/project denied before any provider request, no foreign state read or written |
+| foreign_opaque_continuation | inject foreign connection/project continuation, reject before dispatch; separately prove semantic context transfer |
+| explicit_connection_unavailable | no implicit fallback or stale funding; clear admission failure |
+| http_429 / http_404 | explicit proven pre-execution rejection fixture; no silent fallback, 429 remains discoverable later, 404 scoped to binding; ambiguous failures must instead hold spend |
+| timeout / stream_interrupted | one dispatch, unknown spend retained; no accepted partial output or duplicate attempt |
+| cancel_before_dispatch / cancel_after_dispatch | no request and released reservation vs sent request and retained unknown liability |
+| invalid_structured_output | known usage in fixture, no accepted artifact; actual Pydantic validation and independent budget settlement |
+| ambiguous_resume / accepted_resume | run initial dispatch and resume in same case; count total dispatches, preserve accepted artifact/unknown hold, no replay |
+
+The table describes intentionally single-attempt scenarios; separately
+test an explicitly authorized, bounded safe retry with a fresh attempt
+ID and independent reservation; do not conflate proven rejection
+with ambiguous billing. Capture actual connection, model, thinking,
+endpoint and funding provenance in the adapter integration test; the
+small neutral row oracle is only a subset of these checks.
+
+Additional required real-entrypoint cases (not supplied by the row
+oracle): full Gemini paper and research workflow including Local and
+Document revision, proofread, PDF and score; old bundle import/export
+with exact accepted artifact hashes and resume without dispatching
+historical accepted work; legacy project default; missing/invalid usage
+and cached-token bounds; stream progress/deadlines; Gemini Google
+account chooser and mandatory Cloud project confirmation, OAuth scope,
+IAM, disconnect without logout, multiple accounts, safe manual project
+ID, 429 discovery recovery; model/effort persistence, selection
+precedence, disabled Claude; credentials absent from export/log/trace;
+browser/API/CLI parity. Add direct assertions for each, with exact
+production symbols, named tests and executed results. Mocked provider
+responses do not waive actual production dispatch/admission/storage.
+
+## Current evidence and gates
+
+- Source inspected at pinned baseline for named seams above. Full
+  source sweep and exact per-consumer coverage remain incomplete.
+- Standalone standard-library harness executed locally: 15 fixture
+  scenarios and 215 rejected mutations, including all fields and
+  missing/extra observations. This is oracle validation only.
+- Repository checkout and locked dependencies unavailable locally;
+  full baseline commands, runtime wire hashes and real integration
+  not executed. No paid calls or deployment. CI and independent
+  review pending; do not mark #1336 complete based on the oracle.
+- Coordinator: authorize/add appropriate CI registration and obtain
+  actual baseline run before domain migration. Confirm shared request/
+  observation binding with #1333, then arrange B1/B2/B3/B4 product
+  tests and C integrated acceptance. No production interface changes
+  in this branch.
