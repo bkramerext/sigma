@@ -144,6 +144,7 @@ def main():
                 page = browser.new_page(viewport={"width": 1440, "height": 900})
                 prohibited = []
                 errors = []
+                paper_settings_runs: list[dict] = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
 
                 def guard(route):
@@ -209,9 +210,16 @@ def main():
                                     },
                                 ],
                                 "next_paper_number": 3,
-                                "runs": [],
+                                "runs": paper_settings_runs,
                             }
                         )
+                        return
+                    if (
+                        paper_settings_runs
+                        and request.method == "GET"
+                        and target.path == "/api/projects/papers/progress"
+                    ):
+                        route.fulfill(json={"runs": paper_settings_runs, "progress": None})
                         return
                     if request.method == "GET" and target.path in {
                         "/api/projects/papers/collapse-fixture",
@@ -611,6 +619,9 @@ def main():
                 )
                 paper_settings.click()
                 settings = page.get_by_role("dialog", name="Paper Settings")
+                expect(
+                    settings.get_by_text("Paper generation can be restarted from various steps.")
+                ).to_be_visible()
                 expect(settings).to_be_visible()
                 geometry = settings.evaluate(
                     """el => {
@@ -647,6 +658,7 @@ def main():
                 expect(settings.get_by_role("combobox", name="Publication style")).to_have_text(
                     "Academic"
                 )
+                expect(settings.get_by_role("combobox", name="Editorial attention")).to_be_enabled()
                 expect(
                     settings.get_by_role("checkbox", name="Automatically score paper")
                 ).not_to_be_checked()
@@ -1061,6 +1073,163 @@ def main():
                 page.reload()
                 expect(history.locator("li")).to_have_count(10)
                 expect(scientific).to_have_count(0)
+                # Synthetic paper rows are read-only fixtures, never dispatched.
+                for index, status in enumerate(("active", "queued", "interrupted"), start=3):
+                    run_id = f"{index:032x}"
+                    paper_settings_runs.append(
+                        {
+                            "run_id": run_id,
+                            "number": index,
+                            "creator_email": "fixture@example.test",
+                            "model": "gpt-6",
+                            "thinking": "high",
+                            "created_at": 1767225600,
+                            "status": status,
+                            "can_control": True,
+                            "can_resume": status == "interrupted",
+                            "progress": {
+                                "run_id": run_id,
+                                "status": status,
+                                "stage": (
+                                    "pdf_check"
+                                    if status == "active"
+                                    else "queued"
+                                    if status == "queued"
+                                    else "writing"
+                                ),
+                                "current": 2 if status == "active" else None,
+                                "total": 3 if status == "active" else None,
+                                "detail": (
+                                    "Checking PDF; correcting layout warnings in TeX"
+                                    if status == "active"
+                                    else None
+                                ),
+                                "started_at": "2026-01-01T00:00:00Z",
+                                "updated_at": "2026-01-01T00:00:00Z",
+                                "elapsed_seconds": 0,
+                                "admitted_settings": {
+                                    "publication_style": "academic",
+                                    "editorial_attention": "local",
+                                    "include_diagrams": True,
+                                    "automatically_score_paper": False,
+                                },
+                            },
+                        }
+                    )
+                page.reload()
+                papers_heading = page.get_by_role("button", name="Papers", exact=True)
+                expect(papers_heading).to_be_visible()
+                if papers_heading.get_attribute("aria-expanded") == "false":
+                    papers_heading.click()
+                for index, editable in ((3, False), (4, False), (5, True)):
+                    action = page.get_by_role("button", name=f"Paper {index} settings")
+                    expect(action).to_be_visible()
+                    action.click()
+                    modal = page.get_by_role("dialog", name="Paper Settings")
+                    attention = modal.get_by_role("combobox", name="Editorial attention")
+                    expect(attention).to_have_text("Local")
+                    if editable:
+                        expect(attention).to_be_enabled()
+                    else:
+                        expect(attention).to_be_disabled()
+                    page.keyboard.press("Escape")
+                    expect(modal).to_have_count(0)
+                pdf_row = page.locator(f'[data-paper-run="{3:032x}"]')
+                expect(pdf_row).to_be_visible()
+                disclosure = pdf_row.locator(".saved-paper-expand")
+                if disclosure.get_attribute("aria-expanded") == "false":
+                    disclosure.click()
+                pdf_step = pdf_row.locator('[data-paper-step="Generate PDF"]')
+                expect(pdf_step).to_contain_text("Generating PDF")
+                expect(pdf_step.locator(".paper-activity-line")).to_have_text(
+                    re.compile(r"^Pass 2 of 3 · \d+[sm]$")
+                )
+                expect(pdf_row).not_to_contain_text("correcting layout warnings")
+                expect(pdf_row).not_to_contain_text("Checking PDF;")
+                # Deletion acknowledgement is controlled; never modify the archived fixture.
+                # Failure keeps the same row, while success uses the toast's exit timing.
+                deletion_attempts = {"paper": 0, "session": 0}
+
+                def delete_fixture(route, kind):
+                    if route.request.method != "DELETE":
+                        route.fallback()
+                        return
+                    deletion_attempts[kind] += 1
+                    if deletion_attempts[kind] == 1:
+                        route.fulfill(status=403, json={"error": "Fixture removal denied"})
+                    else:
+                        route.fulfill(
+                            json={"removed": True, "session_number": session["session_number"]}
+                        )
+
+                page.route(
+                    "**/api/projects/papers/no-auto-score-fixture?*",
+                    lambda route: delete_fixture(route, "paper"),
+                )
+                page.route(
+                    f"**/api/projects/research-sessions/{session['id']}",
+                    lambda route: delete_fixture(route, "session"),
+                )
+                for kind, target, remove_name in (
+                    (
+                        "paper",
+                        page.locator("[data-paper-id='no-auto-score-fixture']"),
+                        re.compile(r"^Remove Paper 2$"),
+                    ),
+                    (
+                        "session",
+                        page.locator(f'li[data-session-id="{session["id"]}"]'),
+                        re.compile(r"^Remove Session \d+$"),
+                    ),
+                ):
+                    expect(target).to_be_visible()
+                    remove = target.get_by_role("button", name=remove_name)
+                    remove.click()
+                    target.get_by_role("button", name="Confirm", exact=True).click()
+                    expect(target).to_be_visible()
+                    expect(target).not_to_have_attribute("data-removal-pending", "true")
+                    expect(target).not_to_have_attribute("data-removal-phase", "exiting")
+                    assert deletion_attempts[kind] == 1
+                    remove.click()
+                    target.get_by_role("button", name="Confirm", exact=True).click()
+                    expect(target).to_have_attribute("data-removal-phase", "exiting")
+                    animation = target.evaluate(
+                        """el => el.getAnimations().map(a => ({
+                            duration: a.effect.getTiming().duration,
+                            easing: a.effect.getTiming().easing
+                        }))"""
+                    )
+                    assert {"duration": 960, "easing": "ease"} in animation, animation
+                    expect(target).to_have_count(0)
+                    assert deletion_attempts[kind] == 2
+                # Reduced motion removes an accepted row without any animated exit.
+                page.emulate_media(reduced_motion="reduce")
+
+                def reduced_motion_delete(route):
+                    if route.request.method == "DELETE":
+                        route.fulfill(json={"removed": True})
+                    else:
+                        route.fallback()
+
+                page.route(
+                    "**/api/projects/papers/collapse-fixture?*",
+                    reduced_motion_delete,
+                )
+                reduced_row = page.locator("[data-paper-id='collapse-fixture']")
+                expect(reduced_row).to_be_visible()
+                reduced_row.evaluate(
+                    """el => {
+                      const observer = new MutationObserver(() => {
+                        if (el.dataset.removalPhase === 'exiting')
+                          window.__reducedMotionExit = true;
+                      });
+                      observer.observe(el, {attributes: true});
+                    }"""
+                )
+                reduced_row.get_by_role("button", name="Remove Paper 1").click()
+                reduced_row.get_by_role("button", name="Confirm", exact=True).click()
+                expect(reduced_row).to_have_count(0)
+                assert page.evaluate("window.__reducedMotionExit ?? false") is False
                 assert session_file.read_bytes() == baseline, "Disclosure mutated saved session"
                 assert not prohibited, prohibited
                 assert not errors, errors

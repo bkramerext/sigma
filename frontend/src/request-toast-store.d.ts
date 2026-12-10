@@ -1,3 +1,4 @@
+export const REQUEST_TOAST_EXIT_MS: number;
 export type RequestToastPhase = 'visible' | 'exiting';
 export type RequestToast = { id: number; message: string; phase: RequestToastPhase; identity?: string };
 

@@ -339,7 +339,12 @@ with tempfile.TemporaryDirectory(prefix="sigma-t47-browser-") as temporary:
             settings.click()
             options = page.get_by_role("dialog", name="Paper Settings", exact=True)
             expect(options.get_by_role("combobox", name="Publication style")).to_be_visible()
-            expect(options.get_by_role("combobox", name="Editorial attention")).to_be_visible()
+            expect(options.get_by_role("combobox", name="Editorial attention")).to_be_enabled()
+            expect(
+                options.get_by_text(
+                    "Paper generation can be restarted from various steps.", exact=True
+                )
+            ).to_be_visible()
             expect(options.locator("#paper-publication-style-help")).to_have_text(
                 "Academic uses conventional TeX presentation."
             )

@@ -248,6 +248,67 @@ class SavedPaperRewindTests(TestCase):
             self.assertTrue(other["include_diagrams"])
             self.assertIsNone(papers._read_queue_status(self.path))
 
+    def test_duplicate_submission_cannot_replace_admitted_editorial_attention(self) -> None:
+        async def exercise() -> None:
+            async def waiting() -> dict:
+                await asyncio.Event().wait()
+                return {}
+
+            with papers.paper_run_scope(uuid4().hex):
+                first = asyncio.create_task(waiting())
+                second = asyncio.create_task(waiting())
+                try:
+                    local = papers.admission_settings(self.path, {"editorial_attention": "local"})
+                    papers.register_submission(self.path, first, admitted_settings=local)
+                    document = papers.admission_settings(
+                        self.path, {"editorial_attention": "document"}
+                    )
+                    with self.assertRaisesRegex(ProjectError, "already active or queued"):
+                        papers.register_submission(self.path, second, admitted_settings=document)
+                    receipt = papers._read_queue_status(self.path)
+                    assert receipt is not None
+                    self.assertEqual(receipt["admitted_settings"]["editorial_attention"], "local")
+                    self.assertEqual(receipt["status"], "queued")
+                finally:
+                    first.cancel()
+                    second.cancel()
+                    await asyncio.gather(first, second, return_exceptions=True)
+
+        asyncio.run(exercise())
+
+    def test_missing_report_fonts_reject_before_reservation_or_dispatch(self) -> None:
+        body = api.PaperGenerateRequest(
+            path=self.path,
+            expected_project_id=self.view.project.id,
+            expected_binding=self.binding["identity"],
+            expected_snapshot_sha256=papers._snapshot(self.path)[1],
+            publication_style="report",
+        )
+        with (
+            patch.object(api, "require_cloud_inference_binding", return_value=None),
+            patch.object(api.cloud_workspaces, "current", return_value=None),
+            patch.object(api.project_collaboration, "reserve_paper_draft") as reserve,
+            patch.object(api.project_collaboration, "reserve_execution_run") as reserve_run,
+            patch.object(papers, "_generate_impl") as dispatch,
+            patch(
+                "sigma.report_fonts.require_fonts",
+                side_effect=ProjectError("Required Report fonts are missing; run ./sigma setup."),
+            ) as require,
+        ):
+            with self.assertRaisesRegex(ProjectError, "Required Report fonts"):
+                asyncio.run(api.paper_generate_view(body, api.Request({"type": "http"})))
+            reserve.assert_not_called()
+            reserve_run.assert_not_called()
+            dispatch.assert_not_called()
+            self.assertIsNone(papers._read_queue_status(self.path))
+            self.assertIsNone(papers._load_work(self.path))
+            with self.assertRaisesRegex(ProjectError, "Required Report fonts"):
+                asyncio.run(papers.generate(self.path, publication_style="report"))
+            dispatch.assert_not_called()
+            self.assertEqual(require.call_count, 2)
+            papers.require_publication_fonts(self.path, "academic")
+            self.assertEqual(require.call_count, 2)
+
     def test_production_tex_report_roundtrip(self) -> None:
         from sigma import paper_publication_template
 
@@ -994,6 +1055,97 @@ class SavedPaperRewindTests(TestCase):
             self.assertEqual(len(saved["prior_runs"]), 100)
             self.assertEqual(saved["prior_runs"][-1]["provider_calls_attempted"], 4)
             self.assertEqual(saved["provider_calls_total"], 4)
+
+    def test_editorial_attention_admission_preserves_checkpoint_boundary(self) -> None:
+        work = {
+            "editorial_stage_version": 1,
+            "editorial_attention": "none",
+            "optional_stages": {"editorial_revision": "skipped", "scoring": "pending"},
+            "provider_calls": 3,
+            "section_drafts": {"1": {"text": "saved"}},
+        }
+        self.assertEqual(papers._admitted_editorial_attention(work, "document"), "document")
+        self.assertTrue(papers._apply_admitted_editorial_attention(work, "document"))
+        self.assertTrue(work["editorial_two_pass"])
+        self.assertEqual(work["optional_stages"], {"scoring": "pending"})
+        self.assertEqual(work["provider_calls"], 3)
+        self.assertEqual(work["section_drafts"], {"1": {"text": "saved"}})
+        work["editorial_revision"] = {}
+        before = json.dumps(work, sort_keys=True)
+        with self.assertRaisesRegex(ProjectError, "Restart at Write sections"):
+            papers._apply_admitted_editorial_attention(work, "local")
+        self.assertEqual(json.dumps(work, sort_keys=True), before)
+
+    def test_saved_editorial_expansion_preserves_archived_draft(self) -> None:
+        record_path = papers._paper_dir(self.path, create=False) / f"{self.paper_id}.json"
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        record["generation"].update(
+            editorial_stage_version=1,
+            editorial_attention="none",
+            optional_stages={"editorial_revision": "skipped"},
+        )
+        record_path.write_text(json.dumps(record), encoding="utf-8")
+        before = record_path.read_bytes()
+
+        async def rewind(stage: str) -> dict:
+            return await paper_rewind.create(
+                self.path,
+                self.paper_id,
+                self.view.project.id,
+                hashlib.sha256(self.pdf).hexdigest(),
+                stage,
+                auth=self.binding,
+                config=self.config,
+                editorial_attention="document",
+            )
+
+        with papers.paper_run_scope(uuid4().hex):
+            with self.assertRaisesRegex(ProjectError, "Editorial attention changed"):
+                asyncio.run(rewind("validation"))
+            self.assertIsNone(papers._load_work(self.path))
+        with papers.paper_run_scope(uuid4().hex):
+            # A skipped editorial stage may have no saved editorial restart
+            # affordance; writing is always an explicit earlier boundary.
+            asyncio.run(rewind("writing"))
+            saved = papers._load_work(self.path)
+            assert saved is not None
+            self.assertEqual(saved["editorial_attention"], "document")
+            self.assertTrue(saved["editorial_two_pass"])
+            self.assertNotIn("editorial_revision", saved.get("optional_stages", {}))
+            self.assertEqual(saved["provider_calls"], 0)
+            admitted = papers.admission_settings(self.path, {"editorial_attention": "document"})
+            self.assertEqual(admitted["editorial_attention"], "document")
+        self.assertEqual(record_path.read_bytes(), before)
+        self.assertEqual(papers.get_pdf(self.path, self.paper_id), self.pdf)
+
+    def test_unfinished_expansion_requires_earlier_restart_after_validation(self) -> None:
+        run_id = uuid4().hex
+        with papers.paper_run_scope(run_id):
+            _package, work = self._stopped_long_form(run_id)
+            work["editorial_stage_version"] = 1
+            work["editorial_attention"] = "none"
+            work["optional_stages"] = {"editorial_revision": "skipped"}
+            papers._save_work(self.path, work)
+            before = papers._load_work(self.path)
+            with self.assertRaisesRegex(ProjectError, "Restart at Write sections"):
+                papers.admission_settings(self.path, {"editorial_attention": "document"})
+            self.assertEqual(papers._load_work(self.path), before)
+            asyncio.run(
+                papers.restart_unfinished_step(
+                    self.path, self.view.project.id, work["snapshot_sha256"], "writing"
+                )
+            )
+            rewound = papers._load_work(self.path)
+            assert rewound is not None
+            admitted = papers.admission_settings(self.path, {"editorial_attention": "document"})
+            self.assertEqual(admitted["editorial_attention"], "document")
+            self.assertEqual(papers._load_work(self.path), rewound)
+            self.assertTrue(papers._apply_admitted_editorial_attention(rewound, "document"))
+            self.assertTrue(rewound["editorial_two_pass"])
+            self.assertEqual(rewound["plan"], work["plan"])
+            self.assertEqual(rewound["provider_calls_total"], 4)
+            self.assertNotIn("validated_draft", rewound)
+            self.assertNotIn("editorial_revision", rewound.get("optional_stages", {}))
 
     def test_unfinished_proofreading_restart_clears_later_outputs(self) -> None:
         run_id = uuid4().hex

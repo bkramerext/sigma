@@ -687,6 +687,57 @@ def _valid_admitted_settings(value: Any) -> bool:
     )
 
 
+def _admitted_editorial_attention(work: Mapping[str, Any] | None, requested: str | None) -> str:
+    saved = (work or {}).get("editorial_attention", "document")
+    selected = requested or saved
+    if selected not in {"none", "local", "document"}:
+        raise ProjectError("Unknown editorial attention.")
+    if work is None or selected == saved:
+        return selected
+    # Never reinterpret a paid receipt or an already accepted manuscript.
+    if (
+        work.get("editorial_stage_version") != 1
+        or any(
+            work.get(field) is not None
+            for field in (
+                "editorial_revision",
+                "editorial_document",
+                "validated_draft",
+                "proofread_ready",
+                "pdf_checkpoint",
+                "published_paper_id",
+            )
+        )
+        or work.get("editorial_provider_calls", 0)
+        or work.get("editorial_document_calls", 0)
+        or work.get("optional_stages", {}).get("editorial_revision") in {"complete", "failed"}
+    ):
+        raise ProjectError(
+            "Editorial attention changed. Restart at Write sections or an earlier step "
+            "to apply it, or restore the previous attention to Resume."
+        )
+    return selected
+
+
+def _apply_admitted_editorial_attention(work: dict[str, Any], attention: str) -> bool:
+    saved = work.get("editorial_attention", "document")
+    if attention == saved:
+        return False
+    _admitted_editorial_attention(work, attention)
+    work["editorial_attention"] = attention
+    if attention == "document":
+        work["editorial_two_pass"] = True
+    else:
+        work.pop("editorial_two_pass", None)
+    stages = dict(work.get("optional_stages", {}))
+    if attention == "none":
+        stages["editorial_revision"] = "skipped"
+    elif saved == "none" and stages.get("editorial_revision") == "skipped":
+        stages.pop("editorial_revision")
+    work["optional_stages"] = stages
+    return True
+
+
 def admission_settings(path: str, requested: Mapping[str, Any]) -> dict[str, Any]:
     """Freeze the actual configuration of this admission, not another run's preferences."""
     work = _load_work(path)
@@ -702,10 +753,8 @@ def admission_settings(path: str, requested: Mapping[str, Any]) -> dict[str, Any
         "publication_style"
     )
     result["publication_style"] = _admitted_publication_style(work, style)
-    result["editorial_attention"] = (
-        (work or {}).get("editorial_attention")
-        or requested.get("editorial_attention")
-        or "document"
+    result["editorial_attention"] = _admitted_editorial_attention(
+        work, requested.get("editorial_attention")
     )
     if not _valid_admitted_settings(result):
         raise ProjectError("Paper admission settings are invalid.")
@@ -16257,6 +16306,37 @@ def _admitted_publication_style(
     raise ProjectError("Unknown publication style")
 
 
+def require_publication_fonts(path: str, requested: PublicationStyle | None) -> None:
+    """Validate local dependencies before a Report authoring/render admission."""
+    work = _load_work(path)
+    if work and work.get("published_paper_id"):
+        return  # Finishing/scoring an existing PDF does not require the fonts.
+    previous = _read_queue_status(path) or _read_progress_status(path) or {}
+    style = requested or previous.get("admitted_settings", {}).get("publication_style")
+    if _admitted_publication_style(work, style) == "report":
+        from sigma.report_fonts import require_fonts
+
+        require_fonts()
+
+
+def _guard_pdf_only_restart(work: Mapping[str, Any], *, raw_tex_sha256: str | None = None) -> None:
+    """An explicit PDF rewind cannot implicitly authorize new proofreading."""
+    if work.get("unfinished_restart_stage") != "pdf":
+        return
+    if raw_tex_sha256 is None:
+        raise ProjectError(
+            "PDF restart requires the saved typesetting options. "
+            "Restore them or restart at Proofread."
+        )
+    ready = work.get("proofread_ready")
+    if not isinstance(ready, dict) or ready["input_sha256"] != raw_tex_sha256:
+        raise ProjectError(
+            "PDF restart cannot verify the saved typesetting source. "
+            "Proofreading was not repeated. "
+            "Restore the previous rendering options or explicitly restart at Proofread."
+        )
+
+
 def _persist_admitted_publication_style(
     path: str, work: dict[str, Any], style: PublicationStyle
 ) -> None:
@@ -16838,8 +16918,11 @@ async def _generate_impl(
                     "A paper checkpoint exists for different frozen evidence or paper type. Resume using the saved evidence or explicitly restart while preserving prior attempt accounting."
                 )
         if checkpoint is not None:
+            if _apply_admitted_editorial_attention(work, settings["editorial_attention"]):
+                _save_work(path, work)
             _persist_admitted_publication_style(path, work, selected_style)
         if checkpoint is not None and work.get("include_diagrams") != include_diagrams:
+            _guard_pdf_only_restart(work)
             # Render-affecting option changes explicitly invalidate downstream
             # validation/TeX/PDF artifacts, but never paid authoring outputs.
             if not work.get("published_paper_id"):
@@ -17939,6 +18022,7 @@ async def _generate_impl(
             )
             raw_tex_sha256 = hashlib.sha256(tex.encode()).hexdigest()
             ready_proofreading = work.get("proofread_ready")
+            _guard_pdf_only_restart(work, raw_tex_sha256=raw_tex_sha256)
             if (
                 isinstance(ready_proofreading, dict)
                 and ready_proofreading["input_sha256"] != raw_tex_sha256
@@ -18887,6 +18971,7 @@ async def generate(
     current = _generation_tasks.get(key)
     if current is not None and not current.done():
         raise ProjectError("A paper generation is already active for this project")
+    require_publication_fonts(path, publication_style)
     task = asyncio.create_task(
         _generate_impl(
             path,
@@ -19099,6 +19184,10 @@ def preflight(
         else None
     )
     work = existing
+    if work is not None and editorial_attention is not None:
+        # Estimate the next admission without mutating the durable checkpoint.
+        work = dict(work)
+        _apply_admitted_editorial_attention(work, editorial_attention)
     work_state = work if work is not None else (reset_ledger or {})
     same_project_and_snapshot = (
         bool(

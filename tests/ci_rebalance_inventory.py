@@ -180,6 +180,16 @@ def check_ci_rebalance_inventory() -> None:
         '                    "tests/test_publication_audit.py",\n',
         "",
     )
+    # #1317: reverse only the added local Report font setup, preserving the
+    # historical compression setup invariant and baseline digest.
+    tooling = _replace_once(
+        tooling,
+        '            if sys.platform == "darwin":\n'
+        "                steps.append(\n"
+        '                    ["uv", "run", "--locked", "--no-sync", "python", "-m", "sigma.report_fonts"]\n'
+        "                )\n",
+        "",
+    )
     # #1109: reverse only the exact approved local codec provisioning block.
     # Keep the original baseline digest and all other command guards unchanged.
     compression_setup = (

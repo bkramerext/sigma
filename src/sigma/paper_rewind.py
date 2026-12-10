@@ -127,6 +127,15 @@ async def create(
             option["id"] == stage for option in describe(path, paper_id, project_id)["stages"]
         ):
             raise ProjectError("Editorial Revision is not an available restart checkpoint.")
+        saved_attention = source["generation"].get("editorial_attention", "document")
+        if (
+            stage in {"validation", "typesetting"}
+            and editorial_attention is not None
+            and editorial_attention != saved_attention
+        ):
+            raise ProjectError(
+                "Editorial attention changed. Restart at Editorial Revision or Write sections."
+            )
         origin = {
             "paper_id": paper_id,
             "paper_version": paper["paper_version"],
@@ -217,7 +226,11 @@ async def create(
                 if stage in {"started", "writing", "editorial_revision"}
                 else saved_attention
             )
-            if stage == "editorial_revision" and attention == "none":
+            if (
+                stage == "editorial_revision"
+                and attention == "none"
+                and editorial_attention is None
+            ):
                 attention = "local"
             work["editorial_attention"] = attention
             if stage in {"started", "writing", "editorial_revision"} and (

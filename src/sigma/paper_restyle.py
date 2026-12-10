@@ -69,8 +69,15 @@ async def compile_style(
             diagnostics=diagnostics,
         )
     except RuntimeError as exc:
+        hint = papers._paper_pdf_compiler_hint(diagnostics, exc)
+        if hint and hint.startswith("missing TeX font"):
+            hint += (
+                "; run ./sigma setup on macOS or install fonts-noto-core and fonts-lato on Linux"
+            )
+        detail = f" ({hint})" if hint else ""
         raise ProjectError(
-            "Publication style could not be compiled. The accepted source remains unchanged."
+            f"Publication style could not be compiled{detail}. "
+            "The accepted source remains unchanged."
         ) from exc
     if not pdf.startswith(b"%PDF-"):
         raise ProjectError("Publication style produced an invalid PDF.")
@@ -153,13 +160,22 @@ async def create(
         # Idempotent request replay never retypesets or creates another paper.
         if any(item["paper_id"] == request_id for item in papers.list_papers(path)):
             prior = papers.get_paper(path, request_id)
+            revision = prior["generation"].get(
+                "publication_template_revision", paper_publication_template.REPORT_TEMPLATE_REVISION
+            )
+            if style == "report" and revision not in (
+                1,
+                paper_publication_template.REPORT_TEMPLATE_REVISION,
+            ):
+                raise ProjectError("Restyle request has an unknown publication template revision.")
+            prior_key = paper_publication_template.render_key(canonical, style, revision=revision)
             if (
                 prior["generation"].get("restyle_origin") != origin
-                or prior["generation"].get("publication_render_key") != key
+                or prior["generation"].get("publication_render_key") != prior_key
                 or prior["draft"] != original["draft"]
                 or prior["generation"].get("publication_style") != style
                 or prior.get("tex_source")
-                != paper_publication_template.render_tex(canonical, style)
+                != paper_publication_template.render_tex(canonical, style, revision=revision)
             ):
                 raise ProjectError("Restyle request identity was reused for different work.")
             if hashlib.sha256(papers.get_pdf(path, request_id)).hexdigest() != prior["pdf_sha256"]:

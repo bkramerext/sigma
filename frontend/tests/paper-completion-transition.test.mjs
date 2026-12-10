@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { retainPendingRows } from '../src/row-dismissal.ts';
 import {
   displayedPaperNumber,
   hasActualDraftIdentity,
@@ -92,4 +93,17 @@ test('a just-finished Paper 15 does not jump to one of four old unfinished Paper
   assert.equal(shouldAutoSelectUnfinishedPaper(null, false, 4, false), true);
   assert.equal(shouldAutoSelectUnfinishedPaper('paper-15-run', false, 4, false), false);
   assert.equal(shouldAutoSelectUnfinishedPaper(null, true, 4, false), false);
+});
+
+test('pending deletion retains keyed row identity and position through listing refresh', () => {
+  const previous = [5, 4, 3, 2, 1].map(number => ({ id: String(number), number }));
+  const pending = new Set(['4', '2']);
+  const next = [6, 5, 4, 3, 1].map(number => ({ id: String(number), number }));
+  const retained = retainPendingRows(next, previous, pending, row => row.id);
+  assert.deepEqual(retained.map(row => row.number), [6, 5, 4, 3, 2, 1]);
+  assert.equal(retained[2], previous[1]);
+  assert.equal(retained[4], previous[3]);
+  assert.equal(retained[1], next[1]);
+  assert.deepEqual(retainPendingRows(next.filter(row => row.id !== '4'), retained,
+    new Set(['2']), row => row.id).map(row => row.number), [6, 5, 3, 2, 1]);
 });

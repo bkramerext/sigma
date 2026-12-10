@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 from typing import Any, cast
 
 from sigma.research_epistemics import (
@@ -950,7 +951,10 @@ def _safe_tectonic_failure_summary(output: str, exit_status: int) -> str:
             r"file .+ not found|cannot find file|failed to find .*\.sty",
             "missing TeX file or package",
         ),
-        (r"metric \(tfm\) file or installed font not found|font .*not found", "missing TeX font"),
+        (
+            r"metric \(tfm\) file or installed font not found|font .*?(?:not found|cannot be found)",
+            "missing TeX font",
+        ),
         (
             r"not valid utf-8|invalid utf-8|unicode character .*not set up",
             "unsupported text encoding",
@@ -989,6 +993,11 @@ def _compile_pdf(
             raise RuntimeError(
                 f"Research report is too large to typeset ({max_source_bytes} byte source limit). No file was downloaded."
             )
+        # Stage only the exact allowlisted Report faces in the private compiler directory.
+        from sigma import paper_publication_template, report_fonts
+
+        if paper_publication_template.uses_static_fonts(tex):
+            report_fonts.stage_fonts(Path(directory))
         source = os.path.join(directory, "report.tex")
         with open(source, "w", encoding="utf-8") as file:
             file.write(tex)
