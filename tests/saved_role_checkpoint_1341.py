@@ -314,9 +314,7 @@ async def run() -> None:
 
             with (
                 patch.object(research_role_ingress, "dispatch_openai", role_transport),
-                patch.object(
-                    research_role_ingress, "dispatch_vertex_raw", vertex_role_transport
-                ),
+                patch.object(research_role_ingress, "dispatch_vertex_raw", vertex_role_transport),
                 patch.object(rs, "configuration", side_effect=AssertionError("Legacy model")),
             ):
                 await scheduler.run_admitted_portfolio(view.path, operation, select_role)
