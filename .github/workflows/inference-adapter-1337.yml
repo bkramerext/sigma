@@ -1,0 +1,52 @@
+name: B1 inference adapter compatibility
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/sigma/inference_adapter.py'
+      - 'src/sigma/inference_vertex.py'
+      - 'tests/test_inference_vertex_1337.py'
+      - 'tests/test_inference_adapter_1337.py'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/inference-adapter-1337.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - name: Resolve pinned candidate lock
+        run: |
+          uv sync --locked
+          uv lock --check
+          sha256sum pyproject.toml uv.lock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inference-adapter-candidate-lock
+          path: |
+            pyproject.toml
+            uv.lock
+      - name: Offline adapter tests
+        run: |
+          status=0
+          for test in tests/test_inference_adapter_1337.py tests/test_inference_vertex_1337.py; do
+            sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" "$test" || status=1
+          done
+          exit "$status"
+      - name: Lint and format
+        if: always()
+        run: |
+          uv run --locked --no-sync ruff check src/sigma/inference_adapter.py src/sigma/inference_vertex.py tests/test_inference_adapter_1337.py tests/test_inference_vertex_1337.py
+          uv run --locked --no-sync ruff format --check src/sigma/inference_adapter.py src/sigma/inference_vertex.py tests/test_inference_adapter_1337.py tests/test_inference_vertex_1337.py
