@@ -315,9 +315,13 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
                     (usage.cached_input_tokens, current.cached_input_tokens),
                     (usage.reasoning_output_tokens, current.reasoning_output_tokens),
                 )
-                usage_invalid = usage_invalid or current.invalid or any(
-                    prior is not None and new is not None and new < prior
-                    for prior, new in pairs
+                usage_invalid = (
+                    usage_invalid
+                    or current.invalid
+                    or any(
+                        prior is not None and new is not None and new < prior
+                        for prior, new in pairs
+                    )
                 )
                 usage = current
             if "responseId" in event:

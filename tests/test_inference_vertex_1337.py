@@ -26,6 +26,7 @@ from sigma.inference_vertex import (
     NativeContinuation,
     SemanticTurn,
     VertexCapability,
+    _GuardedTransport,
     dispatch_vertex,
     dispatch_vertex_raw,
     semantic_messages,
@@ -440,6 +441,46 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.last_receipt.state, "terminal")
         self.assertTrue(self.last_receipt.usage.invalid)
         self.assertEqual(self.last_receipt.usage.output_tokens, 40)
+
+    def test_wire_receipt_rejects_invalid_candidate_identity_and_finish(self):
+        authority = AsyncMock()
+        token = "fixture-secret"
+        capture = _GuardedTransport(
+            BINDING,
+            CredentialLease(BINDING, {"access_token": token}),
+            authority,
+            LIMITS,
+            CAPABILITY,
+            True,
+            token,
+            httpx2.MockTransport(lambda _: httpx2.Response(200)),
+            "fixture-claim",
+            True,
+            None,
+        )
+        capture.status = 200
+        capture.eof = True
+        first, final = self._frames().split(b"\n\n", 1)
+        for field, value in (
+            ("index", 1),
+            ("index", True),
+            ("index", None),
+            ("finishReason", ""),
+            ("finishReason", None),
+            ("finishReason", False),
+        ):
+            with self.subTest(field=field, value=value):
+                event = json.loads(final[6:])
+                event["candidates"][0][field] = value
+                capture.body = bytearray(
+                    first + b"\n\ndata: " + json.dumps(event).encode() + b"\n\n"
+                )
+                receipt, _, _ = capture.observed()
+                self.assertEqual(receipt.state, "unknown")
+                self.assertEqual(receipt.usage.output_tokens, 40)
+        capture.body = bytearray(self._frames())
+        receipt, reason, model = capture.observed()
+        self.assertEqual((receipt.state, reason, model), ("terminal", "STOP", BINDING.model))
 
     async def test_stream_decreasing_usage_is_invalid(self):
         first, last = self._frames().split(b"\n\n", 1)
