@@ -345,7 +345,9 @@ async def run(*, interrupt: bool = False) -> None:
                         else:
                             raise AssertionError("Stopped worker did not cancel")
                         try:
-                            await scheduler.run_admitted_portfolio(view.path, operation, select_role)
+                            await scheduler.run_admitted_portfolio(
+                                view.path, operation, select_role
+                            )
                         except ProjectError as exc:
                             assert "explicit attempt reconciliation" in str(exc)
                         else:
@@ -632,7 +634,9 @@ async def run(*, interrupt: bool = False) -> None:
             if interrupt:
                 print("PASS stopped scheduler unknown hold, no replay, recipient continuation")
             else:
-                print("PASS actual scheduler, project fence, B3 checkpoint and fresh recipient payer")
+                print(
+                    "PASS actual scheduler, project fence, B3 checkpoint and fresh recipient payer"
+                )
             print("NOT COVERED: production registration, full paper orchestration and authority")
     finally:
         ledger.doCleanups()
