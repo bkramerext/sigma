@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -209,6 +211,124 @@ class AttemptReceipt:
 
 
 @dataclass(frozen=True, repr=False)
+class InferenceObservation:
+    """Credential-free attempt metadata, never accepted domain output.
+
+    Response content is explicitly unavailable: arbitrary provider bodies may
+    echo secrets or sensitive context. Domain output is returned separately.
+    """
+
+    binding: InferenceBinding
+    claim_id: str
+    request_sha256: str
+    request_bytes: int
+    receipt: AttemptReceipt
+    terminal_reason: str | None
+    provider_request_id: str | None
+    retry_after_seconds: float | None = None
+    response_bytes: bytes | None = field(default=None, repr=False)
+
+
+class IncompleteInference(ProjectError):
+    """Proven incomplete terminal; never a successful domain result."""
+
+    def __init__(self, family: Family, reason: str, partial_text: str) -> None:
+        super().__init__("Provider returned incomplete output; no result was accepted.")
+        self.family = family
+        self.reason = reason
+        self.partial_text = partial_text
+
+
+def _safe_id(value: object) -> str | None:
+    return (
+        value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value) else None
+    )
+
+
+def _emit_observation(
+    callback: Callable[[InferenceObservation], None] | None,
+    wire: WireAdmission,
+    claim_id: str,
+    receipt: AttemptReceipt,
+    reason: str | None,
+    provider_request_id: str | None,
+    retry_after_seconds: float | None = None,
+) -> None:
+    # Durable settlement is authoritative; this synchronous diagnostic hook
+    # must not replace a provider error or cancellation with a callback error.
+    if callback is not None:
+        try:
+            callback(
+                InferenceObservation(
+                    wire.binding,
+                    claim_id,
+                    wire.body_sha256,
+                    wire.body_bytes,
+                    receipt,
+                    reason,
+                    _safe_id(provider_request_id),
+                    retry_after_seconds,
+                )
+            )
+        except (Exception, asyncio.CancelledError):  # noqa: BLE001 - isolate diagnostic callback failures
+            logging.getLogger(__name__).warning("Inference observation callback failed.")
+
+
+def _safe_retry_after(value: object) -> float | None:
+    if not isinstance(value, str) or len(value) > 32:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        return None
+    return seconds if math.isfinite(seconds) and 0 <= seconds <= 3600 else None
+
+
+def _assert_credential_absent(body: bytes, secret: str) -> None:
+    """Exclude the actual selected credential from exact JSON wire and decoded strings."""
+    if not secret:
+        return
+    message = "Selected inference credential is present in request content."
+    if secret.encode() in body:
+        raise ProjectError(message)
+    pending: list[Any] = [json.loads(body)]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, str):
+            if secret in value:
+                raise ProjectError(message)
+        elif isinstance(value, dict):
+            pending.extend(value.keys())
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+
+
+def _partial_openai_text(raw: Mapping[str, Any], limit: int) -> str:
+    output = raw.get("output")
+    if not isinstance(output, list):
+        return ""
+    chunks = []
+    for item in output:
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        content = item.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if (
+                isinstance(part, dict)
+                and part.get("type") == "output_text"
+                and isinstance(part.get("text"), str)
+            ):
+                chunks.append(part["text"])
+    text = "".join(chunks)
+    if len(text.encode()) > limit:
+        raise ProjectError("Partial response exceeds configured limit.")
+    return text
+
+
+@dataclass(frozen=True, repr=False)
 class CredentialLease:
     """Ephemeral authority-issued credential; never a persisted request field."""
 
@@ -355,6 +475,7 @@ async def dispatch_openai(
     authority: AttemptAuthority,
     transport: httpx.AsyncBaseTransport | None = None,
     on_text_delta: Callable[[str], None] | None = None,
+    on_observation: Callable[[InferenceObservation], None] | None = None,
 ) -> dict[str, Any]:
     """One exact legacy dispatch. Credentials never leave the selected transport.
 
@@ -388,12 +509,22 @@ async def dispatch_openai(
     token = credential.get("token")
     if not prepared.personal_worker and (not isinstance(token, str) or not token):
         raise ProjectError("Inference credential unavailable.")
+    if isinstance(token, str):
+        _assert_credential_absent(wire.body, token)
+    worker_binding = credential.get("worker_binding")
+    if isinstance(worker_binding, str):
+        _assert_credential_absent(wire.body, worker_binding)
     receipt = AttemptReceipt("unknown")
+    terminal_reason = None
+    provider_request_id = None
+    retry_after_seconds = None
     admission_started = False
+    admitted = False
     try:
         async with asyncio.timeout_at(deadline):
             admission_started = True
             await authority.before_dispatch(wire, lease, claim_id)
+            admitted = True
             if prepared.personal_worker:
                 raw = await model_dispatch.private_response_if_selected(
                     credential,
@@ -426,6 +557,10 @@ async def dispatch_openai(
                     ) as response,
                 ):
                     receipt = AttemptReceipt("unknown", http_status=response.status_code)
+                    provider_request_id = _safe_id(response.headers.get("x-request-id"))
+                    if provider_request_id and token in provider_request_id:
+                        provider_request_id = None
+                    retry_after_seconds = _safe_retry_after(response.headers.get("retry-after"))
                     if response.status_code == 200 and prepared.stream:
                         raw = await completed(
                             response,
@@ -433,6 +568,7 @@ async def dispatch_openai(
                             max_stream_bytes=limits.max_response_bytes,
                             max_text_bytes=limits.max_response_bytes,
                             on_text_delta=on_text_delta,
+                            return_incomplete=True,
                         )
                     else:
                         body = await _read_response(response, limits.max_response_bytes)
@@ -445,14 +581,36 @@ async def dispatch_openai(
                         receipt = AttemptReceipt("unknown", openai_usage(raw), response.status_code)
                         if response.status_code != 200:
                             failure(response.status_code, raw, mode, guard)
-            terminal = raw.get("status") in ("completed", "failed", "incomplete")
+            status = raw.get("status")
+            terminal = (
+                status in ("completed", "failed", "incomplete")
+                and raw.get("model") == binding.model
+            )
+            terminal_reason = status if terminal else None
             receipt = AttemptReceipt(
                 "terminal" if terminal else "unknown", openai_usage(raw), receipt.http_status
             )
     finally:
         if admission_started:
             await _finish(authority, binding, receipt, claim_id)
+        if admitted:
+            _emit_observation(
+                on_observation,
+                wire,
+                claim_id,
+                receipt,
+                terminal_reason,
+                provider_request_id,
+                retry_after_seconds,
+            )
     # Settlement precedes domain acceptance, even for malformed output.
+    if receipt.state == "terminal" and raw.get("status") == "incomplete":
+        details = _mapping(raw.get("incomplete_details"))
+        reason = details.get("reason")
+        if raw.get("model") == binding.model and reason == "max_output_tokens":
+            raise IncompleteInference(
+                "openai", reason, _partial_openai_text(raw, limits.max_response_bytes)
+            )
     if raw.get("status") != "completed" or raw.get("model") != binding.model:
         raise ProjectError("Inference response did not complete for the selected model.")
     output = raw.get("output")
