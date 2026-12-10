@@ -26,18 +26,18 @@ def attempt(
     model: str = "legacy",
     **changes: Any,
 ) -> Attempt:
-    fields: dict[str, Any] = dict(
-        operation=operation,
-        connection=connection,
-        provider=provider,
-        model=model,
-        principal="user-a",
-        project="project-a",
-        outcome="completed",
-        spend="known",
-        accepted=True,
-        dispatches=1,
-    )
+    fields: dict[str, Any] = {
+        "operation": operation,
+        "connection": connection,
+        "provider": provider,
+        "model": model,
+        "principal": "user-a",
+        "project": "project-a",
+        "outcome": "completed",
+        "spend": "known",
+        "accepted": True,
+        "dispatches": 1,
+    }
     fields.update(changes)
     return Attempt(**fields)
 
@@ -61,27 +61,19 @@ CASES = {
         attempt("first", "vertex-a", "vertex", "fixture-gemini"),
         attempt("second", "vertex-b", "vertex", "fixture-gemini"),
     ),
-    "account_isolation": (
-        rejected("foreign_account", "denied", principal="user-b", dispatches=0),
-    ),
+    "account_isolation": (rejected("foreign_account", "denied", principal="user-b", dispatches=0),),
     "project_isolation": (
         rejected("foreign_project", "denied", project="project-b", dispatches=0),
     ),
-    "foreign_opaque_continuation": (
-        rejected("foreign_continuation", "denied", dispatches=0),
-    ),
-    "explicit_connection_unavailable": (
-        rejected("unavailable", "denied", dispatches=0),
-    ),
+    "foreign_opaque_continuation": (rejected("foreign_continuation", "denied", dispatches=0),),
+    "explicit_connection_unavailable": (rejected("unavailable", "denied", dispatches=0),),
     "http_429": (rejected("throttle", "throttled"),),
     "http_404": (rejected("missing_model", "unavailable"),),
     "timeout": (uncertain("timeout", "timeout"),),
     "stream_interrupted": (uncertain("stream", "interrupted"),),
     "cancel_before_dispatch": (rejected("cancel", "cancelled", dispatches=0),),
     "cancel_after_dispatch": (uncertain("cancel", "cancelled"),),
-    "invalid_structured_output": (
-        attempt("invalid", outcome="invalid_output", accepted=False),
-    ),
+    "invalid_structured_output": (attempt("invalid", outcome="invalid_output", accepted=False),),
     "ambiguous_resume": (uncertain("resume", "interrupted"),),
     "accepted_resume": (attempt("resume"),),
 }
@@ -92,7 +84,7 @@ def verify(case: str, observed: object) -> None:
     if case not in CASES:
         raise AssertionError("Unknown acceptance case")
     if not isinstance(observed, list):
-        raise AssertionError("Observation must be a list of logical operations")
+        raise TypeError("Observation must be a list of logical operations")
     expected = CASES[case]
     if len(observed) != len(expected):
         raise AssertionError("Missing or additional operation")

@@ -40,11 +40,14 @@ Coordinator arbitration. D owns acceptance fixtures, not production code.
 | I23 | api.py:344 `require_cloud_inference_binding`, 999 Q&A, 1467 score, 1489 ELI5, 1593 generate, 2411 start, 2476 control, 3087/3100/3213/3284 strategy, 3866 chat, 3918 chat supervisor | B2/B3/B4; actual API routes plus CLI and browser entry points must converge; no authorization bypass |
 | I24 | frontend/src/ai-connection.tsx, model-display.ts, main.tsx; persisted project/session/paper model controls and connection selection | A3/B4/C; provider menu, explicit preference, availability, four entries, account/project confirmation, model/effort compatibility |
 
-Additional audit required: inspect the full CLI, API dispatch/config
-and UI call chains, evaluation scripts (rq_live_review, RQ harnesses,
-supervisor_evaluation, score_packet_experiment), all storage/export
-serializers and pricing/capability references, and each direct HTTP or
-SDK call that survives a repository-wide scan. The above is a
+| I25 | rq_live_calibration.py:872 `run_unaided_slot`, 908 reservation, 915 wire hash, 925 credential check, 936 direct OpenAI HTTP, 1066 paired path, 1145 start_session, 1382 persisted request hash verification | B1/B2/B4; explicit bounded evaluation runner, no implicit general-provider support or funding fallback; preserve native exact wire and sealed receipt verification |
+| I26 | rq_historical_runner.py:215 `run_historical_calibration` delegates to rq_live_calibration; rq_matched_workflow.py:339, rq_live_review.py, score_packet_experiment.py, supervisor_evaluation.py, t39_evaluation.py | C/B2; experiment/comparator/review tooling; distinguish offline scoring/packet construction from explicitly live execution |
+| I27 | chatgpt_auth.py:25 OpenAI resource, 709 disconnect; cloud_personal.py:10 `auth_context`; personal_browser.py, personal_browser_proxy.py:203 private socket connect | A1/B1/B4; existing provider authorization and private worker isolation, not the general Google SIGMA identity; retain scoped transport and disconnect semantics |
+| I28 | cli.py:194 `main`, research_batch.py:367 `run`; research_literature.py:351 `delivery` | B2/B3/C; CLI/batch and evidence-delivery entrypoints; inspect delegated execution rather than treating metadata lookup as an LLM call |
+
+Additional audit required: classify the full CI-generated source sweep,
+inspect all storage/export serializers and pricing/capability references,
+and each direct HTTP or SDK call that survives the scan. The above is a
 source-inspected migration seed, not an exhaustive negative assertion.
 On a checkout, start with:
 
@@ -132,8 +135,16 @@ Before wider execution, verify each fixture's environment setup and
 ensure no accidental real funding connection. Record baseline and
 candidate SHAs, actual test commands, exit codes, exact synthetic
 wire digests or equivalent durable replay evidence, and comparison.
-Existing verify.yml runs provider_replay.py and curation transport;
-new suite registration is Coordinator-owned, not silently changed here.
+Existing verify.yml runs provider_replay.py and curation transport.
+Coordinator authorized registration in message 20261210092502. The
+existing Part 5 replay now runs through a thin evidence wrapper that
+executes the unchanged strict replay main and captures only validated
+synthetic request digests, response status and content type from
+integration tapes. The source identifier sweep and oracle self-test
+run in the same shard. The artifact contains no raw prompts or responses.
+Generated digest values may vary across fresh runs because fixture IDs
+and clocks vary; strict replay equivalence is within each recorded run,
+not fabricated byte equality across different runs.
 
 ## Provider-neutral observation harness
 
@@ -188,17 +199,36 @@ responses do not waive actual production dispatch/admission/storage.
 
 ## Current evidence and gates
 
-- Source inspected at pinned baseline for named seams above. Full
-  source sweep and exact per-consumer coverage remain incomplete.
-- Standalone standard-library harness executed locally: 15 fixture
-  scenarios and 215 rejected mutations, including all fields and
-  missing/extra observations. This is oracle validation only.
-- Repository checkout and locked dependencies unavailable locally;
-  full baseline commands, runtime wire hashes and real integration
-  not executed. No paid calls or deployment. CI and independent
-  review pending; do not mark #1336 complete based on the oracle.
-- Coordinator: authorize/add appropriate CI registration and obtain
-  actual baseline run before domain migration. Confirm shared request/
-  observation binding with #1333, then arrange B1/B2/B3/B4 product
-  tests and C integrated acceptance. No production interface changes
-  in this branch.
+- Source inspected at pinned baseline for 28 named seams. Complete
+  classification of the repository-wide identifier sweep and exact
+  per-consumer coverage remain outstanding.
+- Standalone standard-library harness executed locally on original
+  PR head: 15 fixture scenarios and 215 rejected mutations. This is
+  oracle validation only. Ruff subsequently identified two lint and
+  formatting issues; exact logged corrections included in this batch.
+- Actual baseline: original PR head
+  `603046ac9942b7f5b4da19af49da5b922e07d884`, tested merge
+  `f126c509d0d17c104c5aa7b1e3e6150931cc9b43` into pinned main.
+  [SIGMA verification](https://github.com/bkramerext/sigma/actions/runs/48602933503)
+  passed all eight shards and real PDF acceptance;
+  [Browser verification](https://github.com/bkramerext/sigma/actions/runs/48602933348)
+  passed. Part 5 [strict replay job](https://github.com/bkramerext/sigma/actions/runs/48602933503/job/149354013205)
+  executed the exact command above: endpoint/order/exhaustion/network
+  guard, production session dispatch and acceptance, archival migration,
+  concurrent streamed role requests and rejection/retry, persisted
+  pause/resume, Supervisor wire replay and out-of-order settlement
+  all reported PASS. Sponsored fake-HTTP admission, unknown failure
+  holds and cross-workspace isolation also reported PASS in that job.
+  No product code differed from pinned main at this head.
+  [Ruff](https://github.com/bkramerext/sigma/actions/runs/48602933309)
+  failed only on the new oracle, not production source.
+- Newly registered evidence wrapper and source sweep await exact-head
+  CI. Full per-fixture results and actual wire artifact not yet
+  obtained; no paid calls or deployment. Independent review pending.
+- Coordinator provisionally approved shared seam per mailbox:
+  opaque connection/model/effort, separate stable SIGMA and inference
+  principal, project/funding binding, provider family distinct from
+  connection kind, credential generation means revocation/rebind not
+  refresh. Coordinate with Red on adapter behavior observations.
+  Do not claim Wave B/C acceptance from baseline or oracle checks.
+  No production interface changes in this branch.
