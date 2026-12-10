@@ -47,7 +47,7 @@ RouteResolver = Callable[[RoleIdentity], Awaitable[ingress.ResearchRoleRoute]]
 
 @dataclass(frozen=True)
 class AdmittedSelection:
-    """Trusted selection metadata for a queued start; no credentials or authority."""
+    """Trusted sponsored API-key selection metadata; never dispatch authority."""
 
     connection_id: str
     model: str
@@ -129,7 +129,7 @@ async def run_admitted_portfolio(path: str, session_id: str, resolver: RouteReso
             if existing is not None and not existing.done():
                 raise ProjectError("Research worker already owns this session.")
             if record["status"] not in {"queued", "running"} or any(
-                step.get("status") in {"running", "interrupted", "incomplete"}
+                step.get("status") != "completed"
                 for step in record["steps"]
             ):
                 raise ProjectError("Research restart requires explicit attempt reconciliation.")
