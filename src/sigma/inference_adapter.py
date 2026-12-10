@@ -536,8 +536,7 @@ async def dispatch_openai(
     if isinstance(worker_binding, str):
         _assert_credential_absent(wire.body, worker_binding)
     if prepared.personal_worker and (
-        not isinstance(worker_binding, str)
-        or not re.fullmatch(r"[0-9a-f]{64}", worker_binding)
+        not isinstance(worker_binding, str) or not re.fullmatch(r"[0-9a-f]{64}", worker_binding)
     ):
         raise ProjectError("Invalid Personal worker binding.")
     receipt = AttemptReceipt("unknown")

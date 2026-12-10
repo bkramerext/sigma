@@ -524,6 +524,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 RAW,
             )
             worker.assert_awaited_once()
+            assert worker.await_args is not None
             args, kwargs = worker.await_args
             self.assertEqual(args, (credential, payload))
             self.assertGreaterEqual(kwargs["timeout_seconds"], 1)
@@ -564,6 +565,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 await dispatch_openai(prepared, limits=LIMITS, authority=authority), RAW
             )
             rpc.assert_awaited_once()
+            assert rpc.await_args is not None
             args = rpc.await_args.args
             self.assertEqual(args[:3], (principal, "POST", "/v1/response"))
             self.assertEqual(args[3]["expected_binding"], worker_binding)
