@@ -9308,7 +9308,9 @@ async def start_session(
         if preview_only:
             from sigma.openai_connection import AuthContext
 
-            credential = AuthContext(token="", mode="api_key", status="connected", identity="api_key")
+            credential = AuthContext(
+                token="", mode="api_key", status="connected", identity="api_key"
+            )
         elif arm_marker is not None:
             credential = await _bounded_arm_credential(arm_marker, require_claim=False)
         else:
@@ -9649,7 +9651,9 @@ async def start_session(
                 "tokens_reserved": 0,
                 "maximum_estimated_cost_usd": limits["maximum_estimated_cost_usd"],
                 "funding_source": (
-                    _funding_source_for(credential) if credential is not None else "sponsored_chatgpt"
+                    _funding_source_for(credential)
+                    if credential is not None
+                    else "sponsored_chatgpt"
                 ),
                 "cloud_sponsored": (
                     not admitted and cloud_research.billing_enabled() and not personal_worker

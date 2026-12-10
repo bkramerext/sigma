@@ -129,8 +129,7 @@ async def run_admitted_portfolio(path: str, session_id: str, resolver: RouteReso
             if existing is not None and not existing.done():
                 raise ProjectError("Research worker already owns this session.")
             if record["status"] not in {"queued", "running"} or any(
-                step.get("status") != "completed"
-                for step in record["steps"]
+                step.get("status") != "completed" for step in record["steps"]
             ):
                 raise ProjectError("Research restart requires explicit attempt reconciliation.")
             rs._tasks[session_id] = task
