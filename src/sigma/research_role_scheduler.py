@@ -302,23 +302,24 @@ async def _admitted_role_with_capacity(
 ) -> bool:
     # The fair capacity wait precedes fresh routing and any durable attempt.
     async with state_lock:
-        record = rs._read(path, session_id)
-        execution = require_admitted_session(record, path)
-        branch = _branch(record, strategy_id)
-        if rs._call_timeout_seconds(record) <= 0 and record["status"] not in TERMINAL:
-            branch.update(
-                status="ended", current_action="Time limit", reason="Session deadline reached."
+        with project_write_lock(path):
+            record = rs._read(path, session_id)
+            execution = require_admitted_session(record, path)
+            branch = _branch(record, strategy_id)
+            if rs._call_timeout_seconds(record) <= 0 and record["status"] not in TERMINAL:
+                branch.update(
+                    status="ended", current_action="Time limit", reason="Session deadline reached."
+                )
+                rs._save(path, record)
+                return False
+            if not _slot_ready(record, branch, role, cycle):
+                return False
+            if rs._stop_advisory_requested(record, path):
+                rs._save(path, record)
+                return False
+            identity = RoleIdentity(
+                path, record["project_id"], session_id, strategy_id, role, cycle, str(uuid4())
             )
-            rs._save(path, record)
-            return False
-        if not _slot_ready(record, branch, role, cycle):
-            return False
-        if rs._stop_advisory_requested(record, path):
-            rs._save(path, record)
-            return False
-        identity = RoleIdentity(
-            path, record["project_id"], session_id, strategy_id, role, cycle, str(uuid4())
-        )
     # Resolve fresh provider/model and explicit limits for each physical role.
     route = await execution.resolver(identity)
     binding = route.binding
@@ -440,7 +441,9 @@ async def _admitted_role_with_capacity(
                         branch.update(
                             status="paused",
                             current_action="Paused · provider attempt",
-                            reason="Provider attempt was not accepted; explicit recovery is required.",
+                            reason=(
+                                "Provider attempt was not accepted; explicit recovery is required."
+                            ),
                         )
                     _finish_step(record)
                     rs._save(path, record)
