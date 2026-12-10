@@ -1,0 +1,199 @@
+"""Detached server-side selection and project admission resolver.
+
+Only trusted domain callers construct AttemptRequest; no API request DTO.
+Exact project path authorization and the domain's execution lease must be
+held through intent commit. No selection from archived project history.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Literal
+from uuid import uuid4
+
+from sigma import cloud_auth, cloud_workspaces, projects
+from sigma.inference_adapter import AttemptAuthority, InferenceBinding, WireAdmission
+from sigma.provider_admission import AdmissionPolicy
+from sigma.provider_lifecycle import BrowserAuthority, GeminiAttemptAuthority
+from sigma.provider_openai_authority import OpenAIAttemptAuthority
+from sigma.provider_pricing import reviewed_openai_bounds
+from sigma.provider_router import (
+    SelectedProvider,
+    SnapshotFence,
+    VerifiedSession,
+    read_selection,
+)
+from sigma.provider_settings import ProviderSettings
+
+
+@dataclass(frozen=True)
+class AttemptRequest:
+    project_id: str
+    project_path: str
+    job_id: str
+    operation_id: str
+    call_limit: int
+    token_limit: int
+    cost_limit: Decimal | None
+    cost_scope: Literal["all_provider", "metered"]
+
+
+@dataclass(frozen=True)
+class AdmittedRoute:
+    binding: InferenceBinding
+    authority: AttemptAuthority
+
+
+def binding_for(
+    browser: BrowserAuthority, selected: SelectedProvider, request: AttemptRequest
+) -> InferenceBinding:
+    scope = selected.scope
+    if scope.owner != browser.owner or scope.connection_id != selected.connection_id:
+        raise projects.ProjectError("Selected provider scope changed.")
+    if selected.kind == "gemini":
+        return InferenceBinding(
+            browser.owner,
+            request.project_id,
+            request.operation_id,
+            uuid4().hex,
+            scope.connection_id,
+            "vertex",
+            "gemini",
+            "google_project",
+            scope.inference_principal,
+            scope.billing_project,
+            scope.location,
+            scope.authorization_generation,
+            selected.model,
+            selected.effort,
+        )
+    if selected.kind == "chatgpt":
+        return InferenceBinding(
+            browser.owner,
+            request.project_id,
+            request.operation_id,
+            uuid4().hex,
+            scope.connection_id,
+            "openai",
+            "chatgpt",
+            "personal",
+            scope.inference_principal,
+            None,
+            None,
+            scope.authorization_generation,
+            selected.model,
+            selected.effort,
+        )
+    return InferenceBinding(
+        browser.owner,
+        request.project_id,
+        request.operation_id,
+        uuid4().hex,
+        scope.connection_id,
+        "openai",
+        "chatgpt_sponsored",
+        "sponsored",
+        scope.inference_principal,
+        None,
+        None,
+        scope.authorization_generation,
+        selected.model,
+        selected.effort,
+    )
+
+
+class RouteResolver:
+    """Domain-specific authority consumes fresh reviewed selection.
+
+    The domain supplies a lock-held project authorization callback, NOT merely
+    an ACL lookup. Until that project/lease fence is implemented and reviewed,
+    no domain registration is allowed. The resolver never switches billing.
+    """
+
+    def __init__(
+        self,
+        browser: BrowserAuthority,
+        store: ProviderSettings,
+        snapshot: SnapshotFence,
+        policy_factory: Callable[
+            [AttemptRequest, WireAdmission, cloud_auth.Principal], AdmissionPolicy
+        ],
+    ) -> None:
+        self.browser = browser
+        self.store = store
+        self.snapshot = snapshot
+        self.policy_factory = policy_factory
+
+    async def selection(self, project_id: str, project_path: str) -> SelectedProvider:
+        # Read-only preflight, same verified project identity; no attempt ID.
+        view = projects.inspect_project(project_path)
+        if view.project.id != project_id:
+            raise projects.ProjectError("Project identity changed.")
+        return await read_selection(
+            self.store,
+            self.snapshot,
+            VerifiedSession(self.browser.owner, self.browser.generation),
+        )
+
+    async def route(self, request: AttemptRequest) -> AdmittedRoute:
+        selection = await self.selection(request.project_id, request.project_path)
+        binding = binding_for(self.browser, selection, request)
+
+        def policy(wire: WireAdmission, principal: cloud_auth.Principal) -> AdmissionPolicy:
+            if wire.binding != binding:
+                raise projects.ProjectError("Inference binding changed.")
+            result = self.policy_factory(request, wire, principal)
+            if (
+                result.job_id != request.job_id
+                or result.call_limit != request.call_limit
+                or result.token_limit != request.token_limit
+                or result.cost_limit != request.cost_limit
+                or result.cost_scope != request.cost_scope
+            ):
+                raise projects.ProjectError("Provider budget policy changed.")
+            return result
+
+        authority: AttemptAuthority
+        if binding.family == "vertex":
+            authority = GeminiAttemptAuthority(self.browser, policy)
+        else:
+            authority = OpenAIAttemptAuthority(self.browser, policy)
+        return AdmittedRoute(binding, authority)
+
+
+def reviewed_policy(
+    browser: BrowserAuthority,
+    request: AttemptRequest,
+    wire: WireAdmission,
+    principal: cloud_auth.Principal,
+) -> AdmissionPolicy:
+    """Pure quota policy after independent project/execution authorization.
+
+    Only reviewed OpenAI exact-wire bounds are implemented. Vertex is
+    unavailable pending reviewed complete billing and capability evidence.
+    """
+    workspace = cloud_workspaces.current()
+    if (
+        workspace is None
+        or workspace.verified_subject != browser.owner
+        or principal.subject != browser.owner
+        or wire.binding.project != request.project_id
+        or wire.binding.operation_id != request.operation_id
+    ):
+        raise projects.ProjectError("Provider project authority changed.")
+    bounds = reviewed_openai_bounds(wire)
+    return AdmissionPolicy(
+        request.job_id,
+        workspace.workspace_id,
+        bounds.input_tokens,
+        bounds.output_tokens,
+        request.call_limit,
+        request.token_limit,
+        request.cost_limit,
+        bounds.tariff,
+        True,
+        request.cost_scope,
+        browser.generation,
+    )
