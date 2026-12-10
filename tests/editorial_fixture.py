@@ -67,10 +67,19 @@ class EditorialFixture:
                     "same",
                 ),
                 "categories": [
-                    {"category": category, "preference": "same", "before": [], "after": [],
-                     "introduced": [], "reason": "No observed defect."}
+                    {
+                        "category": category,
+                        "preference": "same",
+                        "before": [],
+                        "after": [],
+                        "introduced": [],
+                        "unique_a": [],
+                        "reason": "No observed defect.",
+                    }
                     for category in prose_policy.ANTIPATTERNS
                 ],
+                "identity_control": "same",
+                "omission_control": "material_loss",
                 "reason": "The deterministic fixture retains the original manuscript.",
             }
         elif name == "diagnosis":

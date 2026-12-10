@@ -7330,10 +7330,10 @@ def test_native_prose_repair_preserves_covered_disclosure_in_local_and_document(
                 assert record["draft"] == document["candidate"]
 
 
-
 def test_manuscript_editorial_fresh_and_archived_restart_use_two_requests() -> None:
     """Exercise the actual publication entry and rewind, not just the editor helper."""
-    from sigma import paper_manuscript_revision as manuscript, paper_rewind, prose_policy
+    from sigma import paper_manuscript_revision as manuscript
+    from sigma import paper_rewind, prose_policy
 
     with TemporaryDirectory() as temporary:
         path = str(Path(temporary) / "manuscript-editorial.sigma")
@@ -7366,8 +7366,10 @@ def test_manuscript_editorial_fresh_and_archived_restart_use_two_requests() -> N
                     ]
                 ), settings["model"]
             if response_model is manuscript.ManuscriptReview:
-                before = manuscript.reading_text(value["original"])
-                after = manuscript.reading_text(value["candidate"])
+                path_a = manuscript.reading_text(value["path_a"])
+                path_b = manuscript.reading_text(value["path_b"])
+                is_b = path_a.count(body) == 2
+                before, after = (path_a, path_b) if is_b else (path_b, path_a)
                 assert before.count(body) == 2
                 assert after.count(body) == 1
                 categories = [
@@ -7377,11 +7379,12 @@ def test_manuscript_editorial_fresh_and_archived_restart_use_two_requests() -> N
                         before=[heading] if category == "clever_heading" else [],
                         after=[],
                         introduced=[],
+                        unique_a=[heading] if category == "clever_heading" else [],
                         reason="The concrete heading describes the evidence.",
                     )
                     for category in prose_policy.ANTIPATTERNS
                 ]
-                return response_model(
+                review = response_model(
                     fidelity=True,
                     material_losses=[],
                     quality=manuscript.Quality(
@@ -7392,18 +7395,28 @@ def test_manuscript_editorial_fresh_and_archived_restart_use_two_requests() -> N
                         persuasive_force="same",
                     ),
                     categories=categories,
+                    identity_control="same",
+                    omission_control="material_loss",
                     reason="The candidate retains the finding and removes duplication.",
-                ), settings["model"]
+                )
+                return manuscript.orient_review(review, is_b), settings["model"]
             return await fixture.structured_provider(
-                value, binding, settings,
-                schema_name=schema_name, response_model=response_model, **kwargs
+                value,
+                binding,
+                settings,
+                schema_name=schema_name,
+                response_model=response_model,
+                **kwargs,
             )
 
         def generate(attention):
             return asyncio.run(
                 papers.generate(
-                    path, account["identity"], view.project.id,
-                    automatically_score_paper=False, editorial_attention=attention,
+                    path,
+                    account["identity"],
+                    view.project.id,
+                    automatically_score_paper=False,
+                    editorial_attention=attention,
                 )
             )
 
@@ -7419,7 +7432,8 @@ def test_manuscript_editorial_fresh_and_archived_restart_use_two_requests() -> N
             assert record["draft"] == receipt["candidate"]
             assert record["generation"]["editorial_provider_calls"] == 2
             assert [name for name in calls if name.startswith("sigma_editorial_")] == [
-                "sigma_editorial_manuscriptedits", "sigma_editorial_manuscriptreview"
+                "sigma_editorial_manuscriptedits",
+                "sigma_editorial_manuscriptreview",
             ]
 
         with (
@@ -7442,8 +7456,13 @@ def test_manuscript_editorial_fresh_and_archived_restart_use_two_requests() -> N
             before_writing = len(writing)
             asyncio.run(
                 paper_rewind.create(
-                    path, baseline["paper_id"], view.project.id, archived["pdf_sha256"],
-                    "editorial_revision", auth=account, config=config,
+                    path,
+                    baseline["paper_id"],
+                    view.project.id,
+                    archived["pdf_sha256"],
+                    "editorial_revision",
+                    auth=account,
+                    config=config,
                     editorial_attention="local",
                 )
             )

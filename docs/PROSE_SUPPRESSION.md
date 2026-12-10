@@ -89,6 +89,17 @@ judges fidelity, consequential coverage and five reader-quality dimensions.
 Exact example counts are observations, not exhaustive detector counts.
 
 The compact 90 KB wire budget follows the existing transfer campaign bound.
+The author receives the exact remaining candidate-byte capacity; an oversized
+proposal is projected again within that capacity, retaining fitting atomic
+edits rather than silently abandoning the comparison. The reviewer sees
+counterbalanced anonymous A/B paths, two inexpensive calibration controls
+and complete evidence for all fourteen categories before an edit is accepted.
+A failed calibration or incomplete category response retains the incumbent.
+Each grouped request sees the current accepted outline, with cross-group
+deletions prohibited; unreviewed narrative blocks are explicit in the receipt.
+Grouped assessments cannot certify whole-document fidelity or style. The
+authoritative disclosure renderer remains enabled instead of inferring
+coverage from a substring. New validation warnings withhold the candidate.
 An admitted fitting path uses at most two initial requests per pass. Larger
 papers use at most eight coherent groups within the existing attempt budget;
 individually oversized groups remain unchanged. The preflight checks both the

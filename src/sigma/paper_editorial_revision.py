@@ -1182,10 +1182,13 @@ async def revise(
     )
     unchanged_pairs = [] if manuscript_mode else apply_edits(original, rows, [])[1]
     initial_assessment_groups = (
-        [] if local or manuscript_mode else _groups(unchanged_pairs, base, assess_prompt, Assessment)
+        []
+        if local or manuscript_mode
+        else _groups(unchanged_pairs, base, assess_prompt, Assessment)
     )
     _require(
-        local or manuscript_mode
+        local
+        or manuscript_mode
         or len(diagnosis_groups)
         + 2 * len(initial_assessment_groups)
         + 2 * MAX_PATCH_GROUPS
@@ -1257,11 +1260,16 @@ async def revise(
         save(deepcopy(state))
         detail = key
         if manuscript_mode:
-            detail = "Editing manuscript" if model is manuscript.ManuscriptEdits else "Reviewing manuscript"
+            detail = (
+                "Editing manuscript"
+                if model is manuscript.ManuscriptEdits
+                else "Reviewing manuscript"
+            )
         await progress(attempted + 1, None, detail)
         return result
 
     if manuscript_mode:
+
         def manuscript_room(keys: list[str]) -> bool:
             additional = sum(key not in units or key == recovery_unit for key in keys)
             return attempted_calls() + additional <= attempt_budget

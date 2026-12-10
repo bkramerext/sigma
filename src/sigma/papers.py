@@ -5354,9 +5354,7 @@ def _validate_editorial_checkpoint(
             or not 1 <= len(key) <= 100
             or not isinstance(unit, dict)
             or set(unit) - {"input_sha256", "attempts", "result", "result_sha256", "prose_input"}
-            or (
-                manuscript_protocol and (manuscript_model is None or "prose_input" not in unit)
-            )
+            or (manuscript_protocol and (manuscript_model is None or "prose_input" not in unit))
             or (
                 "prose_input" in unit
                 and (
@@ -16119,7 +16117,8 @@ async def _revise_paper_manuscript(
                     usage_sink=usage,
                     **(
                         {"max_input_bytes": paper_editorial_revision.manuscript.WIRE_BYTES}
-                        if schema_name in {"sigma_editorial_manuscriptedits", "sigma_editorial_manuscriptreview"}
+                        if schema_name
+                        in {"sigma_editorial_manuscriptedits", "sigma_editorial_manuscriptreview"}
                         else {}
                     ),
                     **(
@@ -16277,16 +16276,29 @@ async def _revise_paper_manuscript(
             if field == "editorial_revision"
             else (work.get("editorial_revision") or {}).get("prose_protocol")
         )
+
+        manuscript_protocol = (
+            protocol == paper_editorial_revision.prose_policy.MANUSCRIPT_VERSION
+        )
+        pass_commission = (
+            {**commission, "desired_outcomes": project_data.get("desired_outcomes")}
+            if manuscript_protocol
+            else commission
+        )
+        baseline_warnings = set(_validate(original, package)) if manuscript_protocol else set()
+
         def validate_revision(value: dict[str, Any]) -> dict[str, Any]:
             canonical = validate(value)
             if (
-                protocol == paper_editorial_revision.prose_policy.MANUSCRIPT_VERSION
+                manuscript_protocol
                 and canonical != original.model_dump(mode="json")
             ):
                 try:
-                    _validate(PaperDraft.model_validate(canonical), package)
+                    warnings = set(_validate(PaperDraft.model_validate(canonical), package))
                 except ProjectError as exc:
                     raise ValueError("Editorial candidate failed manuscript validation.") from exc
+                if warnings - baseline_warnings:
+                    raise ValueError("Editorial candidate introduces new validation warnings.")
             return canonical
 
         try:
@@ -16295,7 +16307,7 @@ async def _revise_paper_manuscript(
                 checkpoint=work.get(field),
                 snapshot_sha256=work["snapshot_sha256"],
                 policy=policy,
-                commission=commission,
+                commission=pass_commission,
                 disclosures=disclosures,
                 validate=validate_revision,
                 call=call,
@@ -18119,10 +18131,9 @@ async def _generate_impl(
                     row["id"] for row in receipt["disclosure_coverage"]
                 }
                 tex_options["editorial_disclosures_to_render"] = (
-                    (set(work["editorial_revision"]["acceptance"].get("disclosures_to_render", []))
-                    | set(receipt.get("disclosures_to_render", [])))
-                    - tex_options["editorial_covered_ids"]
-                )
+                    set(work["editorial_revision"]["acceptance"].get("disclosures_to_render", []))
+                    | set(receipt.get("disclosures_to_render", []))
+                ) - tex_options["editorial_covered_ids"]
             text_diagram_indices: list[int] = []
             tex = _tex(
                 draft,
