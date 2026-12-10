@@ -11148,6 +11148,213 @@ def _validate_role_passage_basis(
     item["passage_basis"] = basis
 
 
+def _validate_role_domain_response(
+    record: dict[str, Any],
+    role: str,
+    context: dict[str, Any],
+    data: dict[str, Any],
+    schema_model: type[BaseModel],
+) -> dict[str, Any]:
+    """Apply the same research acceptance rules irrespective of transport.
+
+    Wire/usage auditing and domain acceptance remain separate: a rejected
+    domain result may still have consumed the provider's allowance. Preserve
+    normalization before validation, including inactive lists and legacy
+    Skeptic obligation review shapes. This is not a new dispatch boundary.
+    """
+    ignored_reviews = 0
+    if role == "skeptic":
+        ignored_reviews = _obligation_review_shapes(data)
+        if "obligation_reviews" in _inactive_role_lists(role, context):
+            ignored_reviews += len(data["obligation_reviews"])
+            data["obligation_reviews"] = []
+    _normalize_inactive_role_lists(role, context, data)
+    try:
+        validated = schema_model.model_validate(data).model_dump(exclude_unset=True)
+    except ValidationError as exc:
+        raise ProjectError(_research_schema_validation_reason(exc)) from exc
+    if (
+        role == "investigator"
+        and not record.get("strategy_runs")
+        and (validated.get("sage_code") or validated.get("python_code"))
+    ):
+        raise ProjectError(
+            "Legacy sessions cannot dispatch computations; start a new research session."
+        )
+    packet = context.get("approved_continuation")
+    if isinstance(packet, dict):
+        from sigma.continuations import expand_dispatch_packet
+
+        packet = expand_dispatch_packet(packet)
+    reviews = validated.get("continuation_reviews", [])
+    expected_sources = {row["artifact_id"] for row in packet["sources"]} if packet else set()
+    reviewed_sources = [row["artifact_id"] for row in reviews]
+    if set(reviewed_sources) != expected_sources or len(reviewed_sources) != len(
+        set(reviewed_sources)
+    ):
+        raise ProjectError(
+            "Review every approved continuation source exactly once; do not cite unsupplied sources"
+        )
+    if packet:
+        refuted = {
+            row["artifact_id"]
+            for row in packet["sources"]
+            if row["artifact"].get("skeptic_output", {}).get("stop_reason")
+            == "decisive_counterexample"
+        }
+        if any(
+            row["artifact_id"] in refuted
+            and (
+                row["uptake"] in {"rejected", "deferred"}
+                or row["treatment"] != "negative_constraint"
+            )
+            for row in reviews
+        ):
+            raise ProjectError(
+                "A saved local counterexample cannot be dismissed or deferred; distinguish a revised candidate and its scope"
+            )
+        if any(row["uptake"] == "changed_plan" and not row["next_test"].strip() for row in reviews):
+            raise ProjectError("A reported plan change requires a concrete next test")
+    supplied_reasoning_sources = set(context.get("context_artifact_ids", []))
+    supplied_reasoning_sources.update(context.get("prior_session_artifact_ids", []))
+    supplied_reasoning_sources.update(
+        item["artifact_id"]
+        for item in context.get("other_strategy_evidence", [])
+        if isinstance(item, dict)
+        and isinstance(item.get("artifact_id"), str)
+        and item.get("evidence_availability") != "pointer_only_original_not_supplied"
+    )
+    catalog = context.get("evidence_catalog")
+    if isinstance(catalog, dict):
+        supplied_reasoning_sources = artifact_permissions(cast(Catalog, catalog), include_peer=True)
+    reasoning_items = (
+        validated.get("reasoning_steps", [])
+        if role == "investigator"
+        else validated.get("reasoning_assessments", [])
+    )
+    if "current_peer_access" in context:
+        for item in reasoning_items:
+            _validate_role_passage_basis(item, context, record)
+    if any(
+        not set(item.get("basis_artifact_ids", [])) <= supplied_reasoning_sources
+        for item in reasoning_items
+    ):
+        missing = sorted(
+            {
+                artifact_id
+                for item in reasoning_items
+                for artifact_id in item.get("basis_artifact_ids", [])
+                if artifact_id not in supplied_reasoning_sources
+            }
+        )
+        field = "reasoning_steps" if role == "investigator" else "reasoning_assessments"
+        raise ProjectError(
+            f"{role} {field}.basis_artifact_ids cited evidence not supplied in this call's "
+            f"context: {missing[:5]}"
+        )
+    if role == "skeptic":
+        validate_feedback(
+            validated.get("computation_feedback"),
+            validated["computational_citations"],
+            _computation_citation_targets(context),
+            next_question=validated["next_question"],
+            assessment=validated["assessment"],
+        )
+        supplied = {
+            (item.get("strategy_id"), item.get("artifact_id"))
+            for item in context.get("other_strategy_evidence", [])
+            if isinstance(item, dict)
+            and item.get("evidence_availability") != "pointer_only_original_not_supplied"
+        }
+        if isinstance(catalog, dict):
+            supplied = {
+                (source["strategy_id"], identifier)
+                for identifier, source in catalog["peer"].items()
+                if identifier in citable(catalog["peer"])
+            }
+        seen: set[tuple[str, str]] = set()
+        for relation in validated["cross_strategy_relations"]:
+            reference = (relation["strategy_id"], relation["artifact_id"])
+            if reference not in supplied or reference in seen:
+                raise ProjectError(
+                    "Skeptic returned a cross-strategy reference not present in the supplied peer evidence"
+                )
+            seen.add(reference)
+        supplied_own = set(context.get("context_artifact_ids", []))
+        if isinstance(catalog, dict):
+            supplied_own = citable(catalog["own"])
+        seen_retractions: set[str] = set()
+        for artifact_id in validated["retracted_cross_strategy_source_artifact_ids"]:
+            if artifact_id not in supplied_own or artifact_id in seen_retractions:
+                raise ProjectError(
+                    "Skeptic returned a cross-strategy retraction not linked to this strategy's saved evidence"
+                )
+            seen_retractions.add(artifact_id)
+        supplied_handoffs = {
+            item.get("handoff_id")
+            for item in context.get("peer_handoffs", [])
+            if isinstance(item, dict)
+        }
+        reviews = validated["peer_handoff_reviews"]
+        reviewed_handoffs = [item["handoff_id"] for item in reviews]
+        if (
+            len(reviewed_handoffs) != len(set(reviewed_handoffs))
+            or set(reviewed_handoffs) != supplied_handoffs
+        ):
+            raise ProjectError("Skeptic must review each supplied peer handoff exactly once")
+        supplied_obligations = {
+            str(item["obligation_id"]): item
+            for item in context.get("obligation_ledger", [])
+            if isinstance(item, dict) and isinstance(item.get("obligation_id"), str)
+        }
+        closure_sources = {
+            item["id"]: item
+            for group in ("prior_artifacts", "prior_session_findings")
+            for item in context.get(group, [])
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        }
+        closure_sources.update(
+            {
+                item["artifact_id"]: {**item, "id": item["artifact_id"]}
+                for item in context.get("other_strategy_evidence", [])
+                if isinstance(item, dict) and isinstance(item.get("artifact_id"), str)
+            }
+        )
+        if isinstance(packet, dict):
+            closure_sources.update(
+                {
+                    item["artifact_id"]: item["artifact"]
+                    for item in packet.get("sources", [])
+                    if isinstance(item, dict)
+                    and isinstance(item.get("artifact_id"), str)
+                    and isinstance(item.get("artifact"), dict)
+                }
+            )
+        accepted_reviews, ignored = _accept_obligation_reviews(
+            context,
+            validated["obligation_reviews"],
+            supplied_obligations,
+            closure_sources,
+            validated["computational_citations"],
+            require_supported=record.get("obligation_lifecycle_version") == 1,
+        )
+        validated["obligation_reviews"] = accepted_reviews
+        if ignored_reviews + ignored:
+            validated["ignored_obligation_review_count"] = ignored_reviews + ignored
+    else:
+        supplied_failures = set(context.get("prior_session_failure_attempt_ids", []))
+        referenced_failures = validated["prior_session_failure_attempt_ids"]
+        if (
+            len(referenced_failures) != len(set(referenced_failures))
+            or not set(referenced_failures) <= supplied_failures
+        ):
+            raise ProjectError(
+                "Investigator returned a prior failure reference not present in the supplied history"
+            )
+    _validate_computation_citations(context, validated["computational_citations"])
+    return validated
+
+
 async def _call_provider(
     record: dict[str, Any],
     role: str,
@@ -11524,196 +11731,7 @@ async def _call_provider(
                 "provider_response_id": raw.get("id"),
             },
         )
-    ignored_reviews = 0
-    if role == "skeptic":
-        ignored_reviews = _obligation_review_shapes(data)
-        if "obligation_reviews" in _inactive_role_lists(role, context):
-            ignored_reviews += len(data["obligation_reviews"])
-            data["obligation_reviews"] = []
-    _normalize_inactive_role_lists(role, context, data)
-    try:
-        validated = schema_model.model_validate(data).model_dump(exclude_unset=True)
-    except ValidationError as exc:
-        raise ProjectError(_research_schema_validation_reason(exc)) from exc
-    if (
-        role == "investigator"
-        and not record.get("strategy_runs")
-        and (validated.get("sage_code") or validated.get("python_code"))
-    ):
-        raise ProjectError(
-            "Legacy sessions cannot dispatch computations; start a new research session."
-        )
-    packet = context.get("approved_continuation")
-    if isinstance(packet, dict):
-        from sigma.continuations import expand_dispatch_packet
-
-        packet = expand_dispatch_packet(packet)
-    reviews = validated.get("continuation_reviews", [])
-    expected_sources = {row["artifact_id"] for row in packet["sources"]} if packet else set()
-    reviewed_sources = [row["artifact_id"] for row in reviews]
-    if set(reviewed_sources) != expected_sources or len(reviewed_sources) != len(
-        set(reviewed_sources)
-    ):
-        raise ProjectError(
-            "Review every approved continuation source exactly once; do not cite unsupplied sources"
-        )
-    if packet:
-        refuted = {
-            row["artifact_id"]
-            for row in packet["sources"]
-            if row["artifact"].get("skeptic_output", {}).get("stop_reason")
-            == "decisive_counterexample"
-        }
-        if any(
-            row["artifact_id"] in refuted
-            and (
-                row["uptake"] in {"rejected", "deferred"}
-                or row["treatment"] != "negative_constraint"
-            )
-            for row in reviews
-        ):
-            raise ProjectError(
-                "A saved local counterexample cannot be dismissed or deferred; distinguish a revised candidate and its scope"
-            )
-        if any(row["uptake"] == "changed_plan" and not row["next_test"].strip() for row in reviews):
-            raise ProjectError("A reported plan change requires a concrete next test")
-    supplied_reasoning_sources = set(context.get("context_artifact_ids", []))
-    supplied_reasoning_sources.update(context.get("prior_session_artifact_ids", []))
-    supplied_reasoning_sources.update(
-        item["artifact_id"]
-        for item in context.get("other_strategy_evidence", [])
-        if isinstance(item, dict)
-        and isinstance(item.get("artifact_id"), str)
-        and item.get("evidence_availability") != "pointer_only_original_not_supplied"
-    )
-    catalog = context.get("evidence_catalog")
-    if isinstance(catalog, dict):
-        supplied_reasoning_sources = artifact_permissions(cast(Catalog, catalog), include_peer=True)
-    reasoning_items = (
-        validated.get("reasoning_steps", [])
-        if role == "investigator"
-        else validated.get("reasoning_assessments", [])
-    )
-    if "current_peer_access" in context:
-        for item in reasoning_items:
-            _validate_role_passage_basis(item, context, record)
-    if any(
-        not set(item.get("basis_artifact_ids", [])) <= supplied_reasoning_sources
-        for item in reasoning_items
-    ):
-        missing = sorted(
-            {
-                artifact_id
-                for item in reasoning_items
-                for artifact_id in item.get("basis_artifact_ids", [])
-                if artifact_id not in supplied_reasoning_sources
-            }
-        )
-        field = "reasoning_steps" if role == "investigator" else "reasoning_assessments"
-        raise ProjectError(
-            f"{role} {field}.basis_artifact_ids cited evidence not supplied in this call's "
-            f"context: {missing[:5]}"
-        )
-    if role == "skeptic":
-        validate_feedback(
-            validated.get("computation_feedback"),
-            validated["computational_citations"],
-            _computation_citation_targets(context),
-            next_question=validated["next_question"],
-            assessment=validated["assessment"],
-        )
-        supplied = {
-            (item.get("strategy_id"), item.get("artifact_id"))
-            for item in context.get("other_strategy_evidence", [])
-            if isinstance(item, dict)
-            and item.get("evidence_availability") != "pointer_only_original_not_supplied"
-        }
-        if isinstance(catalog, dict):
-            supplied = {
-                (source["strategy_id"], identifier)
-                for identifier, source in catalog["peer"].items()
-                if identifier in citable(catalog["peer"])
-            }
-        seen: set[tuple[str, str]] = set()
-        for relation in validated["cross_strategy_relations"]:
-            reference = (relation["strategy_id"], relation["artifact_id"])
-            if reference not in supplied or reference in seen:
-                raise ProjectError(
-                    "Skeptic returned a cross-strategy reference not present in the supplied peer evidence"
-                )
-            seen.add(reference)
-        supplied_own = set(context.get("context_artifact_ids", []))
-        if isinstance(catalog, dict):
-            supplied_own = citable(catalog["own"])
-        seen_retractions: set[str] = set()
-        for artifact_id in validated["retracted_cross_strategy_source_artifact_ids"]:
-            if artifact_id not in supplied_own or artifact_id in seen_retractions:
-                raise ProjectError(
-                    "Skeptic returned a cross-strategy retraction not linked to this strategy's saved evidence"
-                )
-            seen_retractions.add(artifact_id)
-        supplied_handoffs = {
-            item.get("handoff_id")
-            for item in context.get("peer_handoffs", [])
-            if isinstance(item, dict)
-        }
-        reviews = validated["peer_handoff_reviews"]
-        reviewed_handoffs = [item["handoff_id"] for item in reviews]
-        if (
-            len(reviewed_handoffs) != len(set(reviewed_handoffs))
-            or set(reviewed_handoffs) != supplied_handoffs
-        ):
-            raise ProjectError("Skeptic must review each supplied peer handoff exactly once")
-        supplied_obligations = {
-            str(item["obligation_id"]): item
-            for item in context.get("obligation_ledger", [])
-            if isinstance(item, dict) and isinstance(item.get("obligation_id"), str)
-        }
-        closure_sources = {
-            item["id"]: item
-            for group in ("prior_artifacts", "prior_session_findings")
-            for item in context.get(group, [])
-            if isinstance(item, dict) and isinstance(item.get("id"), str)
-        }
-        closure_sources.update(
-            {
-                item["artifact_id"]: {**item, "id": item["artifact_id"]}
-                for item in context.get("other_strategy_evidence", [])
-                if isinstance(item, dict) and isinstance(item.get("artifact_id"), str)
-            }
-        )
-        if isinstance(packet, dict):
-            closure_sources.update(
-                {
-                    item["artifact_id"]: item["artifact"]
-                    for item in packet.get("sources", [])
-                    if isinstance(item, dict)
-                    and isinstance(item.get("artifact_id"), str)
-                    and isinstance(item.get("artifact"), dict)
-                }
-            )
-        accepted_reviews, ignored = _accept_obligation_reviews(
-            context,
-            validated["obligation_reviews"],
-            supplied_obligations,
-            closure_sources,
-            validated["computational_citations"],
-            require_supported=record.get("obligation_lifecycle_version") == 1,
-        )
-        validated["obligation_reviews"] = accepted_reviews
-        if ignored_reviews + ignored:
-            validated["ignored_obligation_review_count"] = ignored_reviews + ignored
-    else:
-        supplied_failures = set(context.get("prior_session_failure_attempt_ids", []))
-        referenced_failures = validated["prior_session_failure_attempt_ids"]
-        if (
-            len(referenced_failures) != len(set(referenced_failures))
-            or not set(referenced_failures) <= supplied_failures
-        ):
-            raise ProjectError(
-                "Investigator returned a prior failure reference not present in the supplied history"
-            )
-    _validate_computation_citations(context, validated["computational_citations"])
+    validated = _validate_role_domain_response(record, role, context, data, schema_model)
     if role == "investigator" and log_context and isinstance(validated.get("claim"), str):
         session_log.record_ai_name(
             record["project_path"],
