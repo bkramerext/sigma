@@ -6,22 +6,24 @@ principal. Browser input never supplies the owner or the OAuth client config.
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import fcntl
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
 import stat
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
-import fcntl
 import httpx
 import jwt
 
@@ -31,7 +33,6 @@ from sigma.personal_vault import Vault, VaultError
 
 _AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 _TOKEN = "https://oauth2.googleapis.com/token"
-_REVOKE = "https://oauth2.googleapis.com/revoke"
 _JWKS = "https://www.googleapis.com/oauth2/v3/certs"
 _USERINFO = "https://openidconnect.googleapis.com/v1/userinfo"
 _RESOURCE = "https://cloudresourcemanager.googleapis.com/v3"
@@ -130,12 +131,18 @@ class GeminiService:
         config: OAuthConfig,
         vault: Vault,
         client: httpx.AsyncClient,
+        revalidate: Callable[[], bool] | None = None,
     ) -> None:
         self._owner = _digest("sigma-gemini-owner-v1:" + _subject(owner_subject))[:32]
         self._primary = _email(primary_email)
         self._config = config
         self._vault = vault
         self._client = client
+        self._revalidate = revalidate
+
+    def _check_live(self) -> None:
+        if self._revalidate is not None and not self._revalidate():
+            raise _fail("session_invalid", "The SIGMA session is no longer authorized.")
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
@@ -163,17 +170,26 @@ class GeminiService:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    raise _fail("busy", "Another Gemini connection operation is in progress.") from None
+                    raise _fail(
+                        "busy", "Another Gemini connection operation is in progress."
+                    ) from None
                 yield
             finally:
                 os.close(fd)
         except (OSError, VaultError):
-            raise _fail("storage_unavailable", "Gemini credential storage is unavailable.") from None
+            raise _fail(
+                "storage_unavailable", "Gemini credential storage is unavailable."
+            ) from None
 
     def _read(self) -> dict[str, Any]:
         state = self._vault.read(self._owner)
         if state is None:
-            return {"version": 1, "client_id": self._config.client_id, "accounts": {}, "connections": {}}
+            return {
+                "version": 1,
+                "client_id": self._config.client_id,
+                "accounts": {},
+                "connections": {},
+            }
         if state.get("version") != 1 or state.get("client_id") != self._config.client_id:
             raise _fail("configuration_changed", "Gemini authorization configuration has changed.")
         return state
@@ -185,7 +201,9 @@ class GeminiService:
         # The adapter supplies a verified session/window binding, not a
         # caller-selected value. Never persist the actual session credential.
         if not isinstance(binding, str) or not 20 <= len(binding) <= 4096:
-            raise _fail("session_invalid", "Gemini authorization requires a verified browser session.")
+            raise _fail(
+                "session_invalid", "Gemini authorization requires a verified browser session."
+            )
         return _digest("sigma-gemini-browser-v1:" + self._owner + ":" + binding)
 
     async def _json(
@@ -199,45 +217,53 @@ class GeminiService:
         body: dict[str, Any] | None = None,
         optional: bool = False,
     ) -> dict[str, Any] | None:
-        headers = {"Authorization": "Bearer " + token} if token else {}
+        headers = {"Accept-Encoding": "identity"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
         try:
-            response = await self._client.request(
-                method, url, headers=headers, params=params, data=data, json=body,
-                follow_redirects=False,
-            )
+            async with (
+                asyncio.timeout(20),
+                self._client.stream(
+                    method,
+                    url,
+                    headers=headers,
+                    params=params,
+                    data=data,
+                    json=body,
+                    follow_redirects=False,
+                ) as response,
+            ):
+                status = response.status_code
+                if optional and status in (403, 404):
+                    return None
+                if status in (429, 500, 502, 503, 504):
+                    raise _fail("temporary", "Google Cloud is temporarily unavailable.")
+                if status in (401, 403, 404):
+                    raise _fail("access_denied", "Google Cloud access could not be verified.")
+                if status == 400 and url == _TOKEN:
+                    raise _fail(
+                        "reauthorize", "Gemini authorization expired or was denied. Reconnect Gemini."
+                    )
+                if not 200 <= status < 300:
+                    raise _fail("request_failed", "Google Cloud rejected the request.")
+                # Reject compressed payloads rather than inflate an unbounded
+                # chunk. Request identity encoding and enforce the wire limit.
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise _fail("response_invalid", "Google Cloud returned an invalid response.")
+                raw = bytearray()
+                async for chunk in response.aiter_bytes(chunk_size=65536):
+                    if len(raw) + len(chunk) > 2_000_000:
+                        raise _fail("response_invalid", "Google Cloud returned an invalid response.")
+                    raw.extend(chunk)
         except (httpx.HTTPError, TimeoutError):
             raise _fail("temporary", "Google Cloud is temporarily unavailable.") from None
-        status = response.status_code
-        if optional and status in (403, 404):
-            return None
-        if status in (429, 500, 502, 503, 504):
-            raise _fail("temporary", "Google Cloud is temporarily unavailable.")
-        if status in (401, 403, 404):
-            raise _fail("access_denied", "Google Cloud access could not be verified.")
-        if status == 400 and url == _TOKEN:
-            raise _fail("reauthorize", "Gemini authorization expired or was denied. Reconnect Gemini.")
-        if not 200 <= status < 300:
-            raise _fail("request_failed", "Google Cloud rejected the request.")
         try:
-            if len(response.content) > 2_000_000:
-                raise ValueError
-            value = response.json()
+            value = json.loads(raw)
             if not isinstance(value, dict):
-                raise ValueError
-        except (ValueError, UnicodeError):
+                raise TypeError
+        except (ValueError, TypeError, UnicodeError):
             raise _fail("response_invalid", "Google Cloud returned an invalid response.") from None
         return value
-
-    async def _revoke(self, refresh_token: str) -> bool:
-        try:
-            response = await self._client.post(
-                _REVOKE,
-                data={"token": refresh_token},
-                follow_redirects=False,
-            )
-            return response.status_code == 200
-        except (httpx.HTTPError, TimeoutError):
-            return False
 
     async def begin(self, browser_binding: str) -> dict[str, str]:
         browser = self._browser(browser_binding)
@@ -245,20 +271,22 @@ class GeminiService:
             stored = self._read()
             pending = stored.get("pending")
             if pending and pending["expires_at"] > time.time():
-                raise _fail("confirmation_pending", "Confirm or cancel the pending Gemini account first.")
+                raise _fail(
+                    "confirmation_pending", "Confirm or cancel the pending Gemini account first."
+                )
             if pending:
                 stored.pop("pending")
                 self._write(stored)
-                if pending["account"]["subject"] not in stored["accounts"]:
-                    await self._revoke(pending["account"]["refresh_token"])
             state, nonce, verifier = (
                 secrets.token_urlsafe(32),
                 secrets.token_urlsafe(32),
                 secrets.token_urlsafe(48),
             )
-            challenge = base64.urlsafe_b64encode(
-                hashlib.sha256(verifier.encode()).digest()
-            ).rstrip(b"=").decode()
+            challenge = (
+                base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+                .rstrip(b"=")
+                .decode()
+            )
             stored.pop("attempt", None)
             stored["flow"] = {
                 "state_sha256": _digest(state),
@@ -337,14 +365,19 @@ class GeminiService:
             _email(claims.get("email"))
             return claims
         except (jwt.PyJWTError, ValueError, KeyError, TypeError):
-            raise _fail("identity_invalid", "Google account identity could not be verified.") from None
+            raise _fail(
+                "identity_invalid", "Google account identity could not be verified."
+            ) from None
 
     @staticmethod
     def _credentials(payload: dict[str, Any], previous: str | None = None) -> dict[str, Any]:
         scope = payload.get("scope")
         if (
             (scope is None and previous is None)
-            or (scope is not None and (not isinstance(scope, str) or _CLOUD_SCOPE not in scope.split()))
+            or (
+                scope is not None
+                and (not isinstance(scope, str) or _CLOUD_SCOPE not in scope.split())
+            )
             or str(payload.get("token_type", "")).casefold() != "bearer"
         ):
             raise _fail("consent_required", "Gemini needs Google Cloud authorization.")
@@ -408,6 +441,7 @@ class GeminiService:
             email = await self._userinfo(credentials["access_token"], subject)
             if email.casefold() != claims["email"].casefold():
                 raise _fail("identity_invalid", "Google account identity could not be verified.")
+            self._check_live()
             pending_id = secrets.token_urlsafe(32)
             stored["pending"] = {
                 "id": pending_id,
@@ -469,15 +503,10 @@ class GeminiService:
                 ):
                     continue
                 stored.pop(key)
-                pending = stored.pop("pending", None) if key == "attempt" else None
+                if key == "attempt":
+                    stored.pop("pending", None)
                 self._write(stored)
-                if pending:
-                    account = pending["account"]
-                    revoked = account["subject"] not in stored["accounts"] and await self._revoke(
-                        account["refresh_token"]
-                    )
-                    return {"cancelled": True, "remote_revoked": revoked}
-                return {"cancelled": True}
+                return {"cancelled": True, "remote_revoked": False}
             raise _fail("state_invalid", "Gemini authorization attempt is unavailable.")
 
     def _pending(
@@ -491,47 +520,69 @@ class GeminiService:
             or not hmac.compare_digest(pending["browser"], browser)
             or (not allow_expired and pending["expires_at"] <= time.time())
         ):
-            raise _fail("confirmation_expired", "Gemini account selection expired. Reconnect Gemini.")
+            raise _fail(
+                "confirmation_expired", "Gemini account selection expired. Reconnect Gemini."
+            )
         return pending
 
     async def _access_token(self, stored: dict[str, Any], account: dict[str, Any]) -> str:
         if account.get("invalid"):
             raise _fail("reauthorize", "Gemini authorization expired. Reconnect Gemini.")
-        if account["expires_at"] > time.time() + 60:
-            if account.get("verification_pending"):
-                email = await self._userinfo(account["access_token"], account["subject"])
-                account["email"] = email
-                account.pop("verification_pending")
-                self._write(stored)
-            return account["access_token"]
+        # A pending reauthorization can receive the same Google refresh token
+        # as the confirmed grant. Keep every alias of that token synchronized
+        # under the owner lock without changing its credential generation.
+        aliases = [account]
+        pending = stored.get("pending", {}).get("account")
+        confirmed = stored["accounts"].get(account["subject"])
+        for other in (pending, confirmed):
+            if (
+                other is not None
+                and other is not account
+                and other["subject"] == account["subject"]
+                and other["refresh_token"] == account["refresh_token"]
+            ):
+                aliases.append(other)
         try:
-            payload = await self._json(
-                "POST",
-                _TOKEN,
-                data={
-                    "grant_type": "refresh_token",
-                    "client_id": self._config.client_id,
-                    "client_secret": self._config.client_secret,
-                    "refresh_token": account["refresh_token"],
-                },
-            )
-            assert payload is not None
-            credentials = self._credentials(payload, account["refresh_token"])
-            # Save rotated refresh credentials before a second network request.
-            # They cannot be used for inference until subject verification succeeds.
-            account.update(credentials, verification_pending=True)
-            self._write(stored)
+            if account["expires_at"] > time.time() + 60:
+                if not account.get("verification_pending"):
+                    return account["access_token"]
+                credentials = {
+                    key: account[key] for key in ("access_token", "refresh_token", "expires_at")
+                }
+            else:
+                payload = await self._json(
+                    "POST",
+                    _TOKEN,
+                    data={
+                        "grant_type": "refresh_token",
+                        "client_id": self._config.client_id,
+                        "client_secret": self._config.client_secret,
+                        "refresh_token": account["refresh_token"],
+                    },
+                )
+                assert payload is not None
+                credentials = self._credentials(payload, account["refresh_token"])
+                # Persist a rotated token before the subsequent network call;
+                # do not expose its access token until subject verification.
+                for alias in aliases:
+                    alias.update(credentials, verification_pending=True)
+                self._write(stored)
             email = await self._userinfo(credentials["access_token"], account["subject"])
         except GeminiConnectionError as exc:
             if exc.code in {
-                "reauthorize", "access_denied", "identity_invalid", "consent_required",
+                "reauthorize",
+                "access_denied",
+                "identity_invalid",
+                "consent_required",
                 "authorization_invalid",
             }:
-                account["invalid"] = True
+                for alias in aliases:
+                    alias["invalid"] = True
                 self._write(stored)
             raise
-        account.update(credentials, email=email)
-        account.pop("verification_pending", None)
+        for alias in aliases:
+            alias.update(credentials, email=email)
+            alias.pop("verification_pending", None)
         self._write(stored)
         return credentials["access_token"]
 
@@ -557,7 +608,9 @@ class GeminiService:
                     break
                 rows = result.get("projects", [])
                 if not isinstance(rows, list) or len(rows) > 100:
-                    raise _fail("response_invalid", "Google Cloud returned an invalid project list.")
+                    raise _fail(
+                        "response_invalid", "Google Cloud returned an invalid project list."
+                    )
                 for row in rows:
                     if not isinstance(row, dict) or row.get("state") != "ACTIVE":
                         continue
@@ -570,7 +623,9 @@ class GeminiService:
                         }
                 cursor = result.get("nextPageToken", "")
                 if not isinstance(cursor, str) or len(cursor) > 4096 or cursor in seen:
-                    raise _fail("response_invalid", "Google Cloud returned an invalid project cursor.")
+                    raise _fail(
+                        "response_invalid", "Google Cloud returned an invalid project cursor."
+                    )
                 if not cursor:
                     break
                 seen.add(cursor)
@@ -586,14 +641,20 @@ class GeminiService:
     async def _validate_project(self, token: str, project: str) -> dict[str, str]:
         base = _RESOURCE + "/projects/" + project
         permissions = await self._json(
-            "POST", base + ":testIamPermissions", token=token, body={"permissions": sorted(_PERMISSIONS)}
+            "POST",
+            base + ":testIamPermissions",
+            token=token,
+            body={"permissions": sorted(_PERMISSIONS)},
         )
         assert permissions is not None
         granted = permissions.get("permissions", [])
         if not isinstance(granted, list) or not all(isinstance(item, str) for item in granted):
             raise _fail("response_invalid", "Google Cloud returned invalid project permissions.")
         if not _PERMISSIONS.issubset(granted):
-            raise _fail("project_denied", "The Google account lacks Vertex prediction or project usage permission.")
+            raise _fail(
+                "project_denied",
+                "The Google account lacks Vertex prediction or project usage permission.",
+            )
         result = await self._json("GET", base, token=token, optional=True)
         service_state = "unknown"
         if result is not None:
@@ -603,7 +664,9 @@ class GeminiService:
             if isinstance(name, str) and re.fullmatch(r"projects/[0-9]{1,30}", name):
                 service = await self._json(
                     "GET",
-                    "https://serviceusage.googleapis.com/v1/" + name + "/services/aiplatform.googleapis.com",
+                    "https://serviceusage.googleapis.com/v1/"
+                    + name
+                    + "/services/aiplatform.googleapis.com",
                     token=token,
                     optional=True,
                 )
@@ -621,7 +684,9 @@ class GeminiService:
         billing_state = "unknown"
         if billing is not None:
             if billing.get("billingEnabled") is False:
-                raise _fail("billing_disabled", "Billing is not enabled for this Google Cloud project.")
+                raise _fail(
+                    "billing_disabled", "Billing is not enabled for this Google Cloud project."
+                )
             if billing.get("billingEnabled") is True:
                 billing_state = "enabled"
         return {
@@ -668,9 +733,12 @@ class GeminiService:
             account = pending["account"]
             token = await self._access_token(stored, account)
             validation = await self._validate_project(token, project_id)
+            self._check_live()
+            self._pending(stored, pending_id, browser)
             existing = next(
                 (
-                    key for key, item in stored["connections"].items()
+                    key
+                    for key, item in stored["connections"].items()
                     if (item["subject"], item["project_id"], item["location"])
                     == (account["subject"], project_id, location)
                 ),
@@ -694,35 +762,27 @@ class GeminiService:
         browser = self._browser(browser_binding)
         with self._locked():
             stored = self._read()
-            pending = self._pending(stored, pending_id, browser, allow_expired=True)
+            self._pending(stored, pending_id, browser, allow_expired=True)
             stored.pop("pending")
             self._write(stored)
-            account = pending["account"]
-            # Do not revoke an existing confirmed grant for the same account.
-            revoked = account["subject"] not in stored["accounts"] and await self._revoke(
-                account["refresh_token"]
-            )
-            return {"cancelled": True, "remote_revoked": revoked}
+            return {"cancelled": True, "remote_revoked": False}
 
     async def disconnect(self, connection_id: str) -> dict[str, bool]:
         with self._locked():
             stored = self._read()
-            connection = stored["connections"].get(connection_id)
+            connection = stored["connections"].pop(connection_id, None)
             if not connection:
                 raise _fail("connection_unknown", "Gemini connection is unavailable.")
             subject = connection["subject"]
-            account = stored["accounts"].pop(subject)
-            # Google revocation affects the account's OAuth grant, not an
-            # individual project. Remove all of this owner's matching entries.
-            stored["connections"] = {
-                key: item for key, item in stored["connections"].items() if item["subject"] != subject
-            }
-            pending = stored.get("pending")
-            if pending and pending["account"]["subject"] == subject:
-                stored.pop("pending")
+            if not any(item["subject"] == subject for item in stored["connections"].values()):
+                stored["accounts"].pop(subject)
+                pending = stored.get("pending")
+                if pending and pending["account"]["subject"] == subject:
+                    stored.pop("pending")
             self._write(stored)
-            revoked = await self._revoke(account["refresh_token"])
-            return {"disconnected": True, "remote_revoked": revoked}
+            # Google-side revocation is grant-wide and may affect other owners.
+            # Only the user may separately revoke it through their Google account.
+            return {"disconnected": True, "remote_revoked": False}
 
     async def access(self, connection_id: str) -> GeminiAccess:
         """No ambient ADC, project substitution, account fallback or model selection."""
@@ -745,20 +805,24 @@ class GeminiService:
 
 
 @asynccontextmanager
-async def current_service() -> AsyncIterator[GeminiService]:
+async def current_service(browser_binding: str | None = None) -> AsyncIterator[GeminiService]:
     """Production boundary: verified member/admin, no browser-selected owner.
 
     A dedicated OAuth client and separately mounted 32-byte vault key are
     prerequisites. Local Google-auth and hosted mode use the same grant logic;
     unsigned/guest local mode cannot borrow an operator credential.
     """
-    async with service_for_verified_principal(cloud_auth.current_principal()) as service:
+    async with service_for_verified_principal(
+        cloud_auth.current_principal(), browser_binding=browser_binding
+    ) as service:
         yield service
 
 
 @asynccontextmanager
 async def service_for_verified_principal(
     principal: cloud_auth.Principal | None,
+    *,
+    browser_binding: str | None = None,
 ) -> AsyncIterator[GeminiService]:
     """Internal adapter seam, callable only with a server-verified principal."""
     cfg = cloud_auth.config()
@@ -768,6 +832,7 @@ async def service_for_verified_principal(
         or cfg.database is None
         or not cfg.origin
         or principal is None
+        or principal.subject.startswith(("local-admin:", "mock:"))
         or cloud_auth.account_role(principal) not in {"member", "admin"}
     ):
         raise _fail("identity_required", "Sign in to SIGMA before connecting Gemini.")
@@ -786,8 +851,11 @@ async def service_for_verified_principal(
         or not key_name
         or not Path(key_name).is_absolute()
         or cloud_auth._mock_enabled(cfg)
+        or (not cfg.local and os.environ.get("SIGMA_GEMINI_CALLBACK_LOGGING_VERIFIED") != "1")
     ):
-        raise _fail("not_configured", "Independent Gemini OAuth and encrypted storage are not configured.")
+        raise _fail(
+            "not_configured", "Independent Gemini OAuth and encrypted storage are not configured."
+        )
     root = cfg.database.parent / "gemini-vault"
     try:
         root.mkdir(mode=0o700, exist_ok=True)
@@ -795,5 +863,16 @@ async def service_for_verified_principal(
         raise _fail("storage_unavailable", "Gemini credential storage is unavailable.") from None
     config = OAuthConfig(client_id, client_secret, cfg.origin + "/api/ai/auth/callback/gemini")
     vault = Vault(root, Path(key_name))
+    def revalidate() -> bool:
+        if cloud_auth.account_role(principal) not in {"member", "admin"}:
+            return False
+        if browser_binding is None:
+            return True
+        return cloud_auth.resolve_session(browser_binding) == principal
+
+    if not revalidate():
+        raise _fail("session_invalid", "The SIGMA session is no longer authorized.")
     async with httpx.AsyncClient(timeout=10, trust_env=False, follow_redirects=False) as client:
-        yield GeminiService(principal.subject, principal.email, config, vault, client)
+        yield GeminiService(
+            principal.subject, principal.email, config, vault, client, revalidate=revalidate
+        )

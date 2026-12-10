@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import FastAPI
+from jwt.algorithms import RSAAlgorithm
 
+from sigma import cloud_auth
 from sigma import gemini_connection as g
+from sigma import gemini_router
 from sigma.personal_vault import Vault
 
 
@@ -31,7 +37,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
             "fixture-client", "fixture-secret", "https://sigma.example/api/ai/auth/callback/gemini"
         )
         self.signing = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        self.jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(self.signing.public_key()))
+        self.jwk = json.loads(RSAAlgorithm.to_jwk(self.signing.public_key()))
         self.jwk.update(kid="fixture-key", alg="RS256")
         self.nonce = ""
         self.subject = "secondary-google-subject"
@@ -62,7 +68,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.calls.append((request.method, url))
         if url == g._TOKEN:
             payload = parse_qs(request.content.decode())
-            self.assertEqual(payload["client_id"], ["fixture-client"])
+            self.assertEqual(payload["client_id"], [self.config.client_id])
             self.assertEqual(payload["client_secret"], ["fixture-secret"])
             if payload["grant_type"] == ["refresh_token"]:
                 self.refresh_calls += 1
@@ -111,10 +117,12 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
             )
         if url == g._JWKS:
             return httpx.Response(200, json={"keys": [self.jwk]})
-        if url == g._REVOKE:
+        if url == "https://oauth2.googleapis.com/revoke":
             self.revoke_calls += 1
-            return httpx.Response(200)
-        self.assertIn(request.headers["Authorization"], {"Bearer fixture-access", "Bearer fixture-refreshed"})
+            raise AssertionError("Grant-wide revocation is prohibited")
+        self.assertIn(
+            request.headers["Authorization"], {"Bearer fixture-access", "Bearer fixture-refreshed"}
+        )
         if url == g._USERINFO:
             return httpx.Response(
                 200,
@@ -142,7 +150,11 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         if url.startswith(g._RESOURCE + "/projects/"):
             return httpx.Response(
                 200,
-                json={"projectId": url.rsplit("/", 1)[1], "name": "projects/123", "state": "ACTIVE"},
+                json={
+                    "projectId": url.rsplit("/", 1)[1],
+                    "name": "projects/123",
+                    "state": "ACTIVE",
+                },
             )
         if url.startswith("https://serviceusage.googleapis.com/"):
             return httpx.Response(
@@ -167,7 +179,9 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.status(self.browser, state)["status"], "authorizing")
         result = await self.service.finish(self.browser, state, state, code="fixture-code")
         self.assertEqual(result["account_label"], "secondary@example.invalid")
-        self.assertEqual(self.service.status(self.browser, state)["pending_id"], result["pending_id"])
+        self.assertEqual(
+            self.service.status(self.browser, state)["pending_id"], result["pending_id"]
+        )
         self.assertEqual(self.other.status(self.browser, state)["status"], "expired")
         return result["pending_id"]
 
@@ -222,7 +236,9 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         pending = await self.pending()
         self.pages = 2
         projects = await self.service.projects(pending, self.browser)
-        self.assertEqual([row["project_id"] for row in projects["projects"]], ["first-project", "second-project"])
+        self.assertEqual(
+            [row["project_id"] for row in projects["projects"]], ["first-project", "second-project"]
+        )
         self.list_denied = True
         projects = await self.service.projects(pending, self.browser)
         self.assertEqual(projects["discovery_status"], "unavailable")
@@ -263,8 +279,8 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(g.GeminiConnectionError):
             await self.other.disconnect(identifier)
         result = await self.service.disconnect(identifier)
-        self.assertTrue(result["remote_revoked"])
-        self.assertEqual(self.revoke_calls, 1)
+        self.assertFalse(result["remote_revoked"])
+        self.assertEqual(self.revoke_calls, 0)
         self.assertEqual(self.service.connections(), [])
         with self.assertRaises(g.GeminiConnectionError):
             await self.service.access(identifier)
@@ -288,7 +304,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.scope += " " + g._CLOUD_SCOPE
         pending = await self.pending()
         cancelled = await self.service.cancel(pending, self.browser)
-        self.assertTrue(cancelled["remote_revoked"])
+        self.assertFalse(cancelled["remote_revoked"])
         pending = await self.pending()
         public = await self.service.confirm(pending, self.browser, "first-project", "global")
         stored = self.vault.read(self.service._owner)
@@ -320,9 +336,209 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
             await self.other.cancel_attempt(self.browser, state)
         result = await self.service.cancel_attempt(self.browser, state)
         self.assertTrue(result["cancelled"])
-        self.assertTrue(result["remote_revoked"])
+        self.assertFalse(result["remote_revoked"])
         self.assertEqual(self.service.status(self.browser, state)["status"], "expired")
         self.assertEqual(self.service.connections(), [])
+
+
+    async def test_same_google_subject_two_owners_local_only_disconnect(self):
+        pending = await self.pending()
+        first = await self.service.confirm(pending, self.browser, "first-project", "global")
+        other_browser = "other-session-proof" * 2
+        begin = await self.other.begin(other_browser)
+        self.nonce = parse_qs(urlsplit(begin["authorization_url"]).query)["nonce"][0]
+        state = begin["state"]
+        second = await self.other.finish(other_browser, state, state, code="fixture-code")
+        await self.other.cancel(second["pending_id"], other_browser)
+        self.assertEqual(
+            (await self.service.access(first["connection_id"])).access_token, "fixture-access"
+        )
+        begin = await self.other.begin(other_browser)
+        self.nonce = parse_qs(urlsplit(begin["authorization_url"]).query)["nonce"][0]
+        state = begin["state"]
+        second = await self.other.finish(other_browser, state, state, code="fixture-code")
+        connected = await self.other.confirm(
+            second["pending_id"], other_browser, "second-project", "us"
+        )
+        await self.other.disconnect(connected["connection_id"])
+        self.assertEqual(self.other.connections(), [])
+        self.assertEqual(
+            (await self.service.access(first["connection_id"])).project_id, "first-project"
+        )
+        self.assertEqual(self.revoke_calls, 0)
+
+    async def test_refresh_alias_rotation_then_cancel_pending(self):
+        pending = await self.pending()
+        public = await self.service.confirm(pending, self.browser, "first-project", "global")
+        initial = await self.service.access(public["connection_id"])
+        next_pending = await self.pending()
+        stored = self.vault.read(self.service._owner)
+        assert stored is not None
+        stored["pending"]["account"]["expires_at"] = 0
+        self.vault.write(self.service._owner, stored)
+        await self.service.projects(next_pending, self.browser)
+        await self.service.cancel(next_pending, self.browser)
+        current = await self.service.access(public["connection_id"])
+        self.assertEqual(current.access_token, "fixture-refreshed")
+        self.assertEqual(current.credential_generation, initial.credential_generation)
+        self.assertEqual(self.refresh_calls, 1)
+
+    async def test_lock_contention_and_release(self):
+        with self.service._locked():
+            with self.assertRaises(g.GeminiConnectionError) as error:
+                await self.service.begin(self.browser)
+            self.assertEqual(error.exception.code, "busy")
+        await self.start()
+
+
+    async def test_bounded_stream_and_session_revalidation(self):
+        class Oversized(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for _ in range(40):
+                    yield b"x" * 65536
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=Oversized()))
+        ) as client:
+            service = g.GeminiService("owner", "a@example.invalid", self.config, self.vault, client)
+            with self.assertRaises(g.GeminiConnectionError) as error:
+                await service._json("GET", g._USERINFO)
+            self.assertEqual(error.exception.code, "response_invalid")
+        pending = await self.pending()
+        self.service._revalidate = lambda: False
+        with self.assertRaises(g.GeminiConnectionError) as denied:
+            await self.service.confirm(pending, self.browser, "first-project", "global")
+        self.assertEqual(denied.exception.code, "session_invalid")
+        self.assertEqual(self.service.connections(), [])
+
+    async def test_real_router_and_cloud_middleware_window_csrf_and_callback(self):
+        origin = "https://sigma.example"
+        window = "a" * 32
+        selector = "fixture-selector-a" * 2
+        proof = "fixture-proof-a" * 2
+        binding = selector + "." + proof
+        member = cloud_auth.Principal("sigma-http-owner", "primary@example.invalid", "member")
+        guest = cloud_auth.Principal("sigma-http-guest", "guest@example.invalid", "guest")
+        synthetic = cloud_auth.Principal("local-admin:fixture", "admin@example.invalid", "admin")
+        cfg = cloud_auth.Config(
+            True,
+            "111-login.apps.googleusercontent.com",
+            "login-secret",
+            origin,
+            None,
+            self.vault.root.parent / "access.sqlite3",
+            None,
+        )
+        self.config = g.OAuthConfig(
+            "222-gemini.apps.googleusercontent.com",
+            "fixture-secret",
+            origin + "/api/ai/auth/callback/gemini",
+        )
+        env = {
+            "GOOGLE_GEMINI_OAUTH_CLIENT_ID": self.config.client_id,
+            "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET": self.config.client_secret,
+            "SIGMA_GEMINI_VAULT_KEY_FILE": str(self.vault.key_file),
+            "SIGMA_GEMINI_CALLBACK_LOGGING_VERIFIED": "1",
+        }
+        sessions = {
+            binding: member,
+            "guest-selector": guest,
+            "synthetic-selector": synthetic,
+        }
+        app = FastAPI()
+        app.middleware("http")(cloud_auth.middleware)
+        app.include_router(gemini_router.router)
+
+        @app.get("/api/ai/auth/callback/{identifier}")
+        async def existing_callback(identifier: str):
+            return {"existing": identifier}
+
+        targets = []
+
+        async def observe(scope, receive, send):
+            async def observed_send(message):
+                if message["type"] == "http.response.start":
+                    targets.append(scope.get("query_string", b""))
+                await send(message)
+
+            await app(scope, receive, observed_send)
+
+        real_client = httpx.AsyncClient
+        async with real_client(
+            transport=httpx.ASGITransport(app=observe), base_url=origin
+        ) as browser:
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(cloud_auth, "config", return_value=cfg),
+                patch.object(cloud_auth, "resolve_session", side_effect=sessions.get),
+                patch.object(cloud_auth, "account_role", side_effect=lambda p: p.role),
+                patch.object(cloud_auth, "_admitted_selector", return_value=None),
+                patch.object(cloud_auth, "hosted_personal_enabled", return_value=False),
+                patch.object(
+                    g.httpx, "AsyncClient",
+                    side_effect=lambda **_: real_client(transport=httpx.MockTransport(self.google)),
+                ),
+            ):
+                prefix = "/api/ai/gemini"
+                headers = {"origin": origin, "x-sigma-window": window}
+                self.assertEqual((await browser.get(prefix + "/connections")).status_code, 401)
+                name = cloud_auth._session_cookie_name(cfg, window)
+                browser.cookies.set(name, "guest-selector")
+                self.assertEqual(
+                    (await browser.post(prefix + "/start", headers=headers)).status_code, 403
+                )
+                browser.cookies.set(name, "synthetic-selector")
+                self.assertEqual(
+                    (await browser.post(prefix + "/start", headers=headers)).status_code, 401
+                )
+                browser.cookies.set(name, selector)
+                browser.cookies.set(cloud_auth._proof_cookie_name(cfg, selector), proof)
+                self.assertEqual(
+                    (await browser.post(prefix + "/start", headers={"origin": "https://evil.invalid", "x-sigma-window": window})).status_code,
+                    403,
+                )
+                with patch.dict(os.environ, {"SIGMA_GEMINI_CALLBACK_LOGGING_VERIFIED": "0"}):
+                    self.assertEqual(
+                        (await browser.post(prefix + "/start", headers=headers)).status_code, 503
+                    )
+                start = await browser.post(prefix + "/start", headers=headers)
+                self.assertEqual(start.status_code, 200, start.text)
+                state = start.json()["attempt_id"]
+                self.nonce = parse_qs(urlsplit(start.json()["authorization_url"]).query)["nonce"][0]
+                self.assertIn("httponly", start.headers["set-cookie"].lower())
+                callback = "/api/ai/auth/callback/gemini"
+                # Callback does not inherit X-Sigma-Window. The state cookie
+                # carries the original window, whose selector/proof must match.
+                bad = await browser.get(callback, params={"state": "x" * 43, "code": "fixture-code"})
+                self.assertEqual(bad.status_code, 400)
+                self.assertEqual(self.token_calls, 0)
+                self.assertEqual(targets[-1], b"")
+                good = await browser.get(callback, params={"state": state, "code": "fixture-code"})
+                self.assertEqual(good.status_code, 200)
+                self.assertEqual(targets[-1], b"")
+                self.assertNotIn(state, good.text)
+                self.assertNotIn("fixture-code", good.text)
+                self.assertEqual(self.token_calls, 1)
+                replay = await browser.get(callback, params={"state": state, "code": "fixture-code"})
+                self.assertEqual(replay.status_code, 400)
+                self.assertEqual(self.token_calls, 1)
+                status = await browser.post(prefix + "/status", headers=headers, json={"attempt_id": state})
+                self.assertEqual(status.json()["status"], "project_selection")
+                pending_id = status.json()["pending_id"]
+                projects = await browser.post(prefix + "/projects", headers=headers, json={"pending_id": pending_id})
+                self.assertTrue(projects.json()["confirmation_required"])
+                selection = {"pending_id": pending_id, "project_id": "first-project", "location": "global"}
+                confirmed = await browser.post(prefix + "/confirm", headers=headers, json=selection)
+                self.assertEqual(confirmed.status_code, 200, confirmed.text)
+                self.assertNotIn("fixture-access", confirmed.text)
+                self.assertNotIn("fixture-refresh", confirmed.text)
+                disconnected = await browser.post(
+                    prefix + "/disconnect", headers=headers,
+                    json={"connection_id": confirmed.json()["connection_id"]},
+                )
+                self.assertEqual(disconnected.json(), {"disconnected": True, "remote_revoked": False})
+                self.assertEqual(self.revoke_calls, 0)
+                self.assertEqual(sessions[binding], member)
 
 
 if __name__ == "__main__":

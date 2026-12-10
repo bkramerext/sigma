@@ -9,7 +9,8 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from sigma import cloud_auth, gemini_connection as gemini
+from sigma import cloud_auth
+from sigma import gemini_connection as gemini
 
 router = APIRouter(tags=["gemini"])
 _PREFIX = "/api/ai/gemini"
@@ -59,8 +60,9 @@ async def _service(request: Request) -> AsyncIterator[gemini.GeminiService]:
     cfg = cloud_auth.config()
     if request.method != "GET" and request.headers.get("origin") != cfg.origin:
         raise HTTPException(403, "Request origin is not authorized.")
+    binding = _browser(request)
     try:
-        async with gemini.current_service() as service:
+        async with gemini.current_service(binding) as service:
             yield service
     except gemini.GeminiConnectionError as exc:
         status = {
@@ -100,6 +102,9 @@ async def start(request: Request, response: Response):
 async def callback(request: Request, state: str = "", code: str = "", error: str = ""):
     # This path is public in the existing middleware solely to permit the
     # OAuth redirect. Re-authenticate the original window's session ourselves.
+    # Uvicorn constructs its access-log request target at response start.
+    # FastAPI has already parsed the callback parameters; redact the query.
+    request.scope["query_string"] = b""
     cfg = cloud_auth.config()
     response = HTMLResponse(
         "<!doctype html><meta charset=utf-8><title>SIGMA Gemini</title>"
@@ -126,7 +131,9 @@ async def callback(request: Request, state: str = "", code: str = "", error: str
         if raw is None or principal is None:
             response.status_code = 401
         else:
-            async with gemini.service_for_verified_principal(principal) as service:
+            async with gemini.service_for_verified_principal(
+                principal, browser_binding=raw
+            ) as service:
                 await service.finish(raw, state, cookie_state, code=code, error=error)
     except (OSError, RuntimeError):
         # No Google error text, account label, code or token is emitted here.
@@ -167,9 +174,7 @@ async def cancel(request: Request, response: Response, body: Cancellation):
         cfg = cloud_auth.config()
         name = _cookie(body.attempt_id, cfg)
         result = await service.cancel_attempt(binding, body.attempt_id)
-        response.delete_cookie(
-            name, path="/", secure=not cfg.local, httponly=True, samesite="lax"
-        )
+        response.delete_cookie(name, path="/", secure=not cfg.local, httponly=True, samesite="lax")
         return result
 
 

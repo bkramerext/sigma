@@ -29,7 +29,10 @@ same-origin endpoints for status. No credential is returned to the UI.
 * Configure OAuth consent, authorized test users and verification as
   required by Google. The Cloud scope grants broad OAuth access, bounded
   by the consenting user's IAM; do not use it for unrelated Cloud actions.
-  Ensure the callback's query is excluded from HTTP/access/proxy logs.
+  Callback handling clears the ASGI query before response start. Verify
+  redaction using sentinel values at every ingress, proxy and access-log
+  layer before enabling hosted authorization. Hosted use fails closed
+  until SIGMA_GEMINI_CALLBACK_LOGGING_VERIFIED=1 is set by the operator.
   Existing authenticated local Google mode uses the same flow; unsigned
   local development and the cookie-less local auto-admin shortcut require
   real SIGMA sign-in first. Hosted configuration remains unverified.
@@ -61,20 +64,23 @@ An IAM check is not proof a particular model or location is accessible.
 Connection IDs are opaque and stable for an owner/account/project/location.
 Credential generation changes on explicit account reauthorization, not
 ordinary refresh; access returns server-only token and binding metadata.
-Disconnect removes all that owner's connections for the selected Google
-account, because Google revocation is grant-wide rather than project-only.
-Cancellation avoids revoking an already-confirmed grant for that same
-owner. If different SIGMA users deliberately authorize the identical
-Google account with this OAuth application, Google may invalidate the
-other user's grant on revocation; no other owner's local record is read or
-changed. Disclose this account-wide behavior in the disconnect UI.
-Remote revocation failure is reported; local access is removed regardless.
+Disconnect removes only the selected connection and erases its local
+account credentials when no other confirmed connection uses them.
+Cancel and expiry discard only local pending state. No operation sends
+a Google grant-wide revocation request: this could invalidate another
+SIGMA owner's grant for the same Google subject. remote_revoked is
+always false. A user may separately revoke this application's access in
+their Google account; that action can affect other connections.
+Routine refresh synchronizes aliases of the same refresh token within
+one owner's locked record. Google's cross-owner refresh behavior and
+actual OAuth lifecycle remain unverified.
 No automatic fallback or dispatch exists in this Wave A service.
 
 ## Verification and references
 
 MockTransport + locally signed fixture JWT tests:
 uv run --locked --no-sync python tests/test_gemini_connection.py
+The dedicated CI workflow runs this suite in a network-isolated namespace.
 No live authorization, IAM probes, billing changes or paid inference
 were performed. Production OAuth consent, callback deployment/log
 configuration, real model/endpoint access, and integrated mixed-provider
