@@ -329,6 +329,8 @@ async def _admitted_role_with_capacity(
     ):
         raise ProjectError("Research route does not match its requested execution identity.")
     async with state_lock:
+        # Read and publish the running checkpoint under the same cross-process
+        # project lock used by Stop/Pause; no await inside the transaction.
         with project_write_lock(path):
             record = rs._read(path, session_id)
             require_admitted_session(record, path)
@@ -423,7 +425,9 @@ async def _admitted_role_with_capacity(
                 )
                 if saved is not None and saved["status"] == "running":
                     saved.update(
-                        status="incomplete" if isinstance(exc, IncompleteInference) else "interrupted",
+                        status=(
+                            "incomplete" if isinstance(exc, IncompleteInference) else "interrupted"
+                        ),
                         finished_at=rs._now(),
                         failure_kind="admitted_attempt_not_accepted",
                         token_usage_status="unavailable",
