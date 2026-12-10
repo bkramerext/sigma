@@ -64,7 +64,10 @@ def resolve_stage(
     latest = order.index(requested)
     if attention is not None and attention != generation.get("editorial_attention", "document"):
         latest = min(latest, order.index("editorial_revision"))
-    if latest == order.index("editorial_revision") and generation.get("editorial_stage_version") != 1:
+    if (
+        latest == order.index("editorial_revision")
+        and generation.get("editorial_stage_version") != 1
+    ):
         return "writing"
     return order[latest]
 
