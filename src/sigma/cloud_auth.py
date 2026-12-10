@@ -118,6 +118,25 @@ def _raw_session(request: Request, cfg: Config) -> str | None:
     return _window_session(request, cfg, _window_id(request))
 
 
+def _provider_session_generation(raw: str) -> str:
+    """Opaque epoch for an already verified browser binding, not a credential."""
+    selector, _ = login_sessions.parts(raw)
+    return hashlib.sha256(("sigma-provider-session-v1:" + selector).encode()).hexdigest()
+
+
+def verified_provider_session_generation(raw: str | None) -> str | None:
+    """Verify the actual cookie proof before exposing the stable session epoch."""
+    principal = resolve_session(raw)
+    if (
+        not raw
+        or principal is None
+        or principal.subject.startswith(("local-admin:", "mock:"))
+        or account_role(principal) not in {"member", "admin"}
+    ):
+        return None
+    return _provider_session_generation(raw)
+
+
 def _clear_session_proof(response: Response, cfg: Config, raw: str | None) -> None:
     if raw:
         response.delete_cookie(_proof_cookie_name(cfg, raw), **_cookie_options(cfg, SESSION_COOKIE))
@@ -1558,6 +1577,14 @@ async def middleware(request: Request, call_next):
             hosted_personal_route
             or (request.method == "GET" and path == "/api/ai/gemini/connections")
             or (
+                request.method == "GET"
+                and re.fullmatch(
+                    r"/api/ai/gemini/operations/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}"
+                    r"-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+                    path,
+                )
+            )
+            or (
                 request.method == "POST"
                 and path
                 in {
@@ -2097,9 +2124,16 @@ def status(request: Request, response: Response):
             "personal_chatgpt_notice_preview": personal_chatgpt_notice_preview,
         }
     account = None
+    provider_epoch = None
     if principal is not None:
         try:
             raw = _raw_session(request, cfg)
+            if (
+                raw
+                and principal.role in {"member", "admin"}
+                and not principal.subject.startswith(("local-admin:", "mock:"))
+            ):
+                provider_epoch = _provider_session_generation(raw)
             if raw and principal.role in {"member", "admin"}:
                 renewed = None
                 with _db(cfg) as db:
@@ -2167,6 +2201,7 @@ def status(request: Request, response: Response):
         "local_setup_missing": local_setup_missing,
         "authenticated": principal is not None,
         "user": principal.public() if principal else None,
+        "provider_session_generation": provider_epoch,
         "account": account,
         "admin_contact_email": cfg.admin_contact_email if cfg.enabled and not cfg.error else None,
         "target": "local" if cfg.local else "hosted" if cfg.enabled else "local",
