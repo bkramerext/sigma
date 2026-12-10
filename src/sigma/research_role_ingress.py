@@ -55,8 +55,15 @@ def _semantic_request(record: dict[str, Any], role: str, context: dict[str, Any]
     """
     if role not in {"investigator", "skeptic"}:
         raise ProjectError("Unknown research role.")
-    if rs.rq_bounded_admission.KEY in record or "context_optimization_config" in record:
+    if rs.rq_bounded_admission.KEY in record:
         raise ProjectError("This research checkpoint requires its existing bounded transport.")
+    if "context_optimization_config" in record:
+        from sigma.context_optimization import OptimizationConfig
+
+        if OptimizationConfig.from_snapshot(record["context_optimization_config"]).enabled:
+            raise ProjectError(
+                "This research checkpoint requires its existing optimized transport."
+            )
     semantic = rs._role_request_payload(record, role, context, semantic_only=True)
     rs._assert_safe_role_request(semantic)
     return semantic
