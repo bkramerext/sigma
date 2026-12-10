@@ -3127,19 +3127,30 @@ def test_fast_long_draft_concurrency_ordered_checkpoints_and_resume() -> None:
     saves: list[dict[str, Any]] = []
     progress_events: list[tuple[str, int | None, int | None, str]] = []
 
+    def attempt(number: int) -> dict[str, str]:
+        return {
+            "provider": "vertex" if number % 2 else "openai",
+            "model": f"fixture-model-{number % 2}",
+            "effort": "high",
+            "attempt_id": f"attempt-{number}",
+        }
+
     async def provider(input_value, _binding, _config, *, schema_name, **_kwargs):
         nonlocal active, maximum_active
         attempt_counts[schema_name] = attempt_counts.get(schema_name, 0) + 1
+        usage = _kwargs["usage_sink"]
         if schema_name == "sigma_long_paper_plan":
-            return plan, "fixture-model"
+            usage["accepted_attempt"] = attempt(0)
+            return plan, "fixture-model-0"
         number = input_value["section_number"]
         active += 1
         maximum_active = max(maximum_active, active)
         try:
             await asyncio.sleep((7 - number) * 0.015)
+            usage["accepted_attempt"] = attempt(number)
             return papers.LongSectionDraft(
                 paragraphs=[f"Durable completion for section {number}."]
-            ), "fixture-model"
+            ), attempt(number)["model"]
         finally:
             active -= 1
 
@@ -3191,6 +3202,15 @@ def test_fast_long_draft_concurrency_ordered_checkpoints_and_resume() -> None:
         set(snapshot.get("section_drafts", {})) <= set(state["section_drafts"])
         for snapshot in saves
     )
+    expected_attempts = {str(number): attempt(number) for number in range(1, 7)}
+    assert state["plan_attempt"] == attempt(0)
+    assert state["section_attempts"] == expected_attempts
+    for snapshot in saves:
+        assert set(snapshot.get("section_attempts", {})) == set(snapshot["section_drafts"])
+        assert all(
+            metadata == expected_attempts[key]
+            for key, metadata in snapshot.get("section_attempts", {}).items()
+        )
     assert len(saves) >= 8
     before = dict(attempt_counts)
 
@@ -3212,6 +3232,8 @@ def test_fast_long_draft_concurrency_ordered_checkpoints_and_resume() -> None:
 
     asyncio.run(check_resume())
     assert attempt_counts == before
+    assert state["plan_attempt"] == attempt(0)
+    assert state["section_attempts"] == expected_attempts
 
 
 def test_seven_section_writer_advances_after_two_with_slow_siblings() -> None:
