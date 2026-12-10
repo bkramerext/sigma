@@ -1,12 +1,17 @@
 """Actual Vertex SDK serialization and provider-neutral history replay."""
 
+import asyncio
 import json
 import unittest
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import httpx2
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
+from pydantic_ai import ModelRequest
+from pydantic_ai.exceptions import ModelConnectionError
+from pydantic_ai.messages import SystemPromptPart
 
 from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits
 from sigma.inference_vertex import (
@@ -16,6 +21,7 @@ from sigma.inference_vertex import (
     dispatch_vertex,
     semantic_messages,
 )
+from sigma.projects import ProjectError
 
 
 class Answer(BaseModel):
@@ -47,6 +53,22 @@ HISTORY = [
     SemanticTurn("model", "Accepted context"),
     SemanticTurn("user", "Continue investigation"),
 ]
+
+
+class ChunkedSSE(httpx2.AsyncByteStream):
+    def __init__(self, body: bytes, *, interrupted: bool = False) -> None:
+        self.body = body
+        self.interrupted = interrupted
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for offset in range(0, len(self.body), 29):
+            await asyncio.sleep(0)
+            yield self.body[offset : offset + 29]
+        if self.interrupted:
+            raise httpx2.ReadError("synthetic interrupted stream")
+
+    async def aclose(self) -> None:
+        pass
 
 
 class VertexTests(unittest.IsolatedAsyncioTestCase):
@@ -117,6 +139,259 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(binding, BINDING)
         self.assertEqual(receipt.state, "terminal")
         self.assertEqual(receipt.usage.output_tokens, 40)
+
+    async def _stream(self, frames, *, interrupted=False, limits=LIMITS):
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, {"access_token": "synthetic"})
+        deltas = []
+        sends = []
+
+        async def handle(request):
+            sends.append(request)
+            self.assertTrue(request.url.path.endswith(":streamGenerateContent"))
+            self.assertEqual(request.url.params.get("alt"), "sse")
+            wire, lease, _claim = authority.before_dispatch.await_args.args
+            self.assertEqual(wire.body, request.content)
+            self.assertEqual(lease.binding, BINDING)
+            return httpx2.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=ChunkedSSE(frames, interrupted=interrupted),
+            )
+
+        try:
+            result = await dispatch_vertex(
+                BINDING,
+                capability=CAPABILITY,
+                messages=semantic_messages(HISTORY),
+                schema=Answer,
+                limits=limits,
+                authority=authority,
+                stream=True,
+                on_text_delta=deltas.append,
+                transport=httpx2.MockTransport(handle),
+            )
+        finally:
+            self.assertEqual(len(sends), 1)
+            authority.finish.assert_awaited_once()
+            self.last_receipt = authority.finish.await_args.args[1]
+            self.assertEqual(
+                authority.finish.await_args.args[2], authority.before_dispatch.await_args.args[2]
+            )
+        return result, deltas
+
+    @staticmethod
+    def _frames(*, reason: str | None = "STOP", final_text='ok"}', delimiter=True, usage=True):
+        first = {
+            "responseId": "stream-receipt",
+            "modelVersion": BINDING.model,
+            "candidates": [
+                {
+                    "index": 0,
+                    "content": {
+                        "role": "model",
+                        "parts": [{"text": '{"result":"'}],
+                    },
+                }
+            ],
+        }
+        last = {
+            "responseId": "stream-receipt",
+            "modelVersion": BINDING.model,
+            "candidates": [
+                {
+                    "index": 0,
+                    "content": {"role": "model", "parts": [{"text": final_text}]},
+                    **({"finishReason": reason} if reason else {}),
+                }
+            ],
+        }
+        if usage:
+            last["usageMetadata"] = {
+                "promptTokenCount": 100,
+                "candidatesTokenCount": 30,
+                "thoughtsTokenCount": 10,
+                "cachedContentTokenCount": 0,
+                "totalTokenCount": 140,
+            }
+        return (
+            "data: "
+            + json.dumps(first)
+            + "\n\n"
+            + "data: "
+            + json.dumps(last)
+            + ("\n\n" if delimiter else "")
+        ).encode()
+
+    async def test_actual_stream_usage_and_progress(self):
+        result, deltas = await self._stream(self._frames())
+        self.assertEqual(result.result, "ok")
+        self.assertEqual("".join(deltas), '{"result":"ok"}')
+        self.assertEqual(self.last_receipt.state, "terminal")
+        self.assertEqual(self.last_receipt.usage.input_tokens, 100)
+        self.assertEqual(self.last_receipt.usage.output_tokens, 40)
+        self.assertEqual(self.last_receipt.usage.cached_input_tokens, 0)
+        self.assertEqual(self.last_receipt.usage.reasoning_output_tokens, 10)
+
+    async def test_stream_missing_terminal(self):
+        with self.assertRaises(ProjectError):
+            await self._stream(self._frames(reason=None))
+        self.assertEqual(self.last_receipt.state, "unknown")
+        self.assertEqual(self.last_receipt.usage.output_tokens, 40)
+
+    async def test_stream_incomplete_frame(self):
+        with self.assertRaises(ProjectError):
+            await self._stream(self._frames(delimiter=False))
+        self.assertEqual(self.last_receipt.state, "unknown")
+
+    async def test_stream_disconnect_after_terminal_frame(self):
+        # A terminal frame followed by a transport error is not a clean EOF.
+        with self.assertRaises(ModelConnectionError) as caught:
+            await self._stream(self._frames(), interrupted=True)
+        self.assertIsInstance(caught.exception.__cause__, httpx2.ReadError)
+        self.assertEqual(self.last_receipt.state, "unknown")
+        self.assertEqual(self.last_receipt.usage.output_tokens, 40)
+
+    async def test_stream_conflicting_model_is_unknown(self):
+        frames = self._frames().replace(
+            b'"modelVersion": "gemini-3.5-flash"', b'"modelVersion": "other-model"'
+        )
+        with self.assertRaises(ProjectError):
+            await self._stream(frames)
+        self.assertEqual(self.last_receipt.state, "unknown")
+
+    async def test_stream_non_stop_terminal(self):
+        with self.assertRaises(ProjectError):
+            await self._stream(self._frames(reason="MAX_TOKENS"))
+        self.assertEqual(self.last_receipt.state, "terminal")
+        self.assertEqual(self.last_receipt.usage.output_tokens, 40)
+
+    async def test_stream_schema_rejection_after_settlement(self):
+        with self.assertRaises(ValidationError):
+            await self._stream(self._frames(final_text='bad"'))
+        self.assertEqual(self.last_receipt.state, "terminal")
+        self.assertEqual(self.last_receipt.usage.output_tokens, 40)
+
+    async def test_stream_missing_usage_not_zero(self):
+        result, _ = await self._stream(self._frames(usage=False))
+        self.assertEqual(result.result, "ok")
+        self.assertIsNone(self.last_receipt.usage.input_tokens)
+        self.assertIsNone(self.last_receipt.usage.output_tokens)
+
+    async def test_stream_invalid_usage_is_sticky(self):
+        frames = self._frames()
+        first, last = frames.split(b"\n\n", 1)
+        event = json.loads(first[6:])
+        event["usageMetadata"] = {"promptTokenCount": -1}
+        malformed = b"data: " + json.dumps(event).encode() + b"\n\n" + last
+        result, _ = await self._stream(malformed)
+        self.assertEqual(result.result, "ok")
+        self.assertEqual(self.last_receipt.state, "terminal")
+        self.assertTrue(self.last_receipt.usage.invalid)
+        self.assertEqual(self.last_receipt.usage.output_tokens, 40)
+
+    async def test_plain_text_and_system_instruction(self):
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, {"access_token": "synthetic"})
+        capability = replace(CAPABILITY, supports_text=True)
+        instruction = "Return only the public conclusion."
+
+        async def handle(request):
+            body = json.loads(request.content)
+            config = body["generationConfig"]
+            self.assertNotIn("responseSchema", config)
+            self.assertNotIn("responseJsonSchema", config)
+            self.assertIn(config.get("responseMimeType"), (None, "text/plain"))
+            self.assertEqual(body["systemInstruction"]["parts"], [{"text": instruction}])
+            self.assertNotIn(instruction, json.dumps(body["contents"]))
+            self.assertEqual(authority.before_dispatch.await_args.args[0].body, request.content)
+            return httpx2.Response(
+                200,
+                json={
+                    "responseId": "plain-receipt",
+                    "modelVersion": BINDING.model,
+                    "candidates": [
+                        {
+                            "content": {"role": "model", "parts": [{"text": "Public conclusion."}]},
+                            "finishReason": "STOP",
+                        }
+                    ],
+                },
+            )
+
+        for embedded in (False, True):
+            with self.subTest(embedded=embedded):
+                authority.reset_mock()
+                messages = semantic_messages(HISTORY)
+                if embedded:
+                    messages.insert(0, ModelRequest(parts=[SystemPromptPart(instruction)]))
+                result = await dispatch_vertex(
+                    BINDING,
+                    capability=capability,
+                    messages=messages,
+                    schema=None,
+                    limits=LIMITS,
+                    authority=authority,
+                    system_instruction=None if embedded else instruction,
+                    transport=httpx2.MockTransport(handle),
+                )
+                self.assertEqual(result, "Public conclusion.")
+                authority.finish.assert_awaited_once()
+        authority.reset_mock()
+        with self.assertRaisesRegex(ProjectError, "Ambiguous"):
+            await dispatch_vertex(
+                BINDING,
+                capability=capability,
+                messages=messages,
+                schema=None,
+                limits=LIMITS,
+                authority=authority,
+                system_instruction=instruction,
+            )
+        authority.resolve.assert_not_awaited()
+
+    async def test_plain_text_capability_denied_before_resolution(self):
+        authority = AsyncMock()
+        with self.assertRaises(ProjectError):
+            await dispatch_vertex(
+                BINDING,
+                capability=CAPABILITY,
+                messages=semantic_messages(HISTORY),
+                schema=None,
+                limits=LIMITS,
+                authority=authority,
+            )
+        authority.resolve.assert_not_awaited()
+        authority.before_dispatch.assert_not_awaited()
+
+    async def test_vertex_single_deadline(self):
+        authority = AsyncMock()
+        limits = replace(LIMITS, timeout_seconds=1.5)
+        sent = asyncio.Event()
+
+        async def resolve(binding):
+            await asyncio.sleep(0.7)
+            return CredentialLease(binding, {"access_token": "synthetic"})
+
+        async def handle(_request):
+            sent.set()
+            await asyncio.sleep(1.1)
+            return httpx2.Response(200, json={})
+
+        authority.resolve.side_effect = resolve
+        with self.assertRaises(TimeoutError):
+            await dispatch_vertex(
+                BINDING,
+                capability=CAPABILITY,
+                messages=semantic_messages(HISTORY),
+                schema=Answer,
+                limits=limits,
+                authority=authority,
+                transport=httpx2.MockTransport(handle),
+            )
+        self.assertTrue(sent.is_set())
+        authority.finish.assert_awaited_once()
+        self.assertEqual(authority.finish.await_args.args[1].state, "unknown")
 
 
 if __name__ == "__main__":
