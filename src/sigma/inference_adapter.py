@@ -100,7 +100,7 @@ class InferenceBinding:
         return "chatgpt" if self.kind == "chatgpt" else "api_key"
 
     def native_scope(self) -> tuple[str | None, ...]:
-        return (
+        legacy = (
             self.owner,
             self.project,
             self.operation_id,
@@ -113,8 +113,10 @@ class InferenceBinding:
             self.location,
             self.authorization_generation,
             self.model,
-            self.effective_openai_mode() if self.family == "openai" else None,
         )
+        # Native state is ephemeral. Keep the original scope for old bindings;
+        # an explicit sponsored transport always creates a fresh scope.
+        return legacy if self.openai_mode is None else (*legacy, self.openai_mode)
 
 
 @dataclass(frozen=True)
@@ -463,21 +465,18 @@ def prepare_openai(
         raise ProjectError("Invalid Personal worker binding.")
     cap = payload.get("max_output_tokens")
     if cap is None:
-        if not personal_worker:
-            raise ProjectError("Missing provider output bound.")
-    elif type(cap) is not int or cap <= 0 or cap > limits.output_tokens:
+        # A bounded RPC body/reply is not an upstream token ceiling. The
+        # historical uncapped Personal request is not a hard-reservation route.
+        raise ProjectError("Missing provider output bound.")
+    if type(cap) is not int or cap <= 0 or cap > limits.output_tokens:
         raise ProjectError("Invalid provider output bound.")
     if "stream" in payload and type(payload["stream"]) is not bool:
         raise ProjectError("Invalid stream policy.")
     # The reviewed direct plan wire is SSE. Historical uncapped requests
     # remain on their legacy route; never silently insert a cap or change
     # billing to satisfy a hard-reservation attempt.
-    if (
-        binding.kind == "chatgpt_sponsored"
-        and binding.effective_openai_mode() == "chatgpt"
-        and payload.get("stream") is not True
-    ):
-        raise ProjectError("Sponsored ChatGPT-plan inference requires bounded streaming.")
+    if binding.effective_openai_mode() == "chatgpt" and payload.get("stream") is not True:
+        raise ProjectError("ChatGPT-plan inference requires bounded streaming.")
     body = httpx.Request("POST", "https://api.openai.com/v1/responses", json=payload).content
     return PreparedOpenAI(
         admit_wire(binding, body, limits), payload.get("stream") is True, personal_worker
@@ -536,6 +535,10 @@ async def dispatch_openai(
     worker_binding = credential.get("worker_binding")
     if isinstance(worker_binding, str):
         _assert_credential_absent(wire.body, worker_binding)
+    if prepared.personal_worker and (
+        not isinstance(worker_binding, str) or not re.fullmatch(r"[0-9a-f]{64}", worker_binding)
+    ):
+        raise ProjectError("Invalid Personal worker binding.")
     receipt = AttemptReceipt("unknown")
     terminal_reason = None
     provider_request_id = None
@@ -548,11 +551,16 @@ async def dispatch_openai(
             await authority.before_dispatch(wire, lease, claim_id)
             admitted = True
             if prepared.personal_worker:
+                remaining = deadline - asyncio.get_running_loop().time()
+                # The RPC accepts 1–3600 seconds and a 32-hex request ID.
+                # Use the already-unique claim as the physical request ID.
+                if remaining < 1:
+                    raise ProjectError("Personal worker deadline expired before dispatch.")
                 raw = await model_dispatch.private_response_if_selected(
                     credential,
                     json.loads(wire.body),
-                    timeout_seconds=limits.timeout_seconds,
-                    request_id=binding.attempt_id,
+                    timeout_seconds=min(remaining, 3600.0),
+                    request_id=claim_id,
                 )
                 if not isinstance(raw, dict):
                     raise ProjectError("Personal worker did not return a response.")

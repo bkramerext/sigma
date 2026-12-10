@@ -3,6 +3,7 @@
 import asyncio
 import json
 import unittest
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
@@ -270,6 +271,107 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         authority.before_dispatch.assert_awaited_once()
         authority.finish.assert_awaited_once()
         self.assertEqual(authority.finish.await_args.args[1].state, "unknown")
+        self.assertEqual(
+            step["inference_observation"]["claim_id"], authority.finish.await_args.args[2]
+        )
+        self.assertEqual(step["inference_observation"]["receipt_state"], "unknown")
+
+    async def test_global_capacity_cancellation_never_resolves_or_dispatches_waiter(self):
+        first_path, first_id = await self._start_fixture()
+        second_path, second_id = await self._start_fixture()
+        first_sent = asyncio.Event()
+        first_release = asyncio.Event()
+        second_waiting = asyncio.Event()
+        authority = AsyncMock()
+        second_resolve = AsyncMock(side_effect=AssertionError("Waiter resolved before capacity"))
+
+        async def resolve(identity):
+            binding = InferenceBinding(
+                owner="fixture-owner",
+                project=identity.project_id,
+                operation_id=identity.session_id,
+                attempt_id=identity.attempt_id,
+                connection_id="fixture-connection",
+                family="openai",
+                kind="api_key",
+                funding="api_key",
+                inference_principal="fixture-account",
+                billing_project=None,
+                location=None,
+                authorization_generation="fixture-generation",
+                model="gpt-6.1-sol",
+                effort="high",
+            )
+            authority.resolve.return_value = CredentialLease(
+                binding,
+                {"mode": "api_key", "status": "connected", "token": "fixture-gate-opaque-91d"},
+            )
+            return ingress.ResearchRoleRoute(
+                binding, authority, Limits(30, 500_000, 1_000_000, 4000)
+            )
+
+        async def fixture(prepared, **kwargs):
+            async def handler(_request):
+                first_sent.set()
+                await first_release.wait()
+                return httpx.Response(
+                    200,
+                    json={
+                        **provider_response(investigation(1)),
+                        "status": "incomplete",
+                        "model": prepared.admission.binding.model,
+                        "incomplete_details": {"reason": "max_output_tokens"},
+                    },
+                )
+
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+
+        real_gate = rs._portfolio_global_gate
+
+        @asynccontextmanager
+        async def observed_gate(session_id):
+            if session_id == second_id:
+                second_waiting.set()
+            async with real_gate(session_id):
+                yield
+
+        with (
+            patch.dict("os.environ", {"SIGMA_RESEARCH_GLOBAL_INFLIGHT": "1"}),
+            patch.object(rs, "_portfolio_global_gate", side_effect=observed_gate),
+            patch.object(ingress, "dispatch_openai", side_effect=fixture),
+            patch.object(rs, "auth_context", side_effect=ProjectError("Old provider unavailable")),
+        ):
+            first = asyncio.create_task(
+                scheduler.run_admitted_portfolio(first_path, first_id, resolve)
+            )
+            second = None
+            try:
+                await asyncio.wait_for(first_sent.wait(), timeout=10)
+                second = asyncio.create_task(
+                    scheduler.run_admitted_portfolio(second_path, second_id, second_resolve)
+                )
+                await asyncio.wait_for(second_waiting.wait(), timeout=10)
+                second_resolve.assert_not_awaited()
+                self.assertEqual(rs._read(second_path, second_id)["steps"], [])
+                await rs.control_session(second_path, second_id, "stop")
+                with self.assertRaises(asyncio.CancelledError):
+                    await second
+                second_resolve.assert_not_awaited()
+                self.assertEqual(rs._read(second_path, second_id)["steps"], [])
+                first_release.set()
+                await asyncio.wait_for(first, timeout=10)
+            finally:
+                for task in (first, second):
+                    if task is not None and not task.done():
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+
+        authority.before_dispatch.assert_awaited_once()
+        authority.finish.assert_awaited_once()
+        record = rs._read(first_path, first_id)
+        self.assertEqual(record["artifacts"], [])
+        self.assertEqual(record["steps"][0]["status"], "incomplete")
+        self.assertNotIn("output", record["steps"][0])
 
 
 if __name__ == "__main__":

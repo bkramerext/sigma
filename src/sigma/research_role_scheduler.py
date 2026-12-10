@@ -232,6 +232,36 @@ def _observation(event: InferenceObservation) -> dict[str, Any]:
     }
 
 
+def _retain_unaccepted_observation(
+    record: dict[str, Any],
+    identity: RoleIdentity,
+    checkpoint: dict[str, Any],
+    binding: InferenceBinding,
+    observations: list[InferenceObservation],
+) -> bool:
+    """Attach receipt metadata to the original step, never to a replacement."""
+    if (
+        record.get("project_id") != identity.project_id
+        or len(observations) != 1
+        or observations[0].binding != binding
+    ):
+        return False
+    matches = [
+        step
+        for step in record["steps"]
+        if step.get("id") == identity.attempt_id
+        and step.get("semantic_checkpoint") == checkpoint
+        and step.get("role") == identity.role
+        and step.get("cycle") == identity.cycle
+        and step.get("strategy_id") == identity.strategy_id
+        and step.get("status") in {"running", "interrupted", "incomplete", "failed"}
+    ]
+    if len(matches) != 1 or "inference_observation" in matches[0]:
+        return False
+    matches[0]["inference_observation"] = _observation(observations[0])
+    return True
+
+
 def _finish_step(record: dict[str, Any]) -> None:
     record["current_steps"] = [
         step["id"] for step in record["steps"] if step.get("status") == "running"
@@ -249,6 +279,28 @@ async def admitted_role_call(
     cycle: int,
     state_lock: asyncio.Lock,
 ) -> bool:
+    tools = await asyncio.to_thread(rs.execution_capabilities)
+    if role == "skeptic":
+        await rs._complete_pending_python(session_id, path, strategy_id, cycle, state_lock)
+    async with rs._portfolio_global_gate(session_id):
+        accepted = await _admitted_role_with_capacity(
+            session_id, path, strategy_id, role, cycle, state_lock, tools
+        )
+    if accepted and role == "investigator":
+        await rs._complete_pending_python(session_id, path, strategy_id, cycle, state_lock)
+    return accepted
+
+
+async def _admitted_role_with_capacity(
+    session_id: str,
+    path: str,
+    strategy_id: str,
+    role: str,
+    cycle: int,
+    state_lock: asyncio.Lock,
+    tools: list[dict[str, Any]],
+) -> bool:
+    # The fair capacity wait precedes fresh routing and any durable attempt.
     async with state_lock:
         record = rs._read(path, session_id)
         execution = require_admitted_session(record, path)
@@ -276,7 +328,6 @@ async def admitted_role_call(
         or binding.attempt_id != identity.attempt_id
     ):
         raise ProjectError("Research route does not match its requested execution identity.")
-    tools = await asyncio.to_thread(rs.execution_capabilities)
     async with state_lock:
         record = rs._read(path, session_id)
         require_admitted_session(record, path)
@@ -365,6 +416,9 @@ async def admitted_role_call(
             saved = next(
                 (item for item in record["steps"] if item["id"] == identity.attempt_id), None
             )
+            observed = _retain_unaccepted_observation(
+                record, identity, checkpoint, binding, observations
+            )
             if saved is not None and saved["status"] == "running":
                 saved.update(
                     status="incomplete" if isinstance(exc, IncompleteInference) else "interrupted",
@@ -374,8 +428,6 @@ async def admitted_role_call(
                 )
                 if isinstance(exc, IncompleteInference):
                     saved["incomplete_reason"] = "max_output_tokens"
-                if len(observations) == 1 and observations[0].binding == binding:
-                    saved["inference_observation"] = _observation(observations[0])
                 rs._record_guidance_interruption(record, saved, "interrupted")
                 branch = _branch(record, strategy_id)
                 if record["status"] not in TERMINAL:
@@ -385,6 +437,8 @@ async def admitted_role_call(
                         reason="Provider attempt was not accepted; explicit recovery is required.",
                     )
                 _finish_step(record)
+                rs._save(path, record)
+            elif observed:
                 rs._save(path, record)
         if isinstance(exc, asyncio.CancelledError):
             raise
@@ -403,6 +457,10 @@ async def admitted_role_call(
             ):
                 # Financial settlement belongs to the original claim. Never
                 # resurrect a stopped/replaced step or publish late output.
+                if _retain_unaccepted_observation(
+                    record, identity, checkpoint, binding, observations
+                ):
+                    rs._save(path, record)
                 return False
             branch = _branch(record, strategy_id)
             rs._record_guidance_acknowledgments(
@@ -449,6 +507,4 @@ async def admitted_role_call(
             _finish_step(record)
             rs._event(record, "call.completed", f"{role.title()} output saved.", role)
             rs._save(path, record)
-    if role == "investigator":
-        await rs._complete_pending_python(session_id, path, strategy_id, cycle, state_lock)
     return True
