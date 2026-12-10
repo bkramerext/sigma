@@ -60,7 +60,9 @@ async def run() -> None:
                 "artifacts": [],
             }
             with ledger.transaction() as db:
-                db.execute("UPDATE jobs SET project_id=? WHERE session_id='job'", (view.project.id,))
+                db.execute(
+                    "UPDATE jobs SET project_id=? WHERE session_id='job'", (view.project.id,)
+                )
             first = InferenceBinding(
                 owner="owner",
                 project=view.project.id,
@@ -156,7 +158,12 @@ async def run() -> None:
                         investigation(1) if binding == first else skeptic(1)
                     )
                     response["model"] = binding.model
-                    response["usage"] = {"input_tokens": 100, "output_tokens": 50}
+                    response["usage"] = {
+                        "input_tokens": 100,
+                        "output_tokens": 50,
+                        "input_tokens_details": {"cached_tokens": 0},
+                        "output_tokens_details": {"reasoning_tokens": 0},
+                    }
                     return httpx.Response(200, json=response)
 
                 return await dispatch_openai(
@@ -252,7 +259,10 @@ async def run() -> None:
                 assert project_id == writer.project and project_path == view.path
                 assert schema_name == "sigma_fixture_saved_role_section"
                 return paper_inference.PaperRoute(
-                    writer, authority, CAPABILITY, vertex_transport=httpx2.MockTransport(vertex_handler)
+                    writer,
+                    authority,
+                    CAPABILITY,
+                    vertex_transport=httpx2.MockTransport(vertex_handler),
                 )
 
             with paper_inference.use_route(paper_route):
