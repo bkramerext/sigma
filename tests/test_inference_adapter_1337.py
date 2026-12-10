@@ -4,7 +4,7 @@ import asyncio
 import json
 import unittest
 from dataclasses import replace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import httpx
 
@@ -104,7 +104,48 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         authority.before_dispatch.side_effect = committed_then_cancel
         with self.assertRaises(asyncio.CancelledError):
             await dispatch_openai(prepared, limits=LIMITS, authority=authority)
-        authority.finish.assert_awaited_once_with(BINDING, AttemptReceipt("unknown"))
+        authority.finish.assert_awaited_once_with(BINDING, AttemptReceipt("unknown"), ANY)
+
+    async def test_duplicate_claim_cannot_settle_first_attempt(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+        claims = []
+        receipts = []
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def admit(_wire, _lease, claim_id):
+            if claims:
+                raise ProjectError("Duplicate attempt")
+            claims.append(claim_id)
+
+        async def finish(_binding, receipt, claim_id):
+            if claim_id == claims[0]:
+                receipts.append(receipt)
+
+        async def handle(_request):
+            started.set()
+            await release.wait()
+            return httpx.Response(200, json=RAW)
+
+        authority.before_dispatch.side_effect = admit
+        authority.finish.side_effect = finish
+        first = asyncio.create_task(
+            dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+            )
+        )
+        await asyncio.wait_for(started.wait(), 2)
+        with self.assertRaisesRegex(ProjectError, "Duplicate attempt"):
+            await dispatch_openai(prepared, limits=LIMITS, authority=authority)
+        self.assertEqual(receipts, [])
+        release.set()
+        self.assertEqual(await first, RAW)
+        self.assertEqual(receipts, [AttemptReceipt("terminal", openai_usage(RAW), 200)])
 
     async def test_exact_wire_and_settlement(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
@@ -113,7 +154,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
 
         async def handle(request):
             authority.before_dispatch.assert_awaited_once_with(
-                prepared.admission, authority.resolve.return_value
+                prepared.admission, authority.resolve.return_value, ANY
             )
             self.assertEqual(request.content, prepared.admission.body)
             self.assertEqual(json.loads(request.content), PAYLOAD)
@@ -127,7 +168,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result, RAW)
         authority.finish.assert_awaited_once_with(
-            BINDING, AttemptReceipt("terminal", openai_usage(RAW), 200)
+            BINDING, AttemptReceipt("terminal", openai_usage(RAW), 200), ANY
         )
 
     async def test_ambiguous_loss(self):
@@ -145,7 +186,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 authority=authority,
                 transport=httpx.MockTransport(handle),
             )
-        authority.finish.assert_awaited_once_with(BINDING, AttemptReceipt("unknown"))
+        authority.finish.assert_awaited_once_with(BINDING, AttemptReceipt("unknown"), ANY)
 
     async def test_cancel_after_dispatch(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
@@ -170,7 +211,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await task
-        authority.finish.assert_awaited_once_with(BINDING, AttemptReceipt("unknown"))
+        authority.finish.assert_awaited_once_with(BINDING, AttemptReceipt("unknown"), ANY)
 
     async def test_personal_worker_no_fallback(self):
         binding = replace(BINDING, kind="chatgpt", funding="personal")

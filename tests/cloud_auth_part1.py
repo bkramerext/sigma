@@ -1298,6 +1298,7 @@ class CloudAuthTests(CloudAuthFixture):
             self.assertEqual(catalog.status_code, 200, catalog.text)
             raw_guest = guest.cookies.get(cloud_auth.GUEST_COOKIE)
             self.assertIsNotNone(raw_guest)
+            assert raw_guest is not None
             workspace = cloud_workspaces.guest_workspace(raw_guest)
             self.assertIsNotNone(workspace)
             assert workspace is not None
@@ -1386,9 +1387,9 @@ class CloudAuthTests(CloudAuthFixture):
             self.assertEqual(opened.status_code, 200, opened.text)
             guest_path = opened.json()["path"]
             guest_id = opened.json()["project"]["id"]
-            source_guest = cloud_workspaces.guest_workspace(
-                browser.cookies.get(cloud_auth.GUEST_COOKIE)
-            )
+            raw_guest = browser.cookies.get(cloud_auth.GUEST_COOKIE)
+            assert raw_guest is not None
+            source_guest = cloud_workspaces.guest_workspace(raw_guest)
             self.assertIsNotNone(source_guest)
 
             completed = self.finish(
@@ -1464,9 +1465,11 @@ class CloudAuthTests(CloudAuthFixture):
                 headers={"Origin": ORIGIN},
             )
             self.assertEqual(opened.status_code, 200, opened.text)
-            workspace = cloud_workspaces.guest_workspace(
-                guest.cookies.get(cloud_auth._cookie_name(cloud_auth.GUEST_COOKIE, unavailable))
+            raw_guest = guest.cookies.get(
+                cloud_auth._cookie_name(cloud_auth.GUEST_COOKIE, unavailable)
             )
+            assert raw_guest is not None
+            workspace = cloud_workspaces.guest_workspace(raw_guest)
             self.assertIsNotNone(workspace)
             assert workspace is not None
             self.assertTrue(Path(opened.json()["path"]).is_relative_to(workspace.path))
@@ -2449,12 +2452,11 @@ class CloudAuthTests(CloudAuthFixture):
             )
             from sigma import cloud_workspaces, project_bundle
 
-            guest_workspace = cloud_workspaces.guest_workspace(
-                guest.cookies.get(
-                    cloud_auth._cookie_name(cloud_auth.GUEST_COOKIE, cloud_auth.config())
-                ),
-                subject="route-guest",
+            raw_guest = guest.cookies.get(
+                cloud_auth._cookie_name(cloud_auth.GUEST_COOKIE, cloud_auth.config())
             )
+            assert raw_guest is not None
+            guest_workspace = cloud_workspaces.guest_workspace(raw_guest, subject="route-guest")
             self.assertIsNotNone(guest_workspace)
             assert guest_workspace is not None
             self.assertTrue(Path(guest_path).is_relative_to(guest_workspace.path))

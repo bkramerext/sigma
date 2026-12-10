@@ -12,7 +12,8 @@ import json
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import TypeVar
+from uuid import uuid4
 
 import httpx2
 from google.genai.types import HttpRetryOptions, ThinkingLevel
@@ -139,6 +140,7 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         stream: bool,
         token: str,
         inner: httpx2.AsyncBaseTransport,
+        claim_id: str,
     ) -> None:
         self.binding = binding
         self.lease = lease
@@ -148,6 +150,7 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         self.stream = stream
         self.token = token
         self.inner = inner
+        self.claim_id = claim_id
         self.admission_started = False
         self.status: int | None = None
         self.body = bytearray()
@@ -164,7 +167,9 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         if location != "global":
             host = f"{location}-{host}"
         method = "streamGenerateContent" if self.stream else "generateContent"
-        suffix = f"/projects/{project}/locations/{location}/publishers/google/models/{model}:{method}"
+        suffix = (
+            f"/projects/{project}/locations/{location}/publishers/google/models/{model}:{method}"
+        )
         if (
             request.method != "POST"
             or request.url.scheme != "https"
@@ -198,12 +203,15 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
             headers = dict(request.headers)
             headers.pop("content-length", None)
             request = httpx2.Request(
-                request.method, request.url, headers=headers, content=wire,
+                request.method,
+                request.url,
+                headers=headers,
+                content=wire,
                 extensions=request.extensions,
             )
         admission = admit_wire(binding, wire, self.limits)
         self.admission_started = True
-        await self.authority.before_dispatch(admission, self.lease)
+        await self.authority.before_dispatch(admission, self.lease, self.claim_id)
         response = await self.inner.handle_async_request(request)
         self.status = response.status_code
         headers = dict(response.headers)
@@ -267,9 +275,11 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         terminal = (
             self.eof and self.status == 200 and isinstance(reason, str) and not invalid_terminal
         )
-        return AttemptReceipt(
-            "terminal" if terminal else "unknown", usage, self.status
-        ), reason, model
+        return (
+            AttemptReceipt("terminal" if terminal else "unknown", usage, self.status),
+            reason,
+            model,
+        )
 
 
 def _text(response: ModelResponse) -> str:
@@ -292,17 +302,21 @@ async def dispatch_vertex(
 ) -> T:
     """One physical Vertex attempt, settling independent wire usage before validation."""
     thinking = capability.validate(binding, stream)
-    async with asyncio.timeout(limits.timeout_seconds):
+    deadline = asyncio.get_running_loop().time() + limits.timeout_seconds
+    claim_id = uuid4().hex
+    async with asyncio.timeout_at(deadline):
         lease = await _lease(authority, binding)
     token = lease.credential.get("access_token")
     if not isinstance(token, str) or not token:
         raise ProjectError("Vertex credential unavailable.")
     inner = transport or httpx2.AsyncHTTPTransport(retries=0, trust_env=False)
-    capture = _GuardedTransport(binding, lease, authority, limits, capability, stream, token, inner)
+    capture = _GuardedTransport(
+        binding, lease, authority, limits, capability, stream, token, inner, claim_id
+    )
     response: ModelResponse
     try:
         async with (
-            asyncio.timeout(limits.timeout_seconds),
+            asyncio.timeout_at(deadline),
             httpx2.AsyncClient(
                 transport=capture,
                 timeout=limits.timeout_seconds,
@@ -343,7 +357,7 @@ async def dispatch_vertex(
                             current = _text(result.get())
                             if current.startswith(previous):
                                 if current != previous:
-                                    on_text_delta(current[len(previous):])
+                                    on_text_delta(current[len(previous) :])
                                 previous = current
                     response = result.get()
             else:
@@ -357,7 +371,7 @@ async def dispatch_vertex(
     finally:
         receipt, reason, actual_model = capture.observed()
         if capture.admission_started:
-            await _finish(authority, binding, receipt)
+            await _finish(authority, binding, receipt, claim_id)
     if (
         receipt.state != "terminal"
         or reason != "STOP"

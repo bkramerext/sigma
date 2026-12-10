@@ -15,6 +15,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Literal, Protocol
+from uuid import uuid4
 
 import httpx
 
@@ -215,7 +216,10 @@ class CredentialLease:
     credential: Mapping[str, Any] = field(repr=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "credential", MappingProxyType(dict(self.credential)))
+        snapshot = dict(self.credential)
+        if any(type(value) not in (str, bool, int, float, type(None)) for value in snapshot.values()):
+            raise ValueError("Credential lease must contain only immutable scalar values")
+        object.__setattr__(self, "credential", MappingProxyType(snapshot))
 
 
 class AttemptAuthority(Protocol):
@@ -223,29 +227,36 @@ class AttemptAuthority(Protocol):
         """Resolve a fresh exact credential; does not reserve or authorize I/O."""
         ...
 
-    async def before_dispatch(self, wire: WireAdmission, lease: CredentialLease) -> None:
+    async def before_dispatch(
+        self, wire: WireAdmission, lease: CredentialLease, claim_id: str
+    ) -> None:
         """Atomically verify lease/generation, reserve and record one dispatch intent.
 
         This is the revocation/dispatch linearization point. Duplicate attempt
-        IDs or stale/rebound leases fail closed. A later revoke cannot undo a
+        IDs or stale/rebound leases fail closed. Persist claim_id with the intent.
+        A later revoke cannot undo a
         previously admitted dispatch. No provider I/O occurs in this method.
         """
 
-    async def finish(self, binding: InferenceBinding, receipt: AttemptReceipt) -> None:
+    async def finish(
+        self, binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str
+    ) -> None:
         """Idempotently reconcile; absent reservation is a no-op, foreign is denied.
 
         Must preserve durable unknown liability on cancellation/process loss.\n        An unknown receipt cannot overwrite a previously settled terminal receipt.
+        Only the matching durable claim may mutate its attempt; a competing or
+        rejected invocation's claim must be a no-op.
         """
 
 
 async def _finish(
-    authority: AttemptAuthority, binding: InferenceBinding, receipt: AttemptReceipt
+    authority: AttemptAuthority, binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str
 ) -> None:
     # Independent bounded reconciliation; the durable intent remains the
     # recovery source if this task is interrupted or the process disappears.
     async def settle() -> None:
         async with asyncio.timeout(30):
-            await authority.finish(binding, receipt)
+            await authority.finish(binding, receipt, claim_id)
 
     task = asyncio.create_task(settle())
     try:
@@ -357,7 +368,9 @@ async def dispatch_openai(
         binding, payload, limits, personal_worker=prepared.personal_worker
     ):
         raise ProjectError("Prepared inference policy changed.")
-    async with asyncio.timeout(limits.timeout_seconds):
+    deadline = asyncio.get_running_loop().time() + limits.timeout_seconds
+    claim_id = uuid4().hex
+    async with asyncio.timeout_at(deadline):
         lease = await _lease(authority, binding)
     credential = lease.credential
     if binding.kind == "chatgpt":
@@ -376,9 +389,9 @@ async def dispatch_openai(
     receipt = AttemptReceipt("unknown")
     admission_started = False
     try:
-        async with asyncio.timeout(limits.timeout_seconds):
+        async with asyncio.timeout_at(deadline):
             admission_started = True
-            await authority.before_dispatch(wire, lease)
+            await authority.before_dispatch(wire, lease, claim_id)
             if prepared.personal_worker:
                 raw = await model_dispatch.private_response_if_selected(
                     credential,
@@ -436,7 +449,7 @@ async def dispatch_openai(
             )
     finally:
         if admission_started:
-            await _finish(authority, binding, receipt)
+            await _finish(authority, binding, receipt, claim_id)
     # Settlement precedes domain acceptance, even for malformed output.
     if raw.get("status") != "completed" or raw.get("model") != binding.model:
         raise ProjectError("Inference response did not complete for the selected model.")
