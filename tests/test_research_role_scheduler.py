@@ -29,32 +29,77 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         view, strategy, credential, config = await setup(Path(directory.name) / "fixture.sigma")
         path = view.path
         rs.save_limits(path, {**rs.DEFAULT_LIMITS, "research_rounds": 2, "model_calls": 4})
-        real_save = rs._save
-
-        def save_new_session(project_path, record):
-            # Fixture-only server admission marker, set on initial save.
-            record["inference_admission_version"] = ingress.VERSION
-            real_save(project_path, record)
-
-        async def defer_worker(*_args):
-            return None
-
+        selection = scheduler.AdmittedSelection(
+            credential["identity"], config["model"], config["reasoning_effort"]
+        )
         with (
-            patch.object(rs, "auth_context", new=AsyncMock(return_value=credential)),
-            patch.object(rs, "configuration", new=AsyncMock(return_value=config)),
-            patch.object(rs, "_worker", new=defer_worker),
-            patch.object(rs, "_save", side_effect=save_new_session),
+            patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
+            patch.object(rs, "configuration", side_effect=AssertionError("Legacy model")),
+            patch.object(rs, "_worker", new_callable=AsyncMock) as legacy_worker,
             patch.object(
                 OptimizationConfig,
                 "for_new_session",
                 return_value=OptimizationConfig(),
             ),
         ):
+            key = str(uuid4())
             started = await rs.start_session(
-                path, strategy.id, str(uuid4()), view.project.id, credential["identity"]
+                path,
+                strategy.id,
+                key,
+                view.project.id,
+                credential["identity"],
+                _admitted_selection=selection,
             )
-            await asyncio.sleep(0)
+            repeated = await rs.start_session(
+                path,
+                strategy.id,
+                key,
+                view.project.id,
+                credential["identity"],
+                _admitted_selection=selection,
+            )
+            self.assertEqual(repeated["id"], started["id"])
+            with self.assertRaisesRegex(ProjectError, "Idempotency key"):
+                await rs.start_session(
+                    path, strategy.id, key, view.project.id, credential["identity"]
+                )
+            legacy_worker.assert_not_awaited()
+        self.assertEqual(started["inference_admission_version"], ingress.VERSION)
+        self.assertEqual(started["status"], "queued")
+        self.assertNotIn(started["id"], rs._tasks)
         return path, started["id"]
+
+    async def test_clean_resume_preserves_budget_and_requires_fresh_authority(self):
+        path, session_id = await self._start_fixture()
+        stopped = await rs.control_session(path, session_id, "stop")
+        self.assertEqual(stopped["status"], "stopped")
+        before = rs._read(path, session_id)
+        with (
+            patch.object(rs, "auth_context", side_effect=AssertionError("Historical auth")),
+            patch.object(rs, "configuration", side_effect=AssertionError("Historical model")),
+            patch.object(rs, "_worker", new_callable=AsyncMock) as worker,
+        ):
+            with self.assertRaisesRegex(ProjectError, "fresh admitted"):
+                await rs.control_session(path, session_id, "resume")
+            resumed = await scheduler.prepare_admitted_resume(path, session_id)
+            worker.assert_not_awaited()
+        self.assertEqual(resumed["status"], "queued")
+        after = rs._read(path, session_id)
+        for key in ("steps", "artifacts", "call_limit", "calls_used", "identity_hash"):
+            self.assertEqual(before[key], after[key])
+        self.assertNotIn(session_id, rs._tasks)
+
+    async def test_resume_refuses_unreconciled_step(self):
+        path, session_id = await self._start_fixture()
+        await rs.control_session(path, session_id, "stop")
+        record = rs._read(path, session_id)
+        # Use a saved checkpoint representing an uncertain physical attempt.
+        record["steps"].append({"id": str(uuid4()), "status": "interrupted"})
+        rs._save(path, record)
+        with self.assertRaisesRegex(ProjectError, "explicit attempt reconciliation"):
+            await scheduler.prepare_admitted_resume(path, session_id)
+        self.assertEqual(rs._read(path, session_id)["status"], "stopped")
 
     async def test_legacy_reconnect_never_relaunches_admitted_queue(self):
         path, session_id = await self._start_fixture()
