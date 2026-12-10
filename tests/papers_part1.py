@@ -3581,7 +3581,9 @@ def test_explicit_restart_checkpoint_migrates_and_rebinds_safely() -> None:
         assert rebound["provider_calls"] == 0
         published = papers.get_paper(str(path), result["paper_id"])
         editorial_calls = len(editorial_fixture.calls)
-        assert editorial_calls > 0
+        assert editorial_calls == 0
+        assert published["generation"]["editorial_attention"] == "none"
+        assert published["generation"]["optional_stages"]["editorial_revision"] == "skipped"
         assert published["generation"]["editorial_provider_calls"] == editorial_calls
         assert published["generation"]["provider_calls_prior_runs"] == 5
         assert published["generation"]["provider_calls_lifetime_total"] == (
@@ -3703,6 +3705,7 @@ def test_editorial_revision_dispatches_for_all_generation_modes() -> None:
                             view.project.id,
                             force_long_form=long_form,
                             automatically_score_paper=auto_score,
+                            editorial_attention="document",
                         )
                     )
                 record = papers.get_paper(str(path), result["paper_id"])

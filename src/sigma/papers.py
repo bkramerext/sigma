@@ -683,12 +683,31 @@ def _valid_admitted_settings(value: Any) -> bool:
         and set(value) <= {*_PAPER_SETTING_FLAGS, "publication_style", "editorial_attention"}
         and all(type(value[key]) is bool for key in _PAPER_SETTING_FLAGS if key in value)
         and value.get("publication_style", "academic") in ("academic", "report")
-        and value.get("editorial_attention", "document") in ("none", "local", "document")
+        and value.get("editorial_attention", "none") in ("none", "local", "document")
     )
 
 
+def _saved_editorial_attention(work: Mapping[str, Any]) -> Any:
+    """Missing preference means None; historical receipts keep their actual protocol."""
+    if "editorial_attention" in work:
+        return work["editorial_attention"]
+    if (
+        work.get("editorial_revision") is not None
+        or work.get("editorial_document") is not None
+        or work.get("editorial_provider_calls", 0)
+        or work.get("editorial_document_calls", 0)
+        or work.get("editorial_two_pass")
+        or work.get("optional_stages", {}).get("editorial_revision") in {"complete", "failed"}
+    ):
+        return "document"
+    admitted = (work.get("progress") or {}).get("admitted_settings", {})
+    if admitted.get("editorial_attention") in {"none", "local", "document"}:
+        return admitted["editorial_attention"]
+    return paper_editorial_revision.DEFAULT_ATTENTION
+
+
 def _admitted_editorial_attention(work: Mapping[str, Any] | None, requested: str | None) -> str:
-    saved = (work or {}).get("editorial_attention", "document")
+    saved = _saved_editorial_attention(work or {})
     selected = requested or saved
     if selected not in {"none", "local", "document"}:
         raise ProjectError("Unknown editorial attention.")
@@ -720,9 +739,15 @@ def _admitted_editorial_attention(work: Mapping[str, Any] | None, requested: str
 
 
 def _apply_admitted_editorial_attention(work: dict[str, Any], attention: str) -> bool:
-    saved = work.get("editorial_attention", "document")
+    saved = _saved_editorial_attention(work)
     if attention == saved:
-        return False
+        if "editorial_attention" in work:
+            return False
+        # Pin a previously implicit choice without altering accepted history.
+        work["editorial_attention"] = attention
+        if attention == "none" and work.get("editorial_stage_version") == 1:
+            work.setdefault("optional_stages", {}).setdefault("editorial_revision", "skipped")
+        return True
     _admitted_editorial_attention(work, attention)
     work["editorial_attention"] = attention
     if attention == "document":
@@ -753,9 +778,12 @@ def admission_settings(path: str, requested: Mapping[str, Any]) -> dict[str, Any
         "publication_style"
     )
     result["publication_style"] = _admitted_publication_style(work, style)
-    result["editorial_attention"] = _admitted_editorial_attention(
-        work, requested.get("editorial_attention")
-    )
+    requested_attention = requested.get("editorial_attention")
+    if work is None and previous.get("status") in {"queued", "active", "running"}:
+        requested_attention = previous.get("admitted_settings", {}).get(
+            "editorial_attention", requested_attention
+        )
+    result["editorial_attention"] = _admitted_editorial_attention(work, requested_attention)
     if not _valid_admitted_settings(result):
         raise ProjectError("Paper admission settings are invalid.")
     return result
@@ -5156,7 +5184,7 @@ def _validate_editorial_work(work: Mapping[str, Any]) -> None:
     checkpoint = work.get("editorial_revision")
     disclosures = work.get("editorial_disclosures")
     calls = work.get("editorial_provider_calls", 0)
-    attention = work.get("editorial_attention", "document")
+    attention = _saved_editorial_attention(work)
     two_pass = work.get("editorial_two_pass", False)
     document = work.get("editorial_document")
     document_calls = work.get("editorial_document_calls", 0)
@@ -7756,7 +7784,7 @@ async def restart_unfinished_step(
         next_work["include_diagrams"] = bool(work.get("include_diagrams", True))
         next_work["publication_style"] = work.get("publication_style", "academic")
         next_work["automatically_score_paper"] = work.get("automatically_score_paper", True)
-        next_work["editorial_attention"] = work.get("editorial_attention", "document")
+        next_work["editorial_attention"] = _saved_editorial_attention(work)
         if work.get("editorial_two_pass"):
             next_work["editorial_two_pass"] = True
 
@@ -15816,7 +15844,8 @@ def _recoverable_editorial_unit(work: Mapping[str, Any]) -> str | None:
 
 def _paper_requires_editorial_receipt(work: Mapping[str, Any]) -> bool:
     return work.get("editorial_stage_version") == 1 and (
-        work.get("optional_stages", {}).get("editorial_revision") not in {"skipped", "failed"}
+        _saved_editorial_attention(work) != "none"
+        and work.get("optional_stages", {}).get("editorial_revision") not in {"skipped", "failed"}
         or work.get("editorial_two_pass") is True
         and _editorial_publication_receipt(work).get("status") == "accepted"
     )
@@ -15866,7 +15895,7 @@ def _editorial_limit(work: Mapping[str, Any]) -> int:
             paper_editorial_revision.MAX_LOCAL_ATTEMPTS
             + paper_editorial_revision.MAX_DOCUMENT_FOLLOWUP_ATTEMPTS
         )
-    return paper_editorial_revision.attempt_limit(work.get("editorial_attention", "document"))
+    return paper_editorial_revision.attempt_limit(_saved_editorial_attention(work))
 
 
 def _editorial_accepted_draft(work: Mapping[str, Any]) -> PaperDraft:
@@ -15933,7 +15962,7 @@ async def _revise_paper_manuscript(
         math_style=project_data.get("investigation_type") == "mathematical",
     )
     log = logging.getLogger("sigma.lifecycle")
-    attention = work.get("editorial_attention", "document")
+    attention = _saved_editorial_attention(work)
     two_pass = work.get("editorial_two_pass", False)
     paragraph_count = sum(len(section.paragraphs) for section in draft.sections)
     log.info(
@@ -17041,15 +17070,15 @@ async def _generate_impl(
             )
             work["frozen_package"] = package
             work["editorial_stage_version"] = 1
-            work["editorial_attention"] = editorial_attention or "document"
+            work["editorial_attention"] = settings["editorial_attention"]
             work["publication_style"] = selected_style
-            if editorial_attention == "document":
+            if settings["editorial_attention"] == "document":
                 work["editorial_two_pass"] = True
             work["include_diagrams"] = include_diagrams
             work["automatically_score_paper"] = automatically_score_paper
             if admitted_skips:
                 work["optional_stages"] = admitted_skips
-            if editorial_attention == "none":
+            if settings["editorial_attention"] == "none":
                 work.setdefault("optional_stages", {})["editorial_revision"] = "skipped"
             _save_work(path, work)
             # New work is durable before consuming reset accounting; a crash
@@ -17691,6 +17720,8 @@ async def _generate_impl(
                 if work.get("editorial_stage_version") == 1:
                     draft = _preflight_paper_visuals(draft, work)
             if work.get("editorial_stage_version") == 1:
+                if _saved_editorial_attention(work) == "none":
+                    work.setdefault("optional_stages", {})["editorial_revision"] = "skipped"
                 try:
                     revised = await _optional_paper_stage(
                         path,
@@ -17730,7 +17761,7 @@ async def _generate_impl(
                     logging.getLogger("sigma.lifecycle").warning(
                         "paper.editorial_fallback project_id=%s attention=%s error_type=%s phase=%s checkpoint_status=%s calls=%d reason=%s",
                         view.project.id,
-                        work.get("editorial_attention", "document"),
+                        _saved_editorial_attention(work),
                         type(exc).__name__,
                         revision_state.get("phase", "unknown"),
                         revision_state.get("status", "unknown"),
@@ -18884,9 +18915,7 @@ async def _generate_impl(
             )
         if work.get("editorial_stage_version") == 1:
             record["generation"]["editorial_stage_version"] = 1
-            record["generation"]["editorial_attention"] = work.get(
-                "editorial_attention", "document"
-            )
+            record["generation"]["editorial_attention"] = _saved_editorial_attention(work)
             record["generation"]["editorial_provider_calls"] = int(
                 work.get("editorial_provider_calls", 0)
             )
@@ -19172,7 +19201,7 @@ def preflight(
     view = inspect_project(path)
     fresh_editorial_limit = _editorial_limit(
         {
-            "editorial_attention": editorial_attention or "document",
+            "editorial_attention": editorial_attention or paper_editorial_revision.DEFAULT_ATTENTION,
             "editorial_two_pass": editorial_attention == "document",
         }
     )

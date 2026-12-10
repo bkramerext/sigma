@@ -1056,6 +1056,30 @@ class SavedPaperRewindTests(TestCase):
             self.assertEqual(saved["prior_runs"][-1]["provider_calls_attempted"], 4)
             self.assertEqual(saved["provider_calls_total"], 4)
 
+    def test_missing_editorial_attention_defaults_to_none_without_rewriting_history(self) -> None:
+        self.assertEqual(papers.admission_settings(self.path, {})["editorial_attention"], "none")
+        for choice in ("none", "local", "document"):
+            self.assertEqual(
+                papers.admission_settings(self.path, {"editorial_attention": choice})[
+                    "editorial_attention"
+                ],
+                choice,
+            )
+        work = {"editorial_stage_version": 1}
+        self.assertTrue(papers._apply_admitted_editorial_attention(work, "none"))
+        self.assertEqual(work["editorial_attention"], "none")
+        self.assertEqual(work["optional_stages"], {"editorial_revision": "skipped"})
+        historical = {
+            "editorial_stage_version": 1,
+            "editorial_revision": {"status": "accepted"},
+            "editorial_provider_calls": 3,
+            "optional_stages": {"editorial_revision": "complete"},
+        }
+        self.assertEqual(papers._admitted_editorial_attention(historical, None), "document")
+        self.assertTrue(papers._apply_admitted_editorial_attention(historical, "document"))
+        self.assertEqual(historical["editorial_provider_calls"], 3)
+        self.assertEqual(historical["optional_stages"]["editorial_revision"], "complete")
+
     def test_editorial_attention_admission_preserves_checkpoint_boundary(self) -> None:
         work = {
             "editorial_stage_version": 1,

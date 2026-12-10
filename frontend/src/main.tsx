@@ -3325,6 +3325,7 @@ type OptionalPaperStage = 'editorial_revision' | 'proofreading' | 'scoring';
 type OptionalPaperStages = Partial<Record<OptionalPaperStage, 'pending' | 'skipped' | 'complete' | 'failed'>>;
 type PaperSkipAction = (stage: OptionalPaperStage, skip: boolean) => void;
 type EditorialAttention = 'none' | 'local' | 'document';
+const DEFAULT_EDITORIAL_ATTENTION: EditorialAttention = 'none';
 const editorialAttentionHelp: Record<EditorialAttention, string> = {
   none: 'Skip editorial revision. Validation and proofreading still run.',
   local: 'Polish individual paragraphs and check that edits preserve the evidence and qualifications.',
@@ -3852,7 +3853,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   const [automaticallyScorePaper] = useState(() => window.localStorage.getItem('sigma.paper.autoScore:' + projectId) !== 'false');
   const [editorialAttention] = useState<EditorialAttention>(() => {
     const saved = window.localStorage.getItem('sigma.paper.editorialAttention:' + projectId);
-    return saved === 'none' || saved === 'local' || saved === 'document' ? saved : 'local';
+    return saved === 'none' || saved === 'local' || saved === 'document' ? saved : DEFAULT_EDITORIAL_ATTENTION;
   });
   const [checkpointMismatch, setCheckpointMismatch] = useState<any>(null);
   const [restartableCheckpoint, setRestartableCheckpoint] = useState<any>(null);
@@ -4717,7 +4718,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   }
   function editorialAttentionChanged(paper: PaperSummary): boolean {
     const requested = storedPaperSettings(paper.paper_id).editorial_attention;
-    return requested !== undefined && requested !== (paper.generation.editorial_attention ?? 'document');
+    return requested !== undefined && requested !== (paper.generation.editorial_attention ?? DEFAULT_EDITORIAL_ATTENTION);
   }
   async function confirmPaperStepRestart() {
     const proposed = paperStepRestart;
@@ -5286,9 +5287,9 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
   function paperSettingsSource(id: string): Partial<PaperSettingsValues> {
     if (id === 'new') return initialPaperSettings();
     const published = papers.find(item => item.paper_id === id);
-    if (published) return { ...published.generation, publication_style: published.generation.publication_style ?? 'academic' };
+    if (published) return { ...published.generation, publication_style: published.generation.publication_style ?? 'academic', editorial_attention: published.generation.editorial_attention ?? DEFAULT_EDITORIAL_ATTENTION };
     const progress = paperRuns.find(run => run.run_id === id)?.progress ?? (id === selectedRunIdRef.current || id === "legacy" ? paperProgress : null);
-    return progress ? { ...progress, ...progress.admitted_settings } : {};
+    return progress ? { editorial_attention: DEFAULT_EDITORIAL_ATTENTION, ...progress, ...progress.admitted_settings } : {};
   }
   function nextPaperSettings(id: string): PaperSettingsValues {
     return { ...initialPaperSettings(), ...paperSettingsSource(id), ...storedPaperSettings(id) };
