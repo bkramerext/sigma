@@ -38,9 +38,7 @@ class ResearchRoleRoute:
     personal_worker: bool = False
 
 
-def _semantic_request(
-    record: dict[str, Any], role: str, context: dict[str, Any]
-) -> dict[str, Any]:
+def _semantic_request(record: dict[str, Any], role: str, context: dict[str, Any]) -> dict[str, Any]:
     """Assemble provider-neutral instructions, exact semantic input and domain schema.
 
     Do not label this as actual provider wire. The authority separately records

@@ -104,7 +104,12 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
 
         for binding, authority in zip((first, second), authorities, strict=True):
             authority.resolve.return_value = CredentialLease(
-                binding, {"mode": "api_key", "status": "connected", "token": "synthetic"}
+                binding,
+                {
+                    "mode": "api_key",
+                    "status": "connected",
+                    "token": "fixture-credential-6b52e841c5d9",
+                },
             )
         with (
             patch.object(ingress, "dispatch_openai", side_effect=dispatch_with_fixture),
