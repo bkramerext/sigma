@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import httpx2
 
 from sigma import chat
 from sigma.inference_adapter import (
@@ -13,6 +14,7 @@ from sigma.inference_adapter import (
     Limits,
     dispatch_openai,
 )
+from sigma.inference_vertex import VertexCapability, dispatch_vertex
 from sigma.projects import ProjectError
 
 
@@ -38,7 +40,7 @@ class AdmittedChatTests(unittest.IsolatedAsyncioTestCase):
         authority.resolve.return_value = CredentialLease(
             binding, {"mode": "api_key", "status": "connected", "token": "fixture-only-token"}
         )
-        route = chat.AdmittedChatRoute(binding, authority, Limits(5, 100000, 10000, 200))
+        route = chat.AdmittedChatRoute(binding, authority, Limits(5, 100_000, 10_000, 200))
 
         async def handler(request):
             payload = json.loads(request.content)
@@ -100,6 +102,89 @@ class AdmittedChatTests(unittest.IsolatedAsyncioTestCase):
                 admitted_route=route,
             )
         authority.before_dispatch.assert_awaited_once()
+
+    async def test_vertex_chat_reconstructs_semantic_transcript(self):
+        binding = InferenceBinding(
+            "owner",
+            "project",
+            "conversation",
+            "attempt-vertex",
+            "vertex-connection",
+            "vertex",
+            "gemini",
+            "google_project",
+            "principal",
+            "fixture-project",
+            "global",
+            "generation",
+            "gemini-3.5-flash",
+            "high",
+        )
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(
+            binding, {"access_token": "fixture-vertex-secret"}
+        )
+        capability = VertexCapability(
+            binding.connection_id,
+            binding.model,
+            "global",
+            "high",
+            "HIGH",
+            (binding.model,),
+            False,
+            supports_text=True,
+        )
+        route = chat.AdmittedChatRoute(
+            binding, authority, Limits(5, 100_000, 10_000, 200), capability
+        )
+
+        async def handler(request):
+            body = json.loads(request.content)
+            self.assertIn("Earlier OpenAI response", str(body["contents"]))
+            self.assertIn(chat.INSTRUCTIONS["ai_2"], str(body["systemInstruction"]))
+            self.assertNotIn("fixture-vertex-secret", request.content.decode())
+            return httpx2.Response(
+                200,
+                json={
+                    "modelVersion": binding.model,
+                    "responseId": "fixture-chat",
+                    "candidates": [
+                        {
+                            "content": {"role": "model", "parts": [{"text": "Vertex reply"}]},
+                            "finishReason": "STOP",
+                        }
+                    ],
+                    "usageMetadata": {
+                        "promptTokenCount": 50,
+                        "candidatesTokenCount": 5,
+                        "thoughtsTokenCount": 0,
+                        "totalTokenCount": 55,
+                    },
+                },
+            )
+
+        async def adapter(binding, **kwargs):
+            return await dispatch_vertex(binding, **kwargs, transport=httpx2.MockTransport(handler))
+
+        with (
+            patch.object(chat, "dispatch_vertex", side_effect=adapter),
+            patch.object(chat, "auth_context", side_effect=AssertionError("Legacy auth")),
+        ):
+            result = await chat.respond(
+                speaker="ai_2",
+                messages=[
+                    {"speaker": "human", "text": "Question"},
+                    {"speaker": "ai_1", "text": "Earlier OpenAI response"},
+                ],
+                conversation_id="conversation",
+                model=binding.model,
+                reasoning_effort=binding.effort,
+                admitted_route=route,
+            )
+        self.assertEqual(result, "Vertex reply")
+        authority.before_dispatch.assert_awaited_once()
+        authority.finish.assert_awaited_once()
+        self.assertEqual(authority.finish.await_args.args[1].state, "terminal")
 
 
 if __name__ == "__main__":
