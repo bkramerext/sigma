@@ -212,9 +212,7 @@ async def integrated_paper() -> None:
                     return paper.PaperRoute(
                         binding,
                         authority,
-                        replace(
-                            vertex_fixture.CAPABILITY, connection_id=binding.connection_id
-                        )
+                        replace(vertex_fixture.CAPABILITY, connection_id=binding.connection_id)
                         if binding.family == "vertex"
                         else None,
                         openai_transport=httpx.MockTransport(openai),
