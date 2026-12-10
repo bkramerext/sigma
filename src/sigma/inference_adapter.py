@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import re
 from collections.abc import Callable, Mapping
@@ -218,6 +219,7 @@ class InferenceObservation:
     """
 
     binding: InferenceBinding
+    claim_id: str
     request_sha256: str
     request_bytes: int
     receipt: AttemptReceipt
@@ -239,32 +241,37 @@ class IncompleteInference(ProjectError):
 
 def _safe_id(value: object) -> str | None:
     return (
-        value
-        if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value)
-        else None
+        value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value) else None
     )
 
 
 def _emit_observation(
     callback: Callable[[InferenceObservation], None] | None,
     wire: WireAdmission,
+    claim_id: str,
     receipt: AttemptReceipt,
     reason: str | None,
     provider_request_id: str | None,
     retry_after_seconds: float | None = None,
 ) -> None:
+    # Durable settlement is authoritative; this synchronous diagnostic hook
+    # must not replace a provider error or cancellation with a callback error.
     if callback is not None:
-        callback(
-            InferenceObservation(
-                wire.binding,
-                wire.body_sha256,
-                wire.body_bytes,
-                receipt,
-                reason,
-                _safe_id(provider_request_id),
-                retry_after_seconds,
+        try:
+            callback(
+                InferenceObservation(
+                    wire.binding,
+                    claim_id,
+                    wire.body_sha256,
+                    wire.body_bytes,
+                    receipt,
+                    reason,
+                    _safe_id(provider_request_id),
+                    retry_after_seconds,
+                )
             )
-        )
+        except (Exception, asyncio.CancelledError):
+            logging.getLogger(__name__).warning("Inference observation callback failed.")
 
 
 def _safe_retry_after(value: object) -> float | None:
@@ -487,10 +494,12 @@ async def dispatch_openai(
     provider_request_id = None
     retry_after_seconds = None
     admission_started = False
+    admitted = False
     try:
         async with asyncio.timeout_at(deadline):
             admission_started = True
             await authority.before_dispatch(wire, lease, claim_id)
+            admitted = True
             if prepared.personal_worker:
                 raw = await model_dispatch.private_response_if_selected(
                     credential,
@@ -559,9 +568,11 @@ async def dispatch_openai(
     finally:
         if admission_started:
             await _finish(authority, binding, receipt, claim_id)
+        if admitted:
             _emit_observation(
                 on_observation,
                 wire,
+                claim_id,
                 receipt,
                 terminal_reason,
                 provider_request_id,

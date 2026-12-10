@@ -10,8 +10,8 @@ import httpx
 
 from sigma.inference_adapter import (
     AttemptReceipt,
-    IncompleteInference,
     CredentialLease,
+    IncompleteInference,
     InferenceBinding,
     Limits,
     UsageObservation,
@@ -210,9 +210,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         body = "".join("data: " + json.dumps(event) + "\n\n" for event in events).encode()
 
         async def handle(_request):
-            return httpx.Response(
-                200, headers={"content-type": "text/event-stream"}, content=body
-            )
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
 
         with self.assertRaises(IncompleteInference) as caught:
             await dispatch_openai(
@@ -225,6 +223,80 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.partial_text, "partial")
         self.assertEqual(observed[0].receipt.state, "terminal")
         self.assertEqual(observed[0].receipt.usage, openai_usage(RAW))
+
+    async def test_observer_only_after_confirmed_claim(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+        observed = []
+
+        async def handle(_request):
+            return httpx.Response(200, json=RAW)
+
+        transport = httpx.MockTransport(handle)
+        authority.before_dispatch.side_effect = ProjectError("Duplicate attempt")
+        with self.assertRaisesRegex(ProjectError, "Duplicate"):
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=transport,
+                on_observation=observed.append,
+            )
+        self.assertEqual(observed, [])
+        authority.finish.assert_awaited_once()
+        authority.reset_mock()
+
+        async def commit_then_cancel(*_args):
+            raise asyncio.CancelledError
+
+        authority.before_dispatch.side_effect = commit_then_cancel
+        with self.assertRaises(asyncio.CancelledError):
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=transport,
+                on_observation=observed.append,
+            )
+        self.assertEqual(observed, [])
+        authority.finish.assert_awaited_once()
+        self.assertEqual(
+            authority.finish.await_args.args[2], authority.before_dispatch.await_args.args[2]
+        )
+        authority.reset_mock()
+        authority.before_dispatch.side_effect = None
+        await dispatch_openai(
+            prepared,
+            limits=LIMITS,
+            authority=authority,
+            transport=transport,
+            on_observation=observed.append,
+        )
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(observed[0].claim_id, authority.before_dispatch.await_args.args[2])
+
+    async def test_observer_failure_preserves_provider_error(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+
+        def broken(_observation):
+            raise RuntimeError("private observer error")
+
+        async def handle(request):
+            raise httpx.ReadError("provider transport loss", request=request)
+
+        with self.assertRaisesRegex(httpx.ReadError, "provider transport loss"):
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+                on_observation=broken,
+            )
+        authority.finish.assert_awaited_once()
+        self.assertEqual(authority.finish.await_args.args[1].state, "unknown")
 
     async def test_exact_wire_and_settlement(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)

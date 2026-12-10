@@ -168,6 +168,7 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         self.structured = structured
         self.system_instruction = system_instruction
         self.admission_started = False
+        self.admitted = False
         self.admission: WireAdmission | None = None
         self.provider_request_id: str | None = None
         self.retry_after_seconds: float | None = None
@@ -242,6 +243,7 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         self.admission = admission
         self.admission_started = True
         await self.authority.before_dispatch(admission, self.lease, self.claim_id)
+        self.admitted = True
         response = await self.inner.handle_async_request(request)
         self.status = response.status_code
         self.provider_request_id = response.headers.get("x-request-id")
@@ -605,15 +607,16 @@ async def _dispatch_vertex_text(
         receipt, reason, actual_model = capture.observed()
         if capture.admission_started:
             await _finish(authority, binding, receipt, claim_id)
-            if capture.admission is not None:
-                _emit_observation(
-                    on_observation,
-                    capture.admission,
-                    receipt,
-                    reason if receipt.state == "terminal" else None,
-                    capture.provider_request_id,
-                    capture.retry_after_seconds,
-                )
+        if capture.admitted and capture.admission is not None:
+            _emit_observation(
+                on_observation,
+                capture.admission,
+                claim_id,
+                receipt,
+                reason if receipt.state == "terminal" else None,
+                capture.provider_request_id,
+                capture.retry_after_seconds,
+            )
     if receipt.state == "terminal" and reason == "MAX_TOKENS":
         raise IncompleteInference("vertex", reason, _text(response))
     if (

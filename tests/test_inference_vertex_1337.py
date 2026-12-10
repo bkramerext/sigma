@@ -420,6 +420,35 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(observed[0].response_bytes)
 
+    async def test_vertex_denied_claim_has_no_observation(self):
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, {"access_token": "synthetic"})
+        authority.before_dispatch.side_effect = ProjectError("Duplicate attempt")
+        observed = []
+        sends = []
+
+        async def handle(request):
+            sends.append(request)
+            return httpx2.Response(200, json={})
+
+        with self.assertRaises(ProjectError):
+            await dispatch_vertex(
+                BINDING,
+                capability=CAPABILITY,
+                messages=semantic_messages(HISTORY),
+                schema=Answer,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx2.MockTransport(handle),
+                on_observation=observed.append,
+            )
+        self.assertEqual(observed, [])
+        self.assertEqual(sends, [])
+        authority.finish.assert_awaited_once()
+        self.assertEqual(
+            authority.finish.await_args.args[2], authority.before_dispatch.await_args.args[2]
+        )
+
     async def test_vertex_single_deadline(self):
         authority = AsyncMock()
         limits = replace(LIMITS, timeout_seconds=1.5)

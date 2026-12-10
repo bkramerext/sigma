@@ -11,7 +11,12 @@ import httpx
 import httpx2
 
 from sigma import agentic
-from sigma.inference_adapter import CredentialLease, InferenceBinding, dispatch_openai
+from sigma.inference_adapter import (
+    CredentialLease,
+    IncompleteInference,
+    InferenceBinding,
+    dispatch_openai,
+)
 from sigma.inference_vertex import VertexCapability, dispatch_vertex
 from sigma.projects import ProjectError, initialize_project, inspect_project
 
@@ -186,7 +191,7 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
             ("lost", "Could not reach the selected provider"),
             ("timeout", "timed out"),
             ("rejected", "selected provider rejected"),
-            ("incomplete", "Vertex response did not complete"),
+            ("incomplete", "Provider returned incomplete output"),
         ):
             with self.subTest(scenario=scenario):
                 binding = replace(second, attempt_id=f"negative-{scenario}")
@@ -256,6 +261,11 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
                         view,
                         route=agentic.AdmittedAgenticRoute(binding, authority, capability),
                     )
+                if scenario == "incomplete":
+                    self.assertIsInstance(error.exception, IncompleteInference)
+                    assert isinstance(error.exception, IncompleteInference)
+                    self.assertEqual(error.exception.reason, "MAX_TOKENS")
+                    self.assertEqual(json.loads(error.exception.partial_text), review)
                 self.assertNotIn("private-provider-detail", str(error.exception))
                 fallback.assert_not_awaited()
                 legacy.assert_not_called()
