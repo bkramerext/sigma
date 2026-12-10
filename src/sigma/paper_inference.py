@@ -290,6 +290,7 @@ async def dispatch(
         # Vertex charge using historical OpenAI prices, or invent zero usage.
     return PaperResult(result, usage)
 
+
 def replace_usage(sink: dict[str, Any], observation: Mapping[str, Any]) -> None:
     """Replace only attempt-owned accounting, retaining unrelated caller metadata."""
     for key in (

@@ -175,7 +175,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                     OPENAI, {"mode": "api_key", "status": "connected", "token": "synthetic"}
                 )
 
-                async def transport(request):
+                async def transport(request, raw_usage=raw_usage):
                     return httpx.Response(
                         200,
                         json={
@@ -229,27 +229,34 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             patch("sigma.papers._load_work", return_value={"project_id": "other"}),
             patch("sigma.papers.auth_context", side_effect=AssertionError("old provider")) as auth,
             patch("sigma.papers._write_reset_ledger") as ledger,
+            self.assertRaisesRegex(ProjectError, "no resumable paper checkpoint"),
         ):
-            with self.assertRaisesRegex(ProjectError, "no resumable paper checkpoint"):
-                await papers._restart_work_locked("path", "project", "old", "snapshot", False)
+            await papers._restart_work_locked("path", "project", "old", "snapshot", False)
         auth.assert_not_awaited()
         ledger.assert_not_called()
 
     async def test_short_paper_uses_admitted_route(self):
-        draft = papers.PaperDraft.model_construct(title="Synthetic paper")
+        from papers_part1 import draft as valid_draft
+
+        draft = valid_draft(ref="project:project")
         route = paper_inference.PaperRoute(OPENAI, AsyncMock())
         dispatch = AsyncMock(return_value=paper_inference.PaperResult(draft, {}))
         with (
             paper_inference.use_route(AsyncMock(return_value=route)),
             patch("sigma.papers.login_activity.require_execution_access"),
             patch("sigma.paper_inference.dispatch", dispatch),
-            patch("sigma.papers._paper_connection_at_dispatch", side_effect=AssertionError("legacy")),
+            patch(
+                "sigma.papers._paper_connection_at_dispatch", side_effect=AssertionError("legacy")
+            ),
         ):
             result, model = await papers._provider({}, {}, {}, project_id="project")
         self.assertIs(result, draft)
         self.assertEqual(model, OPENAI.model)
-        self.assertIs(dispatch.await_args.args[0], route)
-        self.assertEqual(dispatch.await_args.args[1]["model"], OPENAI.model)
+        dispatch.assert_awaited_once()
+        call = dispatch.await_args
+        assert call is not None
+        self.assertIs(call.args[0], route)
+        self.assertEqual(call.args[1]["model"], OPENAI.model)
 
     async def test_read_only_selection_is_project_scoped(self):
         choice = paper_inference.PaperSelection(
