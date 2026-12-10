@@ -232,13 +232,28 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         receipt = AttemptReceipt("unknown", UNKNOWN_USAGE, self.status)
         if not self.body:
             return receipt, None, None
+        events = []
+        invalid_terminal = False
         try:
             if self.stream:
-                events = [
-                    json.loads(line[5:].strip())
-                    for line in self.body.decode().splitlines()
-                    if line.startswith("data:")
-                ]
+                # SSE data must be part of a fully delimited event. A terminal
+                # JSON line followed by EOF is not a complete terminal receipt.
+                text = self.body.decode().replace("\r\n", "\n").replace("\r", "\n")
+                frames = text.split("\n\n")
+                if frames.pop().strip():
+                    invalid_terminal = True
+                for frame in frames:
+                    data = []
+                    for line in frame.splitlines():
+                        if line.startswith("data:"):
+                            data.append(line[5:].lstrip(" "))
+                        elif line and not line.startswith((":", "event:", "id:", "retry:")):
+                            invalid_terminal = True
+                    if data:
+                        try:
+                            events.append(json.loads("\n".join(data)))
+                        except ValueError:
+                            invalid_terminal = True
             else:
                 events = [json.loads(self.body)]
         except (ValueError, UnicodeError):
@@ -246,13 +261,21 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         reason = None
         model = None
         usage = UNKNOWN_USAGE
-        invalid_terminal = False
+        response_id = None
         for event in events:
             if not isinstance(event, dict):
                 invalid_terminal = True
                 continue
             if "usageMetadata" in event:
                 usage = vertex_usage(event)
+            if "responseId" in event:
+                observed_id = event["responseId"]
+                if not isinstance(observed_id, str) or not observed_id:
+                    invalid_terminal = True
+                elif response_id is not None and response_id != observed_id:
+                    invalid_terminal = True
+                else:
+                    response_id = observed_id
             if event.get("modelVersion"):
                 if model is not None and model != event["modelVersion"]:
                     invalid_terminal = True
@@ -273,7 +296,11 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
                 elif reason is not None:
                     invalid_terminal = True
         terminal = (
-            self.eof and self.status == 200 and isinstance(reason, str) and not invalid_terminal
+            self.eof
+            and self.status == 200
+            and isinstance(reason, str)
+            and bool(response_id)
+            and not invalid_terminal
         )
         return (
             AttemptReceipt("terminal" if terminal else "unknown", usage, self.status),

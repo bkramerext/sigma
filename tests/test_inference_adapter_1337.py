@@ -240,5 +240,68 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+    async def test_slow_resolution_and_dispatch_share_deadline(self):
+        limits = replace(LIMITS, timeout_seconds=0.3)
+        prepared = prepare_openai(BINDING, PAYLOAD, limits)
+        authority = AsyncMock()
+        sent = asyncio.Event()
+
+        async def resolve(binding):
+            await asyncio.sleep(0.15)
+            return CredentialLease(binding, CREDENTIAL)
+
+        async def handle(_request):
+            sent.set()
+            await asyncio.sleep(0.25)
+            return httpx.Response(200, json=RAW)
+
+        authority.resolve.side_effect = resolve
+        with self.assertRaises(TimeoutError):
+            await dispatch_openai(
+                prepared,
+                limits=limits,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+            )
+        self.assertTrue(sent.is_set())
+        authority.finish.assert_awaited_once_with(BINDING, AttemptReceipt("unknown"), ANY)
+
+    async def test_double_cancel_preserves_claim_settlement(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+        admitted = asyncio.Event()
+        settling = asyncio.Event()
+        release = asyncio.Event()
+        settled = asyncio.Event()
+        claims = []
+
+        async def admit(_wire, _lease, claim):
+            claims.append(claim)
+            admitted.set()
+            await asyncio.Event().wait()
+
+        async def finish(binding, receipt, claim):
+            self.assertEqual(binding, BINDING)
+            self.assertEqual(claim, claims[0])
+            self.assertEqual(receipt, AttemptReceipt("unknown"))
+            settling.set()
+            await release.wait()
+            settled.set()
+
+        authority.before_dispatch.side_effect = admit
+        authority.finish.side_effect = finish
+        task = asyncio.create_task(dispatch_openai(prepared, limits=LIMITS, authority=authority))
+        await asyncio.wait_for(admitted.wait(), 2)
+        task.cancel()
+        await asyncio.wait_for(settling.wait(), 2)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        release.set()
+        await asyncio.wait_for(settled.wait(), 2)
+        authority.finish.assert_awaited_once()
+
+
 if __name__ == "__main__":
     unittest.main()
