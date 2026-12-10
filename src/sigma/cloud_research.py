@@ -299,9 +299,7 @@ def _global_call_amount_units(db: sqlite3.Connection) -> int:
         bool(os.environ.get("SIGMA_CLOUD_GLOBAL_SPEND_CEILING_USD", "").strip())
         or cloud_workspaces.enabled()
     )
-    return _global_call_amount_units_for_window(
-        db, window_start, include_exempt=explicit_or_hosted
-    )
+    return _global_call_amount_units_for_window(db, window_start, include_exempt=explicit_or_hosted)
 
 
 def _global_call_amount_units_for_window(
