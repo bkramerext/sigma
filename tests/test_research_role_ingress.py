@@ -9,11 +9,19 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
+import httpx2
 from research_sessions_part1 import investigation, provider_response, skeptic
 
 from sigma import research_role_ingress as ingress
 from sigma import research_sessions as rs
-from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits, dispatch_openai
+from sigma.inference_adapter import (
+    CredentialLease,
+    IncompleteInference,
+    InferenceBinding,
+    Limits,
+    dispatch_openai,
+)
+from sigma.inference_vertex import VertexCapability, dispatch_vertex_raw
 from sigma.projects import ProjectError, initialize_project
 
 
@@ -60,7 +68,12 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
             connection_id="second-connection",
             inference_principal="second-account",
             authorization_generation="generation-two",
-            model="gpt-6-luna",
+            family="vertex",
+            kind="gemini",
+            funding="google_project",
+            billing_project="synthetic-project",
+            location="global",
+            model="gemini-3.5-flash",
         )
         limits = Limits(20, 500_000, 1_000_000, 1000)
         context = {"objective": "A bounded question"}
@@ -79,7 +92,7 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
             rs._save(view.path, record)
             return step
 
-        async def dispatch_with_fixture(prepared, *, limits, authority):
+        async def dispatch_with_fixture(prepared, *, limits, authority, on_observation):
             binding = prepared.admission.binding
 
             async def handler(request):
@@ -90,29 +103,73 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("retired-provider-model", request.content.decode())
                 self.assertNotIn(first.connection_id, request.content.decode())
                 wires.append(payload)
-                output = investigation(1) if binding == first else skeptic(1)
-                if binding == second:
-                    self.assertIn(investigation(1)["claim"], payload["input"])
+                self.assertEqual(binding, first)
+                output = investigation(1)
                 response = {**provider_response(output), "model": binding.model}
-                if binding == second:
-                    response["usage"]["input_tokens_details"] = {"cached_tokens": 999_999}
                 return httpx.Response(200, json=response)
 
             return await dispatch_openai(
-                prepared, limits=limits, authority=authority, transport=httpx.MockTransport(handler)
+                prepared,
+                limits=limits,
+                authority=authority,
+                transport=httpx.MockTransport(handler),
+                on_observation=on_observation,
             )
 
-        for binding, authority in zip((first, second), authorities, strict=True):
-            authority.resolve.return_value = CredentialLease(
-                binding,
-                {
-                    "mode": "api_key",
-                    "status": "connected",
-                    "token": "fixture-credential-6b52e841c5d9",
-                },
+        capability = VertexCapability(
+            second.connection_id, second.model, "global", "high", "HIGH", (second.model,), False
+        )
+        vertex_finish = "STOP"
+
+        async def vertex_fixture(binding, **kwargs):
+            async def handler(request):
+                payload = json.loads(request.content)
+                self.assertNotIn(first.connection_id, request.content.decode())
+                self.assertIn(investigation(1)["claim"], request.content.decode())
+                self.assertEqual(
+                    payload["generationConfig"]["responseMimeType"], "application/json"
+                )
+                self.assertIn("systemInstruction", payload)
+                wires.append(payload)
+                return httpx2.Response(
+                    200,
+                    json={
+                        "responseId": "fixture-response",
+                        "modelVersion": binding.model,
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": json.dumps(skeptic(1))}],
+                                },
+                                "finishReason": vertex_finish,
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 120,
+                            "candidatesTokenCount": 80,
+                            "thoughtsTokenCount": 0,
+                            "totalTokenCount": 200,
+                            "cachedContentTokenCount": 999_999,
+                        },
+                    },
+                )
+
+            self.assertEqual(kwargs["json_schema"], rs._role_wire_schema("skeptic", review_context))
+            return await dispatch_vertex_raw(
+                binding, **kwargs, transport=httpx2.MockTransport(handler)
             )
+
+        authorities[0].resolve.return_value = CredentialLease(
+            first,
+            {"mode": "api_key", "status": "connected", "token": "fixture-openai-opaque-93d7"},
+        )
+        authorities[1].resolve.return_value = CredentialLease(
+            second, {"access_token": "fixture-vertex-opaque-a96f"}
+        )
         with (
             patch.object(ingress, "dispatch_openai", side_effect=dispatch_with_fixture),
+            patch.object(ingress, "dispatch_vertex_raw", side_effect=vertex_fixture),
             patch.object(
                 rs, "auth_context", side_effect=ProjectError("Old account unavailable")
             ) as old,
@@ -143,19 +200,27 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
                 view.path,
                 "skeptic",
                 review_context,
-                ingress.ResearchRoleRoute(second, authorities[1], limits),
+                ingress.ResearchRoleRoute(
+                    second, authorities[1], limits, vertex_capability=capability
+                ),
             )
             self.assertEqual(reviewed.output["response"], skeptic(1)["response"])
             self.assertEqual(reviewed.provenance["model"], second.model)
             self.assertEqual(reviewed.usage_status, "invalid")
             self.assertTrue(reviewed.usage.invalid)
             self.assertEqual(reviewed.usage, authorities[1].finish.await_args.args[1].usage)
+            self.assertIsNone(reviewed.transcript_accepted_response_digest)
+            self.assertEqual(
+                reviewed.observation.claim_id, authorities[1].finish.await_args.args[2]
+            )
             with self.assertRaisesRegex(ProjectError, "checkpoint changed"):
                 await ingress.dispatch_saved_role(
                     view.path,
                     "skeptic",
                     {"objective": "Changed"},
-                    ingress.ResearchRoleRoute(second, authorities[1], limits),
+                    ingress.ResearchRoleRoute(
+                        second, authorities[1], limits, vertex_capability=capability
+                    ),
                 )
             with self.assertRaisesRegex(ProjectError, "another project"):
                 await ingress.dispatch_saved_role(
@@ -169,7 +234,7 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
             # Non-pattern credential material must not be copied into the
             # checkpoint or reach the claim/transport, including JSON escapes.
             secret = 'opaque"fixture'
-            third = replace(second, attempt_id=str(uuid4()))
+            third = replace(first, attempt_id=str(uuid4()))
             denied = AsyncMock()
             denied.resolve.return_value = CredentialLease(
                 third, {"mode": "api_key", "status": "connected", "token": secret}
@@ -187,8 +252,33 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
             denied.resolve.assert_awaited_once()
             denied.before_dispatch.assert_not_awaited()
             denied.finish.assert_not_awaited()
+            # A proven partial terminal is settled but cannot become output.
+            partial = replace(second, attempt_id=str(uuid4()))
+            partial_authority = AsyncMock()
+            partial_authority.resolve.return_value = CredentialLease(
+                partial, {"access_token": "fixture-vertex-opaque-b17c"}
+            )
+            vertex_finish = "MAX_TOKENS"
+            partial_step = add_step(partial, "skeptic", review_context)
+            observed = []
+            with self.assertRaises(IncompleteInference):
+                await ingress.dispatch_saved_role(
+                    view.path,
+                    "skeptic",
+                    review_context,
+                    ingress.ResearchRoleRoute(
+                        partial, partial_authority, limits, vertex_capability=capability
+                    ),
+                    on_observation=observed.append,
+                )
+            partial_authority.finish.assert_awaited_once()
+            self.assertEqual(len(observed), 1)
+            self.assertEqual(observed[0].binding, partial)
+            self.assertEqual(observed[0].receipt.state, "terminal")
+            self.assertEqual(observed[0].claim_id, partial_authority.finish.await_args.args[2])
+            self.assertEqual(rs._read(view.path, operation)["steps"][-1], partial_step)
             old.assert_not_called()
-        self.assertEqual(len(wires), 2)
+        self.assertEqual(len(wires), 3)
         for binding, authority in zip((first, second), authorities, strict=True):
             authority.resolve.assert_awaited_once()
             authority.before_dispatch.assert_awaited_once()

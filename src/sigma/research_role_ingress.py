@@ -7,8 +7,14 @@ settlement. No legacy cost reservation, retry, old-provider lookup, or fallback.
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any, Literal
+
+import httpx
+import httpx2
+from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError, UnexpectedModelBehavior
+from pydantic_ai.messages import ModelRequest
 
 from sigma import research_sessions as rs
 from sigma.inference_adapter import (
@@ -16,13 +22,14 @@ from sigma.inference_adapter import (
     AttemptReceipt,
     CredentialLease,
     InferenceBinding,
+    InferenceObservation,
     Limits,
     UsageObservation,
     WireAdmission,
     dispatch_openai,
-    openai_usage,
     prepare_openai,
 )
+from sigma.inference_vertex import VertexCapability, dispatch_vertex_raw
 from sigma.projects import ProjectError, inspect_project
 
 VERSION = 1
@@ -36,6 +43,7 @@ class ResearchRoleRoute:
     authority: AttemptAuthority
     limits: Limits
     personal_worker: bool = False
+    vertex_capability: VertexCapability | None = None
 
 
 def _semantic_request(record: dict[str, Any], role: str, context: dict[str, Any]) -> dict[str, Any]:
@@ -198,6 +206,7 @@ class ResearchRoleResult:
     provenance: dict[str, Any]
     wire_sha256: str
     transcript_accepted_response_digest: str | None
+    observation: InferenceObservation
 
 
 async def dispatch_saved_role(
@@ -205,12 +214,14 @@ async def dispatch_saved_role(
     role: str,
     context: dict[str, Any],
     route: ResearchRoleRoute,
+    *,
+    on_observation: Callable[[InferenceObservation], None] | None = None,
 ) -> ResearchRoleResult:
     """Dispatch a newly prepared saved step exactly through its trusted authority.
 
     Never consult a historical connection or change the saved checkpoint.
-    This isolated OpenAI increment precedes Red's exact raw Vertex/observer
-    seam. Until that lands, reject Vertex rather than alter the role schema.
+    Use the native provider schema and terminal observation; partial output
+    must never be accepted as a completed role.
     The scheduler remains responsible for persisting validated domain output.
     """
     binding = route.binding
@@ -219,10 +230,10 @@ async def dispatch_saved_role(
     checkpoint = _checkpoint(role, semantic)
     if step.get("semantic_checkpoint") != checkpoint:
         raise ProjectError("Research semantic checkpoint changed before dispatch.")
-    if binding.family != "openai":
-        raise ProjectError(
-            "Exact native research role admission is not available for this provider."
-        )
+    if binding.family == "vertex" and (route.vertex_capability is None or route.personal_worker):
+        raise ProjectError("Vertex research capability is unavailable.")
+    if binding.family == "openai" and route.vertex_capability is not None:
+        raise ProjectError("Unexpected Vertex research capability.")
     if binding.kind == "chatgpt" and not route.personal_worker:
         raise ProjectError("Direct ChatGPT research inference is not admitted.")
     remaining = rs._call_timeout_seconds(record)
@@ -234,39 +245,90 @@ async def dispatch_saved_role(
         max_request_bytes=min(rs._agent_wire_guard_bytes(record), route.limits.max_request_bytes),
         max_response_bytes=min(rs.MAX_RESEARCH_RESPONSE_BYTES, route.limits.max_response_bytes),
     )
-    payload = {
-        "model": binding.model,
-        "store": False,
-        "reasoning": {"effort": binding.effort},
-        **semantic,
-    }
-    if binding.kind == "chatgpt":
-        payload["stream"] = True
-        payload["input"] = [{"role": "user", "content": payload["input"]}]
-    else:
-        payload["max_output_tokens"] = limits.output_tokens
-    rs._assert_safe_role_request(payload)
-    prepared = prepare_openai(binding, payload, limits, personal_worker=route.personal_worker)
-    raw = await dispatch_openai(
-        prepared, limits=limits, authority=_RoleAuthority(route.authority, semantic)
-    )
+    observations: list[InferenceObservation] = []
 
-    # The authority has already settled the physical attempt, even if the
-    # local checkpoint changed or domain acceptance subsequently fails.
+    def observe(event: InferenceObservation) -> None:
+        observations.append(event)
+        if on_observation is not None:
+            on_observation(event)
+
+    authority = _RoleAuthority(route.authority, semantic)
+    transcript_digest = None
+    try:
+        if binding.family == "vertex":
+            assert route.vertex_capability is not None
+            text = await dispatch_vertex_raw(
+                binding,
+                capability=route.vertex_capability,
+                messages=[ModelRequest.user_text_prompt(semantic["input"])],
+                json_schema=semantic["text"]["format"]["schema"],
+                schema_name=semantic["text"]["format"]["name"],
+                limits=limits,
+                authority=authority,
+                system_instruction=semantic["instructions"],
+                on_observation=observe,
+            )
+        else:
+            payload = {
+                "model": binding.model,
+                "store": False,
+                "reasoning": {"effort": binding.effort},
+                **semantic,
+            }
+            if binding.kind == "chatgpt":
+                payload["stream"] = True
+                payload["input"] = [{"role": "user", "content": payload["input"]}]
+            else:
+                payload["max_output_tokens"] = limits.output_tokens
+            rs._assert_safe_role_request(payload)
+            prepared = prepare_openai(
+                binding, payload, limits, personal_worker=route.personal_worker
+            )
+            raw = await dispatch_openai(
+                prepared, limits=limits, authority=authority, on_observation=observe
+            )
+            texts = [
+                part["text"]
+                for item in raw["output"]
+                if item.get("type") == "message"
+                for part in item["content"]
+                if part.get("type") == "output_text" and isinstance(part.get("text"), str)
+            ]
+            if len(texts) != 1:
+                raise ProjectError("Research provider must return exactly one JSON text block.")
+            text = texts[0]
+            transcript_digest = rs.session_log.transcript_accepted_response_digest(raw, text)
+    except (TimeoutError, httpx.TimeoutException, httpx2.TimeoutException):
+        raise ProjectError("Research provider timed out; no role was accepted.") from None
+    except ModelConnectionError as exc:
+        if isinstance(exc.__cause__, (TimeoutError, httpx2.TimeoutException)):
+            raise ProjectError("Research provider timed out; no role was accepted.") from None
+        raise ProjectError("Research provider connection failed; no role was accepted.") from None
+    except ModelHTTPError:
+        raise ProjectError(
+            "Research provider rejected the request; no role was accepted."
+        ) from None
+    except (httpx.HTTPError, httpx2.HTTPError):
+        raise ProjectError("Research provider connection failed; no role was accepted.") from None
+    except UnexpectedModelBehavior:
+        raise ProjectError(
+            "Research provider returned invalid output; no role was accepted."
+        ) from None
+
+    # Settlement has already occurred. Missing/foreign/ambiguous observation
+    # cannot be represented as accepted output or zero cost.
+    if (
+        len(observations) != 1
+        or observations[0].binding != binding
+        or observations[0].receipt.state != "terminal"
+    ):
+        raise ProjectError("Research terminal observation is unavailable.")
+    observation = observations[0]
     latest, current_step = _saved_step(path, binding, role)
     if current_step != step or semantic_checkpoint(latest, role, context) != checkpoint:
         raise ProjectError("Research semantic checkpoint changed during dispatch.")
-    texts = [
-        part["text"]
-        for item in raw["output"]
-        if item.get("type") == "message"
-        for part in item["content"]
-        if part.get("type") == "output_text" and isinstance(part.get("text"), str)
-    ]
-    if len(texts) != 1:
-        raise ProjectError("Research provider must return exactly one JSON text block.")
     try:
-        data = json.loads(texts[0])
+        data = json.loads(text)
     except ValueError:
         raise ProjectError("Research provider response was not valid JSON.") from None
     if not isinstance(data, dict):
@@ -275,7 +337,7 @@ async def dispatch_saved_role(
         record, role, context, data, rs._role_schema_model(role, context)
     )
     rs._validate_guidance_acknowledgments(context.get("human_guidance", []), output)
-    usage = openai_usage(raw)
+    usage = observation.receipt.usage
     return ResearchRoleResult(
         output=output,
         usage=usage,
@@ -286,8 +348,7 @@ async def dispatch_saved_role(
             "reasoning_effort": binding.effort,
             "attempt_id": binding.attempt_id,
         },
-        wire_sha256=prepared.admission.body_sha256,
-        transcript_accepted_response_digest=rs.session_log.transcript_accepted_response_digest(
-            raw, texts[0]
-        ),
+        wire_sha256=observation.request_sha256,
+        transcript_accepted_response_digest=transcript_digest,
+        observation=observation,
     )
