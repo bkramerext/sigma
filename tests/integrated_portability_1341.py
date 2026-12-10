@@ -21,16 +21,21 @@ import httpx
 import httpx2
 from pydantic import BaseModel
 
-from sigma import cloud_research, papers, project_transfer
-from sigma.inference_adapter import CredentialLease, InferenceBinding
-from sigma.projects import ProjectError, initialize_project, inspect_project
+from sigma import cloud_research, papers, project_transfer, research_sessions
+from sigma.inference_adapter import (
+    AttemptReceipt,
+    CredentialLease,
+    InferenceBinding,
+    UsageObservation,
+)
+from sigma.projects import ProjectError, inspect_project
 
 
 class Finding(BaseModel):
     result: str
 
 
-async def integrated_paper() -> None:
+async def _integrated_paper(source: Path) -> None:
     admission = importlib.import_module("sigma.provider_admission")
     paper = importlib.import_module("sigma.paper_inference")
     fixture_module = importlib.import_module("test_provider_admission_1340")
@@ -50,10 +55,22 @@ async def integrated_paper() -> None:
             ),
         ):
             root = Path(directory)
-            source = root / "source.sigma"
-            project = initialize_project(
-                source, "Portable research", "Preserve accepted semantic evidence."
-            ).project
+            project = inspect_project(source).project
+            saved = research_sessions._all(str(source))[0]
+            assert saved["status"] == "stopped"
+            assert len(saved["artifacts"]) == 6
+            accepted_steps = [row for row in saved["steps"] if row["status"] == "completed"]
+            assert len(accepted_steps) == 16
+            claim_step = next(row for row in accepted_steps if row["role"] == "investigator")
+            claim = claim_step["output"]["claim"]
+            assert isinstance(claim, str) and claim
+            original_attempts = {
+                row["attempt_id"]: row["provider_input_audit"]["request_body_sha256"]
+                for row in saved["steps"]
+                if row.get("attempt_id")
+                and row.get("provider_input_audit", {}).get("request_body_sha256")
+            }
+            assert original_attempts
             with ledger.transaction() as db:
                 db.execute("UPDATE jobs SET project_id=? WHERE session_id='job'", (project.id,))
             first = InferenceBinding(
@@ -88,7 +105,7 @@ async def integrated_paper() -> None:
             uncertain = replace(first, attempt_id="interrupted")
             current: dict[str, tuple[InferenceBinding, dict[str, str]]] = {}
             physical: list[str] = []
-            accepted: list[str] = []
+            accepted: list[str] = [claim]
             job = "job"
 
             def select(binding: InferenceBinding) -> None:
@@ -103,7 +120,11 @@ async def integrated_paper() -> None:
 
             async def resolve_credential(binding: InferenceBinding) -> CredentialLease:
                 selected = current.get(binding.connection_id)
-                if selected is None or selected[0] != binding:
+                if (
+                    selected is None
+                    or selected[0] != binding
+                    or binding.owner != ledger.workspace.verified_subject
+                ):
                     raise ProjectError("Former provider unavailable")
                 return CredentialLease(binding, selected[1])
 
@@ -115,7 +136,7 @@ async def integrated_paper() -> None:
                 assert dict(lease.credential) == selected[1]
                 yield admission.AdmissionPolicy(
                     job,
-                    "workspace",
+                    ledger.workspace.workspace_id,
                     wire.body_bytes + 256,
                     wire.output_limit,
                     20,
@@ -123,7 +144,7 @@ async def integrated_paper() -> None:
                     Decimal(10),
                     ledger.tariff,
                     True,
-                    session_generation="fixture-session-generation",
+                    session_generation="fixture-session-" + ledger.workspace.verified_subject,
                 )
 
             authority = admission.DurableAttemptAuthority(resolve_credential, fence)
@@ -300,11 +321,31 @@ async def integrated_paper() -> None:
                 assert b"SYNTHETIC-SECRET-" not in raw
                 assert b"former-account" not in raw
                 assert b"first-generation" not in raw
-                assert b"fixture-session-generation" not in raw
+                assert b"fixture-session-owner" not in raw
+                assert b"fixture-token" not in raw
             recipient = root / "recipient.sigma"
             project_transfer.import_project(payload, recipient)
             recipient_id = inspect_project(recipient).project.id
             assert recipient_id != project.id
+            imported = research_sessions._all(str(recipient))[0]
+            assert imported["id"] != saved["id"]
+            assert imported["source_session_id"] == saved["id"]
+            assert imported["project_id"] == recipient_id
+            assert imported["status"] == "stopped"
+            assert len(imported["artifacts"]) == len(saved["artifacts"])
+            imported_accepted = [row for row in imported["steps"] if row["status"] == "completed"]
+            assert len(imported_accepted) == len(accepted_steps)
+            imported_attempts = {
+                row["attempt_id"]: row["provider_input_audit"]["request_body_sha256"]
+                for row in imported["steps"]
+                if row.get("attempt_id")
+                and row.get("provider_input_audit", {}).get("request_body_sha256")
+            }
+            assert imported_attempts == original_attempts
+            imported_claim = next(
+                row["output"]["claim"] for row in imported["steps"] if row["id"] == claim_step["id"]
+            )
+            assert imported_claim == claim
             exported = project_transfer.decode_bundle(
                 json.loads(project_transfer.export_project(recipient))
             )
@@ -325,34 +366,91 @@ async def integrated_paper() -> None:
             # from the original in-memory provider history.
             accepted[:] = matching[0]
 
-            # Import creates no recipient liability. A NEW authorized job and
-            # attempt use the currently available OpenAI connection.
+            # Cross-owner import creates no recipient liability. Historical
+            # sender claims remain private, even with an exact attempt ID.
+            current.clear()
+            ledger.workspace.workspace_id = "recipient-workspace"
+            ledger.workspace.verified_subject = "recipient-owner"
+            assert admission.historical_binding(first.attempt_id) is None
+            assert admission.historical_binding(uncertain.attempt_id) is None
+            # A foreign recipient must not release the source's unknown hold
+            # or alter an already settled claim, even with its exact claim ID.
+            forged_terminal = AttemptReceipt("terminal", UsageObservation(1, 1, 0, 0), 200)
+            for sender_binding, sender_row in ((first, original), (uncertain, held)):
+                try:
+                    admission.finish_intent(
+                        sender_binding, forged_terminal, sender_row[0]["claim_id"]
+                    )
+                except cloud_research.CloudResearchUnavailable:
+                    pass
+                else:
+                    raise AssertionError("Recipient settled the sender's original claim")
+                assert ledger.rows(sender_binding.attempt_id) == sender_row
             with ledger.transaction() as db:
                 assert db.execute("SELECT COUNT(*) FROM calls").fetchone()[0] == 3
                 job = "recipient-job"
                 db.execute(
                     "INSERT INTO jobs VALUES (?,?,?,?,?)",
-                    (job, "workspace", recipient_id, "running", cloud_research._PROCESS_EPOCH),
+                    (
+                        job,
+                        ledger.workspace.workspace_id,
+                        recipient_id,
+                        "running",
+                        cloud_research._PROCESS_EPOCH,
+                    ),
                 )
             returned = replace(
                 first,
+                owner="recipient-owner",
                 project=recipient_id,
                 operation_id="recipient-paper-operation",
                 attempt_id="recipient-write",
                 connection_id="recipient-openai",
+                inference_principal="recipient-account",
                 authorization_generation="third-generation",
             )
             select(returned)
             accepted.append(await stage(returned, "Accepted recipient result", recipient))
             assert ledger.rows(returned.attempt_id)[0]["state"] == "settled"
+            assert admission.historical_binding(returned.attempt_id) == returned
+            assert admission.historical_binding(second.attempt_id) is None
+            with ledger.transaction() as db:
+                assert (
+                    db.execute(
+                        "SELECT COUNT(*) FROM calls WHERE workspace_id='recipient-workspace'"
+                    ).fetchone()[0]
+                    == 1
+                )
+                assert (
+                    db.execute(
+                        "SELECT COUNT(*) FROM calls WHERE workspace_id='workspace'"
+                    ).fetchone()[0]
+                    == 3
+                )
             assert ledger.rows(first.attempt_id) == original
             assert ledger.rows(uncertain.attempt_id) == held
             assert ledger.rows(second.attempt_id) == vertex_rows
             assert physical == ["review", "interrupted", "write", "recipient-write"]
-            print("PASS actual paper ingress + durable SQLite claims + portable saved paper")
-            print("NOT COVERED: production authority, B2 research ingress, full paper workflow")
+            print(
+                "PASS actual saved research + paper ingress + cross-owner durable ledger transfer"
+            )
+            print(
+                "NOT COVERED: migrated persistent B2 dispatch, full paper workflow, production authority"
+            )
     finally:
         ledger.doCleanups()
+
+
+async def integrated_paper() -> None:
+    # Seed real persisted accepted pairs with the existing deterministic legacy
+    # scheduler fixture before installing the independent cloud ledger mocks.
+    # This exercises accepted research history, not migrated B2 dispatch.
+    from research_sessions_part4 import test_resume_saved_pending_pair_after_import
+
+    with TemporaryDirectory(prefix="sigma-source-research-") as directory:
+        source = Path(directory) / "source.sigma"
+        await test_resume_saved_pending_pair_after_import(source)
+        await _integrated_paper(source)
 
 
 if __name__ == "__main__":
