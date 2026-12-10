@@ -16290,6 +16290,7 @@ async def _revise_paper_manuscript(
             if manuscript_protocol
             else commission
         )
+
         def warning_keys(draft: PaperDraft) -> set[str]:
             warnings = _validate(draft, package)
             # Normalize only the known heading-dependent missing-link warning.
