@@ -188,6 +188,44 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(observed[0].response_bytes)
         self.assertNotIn(CREDENTIAL["token"], repr(observed[0]))
 
+    async def test_stream_incomplete_is_not_success(self):
+        prepared = prepare_openai(BINDING, {**PAYLOAD, "stream": True}, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+        observed = []
+        events = [
+            {"type": "response.created", "sequence_number": 0, "response": {"id": "r1"}},
+            {"type": "response.output_text.delta", "sequence_number": 1, "delta": "partial"},
+            {
+                "type": "response.incomplete",
+                "sequence_number": 2,
+                "response": {
+                    **RAW,
+                    "id": "r1",
+                    "status": "incomplete",
+                    "incomplete_details": {"reason": "max_output_tokens"},
+                },
+            },
+        ]
+        body = "".join("data: " + json.dumps(event) + "\n\n" for event in events).encode()
+
+        async def handle(_request):
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=body
+            )
+
+        with self.assertRaises(IncompleteInference) as caught:
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+                on_observation=observed.append,
+            )
+        self.assertEqual(caught.exception.partial_text, "partial")
+        self.assertEqual(observed[0].receipt.state, "terminal")
+        self.assertEqual(observed[0].receipt.usage, openai_usage(RAW))
+
     async def test_exact_wire_and_settlement(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
         authority = AsyncMock()

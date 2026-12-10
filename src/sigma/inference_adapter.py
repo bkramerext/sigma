@@ -223,6 +223,7 @@ class InferenceObservation:
     receipt: AttemptReceipt
     terminal_reason: str | None
     provider_request_id: str | None
+    retry_after_seconds: float | None = None
     response_bytes: bytes | None = field(default=None, repr=False)
 
 
@@ -250,6 +251,7 @@ def _emit_observation(
     receipt: AttemptReceipt,
     reason: str | None,
     provider_request_id: str | None,
+    retry_after_seconds: float | None = None,
 ) -> None:
     if callback is not None:
         callback(
@@ -260,8 +262,19 @@ def _emit_observation(
                 receipt,
                 reason,
                 _safe_id(provider_request_id),
+                retry_after_seconds,
             )
         )
+
+
+def _safe_retry_after(value: object) -> float | None:
+    if not isinstance(value, str) or len(value) > 32:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        return None
+    return seconds if math.isfinite(seconds) and 0 <= seconds <= 3600 else None
 
 
 def _partial_openai_text(raw: Mapping[str, Any], limit: int) -> str:
@@ -472,6 +485,7 @@ async def dispatch_openai(
     receipt = AttemptReceipt("unknown")
     terminal_reason = None
     provider_request_id = None
+    retry_after_seconds = None
     admission_started = False
     try:
         async with asyncio.timeout_at(deadline):
@@ -510,6 +524,9 @@ async def dispatch_openai(
                 ):
                     receipt = AttemptReceipt("unknown", http_status=response.status_code)
                     provider_request_id = _safe_id(response.headers.get("x-request-id"))
+                    if provider_request_id and token in provider_request_id:
+                        provider_request_id = None
+                    retry_after_seconds = _safe_retry_after(response.headers.get("retry-after"))
                     if response.status_code == 200 and prepared.stream:
                         raw = await completed(
                             response,
@@ -517,6 +534,7 @@ async def dispatch_openai(
                             max_stream_bytes=limits.max_response_bytes,
                             max_text_bytes=limits.max_response_bytes,
                             on_text_delta=on_text_delta,
+                            return_incomplete=True,
                         )
                     else:
                         body = await _read_response(response, limits.max_response_bytes)
@@ -530,7 +548,10 @@ async def dispatch_openai(
                         if response.status_code != 200:
                             failure(response.status_code, raw, mode, guard)
             status = raw.get("status")
-            terminal = status in ("completed", "failed", "incomplete")
+            terminal = (
+                status in ("completed", "failed", "incomplete")
+                and raw.get("model") == binding.model
+            )
             terminal_reason = status if terminal else None
             receipt = AttemptReceipt(
                 "terminal" if terminal else "unknown", openai_usage(raw), receipt.http_status
@@ -538,7 +559,14 @@ async def dispatch_openai(
     finally:
         if admission_started:
             await _finish(authority, binding, receipt, claim_id)
-            _emit_observation(on_observation, wire, receipt, terminal_reason, provider_request_id)
+            _emit_observation(
+                on_observation,
+                wire,
+                receipt,
+                terminal_reason,
+                provider_request_id,
+                retry_after_seconds,
+            )
     # Settlement precedes domain acceptance, even for malformed output.
     if receipt.state == "terminal" and raw.get("status") == "incomplete":
         details = _mapping(raw.get("incomplete_details"))

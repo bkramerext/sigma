@@ -13,7 +13,7 @@ from pydantic_ai import ModelRequest
 from pydantic_ai.exceptions import ModelConnectionError
 from pydantic_ai.messages import SystemPromptPart
 
-from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits
+from sigma.inference_adapter import CredentialLease, IncompleteInference, InferenceBinding, Limits
 from sigma.inference_vertex import (
     NativeContinuation,
     SemanticTurn,
@@ -262,8 +262,10 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.last_receipt.state, "unknown")
 
     async def test_stream_non_stop_terminal(self):
-        with self.assertRaises(ProjectError):
+        with self.assertRaises(IncompleteInference) as caught:
             await self._stream(self._frames(reason="MAX_TOKENS"))
+        self.assertEqual(caught.exception.reason, "MAX_TOKENS")
+        self.assertEqual(caught.exception.partial_text, '{"result":"ok"}')
         self.assertEqual(self.last_receipt.state, "terminal")
         self.assertEqual(self.last_receipt.usage.output_tokens, 40)
 

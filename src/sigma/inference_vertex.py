@@ -41,6 +41,7 @@ from sigma.inference_adapter import (
     _emit_observation,
     _finish,
     _lease,
+    _safe_retry_after,
     admit_wire,
     vertex_usage,
 )
@@ -169,6 +170,7 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         self.admission_started = False
         self.admission: WireAdmission | None = None
         self.provider_request_id: str | None = None
+        self.retry_after_seconds: float | None = None
         self.status: int | None = None
         self.body = bytearray()
         self.eof = False
@@ -243,6 +245,9 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         response = await self.inner.handle_async_request(request)
         self.status = response.status_code
         self.provider_request_id = response.headers.get("x-request-id")
+        if self.provider_request_id and self.token in self.provider_request_id:
+            self.provider_request_id = None
+        self.retry_after_seconds = _safe_retry_after(response.headers.get("retry-after"))
         headers = dict(response.headers)
         for key in ("content-length", "content-encoding", "transfer-encoding"):
             headers.pop(key, None)
@@ -602,7 +607,12 @@ async def _dispatch_vertex_text(
             await _finish(authority, binding, receipt, claim_id)
             if capture.admission is not None:
                 _emit_observation(
-                    on_observation, capture.admission, receipt, reason, capture.provider_request_id
+                    on_observation,
+                    capture.admission,
+                    receipt,
+                    reason if receipt.state == "terminal" else None,
+                    capture.provider_request_id,
+                    capture.retry_after_seconds,
                 )
     if receipt.state == "terminal" and reason == "MAX_TOKENS":
         raise IncompleteInference("vertex", reason, _text(response))

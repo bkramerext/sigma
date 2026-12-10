@@ -355,6 +355,7 @@ async def completed(
     on_output_delta: Callable[[], Awaitable[None]] | None = None,
     on_event_observed: Callable[[str, int], None] | None = None,
     on_text_delta: Callable[[str], None] | None = None,
+    return_incomplete: bool = False,
     incomplete_message: str = (
         "ChatGPT stream ended without a valid response.completed. No strategy was saved."
     ),
@@ -533,9 +534,10 @@ async def completed(
                         provider_request_id=response.headers.get("x-request-id"),
                         provider_limit_headers=response.headers,
                     )
-                if kind == "response.incomplete":
+                if kind == "response.incomplete" and not return_incomplete:
                     raise IncompleteProviderResponse(raw)
-                if raw.get("status") != "completed" or refused:
+                expected_status = "incomplete" if kind == "response.incomplete" else "completed"
+                if raw.get("status") != expected_status or refused:
                     raise ProjectError(
                         "ChatGPT declined or did not complete this proposal; no strategy was saved."
                     )
@@ -567,6 +569,8 @@ async def completed(
             f"response started: {'yes' if response_id else 'no'}; "
             f"stream bytes: {byte_count}; trailing bytes: {len(buffer.encode('utf-8'))})."
         )
+    if return_incomplete and buffer.strip():
+        raise ValueError("plan_stream:unframed_trailing_data")
     if max_text_bytes is not None:
         output_items = terminal.get("output", [])
         if not isinstance(output_items, list):
