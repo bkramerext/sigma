@@ -19369,7 +19369,11 @@ def preflight(
     maximum_restart_calls = (
         maximum_restart_author_calls
         + MAX_PROOFREAD_CALLS
-        + fresh_editorial_limit
+        + (
+            _editorial_limit(work_state)
+            if work_state.get("editorial_restart_draft") is not None
+            else fresh_editorial_limit
+        )
         + int(has_publication_refs)
     )
     saved_proofreading = work_state.get("proofreading") if resume_available else None

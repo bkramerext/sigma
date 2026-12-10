@@ -2254,7 +2254,7 @@ with sync_playwright() as playwright:
     expect(notice).to_contain_text("Fixture paper dispatch intercepted")
     assert len(dispatched) == before_dispatch + 1, dispatched
     assert dispatch_payloads[-1]["automatically_score_paper"] is False
-    assert dispatch_payloads[-1]["editorial_attention"] == "local"
+    assert dispatch_payloads[-1]["editorial_attention"] == "none"
     expect(notice).not_to_contain_text(start_error)
     notice.get_by_role("button", name="Dismiss paper generation notice").click()
 

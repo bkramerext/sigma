@@ -808,9 +808,9 @@ def main_part2() -> None:
         assert r"\section*{About this paper}" not in record["tex_source"]
         assert "AI-generated research synthesis" not in record["tex_source"]
         assert "SIGMA AI-assisted research synthesis" in record["tex_source"]
-        assert record["generation"]["call_limit"] == (
-            1 + papers.MAX_PROOFREAD_CALLS + papers.paper_editorial_revision.MAX_ATTEMPTS
-        )
+        assert record["generation"]["call_limit"] == (1 + papers.MAX_PROOFREAD_CALLS)
+        assert record["generation"]["editorial_attention"] == "none"
+        assert not editorial_fixture.calls
         assert papers.get_pdf(str(path), first["paper_id"]).startswith(b"%PDF-")
         saved_text = papers.paper_text(str(path), first["paper_id"])
         assert saved_text.startswith("An evidence-bound exploratory note\n")

@@ -951,14 +951,20 @@ def main() -> None:
                 assert paper_audit == 2 + len(editorial_fixture.calls)
                 assert not editorial_fixture.calls
                 assert saved_paper["generation"]["editorial_attention"] == "none"
-                assert saved_paper["generation"]["optional_stages"]["editorial_revision"] == "skipped"
+                assert (
+                    saved_paper["generation"]["optional_stages"]["editorial_revision"] == "skipped"
+                )
 
                 # Forced long-form generation meters every evidence, plan and
                 # section call and preserves a resumable per-project workflow.
                 paper_long_mode = True
                 long_preflight = client.get(
                     "/api/projects/papers/preflight",
-                    params={"path": paper_path, "long_form": "true", "editorial_attention": "document"},
+                    params={
+                        "path": paper_path,
+                        "long_form": "true",
+                        "editorial_attention": "document",
+                    },
                 ).json()
                 long_calls_before = provider_calls
                 long_editorial_calls_before = len(editorial_fixture.calls)

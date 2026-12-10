@@ -2671,7 +2671,10 @@ def _exercise_diagram_compile_fallback(*, mixed: bool) -> None:
                 mock_pdf_inspection(),
             ):
                 return await papers.generate(
-                    str(path), credential["identity"], view.project.id, editorial_attention="document"
+                    str(path),
+                    credential["identity"],
+                    view.project.id,
+                    editorial_attention="document",
                 )
 
         try:
@@ -3640,6 +3643,17 @@ def test_frozen_v12_checkpoint_resume_and_explicit_authoring_restart() -> None:
         assert restarted["prior_runs"][0]["snapshot_sha256"] == digest
 
 
+def _legacy_document_checkpoint_save(original_save):
+    """Model an old single-pass Document admission without changing production defaults."""
+
+    def save(path, work):
+        if work.get("editorial_attention") == "document" and not work.get("editorial_document"):
+            work.pop("editorial_two_pass", None)
+        return original_save(path, work)
+
+    return save
+
+
 def test_editorial_revision_dispatches_for_all_generation_modes() -> None:
     for long_form in (False, True):
         for auto_score in (False, True):
@@ -3696,6 +3710,9 @@ def test_editorial_revision_dispatches_for_all_generation_modes() -> None:
                     patch.object(papers, "configuration", new=current_config),
                     patch.object(papers, "_provider", new=author),
                     patch.object(papers, "_generate_long_draft", new=long_author),
+                    patch.object(
+                        papers, "_save_work", new=_legacy_document_checkpoint_save(papers._save_work)
+                    ),
                     patch.object(papers, "_provider_structured", new=structured),
                     patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                     mock_pdf_inspection(),
@@ -4253,6 +4270,9 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
                 ),
                 patch.object(papers, "_provider", new=author),
                 patch.object(paper_editorial_revision, "_fits", new=fits),
+                patch.object(
+                    papers, "_save_work", new=_legacy_document_checkpoint_save(papers._save_work)
+                ),
                 patch.object(papers, "_provider_structured", new=provider),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                 patch.object(paper_scores, "score_paper", new=score),
@@ -4288,7 +4308,9 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
             assert cancelled.is_set()
             assert "validation" in seen and "compile" in seen
             assert record["generation"]["optional_stages"] == {
-                "editorial_revision": "failed",
+                "editorial_revision": "failed"
+                if editorial_failure == "local provider"
+                else "skipped",
                 "proofreading": "skipped",
                 "scoring": "skipped",
             }
@@ -4321,7 +4343,7 @@ def test_failed_diagnosis_checkpoint_resumes_without_rewriting() -> None:
         author_calls = 0
         first_diagnosis = True
         stopped = False
-        ordinary_save = papers._save_work
+        ordinary_save = _legacy_document_checkpoint_save(papers._save_work)
 
         async def author(*_args, **_kwargs):
             nonlocal author_calls
