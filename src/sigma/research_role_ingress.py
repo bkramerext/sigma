@@ -61,7 +61,9 @@ def _semantic_request(record: dict[str, Any], role: str, context: dict[str, Any]
         from sigma.context_optimization import OptimizationConfig
 
         if OptimizationConfig.from_snapshot(record["context_optimization_config"]).enabled:
-            raise ProjectError("This research checkpoint requires its existing optimized transport.")
+            raise ProjectError(
+                "This research checkpoint requires its existing optimized transport."
+            )
     semantic = rs._role_request_payload(record, role, context, semantic_only=True)
     rs._assert_safe_role_request(semantic)
     return semantic

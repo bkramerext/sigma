@@ -127,9 +127,7 @@ def _branch(record: dict[str, Any], strategy_id: str) -> dict[str, Any]:
     return next(item for item in record["strategy_runs"] if item["strategy_id"] == strategy_id)
 
 
-def _slot_ready(
-    record: dict[str, Any], branch: dict[str, Any], role: str, cycle: int
-) -> bool:
+def _slot_ready(record: dict[str, Any], branch: dict[str, Any], role: str, cycle: int) -> bool:
     strategy_id = branch["strategy_id"]
     if (
         record["status"] in TERMINAL
@@ -359,7 +357,7 @@ async def admitted_role_call(
             ),
             on_observation=observations.append,
         )
-    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - preserve failed attempts
+    except (Exception, asyncio.CancelledError) as exc:
         async with state_lock:
             record = rs._read(path, session_id)
             # Stop may already have made the session terminal. Preserve its
@@ -433,7 +431,9 @@ async def admitted_role_call(
                     "reasoning_tokens": result.usage.reasoning_output_tokens,
                 }
             if result.transcript_accepted_response_digest is not None:
-                saved["transcript_accepted_response_digest"] = result.transcript_accepted_response_digest
+                saved["transcript_accepted_response_digest"] = (
+                    result.transcript_accepted_response_digest
+                )
             saved["potential_truncation_fields"] = rs._potential_truncation_fields(
                 role, result.output, context_version=record.get("research_context_version")
             )

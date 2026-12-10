@@ -108,7 +108,9 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                 if vertex
                 else None
             )
-            return ingress.ResearchRoleRoute(binding, authority, limits, vertex_capability=capability)
+            return ingress.ResearchRoleRoute(
+                binding, authority, limits, vertex_capability=capability
+            )
 
         async def openai_fixture(prepared, **kwargs):
             binding = prepared.admission.binding
@@ -158,7 +160,9 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                     },
                 )
 
-            return await dispatch_vertex_raw(binding, **kwargs, transport=httpx2.MockTransport(handler))
+            return await dispatch_vertex_raw(
+                binding, **kwargs, transport=httpx2.MockTransport(handler)
+            )
 
         with (
             patch.object(ingress, "dispatch_openai", side_effect=openai_fixture),
@@ -221,7 +225,9 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                 binding,
                 {"mode": "api_key", "status": "connected", "token": "fixture-stop-opaque-794"},
             )
-            return ingress.ResearchRoleRoute(binding, authority, Limits(30, 500_000, 1_000_000, 4000))
+            return ingress.ResearchRoleRoute(
+                binding, authority, Limits(30, 500_000, 1_000_000, 4000)
+            )
 
         async def fixture(prepared, **kwargs):
             async def handler(_request):
@@ -235,7 +241,9 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             patch.object(ingress, "dispatch_openai", side_effect=fixture),
             patch.object(rs, "auth_context", side_effect=ProjectError("Old provider unavailable")),
         ):
-            worker = asyncio.create_task(scheduler.run_admitted_portfolio(path, session_id, resolve))
+            worker = asyncio.create_task(
+                scheduler.run_admitted_portfolio(path, session_id, resolve)
+            )
             try:
                 await asyncio.wait_for(sent.wait(), timeout=10)
                 with self.assertRaisesRegex(ProjectError, "already owns"):
