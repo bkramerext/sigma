@@ -7,7 +7,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from sigma.provider_catalog_cache import CatalogCache
+from sigma.provider_catalog_cache import CatalogCache, CatalogRows
 from sigma.provider_routing import CatalogScope, ModelEvidence, ReviewedCapability, catalog_dto
 from sigma.provider_settings import ProviderSettings
 
@@ -60,9 +60,10 @@ class CacheTests(unittest.IsolatedAsyncioTestCase):
         key = CatalogScope("o", "c", "openai", "a", None, None, "g", "v")
         started = asyncio.Event()
 
-        async def blocking():
+        async def blocking() -> CatalogRows:
             started.set()
             await asyncio.Event().wait()
+            return ()
 
         task = asyncio.create_task(cache.get(key, blocking))
         await started.wait()

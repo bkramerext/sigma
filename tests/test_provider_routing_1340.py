@@ -148,7 +148,6 @@ class CatalogTests(unittest.TestCase):
             model_availability(model, verified, scope=scope, require_streaming=True), "available"
         )
 
-
     def test_stale_scope_and_duplicate_efforts(self):
         scope = CatalogScope("o", "c", "vertex", "a", "p", "global", "g", "v")
         model = ReviewedCapability("m", "M", (("high", "High"),), True, True)
@@ -170,15 +169,23 @@ class AccountingTests(unittest.TestCase):
     def setUp(self):
         self.tariff = Tariff("v1", Decimal(2), Decimal(10), Decimal(1), Decimal(10))
 
-    def cost(self, **changes):
-        fields = {
-            "input_tokens": 1_000_000,
-            "output_tokens": 100_000,
-            "cached_input_tokens": 500_000,
-            "reasoning_output_tokens": 50_000,
-        }
-        fields.update(changes)
-        return usage_cost(self.tariff, **fields)
+    def cost(
+        self,
+        *,
+        input_tokens: int | None = 1_000_000,
+        output_tokens: int | None = 100_000,
+        cached_input_tokens: int | None = 500_000,
+        reasoning_output_tokens: int | None = 50_000,
+        invalid_usage: bool = False,
+    ) -> Decimal | None:
+        return usage_cost(
+            self.tariff,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_input_tokens=cached_input_tokens,
+            reasoning_output_tokens=reasoning_output_tokens,
+            invalid_usage=invalid_usage,
+        )
 
     def test_inclusive_child_counts(self):
         self.assertEqual(self.cost(), Decimal("2.5"))
@@ -187,19 +194,21 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(maximum_liability(self.tariff, 1_000_000, 100_000), Decimal(3))
         free_cache = replace(self.tariff, cached_input_rate=Decimal(0))
         self.assertEqual(maximum_liability(free_cache, 1_000_000, 100_000), Decimal(3))
-        self.assertGreater(self.cost(output_tokens=200_000), Decimal(3))
+        cost = self.cost(output_tokens=200_000)
+        assert cost is not None
+        self.assertGreater(cost, Decimal(3))
 
     def test_unknown_invalid_and_zero(self):
-        for changes in (
-            {"input_tokens": None},
-            {"invalid_usage": True},
-            {"cached_input_tokens": None},
-            {"cached_input_tokens": 1_000_001},
-            {"reasoning_output_tokens": -1},
-            {"output_tokens": True},
-            {"output_tokens": 0},
+        for cost in (
+            self.cost(input_tokens=None),
+            self.cost(invalid_usage=True),
+            self.cost(cached_input_tokens=None),
+            self.cost(cached_input_tokens=1_000_001),
+            self.cost(reasoning_output_tokens=-1),
+            self.cost(output_tokens=True),
+            self.cost(output_tokens=0),
         ):
-            self.assertIsNone(self.cost(**changes))
+            self.assertIsNone(cost)
         self.assertEqual(
             self.cost(
                 input_tokens=0, output_tokens=0, cached_input_tokens=0, reasoning_output_tokens=0

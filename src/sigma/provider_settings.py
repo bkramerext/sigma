@@ -12,7 +12,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from sigma.provider_routing import CatalogScope, Kind, ModelEvidence, ReviewedCapability, validate_choice
+from sigma.provider_routing import (
+    CatalogScope,
+    Kind,
+    ModelEvidence,
+    ReviewedCapability,
+    validate_choice,
+)
 
 _SCHEMA = 2
 _APPLICATION_ID = 0x53475052
