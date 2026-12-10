@@ -469,12 +469,15 @@ def prepare_openai(
         raise ProjectError("Invalid provider output bound.")
     if "stream" in payload and type(payload["stream"]) is not bool:
         raise ProjectError("Invalid stream policy.")
-    if binding.kind == "chatgpt_sponsored" and binding.effective_openai_mode() == "chatgpt":
-        # The reviewed direct plan wire is SSE. Historical uncapped requests
-        # remain on their legacy route; never silently insert a cap or change
-        # billing to satisfy a hard-reservation attempt.
-        if payload.get("stream") is not True:
-            raise ProjectError("Sponsored ChatGPT-plan inference requires bounded streaming.")
+    # The reviewed direct plan wire is SSE. Historical uncapped requests
+    # remain on their legacy route; never silently insert a cap or change
+    # billing to satisfy a hard-reservation attempt.
+    if (
+        binding.kind == "chatgpt_sponsored"
+        and binding.effective_openai_mode() == "chatgpt"
+        and payload.get("stream") is not True
+    ):
+        raise ProjectError("Sponsored ChatGPT-plan inference requires bounded streaming.")
     body = httpx.Request("POST", "https://api.openai.com/v1/responses", json=payload).content
     return PreparedOpenAI(
         admit_wire(binding, body, limits), payload.get("stream") is True, personal_worker
