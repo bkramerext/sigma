@@ -90,6 +90,9 @@ def require_admitted_session(record: dict[str, Any], path: str) -> _Execution:
 
         if OptimizationConfig.from_snapshot(record["context_optimization_config"]).enabled:
             raise ProjectError("This research configuration requires its existing optimized path.")
+    rs._verify_active_source_material(path, record)
+    if compiler.get("status") == "completed" and not record.get("research_method_sources"):
+        raise ProjectError("Research reference checkpoint is unavailable.")
     return execution
 
 
@@ -252,6 +255,12 @@ async def admitted_role_call(
         record = rs._read(path, session_id)
         execution = require_admitted_session(record, path)
         branch = _branch(record, strategy_id)
+        if rs._call_timeout_seconds(record) <= 0 and record["status"] not in TERMINAL:
+            branch.update(
+                status="ended", current_action="Time limit", reason="Session deadline reached."
+            )
+            rs._save(path, record)
+            return False
         if not _slot_ready(record, branch, role, cycle):
             return False
         if rs._stop_advisory_requested(record, path):

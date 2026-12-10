@@ -9995,52 +9995,56 @@ async def control_session(
     state_lock = _session_state_lock(session_id)
     if action in {"stop", "pause"}:
         async with state_lock:
-            record = _recover(_read(path, session_id))
-            if action == "stop":
-                if record["status"] in {"stopped", "completed", "ended", "failed"}:
-                    return _public(record)
-                record["status"] = "stopped"
-                record["stopped_at"] = _now()
-                record["message"] = (
-                    "Stopped by user. A dispatched provider request may still consume allowance."
+            from sigma.projects import project_write_lock
+
+            admitted = "inference_admission_version" in _read(path, session_id)
+            with project_write_lock(path) if admitted else nullcontext():
+                record = _recover(_read(path, session_id))
+                if action == "stop":
+                    if record["status"] in {"stopped", "completed", "ended", "failed"}:
+                        return _public(record)
+                    record["status"] = "stopped"
+                    record["stopped_at"] = _now()
+                    record["message"] = (
+                        "Stopped by user. A dispatched provider request may still consume allowance."
+                    )
+                    record["current_action"] = "Stopped"
+                    branch_status = "stopped"
+                else:
+                    if record["status"] in {"paused", "stopped", "completed", "ended", "failed"}:
+                        return _public(record)
+                    record["status"] = "paused"
+                    record["message"] = (
+                        "Paused by user. A dispatched provider request may still consume allowance."
+                    )
+                    record["current_action"] = "Paused"
+                    branch_status = "paused"
+                for branch in record.get("strategy_runs", []):
+                    if branch.get("status") in {"queued", "running"}:
+                        branch["status"] = branch_status
+                        branch["current_action"] = branch_status.title()
+                if record.get("termination_reason_code") == "adaptive_dependencies_parked":
+                    record.pop("termination_reason_code", None)
+                    record.pop("terminal_reason", None)
+                if record.get("strategy_runs"):
+                    record["outcome"] = _outcome(record)
+                    record["strategy_assessments"] = _strategy_assessments(record)
+                    record["portfolio_decision"] = _portfolio_decision(record)
+                _event(record, "stopped" if action == "stop" else "paused", record["message"])
+                record["updated_at"] = _now()
+                # Keep this checkpoint/read/mutate/save transaction synchronous
+                # under the session lock. Yielding here can race with an in-flight
+                # sandbox result and lose its Stop-time provenance.
+                _save(record["project_path"], record)
+                logging.getLogger("sigma.lifecycle").info(
+                    "session.%s project_id=%s session_id=%s calls_used=%s",
+                    "stopped" if action == "stop" else "paused",
+                    record.get("project_id"),
+                    session_id,
+                    record.get("calls_used"),
                 )
-                record["current_action"] = "Stopped"
-                branch_status = "stopped"
-            else:
-                if record["status"] in {"paused", "stopped", "completed", "ended", "failed"}:
-                    return _public(record)
-                record["status"] = "paused"
-                record["message"] = (
-                    "Paused by user. A dispatched provider request may still consume allowance."
-                )
-                record["current_action"] = "Paused"
-                branch_status = "paused"
-            for branch in record.get("strategy_runs", []):
-                if branch.get("status") in {"queued", "running"}:
-                    branch["status"] = branch_status
-                    branch["current_action"] = branch_status.title()
-            if record.get("termination_reason_code") == "adaptive_dependencies_parked":
-                record.pop("termination_reason_code", None)
-                record.pop("terminal_reason", None)
-            if record.get("strategy_runs"):
-                record["outcome"] = _outcome(record)
-                record["strategy_assessments"] = _strategy_assessments(record)
-                record["portfolio_decision"] = _portfolio_decision(record)
-            _event(record, "stopped" if action == "stop" else "paused", record["message"])
-            record["updated_at"] = _now()
-            # Keep this checkpoint/read/mutate/save transaction synchronous
-            # under the session lock. Yielding here can race with an in-flight
-            # sandbox result and lose its Stop-time provenance.
-            _save(record["project_path"], record)
-            logging.getLogger("sigma.lifecycle").info(
-                "session.%s project_id=%s session_id=%s calls_used=%s",
-                "stopped" if action == "stop" else "paused",
-                record.get("project_id"),
-                session_id,
-                record.get("calls_used"),
-            )
-            event = _control.get(session_id)
-            task = _tasks.get(session_id)
+                event = _control.get(session_id)
+                task = _tasks.get(session_id)
         if event:
             event.set()
         if task and not task.done():
