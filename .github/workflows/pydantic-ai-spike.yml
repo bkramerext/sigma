@@ -1,0 +1,59 @@
+name: Pydantic AI isolated compatibility spike
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'spikes/pydantic_ai_1333.py'
+      - '.github/workflows/pydantic-ai-spike.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - name: Resolve candidate against existing project lock (ephemeral)
+        run: |
+          uv lock --check
+          uv add --no-sync 'pydantic-ai-slim[openai,google]==2.79.0'
+          uv sync --locked
+          uv lock --check
+          git diff --stat -- pyproject.toml uv.lock
+          python - <<'PY'
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          def packages(content):
+              return {(p["name"], p["version"]) for p in tomllib.loads(content)["package"]}
+
+          baseline = packages(subprocess.check_output(["git", "show", "HEAD:uv.lock"], text=True))
+          candidate = packages(Path("uv.lock").read_text())
+          print("Removed lock entries:", sorted(baseline - candidate))
+          print("Added lock entries:", sorted(candidate - baseline))
+          PY
+          uv pip show pydantic-ai-slim pydantic google-genai openai httpx
+      - name: Execute mock probe with network namespace isolated
+        run: |
+          status=0
+          for group in direct continuation google legacy-wire legacy-stream; do
+            echo "::group::Probe $group"
+            sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" spikes/pydantic_ai_1333.py "$group" || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
+      - name: Check spike lint and format
+        if: always()
+        run: |
+          uv run --locked --no-sync ruff check spikes/pydantic_ai_1333.py
+          uv run --locked --no-sync ruff format --check spikes/pydantic_ai_1333.py
