@@ -37,11 +37,16 @@ state = {
     "attempt": 0,
     "inventory_failure": False,
     "preference_conflict": False,
+    "capability": True,
+    "session_generation": "fixture-session-a",
+    "selection_uncertain": False,
 }
 calls = []
 preferences = {}
 catalog_revisions = {}
 late_starts = []
+late_confirms = []
+receipts = {}
 
 
 def inventory():
@@ -106,13 +111,25 @@ def provider_api(route):
     path = urlparse(route.request.url).path.removeprefix("/api/ai/")
     body = route.request.post_data_json if route.request.method != "GET" else None
     calls.append((path, body))
+    if "/operations/" in path:
+        operation_id = path.rsplit("/", 1)[1]
+        result = receipts.get(operation_id, {"operation_id": operation_id, "status": "unknown"})
+        route.fulfill(json=result)
+        return
     if path == "providers":
         if state["inventory_failure"]:
             route.fulfill(status=503, json={"detail": "fixture unavailable"})
             return
         result = inventory()
     elif path == "providers/select":
+        operation_id = body["operation_id"]
+        assert operation_id not in receipts
         assert body["expected_revision"] == str(state["revision"])
+        if state["selection_uncertain"]:
+            receipts[operation_id] = {"operation_id": operation_id, "status": "pending"}
+            route.fulfill(status=503, json={"detail": "fixture outcome unknown"})
+            return
+        receipts[operation_id] = {"operation_id": operation_id, "status": "applied"}
         if body["connection_id"] is None:
             state.update(selected=personal["connection_id"], mode="auto")
         else:
@@ -123,17 +140,27 @@ def provider_api(route):
     elif path.startswith("providers/"):
         _, connection_id, action = path.split("/")
         if action == "preferences":
+            operation_id = body["operation_id"]
+            assert operation_id not in receipts
             assert body["expected_revision"] == str(catalog_revisions.get(connection_id, 0))
-            preferences[connection_id] = (body["model_id"], body["thinking_id"])
-            catalog_revisions[connection_id] = catalog_revisions.get(connection_id, 0) + 1
             if state["preference_conflict"]:
                 state["preference_conflict"] = False
-                route.fulfill(status=409, json={"detail": "fixture conflict after commit"})
+                # A concurrent preference update advances the revision; this
+                # operation is durably rejected, not a lost applied response.
+                preferences[connection_id] = (body["model_id"], body["thinking_id"])
+                catalog_revisions[connection_id] = catalog_revisions.get(connection_id, 0) + 1
+                receipts[operation_id] = {"operation_id": operation_id, "status": "rejected"}
+                route.fulfill(status=409, json={"detail": "fixture CAS conflict"})
                 return
+            receipts[operation_id] = {"operation_id": operation_id, "status": "applied"}
+            preferences[connection_id] = (body["model_id"], body["thinking_id"])
+            catalog_revisions[connection_id] = catalog_revisions.get(connection_id, 0) + 1
         else:
             assert action == "models"
         result = model_catalog(connection_id)
     elif path == "gemini/start":
+        assert body == {}
+        assert route.request.headers["content-type"].startswith("application/json")
         state["attempt"] += 1
         result = {
             "attempt_id": f"attempt-{state['attempt']}",
@@ -171,6 +198,8 @@ def provider_api(route):
         )
         result = {"cancelled": True, "remote_revoked": False}
     elif path == "gemini/confirm":
+        operation_id = body["operation_id"]
+        assert operation_id not in receipts
         assert body["pending_id"] == f"pending-{state['attempt']}"
         assert body["location"] == "global"
         connection = {
@@ -180,16 +209,27 @@ def provider_api(route):
             "project_id": body["project_id"],
             "availability": "available",
         }
-        state["connections"] = [personal, sponsored, connection]
-        state["revision"] += 1
         result = {
             **connection,
             "location": "global",
             "status": "connected",
             "validation": {"iam": "verified"},
         }
+        if state["scenario"] == "late_confirm":
+            late_confirms.append((route, result))
+            return
+        receipts[operation_id] = {
+            "operation_id": operation_id,
+            "status": "applied",
+            "connection_id": connection["connection_id"],
+        }
+        state["connections"] = [personal, sponsored, connection]
+        state["revision"] += 1
     elif path == "gemini/disconnect":
-        assert body == {"connection_id": "gemini-fixture"}
+        operation_id = body["operation_id"]
+        assert operation_id not in receipts
+        assert body["connection_id"] == "gemini-fixture"
+        receipts[operation_id] = {"operation_id": operation_id, "status": "applied"}
         state["connections"] = [personal, sponsored]
         state.update(selected=personal["connection_id"], mode="auto")
         state["revision"] += 1
@@ -222,7 +262,9 @@ with sync_playwright() as playwright:
     def cloud_status(route):
         response = route.fetch(url=route.request.url.replace(BASE_URL, FIXTURE_URL))
         result = response.json()
-        result["provider_ui_version"] = 1
+        if state["capability"]:
+            result["provider_ui_version"] = 1
+        result["provider_session_generation"] = state["session_generation"]
         route.fulfill(response=response, json=result)
 
     page.route("**/api/cloud-auth/status", cloud_status)
@@ -311,7 +353,9 @@ with sync_playwright() as playwright:
     model.focus()
     page.keyboard.press("ArrowDown")
     expect(model).to_contain_text("Dynamic B")
-    expect(page.get_by_text("Model preference could not be confirmed. Check the saved selection.")).to_be_visible()
+    expect(
+        page.get_by_text("Model preference could not be confirmed. Check the saved selection.")
+    ).to_be_visible()
     model.click(position={"x": 10, "y": 5})
     confirmation = page.get_by_role("group", name="Confirm higher model cost")
     expect(confirmation).to_be_visible()
@@ -367,9 +411,70 @@ with sync_playwright() as playwright:
     expect(page.get_by_text("Provider status unavailable", exact=True)).to_be_visible()
     expect(model).to_have_count(0)
     assert page.get_by_role("combobox", name="Provider · ChatGPT", exact=True).count() == 0
+    # Recover through the same explicit refresh event used by the UI. The
+    # status summary can disappear as soon as any authoritative read succeeds.
+    with page.expect_request(re.compile(r"/api/ai/providers$")):
+        page.get_by_label("Provider status unavailable", exact=True).click()
+    expect(page.get_by_text("Provider status unavailable", exact=True)).to_be_visible()
     state["inventory_failure"] = False
-    page.get_by_label("Provider status unavailable", exact=True).click()
+    page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
     expect(pill).to_be_visible()
+
+    # Losing a previously advertised marker is not authoritative legacy.
+    state["capability"] = False
+    page.evaluate("window.dispatchEvent(new Event('sigma-cloud-auth-refresh'))")
+    expect(page.get_by_text("Provider status unavailable", exact=True)).to_be_visible()
+    expect(model).to_have_count(0)
+    state["capability"] = True
+    page.evaluate("window.dispatchEvent(new Event('sigma-cloud-auth-refresh'))")
+    expect(pill).to_be_visible()
+
+    # A late confirm from the old session must not select a connection in
+    # the newly mounted session. Server fixtures never transfer that grant.
+    state["scenario"] = "late_confirm"
+    dialog = open_gemini()
+    expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
+    select_count = count("providers/select")
+    with page.expect_request("**/api/ai/gemini/confirm"):
+        dialog.get_by_role("button", name="Connect", exact=True).click()
+    state["session_generation"] = "fixture-session-b"
+    page.evaluate("window.dispatchEvent(new Event('sigma-cloud-auth-refresh'))")
+    expect(dialog).to_have_count(0)
+    expect(pill).to_be_visible()
+    late_route, late_result = late_confirms.pop()
+    # Browser abort may already have cancelled this HTTP exchange.
+    try:
+        late_route.fulfill(json=late_result)
+    except Exception:
+        pass
+    expect(model).to_contain_text("Personal model")
+    assert count("providers/select") == select_count
+    assert state["selected"] == personal["connection_id"]
+
+    # 503 might be a lost response to a committed operation; a later GET
+    # is not proof of settlement. Keep the old session fenced.
+    state["selection_uncertain"] = True
+    pill.click()
+    menu.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    expect(page.get_by_text(re.compile("Provider change outcome is unresolved"))).to_be_visible()
+    expect(model).to_have_count(0)
+    select_count = count("providers/select")
+    operation_id = next(key for key, value in receipts.items() if value["status"] == "pending")
+    state["selection_uncertain"] = False
+    page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+    expect(page.get_by_text(re.compile("Provider change outcome is unresolved"))).to_be_visible()
+    assert count("providers/select") == select_count
+    page.reload()
+    expect(page.get_by_text("Provider status unavailable", exact=True)).to_be_visible()
+    expect(model).to_have_count(0)
+    # Delayed commit after response loss and an earlier read; only the
+    # matching applied receipt permits adoption of the changed inventory.
+    state.update(selected=sponsored["connection_id"], mode="explicit")
+    state["revision"] += 1
+    receipts[operation_id]["status"] = "applied"
+    page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+    expect(sponsor_pill).to_be_visible()
+    assert count("providers/select") == select_count
     assert not errors, errors
     browser.close()
 

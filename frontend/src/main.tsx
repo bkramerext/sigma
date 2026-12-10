@@ -10978,7 +10978,7 @@ function App() {
   </main><FloatingTooltip/></>;
 }
 
-type CloudStatus = { provider_ui_version?: number; mock_auth?: boolean; mock_identity?: boolean; sponsored_test_mode?: boolean; personal_chatgpt_notice_enabled?: boolean; personal_chatgpt_notice_preview?: boolean; personal_browser_lab_enabled?: boolean; personal_browser_ui_mode?: 'external' | 'container'; target?: 'local' | 'hosted'; enabled: boolean; ready: boolean; authenticated: boolean; user: { email: string; role: string } | null; account?: { identity: { email: string; verified: boolean }; access: { status: string; role: string }; workspace: { available: boolean; id: string | null }; model_access: { mode: string; connection: string }; sponsorship: { eligible: boolean; forced?: boolean }; invitation_welcome_pending?: boolean; invitation_status?: string | null } | null; admin_contact_email: string | null; local_setup_missing?: string[] };
+type CloudStatus = { provider_ui_version?: number; provider_session_generation?: string; mock_auth?: boolean; mock_identity?: boolean; sponsored_test_mode?: boolean; personal_chatgpt_notice_enabled?: boolean; personal_chatgpt_notice_preview?: boolean; personal_browser_lab_enabled?: boolean; personal_browser_ui_mode?: 'external' | 'container'; target?: 'local' | 'hosted'; enabled: boolean; ready: boolean; authenticated: boolean; user: { email: string; role: string } | null; account?: { identity: { email: string; verified: boolean }; access: { status: string; role: string }; workspace: { available: boolean; id: string | null }; model_access: { mode: string; connection: string }; sponsorship: { eligible: boolean; forced?: boolean }; invitation_welcome_pending?: boolean; invitation_status?: string | null } | null; admin_contact_email: string | null; local_setup_missing?: string[] };
 type CloudGrant = { kind: string; value: string; role: string; active: number; updated_at: number; allowance_usd: number | null; effective_allowance_usd: number | null };
 type CloudAccountSession = { email: string; role: string; authorized: boolean; status: string; expires_at: number | null; allowance_usd: number | null; spending?: { estimated_usage_usd: number; held_usd: number; reserved_and_estimated_usd: number; remaining_usd: number | null; reload_eligible?: boolean } };
 type CloudFunding = { target: 'local' | 'hosted'; personalChatGPTNoticeEnabled: boolean; personalChatGPTNoticePreview: boolean; personalBrowserLabEnabled: boolean; personalBrowserUiMode: 'external' | 'container'; authenticationEnabled: boolean; googleAccount: string | null; budget: CloudResearchBudget | null; loading: boolean; error: string | null; authorized: boolean; sponsorshipEligible: boolean; sponsorshipUnlimited: boolean; provider: { provider?: SponsoredInferenceProvider; status: string; guidance: string } | null; providerLoading: boolean; providerError: string | null; retryProvider: () => Promise<void>; selectedConnection: 'personal' | 'sponsored'; forcedSponsored?: boolean; simulatedSponsored?: boolean; disconnectMockSponsored?: () => Promise<void>; selectConnection: (mode: 'personal' | 'sponsored') => Promise<void>; connectionError: string | null; selectingConnection: boolean };
@@ -11009,7 +11009,7 @@ function ConnectedModelPill({ enabled }: { enabled: boolean }) {
   if (providerUI && !providerUI.legacy) {
     const connection = providerUI.stale || !providerUI.inventory ? undefined : effectiveConnection(providerUI.inventory);
     return enabled && !googleRequired && connection
-      ? <ConnectionModelSelector key={connection.connection_id + ':' + providerUI.inventory?.revision} connection={connection} transport={providerUI.transport} blocked={providerUI.busy}/> : null;
+      ? <ConnectionModelSelector key={connection.connection_id + ':' + providerUI.inventory?.revision} connection={connection} transport={providerUI.transport} runMutation={providerUI.mutate} blocked={providerUI.busy}/> : null;
   }
   return enabled && visible && !googleRequired
     ? <GlobalModelPill enabled/>
@@ -11667,12 +11667,17 @@ function CloudAuthGate() {
     window.sessionStorage.getItem('sigma.playSignInReturn') === 'true'
   );
   const sponsoredMockSelected = useRef(false);
+  const authRefreshGeneration = useRef(0);
+  const seenProviderCapability = useRef((() => { try { return window.sessionStorage.getItem('sigma.provider-ui-seen') === '1'; } catch { return false; } })());
+  const [providerCapability, setProviderCapability] = useState<number | undefined>(seenProviderCapability.current ? -1 : undefined);
   const refresh = useCallback(async () => {
+    const generation = ++authRefreshGeneration.current;
     try {
       await adoptLatestWindowSignIn();
       const response = await fetch('/api/cloud-auth/status', { credentials: 'same-origin', cache: 'no-store' });
       if (!response.ok) throw new Error('Google sign-in could not be checked.');
       let current = await response.json() as CloudStatus;
+      if (generation !== authRefreshGeneration.current) return;
       if (
         current.sponsored_test_mode
         && current.mock_auth
@@ -11688,6 +11693,9 @@ function CloudAuthGate() {
         if (!refreshed.ok) throw new Error('Local sponsored test identity could not be checked.');
         current = await refreshed.json() as CloudStatus;
       }
+      if (generation !== authRefreshGeneration.current) return;
+      if (!current || typeof current.enabled !== 'boolean' || typeof current.ready !== 'boolean' || typeof current.authenticated !== 'boolean') throw new Error('Invalid Google sign-in status.');
+      if (current.enabled && current.authenticated && (!current.user || typeof current.user.email !== 'string' || typeof current.user.role !== 'string')) throw new Error('Invalid authenticated identity.');
       if (current.enabled && !current.authenticated && new URLSearchParams(window.location.search).get('access') === 'denied') {
         const denied = await fetch('/api/cloud-auth/denied', { credentials: 'same-origin', cache: 'no-store' });
         if (denied.ok) {
@@ -11702,8 +11710,18 @@ function CloudAuthGate() {
           setDeniedInvitationStatus(identity.invitation_status ?? null);
         } else { setDeniedIdentityAvailable(false); setDeniedInvitationStatus(null); window.history.replaceState(null, '', '/'); }
       } else { setDeniedIdentityAvailable(false); setDeniedInvitationStatus(null); }
+      if (generation !== authRefreshGeneration.current) return;
+      if (current.provider_ui_version !== undefined) {
+        seenProviderCapability.current = true;
+        try { window.sessionStorage.setItem('sigma.provider-ui-seen', '1'); } catch { /* in-memory fence remains */ }
+      }
+      setProviderCapability(current.ready && current.provider_ui_version === 1 && typeof current.provider_session_generation === 'string' && current.provider_session_generation.length > 0 ? 1 : seenProviderCapability.current || !current.ready ? -1 : undefined);
       setStatus(current); setFailure(current.ready ? '' : 'Google sign-in is not configured correctly.');
-    } catch { setFailure('SIGMA could not check Google sign-in. Refresh this page or contact the administrator.'); }
+    } catch {
+      if (generation !== authRefreshGeneration.current) return;
+      if (seenProviderCapability.current) setProviderCapability(-1);
+      setFailure('SIGMA could not check Google sign-in. Refresh this page or contact the administrator.');
+    }
   }, []);
   useEffect(() => {
     void refresh();
@@ -11918,10 +11936,10 @@ function CloudAuthGate() {
     && !welcomeDismissedForPage;
   if (!status) return <main className="cloud-auth-shell"><p role="status">Checking access…</p></main>;
   if (redirectSharedInvite) return <main className="cloud-auth-shell"><p role="status">Opening SIGMA Home…</p></main>;
-  if (!status.enabled) return <CloudIdentityContext.Provider value={context}><AIProvider providerCapability={status.provider_ui_version}><App/></AIProvider></CloudIdentityContext.Provider>;
+  if (!status.enabled) return <CloudIdentityContext.Provider value={context}><AIProvider providerCapability={providerCapability} providerSessionGeneration={status.provider_session_generation} identityKey={'local:' + (status.provider_session_generation ?? '')}><App/></AIProvider></CloudIdentityContext.Provider>;
   if (window.location.pathname === '/demo') return <CloudDemoExperience deniedIdentityAvailable={deniedIdentityAvailable} authenticated={status.authenticated} user={status.user}/>;
   return <CloudIdentityContext.Provider value={context}>
-    <AIProvider providerCapability={status.provider_ui_version} identityKey={status.user?.email ?? 'guest'} unavailable={!status.authenticated || status.user?.role === 'guest'}><App/>
+    <AIProvider providerCapability={providerCapability} providerSessionGeneration={status.provider_session_generation} identityKey={JSON.stringify([status.authenticated, status.user?.email, status.user?.role, status.provider_session_generation])} unavailable={!status.authenticated || status.user?.role === 'guest'}><App/>
     {status.authenticated && showSponsorWelcome && <InvitationWelcomeDialog
       audience={status.account?.sponsorship.eligible ? 'sponsored' : 'invited'}
       allowance={budgetEmail === status.user?.email ? budget?.remaining_usd ?? null : null}

@@ -83,7 +83,7 @@ export async function aiPost<T>(route: string, body: object = {}, signal?: Abort
   if (!response.ok) throw new Error(data.error ?? data.detail ?? 'AI account change failed');
   return data as T;
 }
-export function AIProvider({ children, unavailable = false, identityKey = 'local', providerCapability }: { children: ReactNode; unavailable?: boolean; identityKey?: string; providerCapability?: number }) {
+export function AIProvider({ children, unavailable = false, identityKey = 'local', providerCapability, providerSessionGeneration }: { children: ReactNode; unavailable?: boolean; identityKey?: string; providerCapability?: number; providerSessionGeneration?: string }) {
   const [info, setInfo] = useState<ConnectionInfo | null>(null);
   const [checking, setChecking] = useState(true);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -254,7 +254,7 @@ export function AIProvider({ children, unavailable = false, identityKey = 'local
   async function selectMode(mode: 'chatgpt' | 'api_key', accountId?: string) { invalidateChecks(); const selectedGeneration = generation.current; transitioningRef.current = true; setTransitioning(true); cancelSignIn(); setError(''); try { const next = await aiPost<ConnectionInfo>('mode', { mode, account_id: accountId }); if (selectedGeneration === generation.current) setInfo(next); } catch (error) { if (selectedGeneration === generation.current) setError(message(error)); } finally { if (selectedGeneration === generation.current) { transitioningRef.current = false; setTransitioning(false); } } }
   async function disconnect() { invalidateChecks(); const selectedGeneration = generation.current; transitioningRef.current = true; setTransitioning(true); cancelSignIn(); setError(''); try { await aiPost<{ message: string; remote_revocation_confirmed: boolean }>('disconnect'); setInfo(current => current ? { ...current, status: 'disconnected', label: 'Connect to ChatGPT', account_label: undefined, active_account: undefined, checked_at: new Date().toISOString() } : current); await refresh('background'); return true; } catch (error) { if (selectedGeneration === generation.current) setError(message(error)); return false; } finally { if (selectedGeneration === generation.current) { transitioningRef.current = false; setTransitioning(false); } } }
   const value = { info, checking, initialLoading, backgroundRefreshing, healthError, connecting, transitioning, error, handoff, welcome, dismissWelcome: () => setWelcome(false), refresh, signIn, cancelSignIn, selectMode, disconnect };
-  return <Context.Provider value={value}><ProviderUiProvider key={identityKey + ':' + String(providerCapability)} enabled={!unavailable} capability={providerCapability} legacyRevision={[info?.status, info?.active_account, info?.sponsor_account_selected].join('|')}>{children}</ProviderUiProvider>{welcome && !document.querySelector('dialog[open]') && <div className="plan-welcome-toast"><PlanWelcome/></div>}</Context.Provider>;
+  return <Context.Provider value={value}><ProviderUiProvider key={identityKey} enabled={!unavailable} capability={providerCapability} sessionGeneration={providerSessionGeneration} legacyRevision={[info?.status, info?.active_account, info?.sponsor_account_selected].join('|')}>{children}</ProviderUiProvider>{welcome && !document.querySelector('dialog[open]') && <div className="plan-welcome-toast"><PlanWelcome/></div>}</Context.Provider>;
 }
 export function ManageUsage({ connectionAction = false }: { connectionAction?: boolean } = {}) { return <a className={connectionAction ? 'connection-text-action' : undefined} href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a>; }
 export function PlanWelcome() { const ai = useAI(); return ai.welcome ? <aside className="plan-welcome" aria-label="ChatGPT plan welcome"><strong>You're using your ChatGPT plan</strong><p>Eligible requests use your plan allowance or credits, subject to plan, app and workspace limits.</p><ManageUsage/> <button type="button" onClick={ai.dismissWelcome}>Got it</button></aside> : null; }
@@ -1055,7 +1055,7 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
   }
   return <>
   {inventory && providerUI ? <ProviderSelector inventory={inventory} transport={providerUI.transport}
-    runMutation={providerUI.mutate} refresh={providerUI.refresh} stale={providerUI.stale} disabled={disabled || providerUI.busy}
+    runMutation={providerUI.mutate} refresh={providerUI.refresh} stale={providerUI.stale} uncertain={providerUI.uncertain} disabled={disabled || providerUI.busy}
     onLegacyAction={providerLegacyAction} className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}
     pill={{ className: isSponsor || isGemini ? 'has-sponsored-allowance' : undefined, content: providerPillContent,
       accessibleLabel: 'Provider · ' + providerPillText + (isSponsor && !providerUI.stale ? '; ' + providerAllowanceText : ''), tooltip: isSponsor ? undefined : 'Choose your inference provider',
