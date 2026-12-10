@@ -295,7 +295,8 @@ def test_report_reversible_math_recovery() -> None:
 
 
 def test_report_control_leq_recovery() -> None:
-    from sigma import paper_publication_template as template, papers
+    from sigma import paper_publication_template as template
+    from sigma import papers
     from sigma.project_reports import _latex
 
     # Actual Paper 9 equations, prior to the control-character placeholder pass.
@@ -313,20 +314,10 @@ def test_report_control_leq_recovery() -> None:
     invalid_context = _latex("$[U+0004]leq k$")
     repeated = _latex("$R_k[U+0004]leq R_n[U+0004]leq k$")
     literal = r"\texttt{" + corrupt.splitlines()[0] + "}"
-    canonical = "\n".join(
-        [
-            r"\documentclass{article}",
-            r"\begin{document}",
-            corrupt,
-            unsafe,
-            wrong,
-            other,
-            invalid_context,
-            repeated,
-            literal,
-            r"\end{document}",
-            "",
-        ]
+    canonical = (
+        "\\documentclass{article}\n\\begin{document}\n"
+        f"{corrupt}\n{unsafe}\n{wrong}\n{other}\n{invalid_context}\n{repeated}\n{literal}\n"
+        "\\end{document}\n"
     )
     old = template.render_tex(canonical, "report", revision=3)
     assert "[U+0004]leq" in old

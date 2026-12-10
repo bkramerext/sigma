@@ -89,9 +89,7 @@ _REPORT_PREFIX_V4 = _REPORT_PREFIX.replace("v2", "v4")
 _REPORT_PREAMBLE_V4 = REPORT_PREAMBLE.replace("STYLE BEGIN v2", "STYLE BEGIN v4").replace(
     "STYLE END v2", "STYLE END v4"
 )
-_MATH_REPAIR = re.compile(
-    r"% SIGMA REPORT STYLE MATH v([34]) ([0-9]{1,5}) ([0-9a-f]{2,32000})\n"
-)
+_MATH_REPAIR = re.compile(r"% SIGMA REPORT STYLE MATH v([34]) ([0-9]{1,5}) ([0-9a-f]{2,32000})\n")
 _CORRUPTED_LEQ = re.compile(r"(?<=[A-Za-z0-9})\]])\[U\+0004\]leq(?=\s+[A-Za-z0-9({\\])")
 _ESCAPED_REPORT_MATH = re.compile(
     r"\\\$[^\r\n]{1,4000}?\\\$"

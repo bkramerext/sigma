@@ -38,7 +38,8 @@ jobs:
           set -euo pipefail
           uv run uvicorn provider_fixture:app --app-dir browser_checks --host 127.0.0.1 --port 8001 > /tmp/t92-api.log 2>&1 &
           api_pid=$!
-          npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort > /tmp/t92-ui.log 2>&1 &
+          # EventSource requests must reach the same fixture API as route.fetch.
+          SIGMA_API_TARGET=http://127.0.0.1:8001 npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort > /tmp/t92-ui.log 2>&1 &
           ui_pid=$!
           trap 'kill "$api_pid" "$ui_pid" 2>/dev/null || true' EXIT
           for attempt in $(seq 1 60); do
