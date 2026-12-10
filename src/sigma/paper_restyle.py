@@ -255,11 +255,15 @@ async def compile_style(
         )
     # Box warnings alone are reviewable, provided actual PDF geometry and glyph
     # checks passed. Preserve the complete styled TeX and explicit review state.
-    return tex, pdf, {
-        "page_count": pages,
-        "compiler_diagnostics": diagnostics[:100],
-        "layout_warnings": _safe_layout_categories(pages, box_warnings, [], []),
-    }
+    return (
+        tex,
+        pdf,
+        {
+            "page_count": pages,
+            "compiler_diagnostics": diagnostics[:100],
+            "layout_warnings": _safe_layout_categories(pages, box_warnings, [], []),
+        },
+    )
 
 
 def record_styled_layout(generation: dict[str, Any], diagnostics: dict[str, Any]) -> None:

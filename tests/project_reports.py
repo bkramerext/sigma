@@ -398,14 +398,15 @@ def test_report_control_leq_recovery() -> None:
     for _ in range(3):
         academic = template.render_tex(template.canonical_tex(repaired, "report"), "academic")
         assert template.canonical_tex(academic, "academic") == canonical
-        assert template.render_tex(template.canonical_tex(academic, "academic"), "report") == repaired
+        assert (
+            template.render_tex(template.canonical_tex(academic, "academic"), "report") == repaired
+        )
     try:
         template.canonical_tex(academic.replace(r"\leq R", r"\geq R"), "academic")
     except ValueError:
         pass
     else:
         raise AssertionError("An altered Academic repair receipt must not reverse")
-
 
 
 def test_report_font_failure_and_revision_roundtrip() -> None:
