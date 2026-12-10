@@ -9,7 +9,13 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 
-from sigma import cloud_auth, paper_inference, projects, research_role_ingress, research_role_scheduler
+from sigma import (
+    cloud_auth,
+    paper_inference,
+    projects,
+    research_role_ingress,
+    research_role_scheduler,
+)
 from sigma.inference_adapter import Limits
 from sigma.provider_catalog_cache import CatalogCache
 from sigma.provider_inventory import make_snapshot_fence
@@ -38,9 +44,7 @@ class ProviderRegistration:
 
     def _request_fence(self, request: Request, session: VerifiedSession) -> SnapshotFence:
         try:
-            browser = BrowserAuthority.verify(
-                cloud_auth._raw_session(request, cloud_auth.config())
-            )
+            browser = BrowserAuthority.verify(cloud_auth._raw_session(request, cloud_auth.config()))
         except projects.ProjectError:
             raise HTTPException(401, "Verified SIGMA session required.") from None
         if (browser.owner, browser.generation) != (session.owner, session.generation):
