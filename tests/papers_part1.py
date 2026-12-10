@@ -7077,6 +7077,7 @@ def test_native_prose_suppression_and_explicit_editorial_restart() -> None:
             patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
             mock_pdf_inspection(),
         ):
+
             def generate(attention):
                 return asyncio.run(
                     papers.generate(

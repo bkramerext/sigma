@@ -411,6 +411,25 @@ def main() -> None:
                 from sigma import paper_editorial_revision
 
                 editorial_fixture = EditorialFixture()
+                # Resolve wire names from the real class names; title-casing loses
+                # the internal capitals in ProseAudit and LocalProseEdits.
+                editorial_models = {
+                    cls.__name__.lower(): cls
+                    for cls in (
+                        paper_editorial_revision.Diagnosis,
+                        paper_editorial_revision.Summary,
+                        paper_editorial_revision.Plan,
+                        paper_editorial_revision.Revision,
+                        paper_editorial_revision.Assessment,
+                        paper_editorial_revision.Verdict,
+                        paper_editorial_revision.LocalRevision,
+                        paper_editorial_revision.LocalAssessment,
+                        paper_editorial_revision.LocalProseEdits,
+                        paper_editorial_revision.LocalParagraphReview,
+                        paper_editorial_revision.ProseAudit,
+                        paper_editorial_revision.ProseRepair,
+                    )
+                }
 
                 async def provider_fixture(request):
                     nonlocal paper_long_evidence_ref, provider_calls, response_dispatches
@@ -454,7 +473,7 @@ def main() -> None:
                         if common_schema.startswith("sigma_editorial_"):
                             packet = json.loads(common_payload["input"])
                             model_name = common_schema.removeprefix("sigma_editorial_")
-                            response_model = getattr(paper_editorial_revision, model_name.title())
+                            response_model = editorial_models[model_name]
                             editorial_result = editorial_fixture.respond_packet(
                                 common_schema, packet, response_model
                             )
@@ -489,7 +508,7 @@ def main() -> None:
                         if schema_name.startswith("sigma_editorial_"):
                             packet = json.loads(payload["input"])
                             model_name = schema_name.removeprefix("sigma_editorial_")
-                            response_model = getattr(paper_editorial_revision, model_name.title())
+                            response_model = editorial_models[model_name]
                             editorial_result = editorial_fixture.respond_packet(
                                 schema_name, packet, response_model
                             )
@@ -932,7 +951,7 @@ def main() -> None:
                 assert paper_audit == 2 + len(editorial_fixture.calls)
                 assert {
                     name.removeprefix("sigma_editorial_") for name in editorial_fixture.calls
-                } >= {"diagnosis", "plan", "assessment", "verdict"}
+                } >= {"diagnosis", "plan", "assessment", "verdict", "proseaudit"}
 
                 # Forced long-form generation meters every evidence, plan and
                 # section call and preserves a resumable per-project workflow.

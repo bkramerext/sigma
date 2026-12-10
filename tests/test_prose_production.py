@@ -48,9 +48,7 @@ class ProductionProseTests(unittest.IsolatedAsyncioTestCase):
             if self.mode == "new_defect":
                 replacement = "A breathtaking discovery"
             return model(
-                edits=[
-                    e.LocalProseEdit(id=row["id"], replacement=replacement) for row in rows
-                ]
+                edits=[e.LocalProseEdit(id=row["id"], replacement=replacement) for row in rows]
             )
         self.assertIs(model, e.ProseAudit)
         self.assertTrue(all(key in prompt for key in ANTIPATTERNS))
@@ -81,7 +79,9 @@ class ProductionProseTests(unittest.IsolatedAsyncioTestCase):
             reason="Review the supplied evidence and retain conditions.",
         )
 
-    async def run_stage(self, *, recovery=None, budget=24, protocol=prose_policy.VERSION):
+    async def run_stage(
+        self, *, recovery=None, budget=24, protocol: str | None = prose_policy.VERSION
+    ):
         async def progress(*_args):
             pass
 

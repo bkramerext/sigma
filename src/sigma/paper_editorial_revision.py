@@ -8,6 +8,7 @@ import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
+from functools import partial
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -439,6 +440,24 @@ def _located(items: list[Finding], allowed: set[str]) -> None:
         _require(set(item.ids) <= allowed, "Editorial finding cites an unknown passage.")
 
 
+def _check_local_assessment(
+    value: LocalAssessment,
+    *,
+    ids: set[str],
+    text_ids: set[str],
+    changed_only: bool,
+    disclosure_ids: list[str],
+) -> None:
+    _exact(value.reviewed, list(ids), "independent assessment")
+    _located(value.problems + value.editorial_findings, ids)
+    if not changed_only:
+        for item in value.disclosures:
+            _require(
+                item.id in disclosure_ids and set(item.passages) <= text_ids,
+                "Disclosure assessment cites missing or unknown candidate text.",
+            )
+
+
 def _at(root: Any, path: list[Any]) -> Any:
     for key in path:
         root = root[key]
@@ -706,7 +725,9 @@ def accepted_candidate(
         status = audit["status"]
         _require(
             (
-                status == "unverified" and detected is None and remaining is None
+                status == "unverified"
+                and detected is None
+                and remaining is None
                 or type(detected) is int
                 and type(remaining) is int
                 and 0 <= remaining <= detected
@@ -894,9 +915,8 @@ async def revise(
         if unit["input_sha256"] != request_hash:
             raise EditorialReceiptError("Editorial unit input changed.")
         if "result" in unit:
-            if (
-                unit["attempts"][-1]["status"] != "complete"
-                or unit["result_sha256"] != digest(unit["result"])
+            if unit["attempts"][-1]["status"] != "complete" or unit["result_sha256"] != digest(
+                unit["result"]
             ):
                 raise EditorialReceiptError("Editorial unit receipt is inconsistent.")
             return model.model_validate(unit["result"])
@@ -1160,9 +1180,7 @@ async def revise(
             additional = sum(key not in units or key == recovery_unit for key in keys)
             return attempted_calls() + additional <= attempt_budget
 
-        async def audit(
-            batches: list[list[dict]], prefix: str, packet: dict
-        ) -> list[ProseDefect]:
+        async def audit(batches: list[list[dict]], prefix: str, packet: dict) -> list[ProseDefect]:
             keys = [f"{prefix}-{n}" for n in range(1, len(batches) + 1)]
             _require(room(keys), "Prose audit exceeds remaining attempt budget.")
             defects = []
@@ -1210,9 +1228,7 @@ async def revise(
                 for row in initial_rows
                 if row["id"] in targets and row["repairable"]
             ]
-            repairs = _groups(
-                repair_rows, context, repair_prompt, ProseRepair, MAX_PATCH_TARGETS
-            )
+            repairs = _groups(repair_rows, context, repair_prompt, ProseRepair, MAX_PATCH_TARGETS)
             if not repairs:
                 return finish(incumbent, "residual", len(observed), len(observed))
             repair_keys = [f"local-prose-repair-{n}" for n in range(1, len(repairs) + 1)]
@@ -1733,21 +1749,6 @@ async def revise(
                     not in {"claims", "validation_warnings", "intent_coverage", "open_obligations"}
                 }
 
-                def check_review(
-                    value: LocalAssessment,
-                    *,
-                    ids: set[str] = group_ids,
-                    text_ids: set[str] = present,
-                ) -> None:
-                    _exact(value.reviewed, list(ids), "independent assessment")
-                    _located(value.problems + value.editorial_findings, ids)
-                    if not changed_only:
-                        for item in value.disclosures:
-                            _require(
-                                item.id in disclosure_ids and set(item.passages) <= text_ids,
-                                "Disclosure assessment cites missing or unknown candidate text.",
-                            )
-
                 review_unavailable = False
                 try:
                     reviewed: LocalAssessment | None = await run_checked(
@@ -1755,7 +1756,13 @@ async def revise(
                         {**local_base, "rows": group},
                         local_assess_prompt,
                         LocalAssessment,
-                        check_review,
+                        partial(
+                            _check_local_assessment,
+                            ids=group_ids,
+                            text_ids=present,
+                            changed_only=changed_only,
+                            disclosure_ids=disclosure_ids,
+                        ),
                         "List each supplied row ID exactly once in reviewed, including unchanged rows. "
                         "Use only supplied row IDs in findings and cite disclosures only where "
                         "the supplied candidate text supports them.",
