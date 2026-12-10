@@ -1,0 +1,40 @@
+name: Pydantic AI isolated compatibility spike
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'spikes/pydantic_ai_1333.py'
+      - '.github/workflows/pydantic-ai-spike.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - name: Resolve candidate against existing project lock (ephemeral)
+        run: |
+          uv lock --check
+          uv add --no-sync 'pydantic-ai-slim[openai,google]==2.79.0'
+          uv sync --locked
+          uv lock --check
+          git diff --stat -- pyproject.toml uv.lock
+          uv pip show pydantic-ai-slim pydantic google-genai openai httpx
+      - name: Execute mock probe with network namespace isolated
+        run: |
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" spikes/pydantic_ai_1333.py
+      - name: Check spike lint and format
+        if: always()
+        run: |
+          uv run --locked --no-sync ruff check spikes/pydantic_ai_1333.py
+          uv run --locked --no-sync ruff format --check spikes/pydantic_ai_1333.py
