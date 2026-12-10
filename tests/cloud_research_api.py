@@ -428,6 +428,8 @@ def main() -> None:
                         paper_editorial_revision.LocalParagraphReview,
                         paper_editorial_revision.ProseAudit,
                         paper_editorial_revision.ProseRepair,
+                        paper_editorial_revision.manuscript.ManuscriptEdits,
+                        paper_editorial_revision.manuscript.ManuscriptReview,
                     )
                 }
 

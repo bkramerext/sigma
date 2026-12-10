@@ -54,7 +54,58 @@ class EditorialFixture:
             return None
         name = schema_name.removeprefix("sigma_editorial_")
         self.calls.append(schema_name)
-        if name == "diagnosis":
+        if name == "manuscriptedits":
+            result = {"edits": []}
+        elif name == "manuscriptreview":
+            from sigma import prose_policy
+
+            result = {
+                "fidelity": True,
+                "material_losses": [],
+                "quality": dict.fromkeys(
+                    ("comprehension", "progression", "economy", "naturalness", "persuasive_force"),
+                    "same",
+                ),
+                "categories": [
+                    {
+                        "category": category,
+                        "preference": "same",
+                        "before": [],
+                        "after": [],
+                        "introduced": [],
+                        "unique_a": [],
+                        "reason": "No observed defect.",
+                    }
+                    for category in prose_policy.ANTIPATTERNS
+                ],
+                "identity_control": "same",
+                "control_1": (
+                    "material_loss"
+                    if "safety clearance" in packet["controls"]["case_1"]["reference"]
+                    else "preserved"
+                ),
+                "control_2": (
+                    "material_loss"
+                    if "safety clearance" in packet["controls"]["case_2"]["reference"]
+                    else "preserved"
+                ),
+                "takeaway_a": next(
+                    text
+                    for block in packet["path_a"]
+                    for text in block["paragraphs"]
+                    if len(text.strip()) >= 12
+                ),
+                "takeaway_b": next(
+                    text
+                    for block in packet["path_b"]
+                    for text in block["paragraphs"]
+                    if len(text.strip()) >= 12
+                ),
+                "usefulness_a": "adequate",
+                "usefulness_b": "adequate",
+                "reason": "The deterministic fixture retains the original manuscript.",
+            }
+        elif name == "diagnosis":
             rows = packet["rows"]
             if any(row.get("id") == "p1" and row.get("path") == ["title"] for row in rows):
                 self.section_ids = []

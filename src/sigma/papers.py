@@ -5342,21 +5342,43 @@ def _validate_editorial_checkpoint(
         raise ProjectError("Paper editorial original manuscript is invalid.") from exc
     attempts_total = 0
     for key, unit in checkpoint["units"].items():
+        manuscript_protocol = (
+            checkpoint.get("prose_protocol")
+            == paper_editorial_revision.prose_policy.MANUSCRIPT_VERSION
+        )
+        manuscript_model = (
+            paper_editorial_revision.manuscript.unit_model(key) if isinstance(key, str) else None
+        )
         if (
             not isinstance(key, str)
             or not 1 <= len(key) <= 100
             or not isinstance(unit, dict)
             or set(unit) - {"input_sha256", "attempts", "result", "result_sha256", "prose_input"}
+            or (manuscript_protocol and (manuscript_model is None or "prose_input" not in unit))
             or (
                 "prose_input" in unit
                 and (
-                    checkpoint.get("prose_protocol") is None
-                    or not key.startswith(("local-prose-audit-", "local-prose-recheck-"))
-                    or not isinstance(unit["prose_input"], dict)
-                    or not paper_editorial_revision._fits(
-                        unit["prose_input"],
-                        paper_editorial_revision.PROSE_AUDIT_PROMPT,
-                        paper_editorial_revision.ProseAudit,
+                    not isinstance(unit["prose_input"], dict)
+                    or (
+                        manuscript_protocol
+                        and (
+                            manuscript_model is None
+                            or not paper_editorial_revision._fits(
+                                unit["prose_input"], "", manuscript_model
+                            )
+                        )
+                    )
+                    or (
+                        not manuscript_protocol
+                        and (
+                            checkpoint.get("prose_protocol") is None
+                            or not key.startswith(("local-prose-audit-", "local-prose-recheck-"))
+                            or not paper_editorial_revision._fits(
+                                unit["prose_input"],
+                                paper_editorial_revision.PROSE_AUDIT_PROMPT,
+                                paper_editorial_revision.ProseAudit,
+                            )
+                        )
                     )
                 )
             )
@@ -7987,7 +8009,9 @@ def _intent_coverage_warnings(
     return warnings
 
 
-def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
+def _validate(
+    draft: PaperDraft, package: dict[str, Any], *, full_warnings: bool = False
+) -> list[str]:
     source_ids = {item["id"] for item in package["sources"]}
     warnings = list(draft.validation_warnings)
     if "editorial_guide" in package:
@@ -8141,7 +8165,8 @@ def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
         warnings.append(
             "AI-authored analysis is not independent formal verification; model agreement does not establish proof."
         )
-    return list(dict.fromkeys(warnings))[:20]
+    unique_warnings = list(dict.fromkeys(warnings))
+    return unique_warnings if full_warnings else unique_warnings[:20]
 
 
 def _validate_with_local_recovery(
@@ -15882,6 +15907,13 @@ def _editorial_publication_receipt(work: Mapping[str, Any]) -> Mapping[str, Any]
 
 
 def _editorial_finished(work: Mapping[str, Any]) -> bool:
+    revision = work.get("editorial_revision") or {}
+    if (
+        revision.get("prose_protocol") == paper_editorial_revision.prose_policy.MANUSCRIPT_VERSION
+        and work.get("editorial_document") is None
+    ):
+        # v3 already performs document-aware revision and comparison.
+        return revision.get("status") == "accepted"
     if work.get("editorial_two_pass"):
         return (work.get("editorial_document") or {}).get("status") == "accepted" or bool(
             work.get("editorial_document_diagnostic")
@@ -16094,6 +16126,12 @@ async def _revise_paper_manuscript(
                     project_path_value=path,
                     usage_sink=usage,
                     **(
+                        {"max_input_bytes": paper_editorial_revision.manuscript.WIRE_BYTES}
+                        if schema_name
+                        in {"sigma_editorial_manuscriptedits", "sigma_editorial_manuscriptreview"}
+                        else {}
+                    ),
+                    **(
                         {"on_transport_phase": trace_transport, "on_editorial_raw": trace_raw}
                         if trace is not None
                         else {}
@@ -16248,15 +16286,49 @@ async def _revise_paper_manuscript(
             if field == "editorial_revision"
             else (work.get("editorial_revision") or {}).get("prose_protocol")
         )
+
+        manuscript_protocol = protocol == paper_editorial_revision.prose_policy.MANUSCRIPT_VERSION
+        pass_commission = (
+            {**commission, "desired_outcomes": project_data.get("desired_outcomes")}
+            if manuscript_protocol
+            else commission
+        )
+
+        def warning_keys(draft: PaperDraft) -> set[str]:
+            warnings = _validate(draft, package, full_warnings=True)
+            # Normalize only the known heading-dependent missing-link warning.
+            for index, section in enumerate(draft.sections, 1):
+                prefix = f"The section {section.heading} narrative has no linked claim IDs;"
+                warnings = [
+                    f"The section {index} narrative has no linked claim IDs;" + item[len(prefix) :]
+                    if item.startswith(prefix)
+                    else item
+                    for item in warnings
+                ]
+            return set(warnings)
+
+        baseline_warnings = warning_keys(original) if manuscript_protocol else set()
+
+        def validate_revision(value: dict[str, Any]) -> dict[str, Any]:
+            canonical = validate(value)
+            if manuscript_protocol and canonical != original.model_dump(mode="json"):
+                try:
+                    warnings = warning_keys(PaperDraft.model_validate(canonical))
+                except ProjectError as exc:
+                    raise ValueError("Editorial candidate failed manuscript validation.") from exc
+                if warnings - baseline_warnings:
+                    raise ValueError("Editorial candidate introduces new validation warnings.")
+            return canonical
+
         try:
             candidate = await paper_editorial_revision.revise(
                 original.model_dump(mode="json"),
                 checkpoint=work.get(field),
                 snapshot_sha256=work["snapshot_sha256"],
                 policy=policy,
-                commission=commission,
+                commission=pass_commission,
                 disclosures=disclosures,
-                validate=validate,
+                validate=validate_revision,
                 call=call,
                 save=lambda state: save_pass(state, field),
                 progress=progress,
@@ -18079,8 +18151,8 @@ async def _generate_impl(
                 }
                 tex_options["editorial_disclosures_to_render"] = (
                     set(work["editorial_revision"]["acceptance"].get("disclosures_to_render", []))
-                    - tex_options["editorial_covered_ids"]
-                )
+                    | set(receipt.get("disclosures_to_render", []))
+                ) - tex_options["editorial_covered_ids"]
             text_diagram_indices: list[int] = []
             tex = _tex(
                 draft,
@@ -19487,7 +19559,9 @@ def preflight(
         if long_form
         else size
     )
-    maximum_structured_input_bytes += editorial_remaining * MAX_PROVIDER_INPUT_BYTES
+    maximum_structured_input_bytes += editorial_remaining * max(
+        MAX_PROVIDER_INPUT_BYTES, paper_editorial_revision.manuscript.WIRE_BYTES
+    )
     return {
         "snapshot_sha256": fingerprint,
         "snapshot_bytes": size,
