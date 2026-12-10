@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import unittest
 from copy import deepcopy
+from unittest.mock import patch
 
 from sigma import paper_editorial_revision as e
 from sigma import prose_policy
@@ -32,6 +33,7 @@ class ProductionProseTests(unittest.IsolatedAsyncioTestCase):
         self.mode = "safe"
         self.cancel_recheck = False
         self.audit_paths = set()
+        self.disclosures: list[dict] = []
 
     def save(self, value):
         self.saved = deepcopy(value)
@@ -59,7 +61,9 @@ class ProductionProseTests(unittest.IsolatedAsyncioTestCase):
             raise asyncio.CancelledError
         findings = []
         for row in rows:
-            if row["candidate"] in ("Where the evidence speaks", "A breathtaking discovery"):
+            if row["candidate"] in (
+                "Where the evidence speaks", "A breathtaking discovery", "A decorative obligation"
+            ):
                 findings.append(
                     e.ProseDefect(
                         id=row["id"],
@@ -91,7 +95,7 @@ class ProductionProseTests(unittest.IsolatedAsyncioTestCase):
             snapshot_sha256="a" * 64,
             policy="Preserve substantive qualifications.",
             commission={"problem": "Assess the recorded engineering evidence."},
-            disclosures=[],
+            disclosures=self.disclosures,
             validate=lambda value: value,
             call=self.provider,
             save=self.save,
@@ -170,3 +174,82 @@ class ProductionProseTests(unittest.IsolatedAsyncioTestCase):
         tampered["prose_audit"]["remaining"] = 2
         with self.assertRaisesRegex(e.EditorialError, "counts are inconsistent"):
             e.accepted_candidate(tampered)
+
+
+    async def test_protected_reader_fields_remain_visible_and_residual(self):
+        self.original["open_obligations"] = ["A decorative obligation"]
+        self.original["claims"][0]["statement"] = "A decorative obligation"
+        self.original["sections"][0]["tables"] = [
+            {"headers": ["Measure", "A decorative obligation"], "rows": [["Latency", "12 ms"]]}
+        ]
+        result = await self.run_stage()
+        self.assertEqual(result["open_obligations"], self.original["open_obligations"])
+        self.assertEqual(result["claims"], self.original["claims"])
+        self.assertIn(("claims", 0, "statement"), self.audit_paths)
+        self.assertIn(("open_obligations", 0), self.audit_paths)
+        self.assertIn(("sections", 0, "tables", 0, "headers", 1), self.audit_paths)
+        self.assertIn(("sections", 0, "tables", 0, "rows", 0, 1), self.audit_paths)
+        assert self.saved is not None
+        self.assertEqual(self.saved["prose_audit"]["status"], "residual")
+        self.assertEqual(self.saved["prose_audit"]["remaining"], 3)
+        forged = deepcopy(self.saved)
+        forged["prose_audit"].update(status="clear", remaining=0)
+        with self.assertRaisesRegex(e.EditorialError, "coverage or counts"):
+            e.accepted_candidate(forged)
+
+    async def test_missing_recheck_receipt_cannot_certify_clean(self):
+        await self.run_stage()
+        assert self.saved is not None
+        for field in ("unit", "result", "input"):
+            with self.subTest(field=field):
+                forged = deepcopy(self.saved)
+                key = forged["prose_audit"]["final_units"][0]
+                if field == "unit":
+                    del forged["units"][key]
+                elif field == "result":
+                    del forged["units"][key]["result"]
+                else:
+                    forged["units"][key]["prose_input"]["rows"].pop()
+                with self.assertRaises(e.EditorialError):
+                    e.accepted_candidate(forged)
+
+    async def test_exact_disclosure_fact_is_protected_even_against_false_review(self):
+        self.disclosures = [
+            {"id": "required", "fact": "Where the evidence speaks", "source_refs": []}
+        ]
+        result = await self.run_stage()
+        self.assertEqual(result, self.original)
+        self.assertNotIn("sigma_editorial_proserepair", self.calls)
+        assert self.saved is not None
+        self.assertEqual(self.saved["prose_audit"]["status"], "residual")
+        self.assertEqual(self.saved["acceptance"]["disclosures_to_render"], ["required"])
+
+
+    async def test_multibatch_recheck_budget_preserves_complete_initial_receipt(self):
+        self.original["open_obligations"] = [
+            "A decorative obligation", *(f"Verify condition {n}." for n in range(55))
+        ]
+        groups = e._groups
+
+        def larger_recheck(rows, base, instructions, model, *args):
+            result = groups(rows, base, instructions, model, *args)
+            if model is e.ProseAudit and any(row["value"] != row["candidate"] for row in rows):
+                return [
+                    half
+                    for group in result
+                    for half in (group[: len(group) // 2], group[len(group) // 2 :])
+                    if half
+                ]
+            return result
+
+        with patch.object(e, "_groups", new=larger_recheck):
+            result = await self.run_stage(budget=6)
+        self.assertEqual(result, self.original)
+        assert self.saved is not None
+        receipt = self.saved["prose_audit"]
+        self.assertEqual(receipt["status"], "residual")
+        self.assertEqual(receipt["remaining"], 2)
+        self.assertEqual(len(receipt["initial_units"]), 2)
+        self.assertEqual(receipt["initial_units"], receipt["final_units"])
+        self.assertIn("sigma_editorial_proserepair", self.calls)
+        self.assertEqual(e.accepted_candidate(self.saved), result)

@@ -7133,3 +7133,123 @@ def test_native_prose_suppression_and_explicit_editorial_restart() -> None:
             assert papers.get_paper(path, baseline["paper_id"]) == archived
             assert papers.get_pdf(path, baseline["paper_id"]) == b"%PDF-fixture"
             assert record["draft"] == record["editorial_revision"]["candidate"]
+
+
+def test_native_prose_repair_preserves_covered_disclosure_in_local_and_document() -> None:
+    """An overconfident prose reviewer cannot erase a native covered caveat."""
+    from sigma import paper_editorial_revision as editorial
+    from sigma import prose_policy
+
+    for attention in ("local", "document"):
+        with TemporaryDirectory() as temporary:
+            path = str(Path(temporary) / "prose-disclosure.sigma")
+            view = initialize_project(Path(path), "Prose disclosure", "Inspect saved evidence")
+            account = {"identity": "fixture", "mode": "api_key", "token": "unused"}
+            config = {"available": True, "model": "fixture-model", "reasoning_effort": "low"}
+            authored = draft(f"project:{view.project.id}")
+            caveat = "The conclusion holds only if consent is verified."
+            authored.sections[0].paragraphs = [caveat]
+            authored.sections[0].heading = "Where the evidence speaks"
+            disclosures = [
+                {"id": "consent", "fact": caveat, "source_refs": [f"project:{view.project.id}"]}
+            ]
+            fixture = EditorialFixture()
+            protected = []
+            review_calls = []
+
+            async def structured(
+                value,
+                binding,
+                settings,
+                *,
+                schema_name,
+                response_model,
+                _fixture=fixture,
+                _protected=protected,
+                _reviews=review_calls,
+                _caveat=caveat,
+                **kwargs,
+            ):
+                if response_model is editorial.ProseAudit:
+                    rows = value["rows"]
+                    _reviews.append(rows)
+                    _protected.extend(
+                        not row["repairable"] for row in rows if row["value"] == _caveat
+                    )
+                    return response_model(
+                        reviewed=[row["id"] for row in rows],
+                        categories=list(prose_policy.ANTIPATTERNS),
+                        fidelity=True,
+                        defects=[
+                            editorial.ProseDefect(
+                                id=row["id"],
+                                category="defensive_qualification",
+                                quote=_caveat,
+                                reason="Deliberately misclassified material condition.",
+                            )
+                            for row in rows
+                            if row["candidate"] == _caveat
+                        ],
+                        reason="Overconfident reviewer claims fidelity.",
+                    ), settings["model"]
+                if response_model is editorial.ProseRepair:
+                    raise AssertionError("Protected disclosure was offered for repair")
+                response, model = await _fixture.structured_provider(
+                    value,
+                    binding,
+                    settings,
+                    schema_name=schema_name,
+                    response_model=response_model,
+                    **kwargs,
+                )
+                if response_model is editorial.Assessment:
+                    ids = [row["id"] for row in value["rows"] if row["candidate"] == _caveat]
+                    if ids:
+                        response = response.model_copy(
+                            update={"disclosures": [editorial.Disclosure(id="consent", passages=ids)]}
+                        )
+                return response, model
+
+            with (
+                patch.object(
+                    papers, "auth_context", new=lambda _a=account: asyncio.sleep(0, result=_a)
+                ),
+                patch.object(
+                    papers,
+                    "configuration",
+                    new=lambda _c=config, **_kw: asyncio.sleep(0, result=_c),
+                ),
+                patch.object(
+                    papers,
+                    "_provider",
+                    new=lambda *_a, _draft=authored, **_kw: asyncio.sleep(
+                        0, result=(_draft, "fixture-model")
+                    ),
+                ),
+                patch.object(papers, "_provider_structured", new=structured),
+                patch.object(papers, "_editorial_disclosure_facts", return_value=disclosures),
+                patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+                mock_pdf_inspection(),
+            ):
+                result = asyncio.run(
+                    papers.generate(
+                        path,
+                        account["identity"],
+                        view.project.id,
+                        automatically_score_paper=False,
+                        editorial_attention=attention,
+                    )
+                )
+            record = papers.get_paper(path, result["paper_id"])
+            assert record["draft"]["sections"][0]["paragraphs"] == [caveat]
+            assert protected and all(protected)
+            assert review_calls
+            local = record["editorial_revision"]
+            assert local["prose_audit"]["status"] == "residual"
+            assert local["acceptance"]["disclosures_to_render"] == ["consent"]
+            if attention == "document":
+                document = record["editorial_document"]
+                assert document["status"] == "accepted"
+                assert document["prose_audit"]["status"] == "residual"
+                assert document["acceptance"]["disclosure_coverage"][0]["id"] == "consent"
+                assert record["draft"] == document["candidate"]

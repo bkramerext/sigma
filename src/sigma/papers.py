@@ -5318,7 +5318,20 @@ def _validate_editorial_checkpoint(
             not isinstance(key, str)
             or not 1 <= len(key) <= 100
             or not isinstance(unit, dict)
-            or set(unit) - {"input_sha256", "attempts", "result", "result_sha256"}
+            or set(unit) - {"input_sha256", "attempts", "result", "result_sha256", "prose_input"}
+            or (
+                "prose_input" in unit
+                and (
+                    checkpoint.get("prose_protocol") is None
+                    or not key.startswith(("local-prose-audit-", "local-prose-recheck-"))
+                    or not isinstance(unit["prose_input"], dict)
+                    or not paper_editorial_revision._fits(
+                        unit["prose_input"],
+                        paper_editorial_revision.PROSE_AUDIT_PROMPT,
+                        paper_editorial_revision.ProseAudit,
+                    )
+                )
+            )
             or not isinstance(unit.get("input_sha256"), str)
             or re.fullmatch(r"[0-9a-f]{64}", unit["input_sha256"]) is None
             or not isinstance(unit.get("attempts"), list)
