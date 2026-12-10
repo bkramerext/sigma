@@ -4,6 +4,7 @@ import os
 import re
 from urllib.parse import urlparse
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import expect, sync_playwright
 
 BASE_URL = os.environ.get("SIGMA_BROWSER_BASE_URL", "http://127.0.0.1:5173").rstrip("/")
@@ -37,6 +38,8 @@ state = {
     "attempt": 0,
     "inventory_failure": False,
     "preference_conflict": False,
+    "catalog_failure_after_commit": False,
+    "catalog_failure": False,
     "capability": True,
     "session_generation": "fixture-session-a",
     "selection_uncertain": False,
@@ -155,8 +158,14 @@ def provider_api(route):
             receipts[operation_id] = {"operation_id": operation_id, "status": "applied"}
             preferences[connection_id] = (body["model_id"], body["thinking_id"])
             catalog_revisions[connection_id] = catalog_revisions.get(connection_id, 0) + 1
+            if state["catalog_failure_after_commit"]:
+                state["catalog_failure_after_commit"] = False
+                state["catalog_failure"] = True
         else:
             assert action == "models"
+            if state["catalog_failure"]:
+                route.fulfill(status=503, json={"detail": "fixture catalog unavailable"})
+                return
         result = model_catalog(connection_id)
     elif path == "gemini/start":
         assert body == {}
@@ -363,6 +372,30 @@ with sync_playwright() as playwright:
     expect(model).to_contain_text("Fixture Gemini B")
     assert preferences["gemini-fixture"] == ("fixture-gemini-b", "dynamic-b")
 
+    # A committed preference followed by an unavailable catalog is a
+    # read-only recovery case, not an unresolved mutation. Keep inventory
+    # revision constant so a component remount cannot mask this regression.
+    inventory_revision = state["revision"]
+    preference_path = "providers/gemini-fixture/preferences"
+    previous_writes = count(preference_path)
+    state["catalog_failure_after_commit"] = True
+    model.focus()
+    page.keyboard.press("ArrowDown")
+    expect(
+        page.get_by_text(
+            "Model preference saved; catalog unavailable. Retry to read the saved selection."
+        )
+    ).to_be_visible()
+    expect(model).to_be_disabled()
+    assert state["revision"] == inventory_revision
+    assert count(preference_path) == previous_writes + 1
+    assert preferences["gemini-fixture"] == ("fixture-gemini-b", "dynamic-a")
+    state["catalog_failure"] = False
+    page.locator(".global-model-error").get_by_role("button", name="Retry").click()
+    expect(model).to_contain_text("Dynamic A")
+    expect(model).to_be_enabled()
+    assert count(preference_path) == previous_writes + 1
+
     for width in (390, 320, 1280):
         page.set_viewport_size({"width": width, "height": 850})
         gemini_pill.click()
@@ -445,8 +478,19 @@ with sync_playwright() as playwright:
     # Browser abort may already have cancelled this HTTP exchange.
     try:
         late_route.fulfill(json=late_result)
-    except Exception:
-        pass
+    except PlaywrightError as error:
+        if not any(
+            message in str(error).lower()
+            for message in (
+                "invalid interceptionid",
+                "invalid interception id",
+                "request is already handled",
+                "request was canceled",
+                "request was cancelled",
+            )
+        ):
+            raise
+        print(f"Old-session confirmation response discarded by browser: {error}")
     expect(model).to_contain_text("Personal model")
     assert count("providers/select") == select_count
     assert state["selected"] == personal["connection_id"]

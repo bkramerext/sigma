@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import SigmaSelect from './SigmaSelect';
 import DialogDismissButton from './DialogDismissButton';
 import { ModelThinkingPillButton } from './GlobalModelPill';
-import { GeminiConfirmationUncertain, isDefinitiveProviderRejection } from './provider-ui-transport';
+import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable } from './provider-ui-transport';
 import { canConfirmProject, preselectedProject, providerKinds, providerLabels, effectiveConnection, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model } from './provider-ui-contract';
 import './provider-ui.css';
 
@@ -316,10 +316,12 @@ export function ConnectionModelSelector({ connection, transport, runMutation, bl
     if (blocked || uncertain || !current || !effort || !choices.includes(choice) || !choice.efforts.some(e => e.id === effort) || mutation.current) return;
     const controller = new AbortController(); mutation.current = controller;
     setBusy(true); setError(''); dismiss();
+    let applied = false;
     try {
       await runMutation(async signal => {
         if (controller.signal.aborted || signal.aborted) return;
         const nextCatalog = await transport.saveModel(connection.connection_id, current.revision, choice.id, effort, signal);
+        applied = true;
         if (!controller.signal.aborted && !signal.aborted) {
           if (!catalogMatches(nextCatalog, connection)) throw new Error('Unexpected catalog connection');
           setCatalog(nextCatalog); setRevision(r => ({ ...r, [cycle]: r[cycle] + 1 }));
@@ -328,7 +330,12 @@ export function ConnectionModelSelector({ connection, transport, runMutation, bl
     } catch (cause) {
       if (!controller.signal.aborted) {
         setCatalog(null);
-        if (!isDefinitiveProviderRejection(cause)) {
+        if (applied || isAppliedReadUnavailable(cause)) {
+          // The matching applied receipt is terminal. Recovery is a read,
+          // not another preference write, even if inventory is unchanged.
+          setUncertain(false);
+          setError('Model preference saved; catalog unavailable. Retry to read the saved selection.');
+        } else if (!isDefinitiveProviderRejection(cause)) {
           setUncertain(true);
           setError('Model preference outcome is unresolved. Model changes are disabled until server reconciliation.');
         } else {

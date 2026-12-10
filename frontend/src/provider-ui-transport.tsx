@@ -7,8 +7,12 @@ export class GeminiConfirmationUncertain extends Error {}
 /** Only a matching durable terminal receipt can settle an attempted write. */
 class OperationRejected extends Error {}
 class OperationUnresolved extends Error {}
+class OperationAppliedReadUnavailable extends Error {}
 export function isDefinitiveProviderRejection(cause: unknown): boolean {
   return cause instanceof OperationRejected;
+}
+export function isAppliedReadUnavailable(cause: unknown): boolean {
+  return cause instanceof OperationAppliedReadUnavailable;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -174,7 +178,8 @@ return {
     await journal.execute('providers', path + '/preferences', {
       expected_revision: revision, model_id: modelId, thinking_id: thinkingId,
     }, signal, 'PUT');
-    return catalogValue(await request(path + '/models', signal), connectionId);
+    try { return catalogValue(await request(path + '/models', signal), connectionId); }
+    catch { throw new OperationAppliedReadUnavailable(); }
   },
 };
 }
