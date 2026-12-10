@@ -311,10 +311,15 @@ async def integrated_paper() -> None:
                 if name.endswith(".json") and "generated_papers/" in name
                 and "draft" in json.loads(raw)
             ]
-            assert any(
-                manuscript["draft"]["sections"][0]["paragraphs"] == accepted
+            matching = [
+                manuscript["draft"]["sections"][0]["paragraphs"]
                 for manuscript in manuscripts
-            )
+                if manuscript["draft"]["sections"][0]["paragraphs"] == accepted
+            ]
+            assert len(matching) == 1
+            # Rebuild recipient semantic input from the imported artifact, not
+            # from the original in-memory provider history.
+            accepted[:] = matching[0]
 
             # Import creates no recipient liability. A NEW authorized job and
             # attempt use the currently available OpenAI connection.
