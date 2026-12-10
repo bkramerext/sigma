@@ -427,9 +427,11 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                 live = False
             return result
 
-        with patch.object(self.service, "_json", side_effect=revoke_on_refresh):
-            with self.assertRaises(g.GeminiConnectionError) as denied:
-                await self.service.access(identifier)
+        with (
+            patch.object(self.service, "_json", side_effect=revoke_on_refresh),
+            self.assertRaises(g.GeminiConnectionError) as denied,
+        ):
+            await self.service.access(identifier)
         self.assertEqual(denied.exception.code, "session_invalid")
         self.assertEqual(self.refresh_calls, 1)
         live = True
@@ -452,9 +454,11 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                 live = False
             return result
 
-        with patch.object(self.service, "_json", side_effect=revoke_on_discovery):
-            with self.assertRaises(g.GeminiConnectionError) as denied:
-                await self.service.projects(pending, self.browser)
+        with (
+            patch.object(self.service, "_json", side_effect=revoke_on_discovery),
+            self.assertRaises(g.GeminiConnectionError) as denied,
+        ):
+            await self.service.projects(pending, self.browser)
         self.assertEqual(denied.exception.code, "session_invalid")
         search_calls = [url for _, url in self.calls if url.endswith("/projects:search")]
         self.assertEqual(len(search_calls), 1)
@@ -474,9 +478,9 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(g.time, "time", return_value=now) as clock,
             patch.object(self.service, "_json", side_effect=expire_on_discovery),
+            self.assertRaises(g.GeminiConnectionError) as denied,
         ):
-            with self.assertRaises(g.GeminiConnectionError) as denied:
-                await self.service.projects(pending, self.browser)
+            await self.service.projects(pending, self.browser)
         self.assertEqual(denied.exception.code, "confirmation_expired")
         self.assertEqual(self.service.connections(), [])
 
