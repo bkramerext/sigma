@@ -45,9 +45,7 @@ _FLOW_SECONDS = 600
 _PENDING_SECONDS = 900
 _MAX_PAGES = 10
 _MAX_CONNECTIONS = 32
-_OPERATION_ID = re.compile(
-    r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z"
-)
+_OPERATION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
 _MAX_OPERATIONS = 512
 # The absolute member-session lifetime is 30 days; keep terminal receipts
 # longer than any admissible original session (including proof rotation).

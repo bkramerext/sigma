@@ -295,9 +295,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated["accounts"][self.subject]["refresh_token"], "fixture-rotated")
         with self.assertRaises(g.GeminiConnectionError):
             await self.other.disconnect(identifier, self.browser, operation_id=str(uuid4()))
-        result = await self.service.disconnect(
-            identifier, self.browser, operation_id=str(uuid4())
-        )
+        result = await self.service.disconnect(identifier, self.browser, operation_id=str(uuid4()))
         self.assertEqual(result["status"], "applied")
         self.assertEqual(self.revoke_calls, 0)
         self.assertEqual(self.service.connections(), [])
@@ -553,9 +551,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(conflict.exception.code, "operation_conflict")
         with self.assertRaises(g.GeminiConnectionError):
-            await self.service.disconnect(
-                confirmed["connection_id"], other_login, operation_id=op
-            )
+            await self.service.disconnect(confirmed["connection_id"], other_login, operation_id=op)
         disconnect = str(uuid4())
         removed = await self.service.disconnect(
             confirmed["connection_id"], renewed, operation_id=disconnect
@@ -627,9 +623,8 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
             denied,
         )
         operation_id = str(uuid4())
-        with self.service._locked():
-            with self.assertRaises(g.GeminiConnectionError) as busy:
-                self.service.operation(operation_id, self.browser)
+        with self.service._locked(), self.assertRaises(g.GeminiConnectionError) as busy:
+            self.service.operation(operation_id, self.browser)
         self.assertEqual(busy.exception.code, "busy")
         original_write = self.service._write
 
@@ -818,7 +813,9 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                     },
                 )
                 self.assertEqual(disconnected.json()["status"], "applied")
-                receipt = await browser.get(prefix + "/operations/" + disconnect_id, headers=headers)
+                receipt = await browser.get(
+                    prefix + "/operations/" + disconnect_id, headers=headers
+                )
                 self.assertEqual(receipt.json(), disconnected.json())
                 self.assertEqual(self.revoke_calls, 0)
                 self.assertEqual(sessions[binding], member)
