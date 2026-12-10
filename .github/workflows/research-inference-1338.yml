@@ -6,6 +6,8 @@ on:
     paths:
       - 'src/sigma/agentic.py'
       - 'src/sigma/research_sessions.py'
+      - 'src/sigma/research_role_ingress.py'
+      - 'tests/test_research_role_ingress.py'
       - 'src/sigma/inference_adapter.py'
       - 'src/sigma/inference_vertex.py'
       - 'tests/test_agentic_inference_1338.py'
@@ -29,8 +31,10 @@ jobs:
       - run: uv sync --locked
       - name: Offline mixed-provider strategy role fixture
         run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_agentic_inference_1338.py
+      - name: Offline persistent research role fixture
+        run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_research_role_ingress.py
       - name: Lint and format
         if: always()
         run: |
-          uv run --locked --no-sync ruff check src/sigma/agentic.py src/sigma/research_sessions.py tests/test_agentic_inference_1338.py
-          uv run --locked --no-sync ruff format --check src/sigma/agentic.py src/sigma/research_sessions.py tests/test_agentic_inference_1338.py
+          uv run --locked --no-sync ruff check src/sigma/agentic.py src/sigma/research_sessions.py src/sigma/research_role_ingress.py tests/test_agentic_inference_1338.py tests/test_research_role_ingress.py
+          uv run --locked --no-sync ruff format --check src/sigma/agentic.py src/sigma/research_sessions.py src/sigma/research_role_ingress.py tests/test_agentic_inference_1338.py tests/test_research_role_ingress.py
