@@ -5,6 +5,9 @@ import { windowAuthUrl } from './window-auth';
 import { type SponsoredInferenceProvider } from './provider-usage-guidance';
 import { reportRequestFailure } from './request-toast';
 import DialogDismissButton from './DialogDismissButton';
+import { ProviderUiProvider, useProviderUI } from './provider-ui-transport';
+import { ProviderSelector } from './ProviderUi';
+import { effectiveConnection, providerLabels } from './provider-ui-contract';
 
 export type ConnectionInfo = { mode: 'chatgpt' | 'api_key' | 'unknown'; status: string; label: string; guidance: string; checked_at: string | null; ttl_seconds: number; account_label?: string; active_account?: string; sponsor_account_selected?: boolean; accounts: { id: string; label: string }[]; welcome_pending?: boolean };
 type SignInOptions = { newAccount?: boolean; accountId?: string; enablePlan?: boolean; sponsor?: boolean; signal?: AbortSignal };
@@ -80,7 +83,7 @@ export async function aiPost<T>(route: string, body: object = {}, signal?: Abort
   if (!response.ok) throw new Error(data.error ?? data.detail ?? 'AI account change failed');
   return data as T;
 }
-export function AIProvider({ children, unavailable = false }: { children: ReactNode; unavailable?: boolean }) {
+export function AIProvider({ children, unavailable = false, identityKey = 'local' }: { children: ReactNode; unavailable?: boolean; identityKey?: string }) {
   const [info, setInfo] = useState<ConnectionInfo | null>(null);
   const [checking, setChecking] = useState(true);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -251,7 +254,7 @@ export function AIProvider({ children, unavailable = false }: { children: ReactN
   async function selectMode(mode: 'chatgpt' | 'api_key', accountId?: string) { invalidateChecks(); const selectedGeneration = generation.current; transitioningRef.current = true; setTransitioning(true); cancelSignIn(); setError(''); try { const next = await aiPost<ConnectionInfo>('mode', { mode, account_id: accountId }); if (selectedGeneration === generation.current) setInfo(next); } catch (error) { if (selectedGeneration === generation.current) setError(message(error)); } finally { if (selectedGeneration === generation.current) { transitioningRef.current = false; setTransitioning(false); } } }
   async function disconnect() { invalidateChecks(); const selectedGeneration = generation.current; transitioningRef.current = true; setTransitioning(true); cancelSignIn(); setError(''); try { await aiPost<{ message: string; remote_revocation_confirmed: boolean }>('disconnect'); setInfo(current => current ? { ...current, status: 'disconnected', label: 'Connect to ChatGPT', account_label: undefined, active_account: undefined, checked_at: new Date().toISOString() } : current); await refresh('background'); return true; } catch (error) { if (selectedGeneration === generation.current) setError(message(error)); return false; } finally { if (selectedGeneration === generation.current) { transitioningRef.current = false; setTransitioning(false); } } }
   const value = { info, checking, initialLoading, backgroundRefreshing, healthError, connecting, transitioning, error, handoff, welcome, dismissWelcome: () => setWelcome(false), refresh, signIn, cancelSignIn, selectMode, disconnect };
-  return <Context.Provider value={value}>{children}{welcome && !document.querySelector('dialog[open]') && <div className="plan-welcome-toast"><PlanWelcome/></div>}</Context.Provider>;
+  return <Context.Provider value={value}><ProviderUiProvider key={identityKey} enabled={!unavailable} legacyRevision={[info?.status, info?.active_account, info?.sponsor_account_selected].join('|')}>{children}</ProviderUiProvider>{welcome && !document.querySelector('dialog[open]') && <div className="plan-welcome-toast"><PlanWelcome/></div>}</Context.Provider>;
 }
 export function ManageUsage({ connectionAction = false }: { connectionAction?: boolean } = {}) { return <a className={connectionAction ? 'connection-text-action' : undefined} href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a>; }
 export function PlanWelcome() { const ai = useAI(); return ai.welcome ? <aside className="plan-welcome" aria-label="ChatGPT plan welcome"><strong>You're using your ChatGPT plan</strong><p>Eligible requests use your plan allowance or credits, subject to plan, app and workspace limits.</p><ManageUsage/> <button type="button" onClick={ai.dismissWelcome}>Got it</button></aside> : null; }
@@ -370,6 +373,7 @@ function SponsorProvisioningDialog({ open, message, onClose }: {
 
 export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllowanceAction }: { projectHeader?: boolean; zeroAllowanceAction?: ReactNode; cloudFunding?: { target: 'local' | 'hosted'; personalChatGPTNoticeEnabled?: boolean; personalChatGPTNoticePreview?: boolean; personalBrowserLabEnabled?: boolean; personalBrowserUiMode?: 'external' | 'container'; authenticationEnabled: boolean; googleAccount: string | null; budget: { allowance_usd: number; estimated_usage_usd: number; held_usd: number; remaining_usd: number | null; global_cap_exempt?: boolean; global_remaining_usd?: number; global_ceiling_usd?: number; global_spend_period?: 'cumulative' | 'calendar_month'; global_reset_at?: string | null; unknown_provider_attempts: number } | null; loading: boolean; error: string | null; authorized: boolean; sponsorshipEligible?: boolean; sponsorshipUnlimited?: boolean; provider: { provider?: SponsoredInferenceProvider; status: string; guidance: string } | null; providerLoading: boolean; providerError: string | null; retryProvider: () => Promise<void>; selectedConnection?: 'personal' | 'sponsored'; selectConnection?: (mode: 'personal' | 'sponsored') => Promise<void>; connectionError?: string | null; selectingConnection?: boolean; forcedSponsored?: boolean; simulatedSponsored?: boolean; disconnectMockSponsored?: () => Promise<void> } } = {}) {
   const ai = useAI();
+  const providerUI = useProviderUI();
   const [sponsorProvisioningHelpOpen, setSponsorProvisioningHelpOpen] = useState(false);
   const [personalHostedNoticeOpen, setPersonalHostedNoticeOpen] = useState(false);
   const openingContainerBrowser = useRef(false);
@@ -1020,13 +1024,48 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
       ? 'Click to use your ChatGPT plan for SIGMA requests.'
       : sponsoredPill ? undefined : connectionTooltip;
   const zeroAllowance = sponsoredPill && sponsoredSelected && !adminSponsored && typeof cloudFunding?.budget?.remaining_usd === 'number' && cloudFunding.budget.remaining_usd < 0.05;
+  const inventory = providerUI?.inventory;
+  const actual = inventory ? effectiveConnection(inventory) : undefined;
+  const requested = inventory?.connections.find(item => item.connection_id === inventory?.requested_connection_id);
+  const displayConnection = actual ?? requested;
+  const providerLabel = displayConnection ? providerLabels[displayConnection.provider] : 'Provider disconnected';
+  const isSponsor = actual?.provider === 'chatgpt_sponsored';
+  const isGemini = actual?.provider === 'gemini';
+  const providerPillText = providerUI?.stale ? 'Provider status unavailable' : providerLabel;
+  const providerAllowanceText = cloudFunding?.sponsorshipUnlimited ? 'Unlimited' : typeof cloudFunding?.budget?.remaining_usd === 'number' ? 'Allocation: ' + cloudFunding.budget.remaining_usd.toFixed(2) : cloudFunding?.budget?.remaining_usd === null ? 'Unlimited' : 'Allowance unavailable';
+  const providerPillContent = <>
+    <span className={`connection-dot connection-${actual && !providerUI?.stale ? 'connected' : 'disconnected'}${actual && !providerUI?.stale && dotActive ? ' connection-active' : ''}`} aria-hidden="true"/>
+    {isSponsor && !providerUI?.stale ? <span className="connection-label-stack"><span role="status">ChatGPT Sponsored</span><span className="sponsored-allowance-trigger"><span className="sponsored-allowance-inline">{providerAllowanceText}</span><span className="sponsored-allowance-tooltip" role="tooltip">{sponsorDetails}</span></span></span>
+      : isGemini && !providerUI?.stale ? <span className="connection-label-stack"><span role="status">Gemini</span><span className="provider-project-label">{actual?.project_id ?? 'Cloud project'}</span></span>
+      : <span role="status">{providerPillText}{displayConnection && !actual && !providerUI?.stale ? ' · Unavailable' : ''}</span>}
+  </>;
+  async function providerLegacyAction(kind: 'chatgpt' | 'chatgpt_sponsored', action: 'connect' | 'disconnect') {
+    if (kind === 'chatgpt_sponsored') {
+      if (adminNeedsSponsorProvisioning) { setSponsorProvisioningHelpOpen(true); return; }
+      await cloudFunding?.selectConnection?.('sponsored'); await ai.refresh('manual'); return;
+    }
+    if (action === 'disconnect') {
+      if (containerBrowserLab) { setDisconnectOpen(true); return; }
+      await ai.disconnect(); return;
+    }
+    if (hostedNoticeClick || (hosted && !containerBrowserLab)) { setPersonalHostedNoticeOpen(true); return; }
+    if (containerBrowserLab) { await startContainerPersonalBrowser(); return; }
+    const success = await signInLocally({ newAccount: true });
+    if (success) { await cloudFunding?.selectConnection?.('personal'); await ai.refresh('manual'); }
+  }
   return <>
-  <details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}>
+  {inventory && providerUI ? <ProviderSelector inventory={inventory} transport={providerUI.transport}
+    onInventory={providerUI.adopt} refresh={providerUI.refresh} stale={providerUI.stale} disabled={disabled}
+    onLegacyAction={providerLegacyAction} className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}
+    pill={{ className: isSponsor || isGemini ? 'has-sponsored-allowance' : undefined, content: providerPillContent,
+      accessibleLabel: 'Provider · ' + providerPillText + (isSponsor && !providerUI.stale ? '; ' + providerAllowanceText : ''), tooltip: isSponsor ? undefined : 'Choose your inference provider',
+      triggerRef: element => { pillTrigger.current = element; } }}/>: <details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}>
     <summary ref={pillTrigger} className={sponsoredPill ? 'has-sponsored-allowance' : undefined} aria-label={sponsoredPill && !testConnected ? `${sponsoredAccessibleLabel}; ${allowanceText}` : visibleLabel} data-tooltip={sponsoredPill ? undefined : pillTooltip} aria-disabled={disabled} onClick={event => { event.preventDefault(); if (disabled) return; if (containerBrowserLab) { if (localLabAccount || sponsoredPill || cloudFunding?.selectedConnection !== 'personal') void selectContainerConnection(); else void cloudFunding?.selectConnection?.('sponsored').catch(() => undefined); return; } if (hostedNoticeClick) { setPersonalHostedNoticeOpen(true); return; } if ((connected && hosted && !adminNeedsSponsorProvisioning) || (forcedSponsored && sponsoredSelected)) return; if (simulatedSponsored && sponsoredSelected) void cloudFunding?.disconnectMockSponsored?.().catch(() => undefined); else if (connected && !sponsoredPill && cloudFunding?.sponsorshipEligible && !sponsoredSelected) void (async () => { if (await ai.disconnect()) { await cloudFunding.selectConnection?.('sponsored'); await ai.refresh('manual'); } })(); else if (connected && !sponsoredPill) void ai.disconnect(); else void connect(); }}>
       <span className={`connection-dot connection-${dotStatus}${dotActive ? ' connection-active' : ''}`} aria-hidden="true"/>
       {sponsoredPill && !testConnected ? <span className="connection-label-stack"><span role="status">{visibleLabel}</span><span className="sponsored-allowance-trigger"><span className="sponsored-allowance-inline">{allowanceText}</span><span className="sponsored-allowance-tooltip" role="tooltip">{sponsorDetails}</span></span></span> : <span role="status">{visibleLabel}</span>}
     </summary>
-  </details>
+  </details>}
+
   {localLabAccount && disconnectOpen && createPortal(
     <div ref={disconnectPopup} className="paper-step-restart-popup chatgpt-disconnect-popup"
       role="dialog" aria-modal="false" aria-labelledby={disconnectPromptId} aria-busy={disconnecting}
@@ -1068,6 +1107,6 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
     setPersonalHostedNoticeOpen(false);
     window.requestAnimationFrame(() => pillTrigger.current?.focus());
   }}/>
-  {zeroAllowance && zeroAllowanceAction}
+  {(inventory ? isSponsor && !providerUI?.stale && !cloudFunding?.sponsorshipUnlimited && typeof cloudFunding?.budget?.remaining_usd === 'number' && cloudFunding.budget.remaining_usd < 0.05 : zeroAllowance) && zeroAllowanceAction}
   </>;
 }

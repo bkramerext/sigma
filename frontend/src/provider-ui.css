@@ -3,3 +3,8 @@
 .gemini-project-dialog .gemini-project-fields .sigma-select { max-width: 100%; min-width: 0; }
 .gemini-project-dialog .session-remove-confirm-actions { margin-top: 14px; }
 .provider-model-options, .gemini-project-actions { display: grid; gap: 6px; }
+.provider-project-label { overflow: hidden; text-overflow: ellipsis; max-width: 172px; white-space: nowrap; }
+.provider-ui-error { position: absolute; z-index: 5; max-width: 245px; padding: 6px; color: #f1aaa0; background: #101820; font: 11px/1.4 Inter, sans-serif; }
+.sigma-select-options [role="option"]:disabled { opacity: .55; cursor: default; }
+.sigma-select-options [role="option"]:disabled:hover { border-color: transparent; }
+.provider-model-position .global-model-pill-current { max-width: min(240px, calc(100vw - 42px)); overflow: hidden; }

@@ -51,6 +51,9 @@ import ProjectTypesDialog, { type ProjectTypeRecord } from './ProjectTypesDialog
 import GlobalSettingsDialog from './GlobalSettingsDialog';
 import SigmaSelect from './SigmaSelect';
 import GlobalModelPill from './GlobalModelPill';
+import { ConnectionModelSelector } from './ProviderUi';
+import { useProviderUI } from './provider-ui-transport';
+import { effectiveConnection } from './provider-ui-contract';
 import ProjectDescriptionEditor, { type ProjectDescriptionDraft, type ProjectDescriptionEditorHandle } from './ProjectDescriptionEditor';
 import PersistentResearchKnowledge from './PersistentResearchKnowledge';
 const RenderedMarkdown = lazy(() => import('./RenderedMarkdown'));
@@ -10990,6 +10993,7 @@ function cloudFundingFor(cloud: CloudIdentityState | null): CloudFunding | undef
  * Google authentication alone is not sufficient to show the model selector. */
 function ConnectedModelPill({ enabled }: { enabled: boolean }) {
   const ai = useAI();
+  const providerUI = useProviderUI();
   const cloud = useCloudIdentity();
   const funding = cloudFundingFor(cloud);
   const googleRequired = !!funding?.authenticationEnabled && !funding.authorized;
@@ -11002,6 +11006,11 @@ function ConnectedModelPill({ enabled }: { enabled: boolean }) {
   const personalConnected = !ai.connecting && !ai.initialLoading && !ai.healthError
     && ai.info?.status === 'connected';
   const visible = sponsoredPillVisible || (!sponsoredSelected && personalConnected);
+  if (providerUI?.inventory) {
+    const connection = providerUI.stale ? undefined : effectiveConnection(providerUI.inventory);
+    return enabled && !googleRequired && connection
+      ? <ConnectionModelSelector key={connection.connection_id} connection={connection} transport={providerUI.transport}/> : null;
+  }
   return enabled && visible && !googleRequired
     ? <GlobalModelPill enabled/>
     : null;
@@ -11912,7 +11921,7 @@ function CloudAuthGate() {
   if (!status.enabled) return <CloudIdentityContext.Provider value={context}><AIProvider><App/></AIProvider></CloudIdentityContext.Provider>;
   if (window.location.pathname === '/demo') return <CloudDemoExperience deniedIdentityAvailable={deniedIdentityAvailable} authenticated={status.authenticated} user={status.user}/>;
   return <CloudIdentityContext.Provider value={context}>
-    <AIProvider unavailable={!status.authenticated || status.user?.role === 'guest'}><App/>
+    <AIProvider identityKey={status.user?.email ?? 'guest'} unavailable={!status.authenticated || status.user?.role === 'guest'}><App/>
     {status.authenticated && showSponsorWelcome && <InvitationWelcomeDialog
       audience={status.account?.sponsorship.eligible ? 'sponsored' : 'invited'}
       allowance={budgetEmail === status.user?.email ? budget?.remaining_usd ?? null : null}

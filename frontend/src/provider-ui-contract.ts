@@ -5,7 +5,7 @@ export type Connection = {
   availability: 'available' | 'unavailable' | 'temporarily_throttled';
 };
 export type Inventory = {
-  revision: string; mode: 'auto' | 'explicit';
+  provider_ui_version?: 1; revision: string; mode: 'auto' | 'explicit';
   requested_connection_id: string | null; effective_connection_id: string | null;
   unavailable_reason?: string; connections: Connection[];
 };
@@ -19,7 +19,7 @@ export function effectiveConnection(inventory: Inventory): Connection | undefine
 }
 export type ProjectDiscovery = {
   pending_id: string; account_label: string; projects: { project_id: string; label: string }[];
-  discovery_status: 'ready' | 'empty' | 'discovery_denied' | 'error';
+  discovery_status: 'ready' | 'empty' | 'discovery_denied' | 'truncated' | 'error';
   manual_allowed: boolean;
 };
 export function preselectedProject(discovery: ProjectDiscovery): string {
@@ -27,7 +27,7 @@ export function preselectedProject(discovery: ProjectDiscovery): string {
 }
 export function canConfirmProject(discovery: ProjectDiscovery, project: string, manual: boolean): boolean {
   if (manual) return discovery.manual_allowed && /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project);
-  return discovery.discovery_status === 'ready' && discovery.projects.some(p => p.project_id === project);
+  return (discovery.discovery_status === 'ready' || discovery.discovery_status === 'truncated') && discovery.projects.some(p => p.project_id === project);
 }
 export type Effort = { id: string; label: string };
 export type Model = {
@@ -48,7 +48,7 @@ export function catalogMatches(catalog: Catalog, connection: Connection): boolea
   return catalog.connection_id === connection.connection_id;
 }
 export function isHigherCost(current: Model | undefined, next: Model): boolean {
-  const tier = (m?: Model) => m?.relative_cost && /^\3$/.test(m.relative_cost) ? m.relative_cost.length : null;
+  const tier = (m?: Model) => m?.relative_cost && /^[$]{1,3}$/.test(m.relative_cost) ? m.relative_cost.length : null;
   const before = tier(current), after = tier(next);
   return before !== null && after !== null && after > before;
 }

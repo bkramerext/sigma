@@ -1,0 +1,313 @@
+"""Mock-only provider header and Gemini lifecycle acceptance for #1335."""
+
+import os
+from urllib.parse import urlparse
+
+from playwright.sync_api import expect, sync_playwright
+
+BASE_URL = os.environ.get("SIGMA_BROWSER_BASE_URL", "http://127.0.0.1:5173").rstrip("/")
+FIXTURE_URL = os.environ.get("SIGMA_BROWSER_FIXTURE_URL", "http://127.0.0.1:8001").rstrip("/")
+
+
+def forward_api(route):
+    headers = dict(route.request.headers)
+    headers["origin"] = os.environ.get("SIGMA_BROWSER_REQUEST_ORIGIN", BASE_URL)
+    route.fulfill(
+        response=route.fetch(url=route.request.url.replace(BASE_URL, FIXTURE_URL), headers=headers)
+    )
+
+
+personal = {
+    "connection_id": "personal-fixture",
+    "provider": "chatgpt",
+    "availability": "available",
+}
+sponsored = {
+    "connection_id": "sponsored-fixture",
+    "provider": "chatgpt_sponsored",
+    "availability": "available",
+}
+state = {
+    "revision": 1,
+    "selected": personal["connection_id"],
+    "mode": "auto",
+    "connections": [personal, sponsored],
+    "scenario": "single",
+    "attempt": 0,
+}
+calls = []
+preferences = {}
+
+
+def inventory():
+    return {
+        "provider_ui_version": 1,
+        "revision": str(state["revision"]),
+        "mode": state["mode"],
+        "requested_connection_id": state["selected"] if state["mode"] == "explicit" else None,
+        "effective_connection_id": state["selected"],
+        "connections": state["connections"],
+    }
+
+
+def model_catalog(connection_id):
+    if connection_id == personal["connection_id"]:
+        models = [
+            {
+                "id": "personal-model",
+                "label": "Personal model",
+                "availability": "available",
+                "efforts": [{"id": "high", "label": "High"}],
+            }
+        ]
+    else:
+        efforts = [
+            {"id": "dynamic-a", "label": "Dynamic A"},
+            {"id": "dynamic-b", "label": "Dynamic B"},
+        ]
+        models = [
+            {
+                "id": "fixture-gemini-a",
+                "label": "Fixture Gemini A",
+                "availability": "available",
+                "relative_cost": "$",
+                "efforts": efforts,
+            },
+            {
+                "id": "fixture-gemini-b",
+                "label": "Fixture Gemini B",
+                "availability": "available",
+                "relative_cost": "$$",
+                "efforts": efforts,
+            },
+            {
+                "id": "fixture-throttled",
+                "label": "Temporarily throttled",
+                "availability": "temporarily_throttled",
+                "efforts": efforts,
+            },
+        ]
+    selected = preferences.get(connection_id, (models[0]["id"], models[0]["efforts"][0]["id"]))
+    return {
+        "connection_id": connection_id,
+        "revision": str(state["revision"]),
+        "models": models,
+        "selected_model_id": selected[0],
+        "selected_thinking_id": selected[1],
+    }
+
+
+def provider_api(route):
+    path = urlparse(route.request.url).path.removeprefix("/api/ai/")
+    body = route.request.post_data_json if route.request.method != "GET" else None
+    calls.append((path, body))
+    if path == "providers":
+        result = inventory()
+    elif path == "providers/select":
+        assert body["expected_revision"] == str(state["revision"])
+        assert body["connection_id"] in {c["connection_id"] for c in state["connections"]}
+        state.update(selected=body["connection_id"], mode="explicit")
+        state["revision"] += 1
+        result = inventory()
+    elif path.startswith("providers/"):
+        _, connection_id, action = path.split("/")
+        if action == "preferences":
+            assert body["expected_revision"] == str(state["revision"])
+            preferences[connection_id] = (body["model_id"], body["thinking_id"])
+            state["revision"] += 1
+        else:
+            assert action == "models"
+        result = model_catalog(connection_id)
+    elif path == "gemini/start":
+        state["attempt"] += 1
+        result = {
+            "attempt_id": f"attempt-{state['attempt']}",
+            "authorization_url": "https://accounts.google.com/o/oauth2/v2/auth?fixture=1",
+        }
+    elif path == "gemini/status":
+        assert body["attempt_id"] == f"attempt-{state['attempt']}"
+        result = {
+            "status": "authorizing"
+            if state["scenario"] == "waiting"
+            else "project_selection",
+            "pending_id": f"pending-{state['attempt']}",
+            "account_label": "fixture-b@example.invalid"
+            if state["scenario"] == "multiple"
+            else "fixture-a@example.invalid",
+        }
+    elif path == "gemini/projects":
+        assert body["pending_id"] == f"pending-{state['attempt']}"
+        projects = [{"project_id": "sample-project-a", "display_name": "Sample A"}]
+        if state["scenario"] == "multiple":
+            projects.append({"project_id": "sample-project-b", "display_name": "Sample B"})
+        elif state["scenario"] == "manual":
+            projects = []
+        result = {
+            "projects": projects,
+            "discovery_status": "unavailable" if state["scenario"] == "manual" else "complete",
+            "manual_allowed": True,
+            "confirmation_required": True,
+        }
+    elif path == "gemini/cancel":
+        assert body in (
+            {"attempt_id": f"attempt-{state['attempt']}"},
+            {"pending_id": f"pending-{state['attempt']}"},
+        )
+        result = {"cancelled": True, "remote_revoked": False}
+    elif path == "gemini/confirm":
+        assert body["pending_id"] == f"pending-{state['attempt']}"
+        assert body["location"] == "global"
+        connection = {
+            "connection_id": "gemini-fixture",
+            "provider": "gemini",
+            "account_label": "fixture-a@example.invalid",
+            "project_id": body["project_id"],
+            "availability": "available",
+        }
+        state["connections"] = [personal, sponsored, connection]
+        state["revision"] += 1
+        result = {
+            **connection,
+            "location": "global",
+            "status": "connected",
+            "validation": {"iam": "verified"},
+        }
+    elif path == "gemini/disconnect":
+        assert body == {"connection_id": "gemini-fixture"}
+        state["connections"] = [personal, sponsored]
+        state.update(selected=personal["connection_id"], mode="auto")
+        state["revision"] += 1
+        result = {"disconnected": True, "remote_revoked": True}
+    else:
+        raise AssertionError(path)
+    route.fulfill(json=result)
+
+
+def count(path):
+    return sum(name == path for name, _ in calls)
+
+
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(
+        executable_path=os.environ.get(
+            "SIGMA_BROWSER_EXECUTABLE",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ),
+        headless=True,
+    )
+    page = browser.new_page(viewport={"width": 1280, "height": 850})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    # No external provider navigation or inference traffic.
+    page.add_init_script("window.open = () => null;")
+    page.route("https://accounts.google.com/**", lambda route: route.abort())
+    page.route("**/api/**", forward_api)
+    page.route("**/api/ai/providers**", provider_api)
+    page.route("**/api/ai/gemini/**", provider_api)
+    page.route("**/api/projects/research-presence?*", lambda route: route.fulfill(status=204))
+    page.goto(BASE_URL)
+    pill = page.get_by_role("combobox", name="Provider · ChatGPT", exact=True)
+    expect(pill).to_be_visible()
+    pill.click()
+    menu = page.get_by_role("listbox", name="Provider", exact=True)
+    expect(menu.get_by_role("option", name="Claude · Not yet supported")).to_be_disabled()
+    menu.get_by_role("option", name="Gemini", exact=True).focus()
+    page.keyboard.press("ArrowDown")
+    # Disabled Claude is skipped even when it is adjacent in the menu.
+    expect(menu.get_by_role("option", name="Disconnect ChatGPT", exact=True)).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(pill).to_be_focused()
+
+    def open_gemini():
+        pill.click()
+        menu.get_by_role("option", name="Gemini", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Connect to Gemini")
+        expect(dialog).to_be_visible()
+        dialog.get_by_role("button", name="Choose Google account", exact=True).click()
+        return dialog
+
+    dialog = open_gemini()
+    expect(dialog.get_by_role("combobox", name="Google Cloud project")).to_have_attribute(
+        "data-value", "sample-project-a"
+    )
+    expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
+    assert count("gemini/confirm") == 0
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_have_count(0)
+    expect(pill).to_be_focused()
+    assert calls[-1] == ("gemini/cancel", {"pending_id": "pending-1"})
+    assert state["selected"] == personal["connection_id"]
+
+    state["scenario"] = "multiple"
+    dialog = open_gemini()
+    expect(dialog.get_by_text("Google account: fixture-b@example.invalid")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_disabled()
+    dialog.get_by_role("combobox", name="Google Cloud project").click()
+    page.get_by_role("option", name="Sample B (sample-project-b)").click()
+    expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert count("gemini/confirm") == 0
+
+    state["scenario"] = "waiting"
+    dialog = open_gemini()
+    expect(dialog.get_by_text("Waiting for Google account authorization…")).to_be_visible()
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert ("gemini/cancel", {"attempt_id": "attempt-3"}) in calls
+
+    state["scenario"] = "manual"
+    dialog = open_gemini()
+    expect(dialog.get_by_text("Google Cloud project discovery is not permitted.")).to_be_visible()
+    dialog.get_by_role("checkbox", name="Enter project ID manually").check()
+    dialog.get_by_role("textbox", name="Google Cloud project ID").fill("../invalid")
+    expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_disabled()
+    dialog.get_by_role("textbox", name="Google Cloud project ID").fill("manual-project")
+    dialog.get_by_role("button", name="Connect", exact=True).click()
+    expect(dialog).to_have_count(0)
+    gemini_pill = page.get_by_role("combobox", name="Provider · Gemini", exact=True)
+    expect(gemini_pill).to_be_visible()
+    expect(gemini_pill).to_contain_text("manual-project")
+    assert count("gemini/confirm") == 1
+    model = page.locator(".home-account-grid .global-model-pill")
+    expect(model).to_contain_text("Fixture Gemini A")
+    expect(model).to_contain_text("Dynamic A")
+    model.focus()
+    page.keyboard.press("ArrowDown")
+    expect(model).to_contain_text("Dynamic B")
+    model.click(position={"x": 10, "y": 5})
+    confirmation = page.get_by_role("group", name="Confirm higher model cost")
+    expect(confirmation).to_be_visible()
+    confirmation.get_by_role("button", name="Confirm", exact=True).click()
+    expect(model).to_contain_text("Fixture Gemini B")
+    assert preferences["gemini-fixture"] == ("fixture-gemini-b", "dynamic-b")
+
+    for width in (390, 320, 1280):
+        page.set_viewport_size({"width": width, "height": 850})
+        gemini_pill.click()
+        expect(menu).to_be_visible()
+        assert menu.evaluate(
+            "m => m.getBoundingClientRect().right <= innerWidth && m.getBoundingClientRect().left >= 0"
+        )
+        page.keyboard.press("Escape")
+
+    gemini_pill.click()
+    menu.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(pill).to_be_visible()
+    expect(model).to_contain_text("Personal model")
+    pill.click()
+    menu.get_by_role("option", name="Gemini · manual-project", exact=True).click()
+    expect(gemini_pill).to_be_visible()
+    expect(model).to_contain_text("Fixture Gemini B")
+    gemini_pill.click()
+    menu.get_by_role("option", name="Disconnect Gemini", exact=True).click()
+    disconnect = page.get_by_role("dialog", name="Disconnect Gemini?")
+    expect(disconnect).to_be_visible()
+    disconnect.get_by_role("button", name="Disconnect", exact=True).click()
+    expect(pill).to_be_visible()
+    expect(model).to_contain_text("Personal model")
+    assert count("gemini/disconnect") == 1
+    assert not errors, errors
+    browser.close()
+
+print("PASS provider UI mock acceptance; no provider calls.")
