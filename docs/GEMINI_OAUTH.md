@@ -1,0 +1,127 @@
+# Gemini OAuth and project selection (Wave A, #1334)
+
+Gemini authorization is a separate Google Cloud OAuth grant, not SIGMA
+Google sign-in. The connection service accepts only a verified SIGMA
+member/admin, uses that owner's encrypted grant store, and allows the
+primary or a secondary Google account to authorize the Cloud scope.
+A browser session-bound state, HttpOnly cookie, PKCE S256 and verified
+OIDC nonce/subject protect the one-time authorization callback. The
+access-token UserInfo subject must match the signed ID token. The
+popup returns static completion HTML; the browser polls authenticated
+same-origin endpoints for status. No credential is returned to the UI.
+
+## Configuration prerequisites (not deployed)
+
+* Create a **separate Google Cloud OAuth application project**, not merely
+  another client within the existing SIGMA sign-in project. Google token
+  revocation can remove all grants for an OAuth application project.
+  Register the exact redirect URI:
+  <configured SIGMA origin>/api/ai/auth/callback/gemini.
+* Configure GOOGLE_GEMINI_OAUTH_CLIENT_ID and
+  GOOGLE_GEMINI_OAUTH_CLIENT_SECRET (or its supported _FILE variant).
+  The service rejects the sign-in client's project-number prefix.
+* Provision SIGMA_GEMINI_VAULT_KEY_FILE as an absolute path to a
+  distinct 32-byte binary AES key, mode 0600, outside the vault directory.
+  Protect and back up this key separately from the encrypted grant files.
+  The service uses the private cloud-auth root's gemini-vault subdirectory
+  (0700), not a research workspace, bundle, environment ADC or shared
+  service-account credential. Existing SIGMA identity is unchanged.
+* Configure OAuth consent, authorized test users and verification as
+  required by Google. The Cloud scope grants broad OAuth access, bounded
+  by the consenting user's IAM; do not use it for unrelated Cloud actions.
+  Callback handling clears the ASGI query before response start. Verify
+  redaction using sentinel values at every ingress, proxy and access-log
+  layer before enabling hosted authorization. Hosted use fails closed
+  until SIGMA_GEMINI_CALLBACK_LOGGING_VERIFIED=1 is set by the operator.
+  Existing authenticated local Google mode uses the same flow; unsigned
+  local development and the cookie-less local auto-admin shortcut require
+  real SIGMA sign-in first. Hosted configuration remains unverified.
+
+## Callback logging release gate
+
+The app clears the callback query at response start. The offline router
+fixture observes the ASGI request target at that point and verifies that
+sentinel state and code do not appear in the response. This is not a
+test of a deployed ingress, actual Uvicorn access logger or Vite proxy.
+The checked-in Dockerfile starts Uvicorn with its default access logging;
+host Caddy, direct host Caddy and container Caddy proxy API traffic,
+and local Vite can proxy it. Their static files do not establish the
+effective deployed logging configuration.
+
+Before setting SIGMA_GEMINI_CALLBACK_LOGGING_VERIFIED=1 for hosted use,
+the release owner must:
+
+1. Identify every active ingress/reverse proxy, application process,
+   request tracing/error collector, and log forwarder. Configure query
+   omission/redaction for the exact Gemini callback path, including
+   rejected requests and upstream failures. Never use real OAuth codes
+   for verification.
+2. In the intended configuration, exercise the callback with distinct
+   synthetic state/code sentinels, including invalid state, missing
+   session, wrong Origin/Host and forced upstream error responses.
+3. Inspect all effective access/error/trace logs and forwarded copies
+   for both sentinels. Verify the callback response has no-store and
+   no-referrer, and no token/code/state. Retain sanitized evidence of
+   the test without the sentinels or other secrets.
+4. Record tested configuration/commit and explicit release signoff.
+   Repeat after logging or proxy changes; unset the gate if verification
+   is absent or stale. For local live authorization, verify Vite/local
+   server logging first as well.
+
+No deployment or live authorization was performed in Wave A.
+
+## HTTP contract
+
+All selection/status operations use authenticated same-origin POST and
+the existing SIGMA window/session headers. GET connections is read-only.
+POST /api/ai/gemini/start uses an empty JSON object body and returns
+authorization_url and attempt_id.
+POST status returns authorizing/project_selection/denied/failed/expired;
+project_selection includes pending_id and account_label. POST projects
+returns projects, discovery_status, manual_allowed, confirmation_required.
+POST confirm requires pending_id, project_id, location. POST cancel
+accepts exactly one attempt_id or pending_id. POST disconnect accepts
+connection_id. GET connections returns public metadata only.
+Use the existing session header on the initiating window; callback reads
+the original window's scoped cookies. Polling can temporarily return 409
+while an authorization operation holds the per-owner lock.
+
+Project search uses Resource Manager v3 projects:search, bounded pagination
+and manual entry when listing is unavailable. Confirmation checks
+aiplatform.endpoints.predict and serviceusage.services.use with
+testIamPermissions; where visible, checks active project, Vertex API
+and billing state. Missing visibility is explicitly unknown; known disabled
+service/billing or missing permission blocks confirmation. This never
+enables an API, edits IAM, changes billing, lists models or invokes inference.
+An IAM check is not proof a particular model or location is accessible.
+
+Connection IDs are opaque and stable for an owner/account/project/location.
+Credential generation changes on explicit account reauthorization, not
+ordinary refresh; access returns server-only token and binding metadata.
+Disconnect removes only the selected connection and erases its local
+account credentials when no other confirmed connection uses them.
+Cancel and expiry discard only local pending state. No operation sends
+a Google grant-wide revocation request: this could invalidate another
+SIGMA owner's grant for the same Google subject. remote_revoked is
+always false. A user may separately revoke this application's access in
+their Google account; that action can affect other connections.
+Routine refresh synchronizes aliases of the same refresh token within
+one owner's locked record. Google's cross-owner refresh behavior and
+actual OAuth lifecycle remain unverified.
+No automatic fallback or dispatch exists in this Wave A service.
+
+## Verification and references
+
+MockTransport + locally signed fixture JWT tests:
+uv run --locked --no-sync python tests/test_gemini_connection.py
+The dedicated CI workflow runs this suite in a network-isolated namespace.
+No live authorization, IAM probes, billing changes or paid inference
+were performed. Production OAuth consent, callback deployment/log
+configuration, real model/endpoint access, and integrated mixed-provider
+dispatch remain unverified and subject to later release gates.
+
+Google reference contracts:
+- https://developers.google.com/identity/protocols/oauth2/web-server
+- https://developers.google.com/identity/openid-connect/openid-connect
+- https://docs.cloud.google.com/resource-manager/reference/rest/v3/projects/search
+- https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/access-control

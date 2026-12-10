@@ -1556,6 +1556,19 @@ async def middleware(request: Request, call_next):
         and not cfg.local
         and not (
             hosted_personal_route
+            or (request.method == "GET" and path == "/api/ai/gemini/connections")
+            or (
+                request.method == "POST"
+                and path
+                in {
+                    "/api/ai/gemini/start",
+                    "/api/ai/gemini/status",
+                    "/api/ai/gemini/projects",
+                    "/api/ai/gemini/confirm",
+                    "/api/ai/gemini/cancel",
+                    "/api/ai/gemini/disconnect",
+                }
+            )
             or (request.method == "GET" and path in {"/api/ai/models", "/api/ai/connection"})
             or (request.method == "POST" and path == "/api/ai/mode")
             or (
