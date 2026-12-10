@@ -1,6 +1,5 @@
 """B3 actual paper-stage dispatch over offline B1 adapters."""
 
-import json
 import unittest
 from dataclasses import replace
 from unittest.mock import AsyncMock, patch
@@ -71,7 +70,9 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                     "output": [
                         {
                             "type": "message",
-                            "content": [{"type": "output_text", "text": '{"result":"review accepted"}'}],
+                            "content": [
+                                {"type": "output_text", "text": '{"result":"review accepted"}'}
+                            ],
                         }
                     ],
                     "usage": {"input_tokens": 10, "output_tokens": 5},
@@ -161,6 +162,18 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(old.finish.await_args.args[0], OPENAI)
         self.assertEqual(new.finish.await_args.args[0], VERTEX)
         self.assertIsNone(await paper_inference.route_for("project", None, "fixture"))
+
+    async def test_read_only_selection_is_project_scoped(self):
+        choice = paper_inference.PaperSelection(
+            "project", "new", "vertex", VERTEX.model, VERTEX.effort
+        )
+        resolver = AsyncMock(return_value=choice)
+        with paper_inference.use_selection(resolver):
+            self.assertEqual(await paper_inference.selection_for("project", "/project"), choice)
+            resolver.assert_awaited_once_with("project", "/project")
+            with self.assertRaisesRegex(ProjectError, "selection unavailable"):
+                await paper_inference.selection_for("other", "/other")
+        self.assertIsNone(await paper_inference.selection_for("project", "/project"))
 
     async def test_installed_resolver_fails_closed(self):
         resolver = AsyncMock(side_effect=ProjectError("admission denied"))

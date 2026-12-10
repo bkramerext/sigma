@@ -217,7 +217,9 @@ class CredentialLease:
 
     def __post_init__(self) -> None:
         snapshot = dict(self.credential)
-        if any(type(value) not in (str, bool, int, float, type(None)) for value in snapshot.values()):
+        if any(
+            type(value) not in (str, bool, int, float, type(None)) for value in snapshot.values()
+        ):
             raise ValueError("Credential lease must contain only immutable scalar values")
         object.__setattr__(self, "credential", MappingProxyType(snapshot))
 

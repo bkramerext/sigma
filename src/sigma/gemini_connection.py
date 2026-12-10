@@ -45,6 +45,11 @@ _FLOW_SECONDS = 600
 _PENDING_SECONDS = 900
 _MAX_PAGES = 10
 _MAX_CONNECTIONS = 32
+_OPERATION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
+_MAX_OPERATIONS = 512
+# The absolute member-session lifetime is 30 days; keep terminal receipts
+# longer than any admissible original session (including proof rotation).
+_OPERATION_SECONDS = 31 * 24 * 60 * 60
 _MAX_TOKEN = 16384
 
 
@@ -186,12 +191,19 @@ class GeminiService:
         if state is None:
             return {
                 "version": 1,
+                "browser_epoch_version": 2,
                 "client_id": self._config.client_id,
                 "accounts": {},
                 "connections": {},
             }
         if state.get("version") != 1 or state.get("client_id") != self._config.client_id:
             raise _fail("configuration_changed", "Gemini authorization configuration has changed.")
+        if state.get("browser_epoch_version") != 2:
+            # Old ephemeral records were bound to a rotating cookie proof.
+            # Do not accept them under a different binding algorithm.
+            for key in ("flow", "pending", "attempt"):
+                state.pop(key, None)
+            state["browser_epoch_version"] = 2
         return state
 
     def _write(self, state: dict[str, Any]) -> None:
@@ -204,7 +216,77 @@ class GeminiService:
             raise _fail(
                 "session_invalid", "Gemini authorization requires a verified browser session."
             )
-        return _digest("sigma-gemini-browser-v1:" + self._owner + ":" + binding)
+        epoch = cloud_auth._provider_session_generation(binding)
+        return _digest("sigma-gemini-browser-v2:" + self._owner + ":" + epoch)
+
+    def _operation_start(
+        self,
+        stored: dict[str, Any],
+        operation_id: str,
+        browser: str,
+        action: str,
+        payload: list[str],
+    ) -> tuple[str, dict[str, Any] | None]:
+        self._check_live()
+        if not _OPERATION_ID.fullmatch(operation_id):
+            raise _fail("operation_invalid", "Invalid Gemini operation identifier.")
+        fingerprint = _digest(json.dumps([action, payload], separators=(",", ":")))
+        operations = stored.setdefault("operations", {})
+        now = time.time()
+        for key in list(operations):
+            if operations[key]["created_at"] <= now - _OPERATION_SECONDS:
+                del operations[key]
+        existing = operations.get(operation_id)
+        if existing is not None:
+            if existing["browser"] != browser or existing["fingerprint"] != fingerprint:
+                raise _fail("operation_conflict", "Gemini operation identifier cannot be reused.")
+            return fingerprint, dict(existing["receipt"])
+        if len(operations) >= _MAX_OPERATIONS:
+            raise _fail("operation_limit", "Gemini operation history is full. Try again later.")
+        return fingerprint, None
+
+    def _operation_finish(
+        self,
+        stored: dict[str, Any],
+        operation_id: str,
+        browser: str,
+        fingerprint: str,
+        *,
+        connection_id: str | None = None,
+        error_code: str | None = None,
+    ) -> dict[str, Any]:
+        self._check_live()
+        receipt = {"operation_id": operation_id, "status": "applied"}
+        if error_code is not None:
+            receipt.update(status="rejected", error_code=error_code)
+        elif connection_id is not None:
+            receipt["connection_id"] = connection_id
+        stored["operations"][operation_id] = {
+            "browser": browser,
+            "fingerprint": fingerprint,
+            "created_at": time.time(),
+            "receipt": receipt,
+        }
+        # One encrypted atomic replacement contains both mutation and receipt.
+        # A failure after replacement is ambiguous until a subsequent read.
+        self._write(stored)
+        return receipt
+
+    def operation(self, operation_id: str, browser_binding: str) -> dict[str, Any]:
+        browser = self._browser(browser_binding)
+        if not _OPERATION_ID.fullmatch(operation_id):
+            raise _fail("operation_invalid", "Invalid Gemini operation identifier.")
+        with self._locked():
+            stored = self._read()
+            self._check_live()
+            existing = stored.get("operations", {}).get(operation_id)
+            if (
+                existing is not None
+                and existing["browser"] == browser
+                and existing["created_at"] > time.time() - _OPERATION_SECONDS
+            ):
+                return dict(existing["receipt"])
+            return {"operation_id": operation_id, "status": "unknown"}
 
     async def _json(
         self,
@@ -725,36 +807,68 @@ class GeminiService:
             return [self._public(stored, key) for key in sorted(stored["connections"])]
 
     async def confirm(
-        self, pending_id: str, browser_binding: str, project_id: str, location: str
+        self,
+        pending_id: str,
+        browser_binding: str,
+        project_id: str,
+        location: str,
+        *,
+        operation_id: str,
     ) -> dict[str, Any]:
         browser = self._browser(browser_binding)
-        if (
-            not isinstance(project_id, str)
-            or not _PROJECT.fullmatch(project_id)
-            or not isinstance(location, str)
-            or len(location) > 64
-            or not _LOCATION.fullmatch(location)
-        ):
-            raise _fail("selection_invalid", "Enter a valid Google Cloud project ID and location.")
         with self._locked():
             stored = self._read()
-            pending = self._pending(stored, pending_id, browser)
-            account = pending["account"]
-            token = await self._access_token(stored, account)
-            validation = await self._validate_project(token, project_id)
-            self._check_live()
-            self._pending(stored, pending_id, browser)
-            existing = next(
-                (
-                    key
-                    for key, item in stored["connections"].items()
-                    if (item["subject"], item["project_id"], item["location"])
-                    == (account["subject"], project_id, location)
-                ),
-                None,
+            fingerprint, prior = self._operation_start(
+                stored, operation_id, browser, "confirm", [pending_id, project_id, location]
             )
-            if existing is None and len(stored["connections"]) >= _MAX_CONNECTIONS:
-                raise _fail("connection_limit", "Disconnect an unused Gemini connection first.")
+            if prior is not None:
+                return prior
+            try:
+                if (
+                    not isinstance(project_id, str)
+                    or not _PROJECT.fullmatch(project_id)
+                    or not isinstance(location, str)
+                    or len(location) > 64
+                    or not _LOCATION.fullmatch(location)
+                ):
+                    raise _fail(
+                        "selection_invalid", "Enter a valid Google Cloud project ID and location."
+                    )
+                pending = self._pending(stored, pending_id, browser)
+                account = pending["account"]
+                token = await self._access_token(stored, account)
+                validation = await self._validate_project(token, project_id)
+                self._check_live()
+                self._pending(stored, pending_id, browser)
+                existing = next(
+                    (
+                        key
+                        for key, item in stored["connections"].items()
+                        if (item["subject"], item["project_id"], item["location"])
+                        == (account["subject"], project_id, location)
+                    ),
+                    None,
+                )
+                if existing is None and len(stored["connections"]) >= _MAX_CONNECTIONS:
+                    raise _fail("connection_limit", "Disconnect an unused Gemini connection first.")
+            except GeminiConnectionError as exc:
+                # Only known pre-mutation business failures are definitive.
+                # Never manufacture a terminal receipt for failed storage,
+                # lost authorization, lock contention or unknown transport.
+                if exc.code in {
+                    "selection_invalid",
+                    "confirmation_expired",
+                    "project_denied",
+                    "vertex_disabled",
+                    "billing_disabled",
+                    "connection_limit",
+                    "access_denied",
+                    "reauthorize",
+                }:
+                    self._operation_finish(
+                        stored, operation_id, browser, fingerprint, error_code=exc.code
+                    )
+                raise
             key = existing or secrets.token_urlsafe(32)
             stored["accounts"][account["subject"]] = account
             stored["connections"][key] = {
@@ -764,8 +878,9 @@ class GeminiService:
                 "validation": validation,
             }
             stored.pop("pending")
-            self._write(stored)
-            return self._public(stored, key)
+            return self._operation_finish(
+                stored, operation_id, browser, fingerprint, connection_id=key
+            )
 
     async def cancel(self, pending_id: str, browser_binding: str) -> dict[str, bool]:
         browser = self._browser(browser_binding)
@@ -776,11 +891,22 @@ class GeminiService:
             self._write(stored)
             return {"cancelled": True, "remote_revoked": False}
 
-    async def disconnect(self, connection_id: str) -> dict[str, bool]:
+    async def disconnect(
+        self, connection_id: str, browser_binding: str, *, operation_id: str
+    ) -> dict[str, Any]:
+        browser = self._browser(browser_binding)
         with self._locked():
             stored = self._read()
+            fingerprint, prior = self._operation_start(
+                stored, operation_id, browser, "disconnect", [connection_id]
+            )
+            if prior is not None:
+                return prior
             connection = stored["connections"].pop(connection_id, None)
             if not connection:
+                self._operation_finish(
+                    stored, operation_id, browser, fingerprint, error_code="connection_unknown"
+                )
                 raise _fail("connection_unknown", "Gemini connection is unavailable.")
             subject = connection["subject"]
             if not any(item["subject"] == subject for item in stored["connections"].values()):
@@ -788,10 +914,10 @@ class GeminiService:
                 pending = stored.get("pending")
                 if pending and pending["account"]["subject"] == subject:
                     stored.pop("pending")
-            self._write(stored)
-            # Google-side revocation is grant-wide and may affect other owners.
-            # Only the user may separately revoke it through their Google account.
-            return {"disconnected": True, "remote_revoked": False}
+            # Only local grant removal; never revoke a Google account grant.
+            return self._operation_finish(
+                stored, operation_id, browser, fingerprint, connection_id=connection_id
+            )
 
     async def access(self, connection_id: str) -> GeminiAccess:
         """No ambient ADC, project substitution, account fallback or model selection."""

@@ -7456,10 +7456,8 @@ async def _restart_work_locked(
     # Do not relax the snapshot check on generation itself: a new provider call
     # still requires a fresh, matching preflight.
     package, snapshot_hash = _snapshot(path)
-    auth = await auth_context()
-    config = await configuration(view=view, context=auth)
-    if not config["available"]:
-        raise ProjectError(config["message"])
+    # Reset is local and does not authorize or dispatch inference. A later Play
+    # obtains fresh admission; the previous provider may no longer exist.
     state = _load_work(path)
     if state is None:
         # A retransmitted reset must be idempotent, without recreating a
@@ -11832,9 +11830,7 @@ async def _provider(
     project_path_value: str | None = None,
     include_diagrams: bool = True,
 ) -> tuple[PaperDraft, str]:
-    route = await paper_inference.route_for(
-        project_id, project_path_value, "sigma_research_paper"
-    )
+    route = await paper_inference.route_for(project_id, project_path_value, "sigma_research_paper")
     if route is None:
         binding, config = await _paper_connection_at_dispatch(binding, config, project_path_value)
     else:
@@ -12436,6 +12432,7 @@ async def _provider_structured(
                 {
                     "status": "completed",
                     "model": route.binding.model,
+                    "diagnostic_kind": "validated_domain_output",
                     "messages": [{"type": "output_text", "text": result.value.model_dump_json()}],
                 },
             )

@@ -52,6 +52,42 @@ class PaperRoute:
         }
 
 
+@dataclass(frozen=True)
+class PaperSelection:
+    """Read-only current selection; never a credential or attempt reservation."""
+
+    project: str
+    connection_id: str
+    family: str
+    model: str
+    effort: str
+
+
+SelectionResolver = Callable[[str, str], Awaitable[PaperSelection]]
+_selection: ContextVar[SelectionResolver | None] = ContextVar(
+    "sigma_paper_selection_resolver", default=None
+)
+
+
+@contextmanager
+def use_selection(resolver: SelectionResolver) -> Iterator[None]:
+    token = _selection.set(resolver)
+    try:
+        yield
+    finally:
+        _selection.reset(token)
+
+
+async def selection_for(project_id: str, project_path: str) -> PaperSelection | None:
+    resolver = _selection.get()
+    if resolver is None:
+        return None
+    selection = await resolver(project_id, project_path)
+    if not isinstance(selection, PaperSelection) or selection.project != project_id:
+        raise ProjectError("Paper inference selection unavailable.")
+    return selection
+
+
 Resolver = Callable[[str | None, str | None, str], Awaitable[PaperRoute]]
 _resolver: ContextVar[Resolver | None] = ContextVar("sigma_paper_route_resolver", default=None)
 
