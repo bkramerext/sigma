@@ -6,16 +6,25 @@ import json
 import re
 import threading
 from collections.abc import AsyncGenerator, Mapping
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic_ai.messages import ModelRequest, SystemPromptPart, UserPromptPart
 
 from sigma import cloud_research, cloud_workspaces, research_sessions
 from sigma.agentic_evidence import now as evidence_now
 from sigma.agentic_evidence import save as save_evidence
+from sigma.inference_adapter import (
+    AttemptAuthority,
+    InferenceBinding,
+    Limits,
+    dispatch_openai,
+    prepare_openai,
+)
+from sigma.inference_vertex import VertexCapability, dispatch_vertex
 from sigma.openai_connection import auth_context, cloud_credential
 from sigma.plan_stream import completed, failure
 from sigma.projects import (
@@ -273,13 +282,138 @@ def _history_citations(candidate: Candidate, project_data: dict[str, Any]) -> st
     return f"\n\nPrior research references\n{references}"
 
 
+@dataclass(frozen=True)
+class AdmittedAgenticRoute:
+    """Trusted per-attempt route from server admission, never a browser DTO.
+
+    This is a detached B2 seam. The existing run remains on its legacy route
+    until B4 can supply a real authority and per-attempt provenance.
+    """
+
+    binding: InferenceBinding
+    authority: AttemptAuthority
+    capability: VertexCapability | None = None
+    personal_worker: bool = False
+
+
+def _validate_role_result(result: Candidate | Review) -> Candidate | Review:
+    if isinstance(result, Candidate):
+        result.summary = _complete_summary(result.summary)
+    else:
+        result.public_summary = _complete_summary(result.public_summary)
+    if isinstance(result, Candidate):
+        if any(
+            isinstance(value, str) and not value.strip()
+            for value in result.model_dump().values()
+        ):
+            raise ValueError("Empty candidate field")
+        if "\n" in result.summary or "\r" in result.summary:
+            raise ValueError("Multiline preview")
+    return result
+
+
+def _openai_role_result(
+    raw: dict[str, Any], schema_type: type[Candidate | Review]
+) -> Candidate | Review:
+    contents = [
+        part
+        for item in raw.get("output", [])
+        if item.get("type") == "message"
+        for part in item.get("content", [])
+    ]
+    if any(part.get("type") == "refusal" for part in contents):
+        raise ProjectError("Provider declined a research step; no strategy was saved.")
+    texts = [part["text"] for part in contents if part.get("type") == "output_text"]
+    if len(texts) != 1:
+        raise ValueError("Invalid provider output")
+    return schema_type.model_validate_json(texts[0])
+
+
+async def _invoke_admitted(
+    role: Literal["explore", "challenge", "revise"],
+    data: dict[str, Any],
+    view: ProjectView,
+    route: AdmittedAgenticRoute,
+) -> Candidate | Review:
+    binding = route.binding
+    if binding.project != view.project.id or inspect_project(view.path).project != view.project:
+        raise ProjectError("Project changed during generation. Reopen it and start a fresh run.")
+    schema_type: type[Candidate | Review] = Review if role == "challenge" else Candidate
+    context = _bounded_context(data)
+    instructions = {"explore": EXPLORE, "challenge": CHALLENGE, "revise": REVISE}[role]
+    # The bounded context is semantic domain input. Provider-native history and
+    # the old connection are not required for a subsequent explicitly routed role.
+    limits = Limits(CALL_SECONDS, 512_000, MAX_RESPONSE, MAX_OUTPUT_TOKENS)
+    try:
+        if binding.family == "vertex":
+            if route.capability is None or route.personal_worker:
+                raise ProjectError("Vertex strategy inference capability is unavailable.")
+            result = await dispatch_vertex(
+                binding,
+                capability=route.capability,
+                messages=[
+                    ModelRequest(parts=[SystemPromptPart(instructions), UserPromptPart(context)])
+                ],
+                schema=schema_type,
+                limits=limits,
+                authority=route.authority,
+            )
+        else:
+            if route.capability is not None:
+                raise ProjectError("Unexpected Vertex strategy inference capability.")
+            payload: dict[str, Any] = {
+                "model": binding.model,
+                "store": False,
+                "max_output_tokens": MAX_OUTPUT_TOKENS,
+                "reasoning": {"effort": binding.effort},
+                "instructions": instructions,
+                "input": context,
+                "text": {
+                    "format": {
+                        "type": "json_schema",
+                        "name": f"strategy_{role}",
+                        "strict": True,
+                        "schema": schema_type.model_json_schema(),
+                    }
+                },
+            }
+            if binding.kind == "chatgpt":
+                # B1 currently admits uncapped streaming only via the audited
+                # Personal worker. Never silently switch to another transport.
+                if not route.personal_worker:
+                    raise ProjectError("Direct ChatGPT strategy inference is not admitted.")
+                del payload["max_output_tokens"]
+                payload["stream"] = True
+                payload["input"] = [{"role": "user", "content": context}]
+            prepared = prepare_openai(
+                binding, payload, limits, personal_worker=route.personal_worker
+            )
+            raw = await dispatch_openai(prepared, limits=limits, authority=route.authority)
+            result = _openai_role_result(raw, schema_type)
+        return _validate_role_result(result)
+    except ProjectError:
+        raise
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        raise ProjectError("A research step timed out. No strategy was saved.") from exc
+    except httpx.HTTPError as exc:
+        raise ProjectError("Could not reach the selected provider. No strategy was saved.") from exc
+    except (ValueError, KeyError, TypeError, AttributeError, ValidationError) as exc:
+        raise ProjectError(
+            "Provider returned malformed research output; no strategy was saved."
+        ) from exc
+
+
 async def _invoke(
     role: Literal["explore", "challenge", "revise"],
     data: dict[str, Any],
     config: dict[str, Any],
     binding: Mapping[str, Any],
     view: ProjectView,
+    *,
+    route: AdmittedAgenticRoute | None = None,
 ) -> Candidate | Review:
+    if route is not None:
+        return await _invoke_admitted(role, data, view, route)
     current = await auth_context()
     if current["identity"] != binding["identity"] or current["mode"] != binding["mode"]:
         raise ProjectError("AI account/billing mode changed during the run. No strategy was saved.")
@@ -366,31 +500,8 @@ async def _invoke(
             raise ProjectError("Provider did not complete a research step; no strategy was saved.")
         if raw.get("model") != config["model"]:
             raise ProjectError("Provider returned a different model; no strategy was saved.")
-        contents = [
-            part
-            for item in raw.get("output", [])
-            if item.get("type") == "message"
-            for part in item.get("content", [])
-        ]
-        if any(part.get("type") == "refusal" for part in contents):
-            raise ProjectError("Provider declined a research step; no strategy was saved.")
-        texts = [part["text"] for part in contents if part.get("type") == "output_text"]
-        if len(texts) != 1:
-            raise ValueError("Invalid provider output")
-        result = schema_type.model_validate_json(texts[0])
-        if isinstance(result, Candidate):
-            result.summary = _complete_summary(result.summary)
-        else:
-            result.public_summary = _complete_summary(result.public_summary)
-        if isinstance(result, Candidate):
-            if any(
-                isinstance(value, str) and not value.strip()
-                for value in result.model_dump().values()
-            ):
-                raise ValueError("Empty candidate field")
-            if "\n" in result.summary or "\r" in result.summary:
-                raise ValueError("Multiline preview")
-        return result
+        result = _openai_role_result(raw, schema_type)
+        return _validate_role_result(result)
     except ProjectError:
         raise
     except (TimeoutError, httpx.TimeoutException) as exc:
