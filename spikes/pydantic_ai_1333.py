@@ -12,6 +12,7 @@ import asyncio
 import json
 import sys
 from contextlib import ExitStack
+from dataclasses import dataclass, fields, replace
 from importlib.metadata import version
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -170,12 +171,118 @@ async def main():
     print("PASS: direct mock schema, usage, concurrency, streaming and deadline probes")
 
 
+@dataclass(frozen=True)
+class Scope:
+    """Candidate trusted-server scope; never construct from untrusted client claims."""
+
+    owner: str
+    session: str
+    connection_id: str
+    family: str
+    kind: str
+    funding: str
+    inference_principal: str
+    billing_project: str | None
+    endpoint: str
+    model: str
+    authorization_generation: str
+
+
+SOURCE = Scope(
+    owner="synthetic-owner",
+    session="synthetic-session",
+    connection_id="synthetic-personal-connection",
+    family="openai",
+    kind="chatgpt",
+    funding="personal",
+    inference_principal="synthetic-personal-account",
+    billing_project=None,
+    endpoint="private-worker",
+    model="gpt-6.1-sol",
+    authorization_generation="generation-1",
+)
+TARGET = replace(
+    SOURCE,
+    connection_id="synthetic-gemini-connection",
+    family="google",
+    kind="gemini",
+    funding="google-project",
+    inference_principal="synthetic-google-account",
+    billing_project="synthetic-google-project",
+    endpoint="global",
+    model="gemini-3.5-flash",
+)
+OPAQUE = "synthetic-native-state-never-transfer"
+PUBLIC = "Synthetic transferable evidence, not a verified conclusion."
+
+
+def native_history(saved_scope, requested_scope, response):
+    if saved_scope != requested_scope:
+        raise ValueError("Native continuation scope changed")
+    return response
+
+
+def semantic_history(saved_scope, requested_scope, approved_text):
+    # Only approved domain-owned text crosses providers; do not sanitize or
+    # forward a native ModelResponse by removing a few known metadata fields.
+    if (saved_scope.owner, saved_scope.session) != (
+        requested_scope.owner,
+        requested_scope.session,
+    ):
+        raise ValueError("Semantic history scope changed")
+    return ModelResponse(parts=[TextPart(approved_text)])
+
+
+def read_count(raw, name):
+    value = raw.get(name)
+    if type(value) is int and value >= 0:
+        return value
+    return None
+
+
+async def continuation_contract():
+    response = ModelResponse(
+        parts=[TextPart(PUBLIC)],
+        model_name=SOURCE.model,
+        provider_response_id=OPAQUE,
+        finish_reason="stop",
+    )
+    assert native_history(SOURCE, SOURCE, response).provider_response_id == OPAQUE
+    for field in fields(SOURCE):
+        changed = replace(SOURCE, **{field.name: "different"})
+        try:
+            native_history(SOURCE, changed, response)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Native continuation escaped {field.name}")
+    transferred = semantic_history(SOURCE, TARGET, PUBLIC)
+    assert transferred.provider_response_id is None
+    assert transferred.model_name is None
+    assert transferred.parts == [TextPart(PUBLIC)]
+    for key in ("owner", "session"):
+        try:
+            semantic_history(SOURCE, replace(TARGET, **{key: "different"}), PUBLIC)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Semantic history escaped {key}")
+    # RequestUsage has zero-valued defaults. Retain a separate observation of
+    # provider field presence before normalization; zero is not proof of usage.
+    assert RequestUsage().input_tokens == RequestUsage(input_tokens=0).input_tokens
+    assert read_count({}, "input_tokens") is None
+    assert read_count({"input_tokens": 0}, "input_tokens") == 0
+    for invalid in (None, True, -1, "0"):
+        assert read_count({"input_tokens": invalid}, "input_tokens") is None
+    print("PASS: proposed continuation scope, semantic transfer and usage presence")
+
+
 async def google_wire():
     """Actual library/SDK serialization with two credential and project bindings."""
     model_id = "gemini-3.5-flash"
     calls = []
 
-    async def request(label, *, reject=False):
+    async def request(label, *, reject=False, history=None):
         project = f"synthetic-project-{label}"
         token = f"synthetic-token-{label}"
 
@@ -185,6 +292,14 @@ async def google_wire():
             assert req.url.path.endswith(f"/models/{model_id}:generateContent")
             assert req.headers["authorization"] == f"Bearer {token}"
             body = json.loads(req.content)
+            if history is not None:
+                assert OPAQUE not in req.content.decode()
+                assert SOURCE.model not in req.content.decode()
+                assert any(
+                    item["role"] == "model"
+                    and any(part.get("text") == PUBLIC for part in item["parts"])
+                    for item in body["contents"]
+                )
             config = body["generationConfig"]
             assert config["responseMimeType"] == "application/json"
             schema = config.get("responseJsonSchema") or config.get("responseSchema")
@@ -193,6 +308,7 @@ async def google_wire():
             # The SDK may serialize nested fields in snake_case (python-genai #2031).
             levels = [thinking[k] for k in ("thinkingLevel", "thinking_level") if k in thinking]
             assert levels == ["HIGH"], f"Unexpected synthetic thinking configuration: {thinking}"
+            print("Vertex thinking wire field:", next(iter(thinking)))
             assert not {"thinkingBudget", "thinking_budget"} & thinking.keys()
             assert config["maxOutputTokens"] == 8000
             calls.append(label)
@@ -244,7 +360,10 @@ async def google_wire():
             async with asyncio.timeout(120):
                 return await model_request(
                     model,
-                    [ModelRequest.user_text_prompt("Review the synthetic evidence.")],
+                    [
+                        *([history] if history is not None else []),
+                        ModelRequest.user_text_prompt("Review the synthetic evidence."),
+                    ],
                     model_settings=settings,
                     model_request_parameters=parameters(),
                     instrument=False,
@@ -258,6 +377,9 @@ async def google_wire():
         assert response.usage.cache_read_tokens == 20
         assert response.usage.output_reasoning_tokens == 10
         assert response.usage.output_tokens == 40
+    transferred = semantic_history(SOURCE, TARGET, PUBLIC)
+    assert parse(await request("history", history=transferred)) == FIXTURE
+    assert calls.count("history") == 1
     try:
         await request("reject", reject=True)
     except ModelHTTPError as exc:
@@ -473,6 +595,7 @@ if __name__ == "__main__":
         "google": google_wire,
         "legacy-wire": legacy_wire,
         "legacy-stream": legacy_stream,
+        "continuation": continuation_contract,
     }
     if len(sys.argv) != 2 or sys.argv[1] not in groups:
         raise SystemExit(f"Select one probe group: {', '.join(groups)}")
