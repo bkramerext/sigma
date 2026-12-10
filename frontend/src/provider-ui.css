@@ -1,0 +1,5 @@
+.gemini-project-dialog .gemini-project-fields { display: grid; gap: 10px; margin-block: 12px; }
+.gemini-project-dialog .gemini-project-fields label { display: flex; align-items: center; gap: 8px; }
+.gemini-project-dialog .gemini-project-fields .sigma-select { max-width: 100%; min-width: 0; }
+.gemini-project-dialog .session-remove-confirm-actions { margin-top: 14px; }
+.provider-model-options, .gemini-project-actions { display: grid; gap: 6px; }

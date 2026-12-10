@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import './sigma-select.css';
 import { useProjectDisclosureReset } from './project-disclosure-reset';
 
-type Option = { value: string; label: string };
+type Option = { value: string; label: string; disabled?: boolean };
 type Props = { id?: string; ariaLabel: string; describedBy?: string; value: string; options: Option[]; onChange: (value: string) => void; disabled?: boolean; className?: string };
 
 /** Dark copper dropdown shared across SIGMA, including clipped dialogs. */
@@ -16,7 +16,10 @@ export default function SigmaSelect({ id, ariaLabel, describedBy, value, options
   const popup = useRef<HTMLDivElement>(null);
   const items = useRef<(HTMLButtonElement | null)[]>([]);
   const [rectStyle, setRectStyle] = useState({ top: -10000, left: -10000, width: 0, maxHeight: 256 });
-  const selectedIndex = Math.max(0, options.findIndex(item => item.value === value));
+  const firstEnabled = options.findIndex(item => !item.disabled);
+  const lastEnabled = options.reduce((last, item, index) => item.disabled ? last : index, -1);
+  const selectedIndex = options.findIndex(item => item.value === value && !item.disabled);
+  const initialIndex = selectedIndex < 0 ? firstEnabled : selectedIndex;
   const selected = options.find(item => item.value === value);
   useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
   useEffect(() => { if (open) items.current[active]?.focus(); }, [open, active]);
@@ -58,19 +61,25 @@ export default function SigmaSelect({ id, ariaLabel, describedBy, value, options
     };
   }, [open, options.length]);
   const choose = (next: string) => {
+    if (!options.some(item => item.value === next && !item.disabled)) return;
     onChange(next); setOpen(false);
     requestAnimationFrame(() => trigger.current?.focus());
   };
-  const move = (next: number) => { if (options.length) setActive((next + options.length) % options.length); };
+  const move = (next: number, direction: 1 | -1) => {
+    for (let offset = 0; offset < options.length; offset += 1) {
+      const index = (next + direction * offset + options.length * 2) % options.length;
+      if (!options[index].disabled) { setActive(index); return; }
+    }
+  };
   return <div ref={root} className={'sigma-select ' + className}
     onBlur={event => { if (open && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
     {className.split(' ').includes('sigma-select-compact') && <span className="sigma-select-size" aria-hidden="true">{options.map(item => <span key={item.value}>{item.label}</span>)}</span>}
     <button id={id} ref={trigger} type="button" className="sigma-select-trigger" role="combobox"
       data-value={value} aria-label={ariaLabel} aria-describedby={describedBy} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}
-      disabled={disabled} onClick={() => { setActive(selectedIndex); setOpen(current => !current); }}
+      disabled={disabled || firstEnabled < 0} onClick={() => { setActive(initialIndex); setOpen(current => !current); }}
       onKeyDown={event => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          event.preventDefault(); setActive(event.key === 'ArrowDown' ? selectedIndex : options.length - 1); setOpen(true);
+          event.preventDefault(); setActive(event.key === 'ArrowDown' ? initialIndex : lastEnabled); setOpen(true);
         } else if (event.key === 'Escape' && open) {
           event.preventDefault(); event.stopPropagation(); setOpen(false);
         }
@@ -80,13 +89,13 @@ export default function SigmaSelect({ id, ariaLabel, describedBy, value, options
     </button>
     {open && <div ref={popup} popover="manual" style={rectStyle} className="sigma-select-options" id={listId} role="listbox" aria-label={ariaLabel}>
       {options.map((item, index) => <button key={item.value} ref={element => { items.current[index] = element; }}
-        type="button" role="option" data-value={item.value} aria-selected={item.value === value}
+        type="button" role="option" data-value={item.value} aria-selected={item.value === value} disabled={item.disabled} aria-disabled={item.disabled || undefined}
         tabIndex={active === index ? 0 : -1} onFocus={() => setActive(index)}
         onClick={() => choose(item.value)} onKeyDown={event => {
-          if (event.key === 'ArrowDown') { event.preventDefault(); move(index + 1); }
-          else if (event.key === 'ArrowUp') { event.preventDefault(); move(index - 1); }
-          else if (event.key === 'Home') { event.preventDefault(); move(0); }
-          else if (event.key === 'End') { event.preventDefault(); move(options.length - 1); }
+          if (event.key === 'ArrowDown') { event.preventDefault(); move(index + 1, 1); }
+          else if (event.key === 'ArrowUp') { event.preventDefault(); move(index - 1, -1); }
+          else if (event.key === 'Home') { event.preventDefault(); setActive(firstEnabled); }
+          else if (event.key === 'End') { event.preventDefault(); setActive(lastEnabled); }
           else if (event.key === 'Escape') {
             event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus();
           } else if (event.key === 'Enter' || event.key === ' ') {
