@@ -14,7 +14,7 @@ from typing import Any
 from uuid import uuid4
 
 from sigma import papers
-from sigma.paper_editorial_revision import EditorialAttention
+from sigma.paper_editorial_revision import DEFAULT_ATTENTION, EditorialAttention
 from sigma.projects import ProjectError, inspect_project
 
 
@@ -62,7 +62,9 @@ def resolve_stage(
         raise ProjectError("Unknown Paper restart checkpoint.")
     generation = source["generation"]
     latest = order.index(requested)
-    if attention is not None and attention != generation.get("editorial_attention", "document"):
+    if attention is not None and attention != generation.get(
+        "editorial_attention", DEFAULT_ATTENTION
+    ):
         latest = min(latest, order.index("editorial_revision"))
     if (
         latest == order.index("editorial_revision")
@@ -239,18 +241,16 @@ async def create(
             work["editorial_stage_version"] = 1
             work["editorial_restart_draft"] = source["draft"].model_dump()
         if work.get("editorial_stage_version") == 1:
-            saved_attention = source["generation"].get("editorial_attention", "document")
+            saved_attention = source["generation"].get("editorial_attention", DEFAULT_ATTENTION)
+            if stage in {"validation", "typesetting"}:
+                saved_attention = papers._saved_editorial_attention(
+                    {**source["generation"], "editorial_revision": paper.get("editorial_revision")}
+                )
             attention = (
                 editorial_attention or saved_attention
                 if stage in {"started", "writing", "editorial_revision"}
                 else saved_attention
             )
-            if (
-                stage == "editorial_revision"
-                and attention == "none"
-                and editorial_attention is None
-            ):
-                attention = "local"
             work["editorial_attention"] = attention
             if stage in {"started", "writing", "editorial_revision"} and (
                 editorial_attention == "document"

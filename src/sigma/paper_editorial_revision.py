@@ -39,6 +39,7 @@ LOCAL_CALL_LIMITS = {
     "sigma_editorial_proserepair": 90,
 }
 EditorialAttention = Literal["none", "local", "document"]
+DEFAULT_ATTENTION: EditorialAttention = "none"
 
 
 def attempt_limit(attention: EditorialAttention) -> int:

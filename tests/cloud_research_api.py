@@ -949,16 +949,22 @@ def main() -> None:
                 ).fetchone()[0]
                 db.close()
                 assert paper_audit == 2 + len(editorial_fixture.calls)
-                assert {
-                    name.removeprefix("sigma_editorial_") for name in editorial_fixture.calls
-                } >= {"diagnosis", "plan", "assessment", "verdict", "proseaudit"}
+                assert not editorial_fixture.calls
+                assert saved_paper["generation"]["editorial_attention"] == "none"
+                assert (
+                    saved_paper["generation"]["optional_stages"]["editorial_revision"] == "skipped"
+                )
 
                 # Forced long-form generation meters every evidence, plan and
                 # section call and preserves a resumable per-project workflow.
                 paper_long_mode = True
                 long_preflight = client.get(
                     "/api/projects/papers/preflight",
-                    params={"path": paper_path, "long_form": "true"},
+                    params={
+                        "path": paper_path,
+                        "long_form": "true",
+                        "editorial_attention": "document",
+                    },
                 ).json()
                 long_calls_before = provider_calls
                 long_editorial_calls_before = len(editorial_fixture.calls)
@@ -988,6 +994,7 @@ def main() -> None:
                             "expected_binding": credential["identity"],
                             "expected_snapshot_sha256": long_preflight["snapshot_sha256"],
                             "long_form": True,
+                            "editorial_attention": "document",
                         },
                     )
                 paper_long_mode = False
@@ -997,6 +1004,7 @@ def main() -> None:
                 # mandatory TeX proofreading call. Editorial Revision is
                 # additional and its exact dispatches are included here.
                 long_editorial_calls = len(editorial_fixture.calls) - long_editorial_calls_before
+                assert long_editorial_calls > 0
                 assert provider_calls - long_calls_before == 4 + long_editorial_calls
                 all_papers = client.get("/api/projects/papers", params={"path": paper_path}).json()[
                     "papers"

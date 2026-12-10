@@ -6001,9 +6001,7 @@ def test_easy_paper_start_over_escapes_repeated_paid_planning() -> None:
                 reasoning_effort="high",
             )
             assert after["long_form"] is False
-            assert after["maximum_provider_calls"] == (
-                1 + papers.MAX_PROOFREAD_CALLS + papers.paper_editorial_revision.MAX_ATTEMPTS
-            )
+            assert after["maximum_provider_calls"] == (1 + papers.MAX_PROOFREAD_CALLS)
             assert after["provider_calls_attempted"] == 0
             assert after["checkpoint_exists"] is False
             assert after["checkpoint_can_restart"] is False
@@ -6222,7 +6220,14 @@ def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
             mock_pdf_inspection(),
         ):
             try:
-                asyncio.run(papers.generate(str(path), credential["identity"], view.project.id))
+                asyncio.run(
+                    papers.generate(
+                        str(path),
+                        credential["identity"],
+                        view.project.id,
+                        editorial_attention="document",
+                    )
+                )
             except ProjectError as exc:
                 assert "PDF compilation failed after editorial acceptance" in str(exc)
             else:

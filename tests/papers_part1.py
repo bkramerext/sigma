@@ -2670,7 +2670,12 @@ def _exercise_diagram_compile_fallback(*, mixed: bool) -> None:
                 patch.object(papers, "_compile_pdf", new=fail_diagram_then_compile),
                 mock_pdf_inspection(),
             ):
-                return await papers.generate(str(path), credential["identity"], view.project.id)
+                return await papers.generate(
+                    str(path),
+                    credential["identity"],
+                    view.project.id,
+                    editorial_attention="document",
+                )
 
         try:
             asyncio.run(run())
@@ -3581,7 +3586,9 @@ def test_explicit_restart_checkpoint_migrates_and_rebinds_safely() -> None:
         assert rebound["provider_calls"] == 0
         published = papers.get_paper(str(path), result["paper_id"])
         editorial_calls = len(editorial_fixture.calls)
-        assert editorial_calls > 0
+        assert editorial_calls == 0
+        assert published["generation"]["editorial_attention"] == "none"
+        assert published["generation"]["optional_stages"]["editorial_revision"] == "skipped"
         assert published["generation"]["editorial_provider_calls"] == editorial_calls
         assert published["generation"]["provider_calls_prior_runs"] == 5
         assert published["generation"]["provider_calls_lifetime_total"] == (
@@ -3634,6 +3641,17 @@ def test_frozen_v12_checkpoint_resume_and_explicit_authoring_restart() -> None:
         assert restarted["frozen_package"]["editorial_guide"] == editorial_guide.frozen_snapshot()
         assert restarted["frozen_package"]["editorial_guide_source_snapshot_sha256"]
         assert restarted["prior_runs"][0]["snapshot_sha256"] == digest
+
+
+def _legacy_document_checkpoint_save(original_save):
+    """Model an old single-pass Document admission without changing production defaults."""
+
+    def save(path, work):
+        if work.get("editorial_attention") == "document" and not work.get("editorial_document"):
+            work.pop("editorial_two_pass", None)
+        return original_save(path, work)
+
+    return save
 
 
 def test_editorial_revision_dispatches_for_all_generation_modes() -> None:
@@ -3692,6 +3710,11 @@ def test_editorial_revision_dispatches_for_all_generation_modes() -> None:
                     patch.object(papers, "configuration", new=current_config),
                     patch.object(papers, "_provider", new=author),
                     patch.object(papers, "_generate_long_draft", new=long_author),
+                    patch.object(
+                        papers,
+                        "_save_work",
+                        new=_legacy_document_checkpoint_save(papers._save_work),
+                    ),
                     patch.object(papers, "_provider_structured", new=structured),
                     patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                     mock_pdf_inspection(),
@@ -3703,6 +3726,7 @@ def test_editorial_revision_dispatches_for_all_generation_modes() -> None:
                             view.project.id,
                             force_long_form=long_form,
                             automatically_score_paper=auto_score,
+                            editorial_attention="document",
                         )
                     )
                 record = papers.get_paper(str(path), result["paper_id"])
@@ -4211,7 +4235,7 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
                         progress=_notice,
                         editorial_attention="local"
                         if _editorial_failure == "local provider"
-                        else None,
+                        else "document",
                     )
                 )
                 proof_wait = asyncio.create_task(_started.wait())
@@ -4248,6 +4272,9 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
                 ),
                 patch.object(papers, "_provider", new=author),
                 patch.object(paper_editorial_revision, "_fits", new=fits),
+                patch.object(
+                    papers, "_save_work", new=_legacy_document_checkpoint_save(papers._save_work)
+                ),
                 patch.object(papers, "_provider_structured", new=provider),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                 patch.object(paper_scores, "score_paper", new=score),
@@ -4265,7 +4292,11 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
 
                     with patch.object(papers, "_revise_paper_manuscript", new=stop_before_fallback):
                         try:
-                            asyncio.run(papers.generate(path, identity, view.project.id))
+                            asyncio.run(
+                                papers.generate(
+                                    path, identity, view.project.id, editorial_attention="document"
+                                )
+                            )
                         except asyncio.CancelledError:
                             pass
                         else:
@@ -4314,7 +4345,7 @@ def test_failed_diagnosis_checkpoint_resumes_without_rewriting() -> None:
         author_calls = 0
         first_diagnosis = True
         stopped = False
-        ordinary_save = papers._save_work
+        ordinary_save = _legacy_document_checkpoint_save(papers._save_work)
 
         async def author(*_args, **_kwargs):
             nonlocal author_calls
@@ -4363,6 +4394,7 @@ def test_failed_diagnosis_checkpoint_resumes_without_rewriting() -> None:
                             credential["identity"],
                             view.project.id,
                             automatically_score_paper=False,
+                            editorial_attention="document",
                         )
                     )
                 except asyncio.CancelledError:
