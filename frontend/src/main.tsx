@@ -4677,7 +4677,10 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
     const controller = new AbortController();
     paperStepCheckAbort.current = controller;
     try {
-      const response = await fetch(`/api/projects/papers/${encodeURIComponent(paper.paper_id)}/rewind?${new URLSearchParams({ path })}`,
+      const requestedSettings = nextPaperSettings(paper.paper_id);
+      const response = await fetch(`/api/projects/papers/${encodeURIComponent(paper.paper_id)}/rewind?${new URLSearchParams({
+        path, requested_stage: stage, editorial_attention: requestedSettings.editorial_attention,
+      })}`,
         { cache: 'no-store', signal: controller.signal, headers: { 'X-Sigma-Error-Handled': 'true' } });
       const options = await readPaperResponse(response, 'Checking restart options');
       if (controller.signal.aborted) return;
@@ -4686,8 +4689,8 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
       const order: SavedPaperRestartStage[] = ['started', 'writing', 'editorial_revision', 'validation', 'typesetting'];
       const available: SavedPaperRestartStage[] = Array.isArray(options.stages)
         ? options.stages.map((item: { id: SavedPaperRestartStage }) => item.id) : [];
-      const selected = stage === 'editorial_revision'
-        ? available.find(candidate => candidate === stage)
+      const selected = available.includes(options.resolved_stage)
+        ? options.resolved_stage as SavedPaperRestartStage
         : order.slice(0, order.indexOf(stage) + 1).reverse()
           .find(candidate => available.includes(candidate));
       if (!selected) throw new Error('This paper cannot restart from the selected step.');
@@ -4707,18 +4710,18 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
     if (stage !== 'typesetting') return false;
     const stored = storedPaperSettings(paper.paper_id);
     if (!stored.publication_style || stored.publication_style === (paper.generation.publication_style ?? 'academic')) return false;
-    return !editorialAttentionChanged(paper);
+    return !editorialAttentionChanged(paper) &&
+      !(['include_diagrams', 'include_claim_details', 'include_validation_notes', 'include_research_excerpts',
+        'include_sigma_issues', 'automatically_score_paper'] as const).some(key =>
+        stored[key] !== undefined && stored[key] !== paper.generation[key]);
   }
   function editorialAttentionChanged(paper: PaperSummary): boolean {
     const requested = storedPaperSettings(paper.paper_id).editorial_attention;
     return requested !== undefined && requested !== (paper.generation.editorial_attention ?? 'document');
   }
-  function editorialRestartRequired(paper: PaperSummary, stage: SavedPaperRestartStage): boolean {
-    return editorialAttentionChanged(paper) && (stage === 'validation' || stage === 'typesetting');
-  }
   async function confirmPaperStepRestart() {
     const proposed = paperStepRestart;
-    if (!proposed?.options || paperStepRestartBusy || editorialRestartRequired(proposed.paper, proposed.stage)) return;
+    if (!proposed?.options || paperStepRestartBusy) return;
     if (styleOnlyRestart(proposed.paper, proposed.stage)) {
       const settings = nextPaperSettings(proposed.paper.paper_id);
       const key = 'sigma.paper.restyle:' + projectId + ':' + proposed.paper.paper_id + ':' + settings.publication_style + ':' + proposed.options.source_pdf_sha256;
@@ -4784,8 +4787,13 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
         }),
       });
       const restored = await readPaperResponse(response, 'Preparing paper restart');
-      if (restored.snapshot_sha256 !== proposed.options.snapshot_sha256)
-        throw new Error('Restart evidence changed. Reopen the paper before trying again.');
+      // New authorship may pin a newer editorial guide; the source PDF and
+      // evidence fingerprints were verified by the server before the rewind.
+      if (typeof restored.snapshot_sha256 !== 'string')
+        throw new Error('Restart evidence is unavailable.');
+      if (restored.stage) setPaperProgress(current => current ? {
+        ...current, stage: rewindProgressStage(restored.stage as SavedPaperRestartStage),
+      } : current);
       paperRewindAdmissionPending.current = false;
       selectPaperRun(restored.run_id ?? runId);
       if (paperRewindStopAfterAdmission.current) {
@@ -6083,7 +6091,10 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
             <PaperTimeline expanded={expandedOtherPaperRunIds.has(run.run_id)}
               onSkip={!guest && run.can_control
                 ? (stage, skip) => void skipPaperStage(run.run_id, stage, skip) : undefined}
-              detail={optimisticPaperStop?.runId === run.run_id ? null : run.progress?.detail}
+              message={optimisticPaperStop?.runId === run.run_id ? 'Stopping…'
+                : run.status === 'failed' ? 'Generation failed'
+                : run.status === 'interrupted' ? 'Generation interrupted'
+                : run.status === 'cancelled' ? 'Generation stopped' : undefined}
               metadata={<>
                 {formatRunAttribution({
                   kind: 'paper', creator: run.creator_email,
@@ -6204,10 +6215,9 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
                 : paperStepRestart.stage === 'started'
                 ? 'Restart paper from beginning?'
                 : `Restart paper ${paper.paper_version} at ${paperRestartStepName(paperStepRestart.stage)}?`}</p>
-              {editorialRestartRequired(paper, paperStepRestart.stage) && <p role="alert" className="ai-paper-warning">Editorial attention has changed. Restart at Editorial Revision or Write sections to apply it. Restore the original attention to render a style-only PDF.</p>}
               {paperStepRestart.error && <p role="alert" className="ai-paper-warning">{paperUserMessage(paperStepRestart.error)}</p>}
               <div className="session-remove-confirm-actions">
-                <button type="button" className="text-view-link" disabled={!paperStepRestart.options || paperStepRestartBusy || editorialRestartRequired(paper, paperStepRestart.stage) || (!binding && !styleOnlyRestart(paper, paperStepRestart.stage))} onClick={() => void confirmPaperStepRestart()}>Confirm</button>
+                <button type="button" className="text-view-link" disabled={!paperStepRestart.options || paperStepRestartBusy || (!binding && !styleOnlyRestart(paper, paperStepRestart.stage))} onClick={() => void confirmPaperStepRestart()}>Confirm</button>
                 <button type="button" className="text-view-link" onClick={dismissPaperStepRestart}>Cancel</button>
               </div>
             </div>, document.body

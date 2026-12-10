@@ -41,7 +41,13 @@ with sync_playwright() as playwright:
             # the fixture's navigation and eventually times out.
             route.continue_(headers=headers)
             return
-        response = route.fetch(url=route.request.url.replace(UI, API), headers=headers)
+        # Playwright's API request context can reuse a socket closed by the
+        # fixture server. Retry only read-only requests on ECONNRESET.
+        response = route.fetch(
+            url=route.request.url.replace(UI, API, 1),
+            headers=headers,
+            max_retries=3 if route.request.method == "GET" else 0,
+        )
         if endpoint == f"{UI}/api/projects/recent/activity":
             # Running badges now consume the independent cheap activity poll.
             # Keep the fixture's status source aligned with that API, rather

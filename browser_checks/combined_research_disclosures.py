@@ -244,6 +244,7 @@ def main():
                             response=route.fetch(
                                 url=request.url.replace(ui_url, api_url, 1),
                                 headers={**request.headers, "origin": "http://127.0.0.1:5173"},
+                                max_retries=3 if request.method == "GET" else 0,
                             )
                         )
                     else:

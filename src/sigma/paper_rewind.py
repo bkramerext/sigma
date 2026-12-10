@@ -53,7 +53,33 @@ def source_checkpoint(path: str, paper_id: str, project_id: str) -> dict[str, An
     }
 
 
-def describe(path: str, paper_id: str, project_id: str) -> dict[str, Any]:
+def resolve_stage(
+    source: Mapping[str, Any], requested: str, attention: EditorialAttention | None
+) -> str:
+    """Resolve a desired saved-paper destination to a compatible authoring boundary."""
+    order = ("started", "writing", "editorial_revision", "validation", "typesetting")
+    if requested not in order:
+        raise ProjectError("Unknown Paper restart checkpoint.")
+    generation = source["generation"]
+    latest = order.index(requested)
+    if attention is not None and attention != generation.get("editorial_attention", "document"):
+        latest = min(latest, order.index("editorial_revision"))
+    if (
+        latest == order.index("editorial_revision")
+        and generation.get("editorial_stage_version") != 1
+    ):
+        return "writing"
+    return order[latest]
+
+
+def describe(
+    path: str,
+    paper_id: str,
+    project_id: str,
+    *,
+    requested_stage: str | None = None,
+    editorial_attention: EditorialAttention | None = None,
+) -> dict[str, Any]:
     source = source_checkpoint(path, paper_id, project_id)
     paper = source["paper"]
     return {
@@ -95,6 +121,11 @@ def describe(path: str, paper_id: str, project_id: str) -> dict[str, Any]:
             },
         ],
         "include_diagrams": source["generation"].get("include_diagrams", True),
+        "resolved_stage": (
+            resolve_stage(source, requested_stage, editorial_attention)
+            if requested_stage is not None
+            else None
+        ),
     }
 
 
@@ -123,19 +154,7 @@ async def create(
             and paper["snapshot_sha256"] != expected_snapshot_sha256
         ):
             raise ProjectError("Published Paper changed; reopen before restarting.")
-        if stage == "editorial_revision" and not any(
-            option["id"] == stage for option in describe(path, paper_id, project_id)["stages"]
-        ):
-            raise ProjectError("Editorial Revision is not an available restart checkpoint.")
-        saved_attention = source["generation"].get("editorial_attention", "document")
-        if (
-            stage in {"validation", "typesetting"}
-            and editorial_attention is not None
-            and editorial_attention != saved_attention
-        ):
-            raise ProjectError(
-                "Editorial attention changed. Restart at Editorial Revision or Write sections."
-            )
+        stage = resolve_stage(source, stage, editorial_attention)
         origin = {
             "paper_id": paper_id,
             "paper_version": paper["paper_version"],

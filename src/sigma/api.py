@@ -1299,12 +1299,26 @@ async def paper_unfinished_rewind(body: PaperUnfinishedRewindRequest):
 
 
 @app.get("/api/projects/papers/{paper_id}/rewind")
-def paper_rewind_options(paper_id: str, path: str):
+def paper_rewind_options(
+    paper_id: str,
+    path: str,
+    requested_stage: Literal[
+        "started", "writing", "editorial_revision", "validation", "typesetting"
+    ]
+    | None = None,
+    editorial_attention: Literal["none", "local", "document"] | None = None,
+):
     from sigma import paper_rewind
 
     # The source publication is immutable; creating a new run does not
     # require permission to remove another collaborator's saved Paper.
-    return paper_rewind.describe(path, paper_id, inspect_project(path).project.id)
+    return paper_rewind.describe(
+        path,
+        paper_id,
+        inspect_project(path).project.id,
+        requested_stage=requested_stage,
+        editorial_attention=editorial_attention,
+    )
 
 
 @app.post("/api/projects/papers/{paper_id}/rewind")

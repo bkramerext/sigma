@@ -1100,13 +1100,16 @@ class SavedPaperRewindTests(TestCase):
             )
 
         with papers.paper_run_scope(uuid4().hex):
-            with self.assertRaisesRegex(ProjectError, "Editorial attention changed"):
-                asyncio.run(rewind("validation"))
-            self.assertIsNone(papers._load_work(self.path))
-        with papers.paper_run_scope(uuid4().hex):
-            # A skipped editorial stage may have no saved editorial restart
-            # affordance; writing is always an explicit earlier boundary.
-            asyncio.run(rewind("writing"))
+            plan = paper_rewind.describe(
+                self.path,
+                self.paper_id,
+                self.view.project.id,
+                requested_stage="validation",
+                editorial_attention="document",
+            )
+            self.assertEqual(plan["resolved_stage"], "editorial_revision")
+            restored = asyncio.run(rewind("validation"))
+            self.assertEqual(restored["stage"], "editorial_revision")
             saved = papers._load_work(self.path)
             assert saved is not None
             self.assertEqual(saved["editorial_attention"], "document")
