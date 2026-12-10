@@ -3804,7 +3804,9 @@ def test_local_review_timeout_publishes_the_previously_verified_edits() -> None:
         ]
         assert record["draft"]["sections"][1]["paragraphs"] == authored.sections[1].paragraphs
         assert record["generation"]["optional_stages"]["editorial_revision"] == "complete"
-        assert record["generation"]["editorial_provider_calls"] == 4
+        audit = record["editorial_revision"]["prose_audit"]
+        assert audit["status"] == "clear"
+        assert record["generation"]["editorial_provider_calls"] == 3 + len(audit["initial_units"])
         assert len(record["editorial_disclosures"]) == 32
         assert all(len(row["source_refs"]) == 64 for row in record["editorial_disclosures"])
         assert any(
@@ -3813,7 +3815,7 @@ def test_local_review_timeout_publishes_the_previously_verified_edits() -> None:
         )
         assert record["editorial_revision"]["acceptance"]["children"] == ["local-assessment-1"]
         assert record["editorial_revision"]["units"]["local-assessment-2"]["attempts"] == [
-            {"status": "unavailable", "usage": {}}
+            {"status": "unavailable", "usage": {}, "reason": "timeout"}
         ]
         assert any(
             "no usable provider review" in issue for issue in record["generation"]["sigma_issues"]
@@ -7094,9 +7096,11 @@ def test_native_prose_suppression_and_explicit_editorial_restart() -> None:
             assert first["draft"]["sections"][0]["heading"] == "Evidence retained"
             assert first["draft"]["sections"][0]["paragraphs"] == [body]
             assert first["draft"]["claims"] == authored.model_dump()["claims"]
-            assert first["editorial_revision"]["prose_protocol"] == prose_policy.VERSION
+            assert first["editorial_revision"]["prose_protocol"] == prose_policy.ACTIVE_VERSION
             assert first["editorial_revision"]["prose_audit"]["status"] == "clear"
-            assert calls.count("sigma_editorial_proseaudit") == 2
+            assert calls.count("sigma_editorial_proseaudit") == 1 + len(
+                first["editorial_revision"]["prose_audit"]["initial_units"]
+            )
             assert calls.count("sigma_editorial_proserepair") == 1
             assert ("limitations", 0) in audit_paths
             assert first["draft"] == first["editorial_revision"]["candidate"]
@@ -7126,9 +7130,11 @@ def test_native_prose_suppression_and_explicit_editorial_restart() -> None:
             assert record["draft"]["sections"][0]["heading"] == "Evidence retained"
             assert record["draft"]["sections"][0]["paragraphs"] == [body]
             assert record["draft"]["claims"] == archived["draft"]["claims"]
-            assert record["editorial_revision"]["prose_protocol"] == prose_policy.VERSION
+            assert record["editorial_revision"]["prose_protocol"] == prose_policy.ACTIVE_VERSION
             assert record["editorial_revision"]["prose_audit"]["status"] == "clear"
-            assert calls.count("sigma_editorial_proseaudit") == 2
+            assert calls.count("sigma_editorial_proseaudit") == 1 + len(
+                record["editorial_revision"]["prose_audit"]["initial_units"]
+            )
             assert calls.count("sigma_editorial_proserepair") == 1
             assert papers.get_paper(path, baseline["paper_id"]) == archived
             assert papers.get_pdf(path, baseline["paper_id"]) == b"%PDF-fixture"
