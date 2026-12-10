@@ -113,6 +113,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
         claims = []
         receipts = []
+        observed = []
         started = asyncio.Event()
         release = asyncio.Event()
 
@@ -138,15 +139,22 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 limits=LIMITS,
                 authority=authority,
                 transport=httpx.MockTransport(handle),
+                on_observation=observed.append,
             )
         )
         await asyncio.wait_for(started.wait(), 2)
         with self.assertRaisesRegex(ProjectError, "Duplicate attempt"):
-            await dispatch_openai(prepared, limits=LIMITS, authority=authority)
+            await dispatch_openai(
+                prepared, limits=LIMITS, authority=authority, on_observation=observed.append
+            )
         self.assertEqual(receipts, [])
+        self.assertEqual(observed, [])
         release.set()
         self.assertEqual(await first, RAW)
         self.assertEqual(receipts, [AttemptReceipt("terminal", openai_usage(RAW), 200)])
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(observed[0].claim_id, claims[0])
+        self.assertEqual(observed[0].receipt, receipts[0])
 
     async def test_incomplete_observation_after_settlement(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
@@ -223,6 +231,29 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.partial_text, "partial")
         self.assertEqual(observed[0].receipt.state, "terminal")
         self.assertEqual(observed[0].receipt.usage, openai_usage(RAW))
+
+        # A terminal-like frame with corrupt JSON or conflicting trailing
+        # bytes cannot establish a proven incomplete response.
+        for invalid in (body[:-10], body + b"data: {bad}\n\n", body + b"data: {"):
+            with self.subTest(invalid=invalid[-20:]):
+                authority.reset_mock()
+                observed.clear()
+
+                async def corrupt(_request, invalid=invalid):
+                    return httpx.Response(
+                        200, headers={"content-type": "text/event-stream"}, content=invalid
+                    )
+
+                with self.assertRaises((ProjectError, ValueError)) as failure:
+                    await dispatch_openai(
+                        prepared,
+                        limits=LIMITS,
+                        authority=authority,
+                        transport=httpx.MockTransport(corrupt),
+                        on_observation=observed.append,
+                    )
+                self.assertNotIsInstance(failure.exception, IncompleteInference)
+                self.assertEqual(observed[0].receipt.state, "unknown")
 
     async def test_observer_only_after_confirmed_claim(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
@@ -344,6 +375,11 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         authority = AsyncMock()
         authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
         started = asyncio.Event()
+        observed = []
+
+        def broken(observation):
+            observed.append(observation)
+            raise RuntimeError("private observer error")
 
         async def handle(_request):
             started.set()
@@ -356,6 +392,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 limits=LIMITS,
                 authority=authority,
                 transport=httpx.MockTransport(handle),
+                on_observation=broken,
             )
         )
         await asyncio.wait_for(started.wait(), 2)
@@ -363,6 +400,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
         authority.finish.assert_awaited_once_with(BINDING, AttemptReceipt("unknown"), ANY)
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(observed[0].receipt.state, "unknown")
 
     async def test_personal_worker_no_fallback(self):
         binding = replace(BINDING, kind="chatgpt", funding="personal")
