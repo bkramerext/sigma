@@ -5342,21 +5342,45 @@ def _validate_editorial_checkpoint(
         raise ProjectError("Paper editorial original manuscript is invalid.") from exc
     attempts_total = 0
     for key, unit in checkpoint["units"].items():
+        manuscript_protocol = (
+            checkpoint.get("prose_protocol")
+            == paper_editorial_revision.prose_policy.MANUSCRIPT_VERSION
+        )
+        manuscript_model = (
+            paper_editorial_revision.manuscript.unit_model(key) if isinstance(key, str) else None
+        )
         if (
             not isinstance(key, str)
             or not 1 <= len(key) <= 100
             or not isinstance(unit, dict)
             or set(unit) - {"input_sha256", "attempts", "result", "result_sha256", "prose_input"}
             or (
+                manuscript_protocol and (manuscript_model is None or "prose_input" not in unit)
+            )
+            or (
                 "prose_input" in unit
                 and (
-                    checkpoint.get("prose_protocol") is None
-                    or not key.startswith(("local-prose-audit-", "local-prose-recheck-"))
-                    or not isinstance(unit["prose_input"], dict)
-                    or not paper_editorial_revision._fits(
-                        unit["prose_input"],
-                        paper_editorial_revision.PROSE_AUDIT_PROMPT,
-                        paper_editorial_revision.ProseAudit,
+                    not isinstance(unit["prose_input"], dict)
+                    or (
+                        manuscript_protocol
+                        and (
+                            manuscript_model is None
+                            or not paper_editorial_revision._fits(
+                                unit["prose_input"], "", manuscript_model
+                            )
+                        )
+                    )
+                    or (
+                        not manuscript_protocol
+                        and (
+                            checkpoint.get("prose_protocol") is None
+                            or not key.startswith(("local-prose-audit-", "local-prose-recheck-"))
+                            or not paper_editorial_revision._fits(
+                                unit["prose_input"],
+                                paper_editorial_revision.PROSE_AUDIT_PROMPT,
+                                paper_editorial_revision.ProseAudit,
+                            )
+                        )
                     )
                 )
             )
@@ -16094,6 +16118,11 @@ async def _revise_paper_manuscript(
                     project_path_value=path,
                     usage_sink=usage,
                     **(
+                        {"max_input_bytes": paper_editorial_revision.manuscript.WIRE_BYTES}
+                        if schema_name in {"sigma_editorial_manuscriptedits", "sigma_editorial_manuscriptreview"}
+                        else {}
+                    ),
+                    **(
                         {"on_transport_phase": trace_transport, "on_editorial_raw": trace_raw}
                         if trace is not None
                         else {}
@@ -16248,6 +16277,18 @@ async def _revise_paper_manuscript(
             if field == "editorial_revision"
             else (work.get("editorial_revision") or {}).get("prose_protocol")
         )
+        def validate_revision(value: dict[str, Any]) -> dict[str, Any]:
+            canonical = validate(value)
+            if (
+                protocol == paper_editorial_revision.prose_policy.MANUSCRIPT_VERSION
+                and canonical != original.model_dump(mode="json")
+            ):
+                try:
+                    _validate(PaperDraft.model_validate(canonical), package)
+                except ProjectError as exc:
+                    raise ValueError("Editorial candidate failed manuscript validation.") from exc
+            return canonical
+
         try:
             candidate = await paper_editorial_revision.revise(
                 original.model_dump(mode="json"),
@@ -16256,7 +16297,7 @@ async def _revise_paper_manuscript(
                 policy=policy,
                 commission=commission,
                 disclosures=disclosures,
-                validate=validate,
+                validate=validate_revision,
                 call=call,
                 save=lambda state: save_pass(state, field),
                 progress=progress,
@@ -18078,7 +18119,8 @@ async def _generate_impl(
                     row["id"] for row in receipt["disclosure_coverage"]
                 }
                 tex_options["editorial_disclosures_to_render"] = (
-                    set(work["editorial_revision"]["acceptance"].get("disclosures_to_render", []))
+                    (set(work["editorial_revision"]["acceptance"].get("disclosures_to_render", []))
+                    | set(receipt.get("disclosures_to_render", [])))
                     - tex_options["editorial_covered_ids"]
                 )
             text_diagram_indices: list[int] = []

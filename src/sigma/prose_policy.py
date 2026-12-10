@@ -5,8 +5,10 @@ A regression asserts exact equality with the frozen research taxonomy.
 """
 
 VERSION = "prose-suppression-v1"
-ACTIVE_VERSION = "prose-suppression-v2"
-VERSIONS = (VERSION, ACTIVE_VERSION)
+INCREMENTAL_VERSION = "prose-suppression-v2"
+MANUSCRIPT_VERSION = "prose-suppression-v3"
+ACTIVE_VERSION = MANUSCRIPT_VERSION
+VERSIONS = (VERSION, INCREMENTAL_VERSION, MANUSCRIPT_VERSION)
 
 ANTIPATTERNS = {
     "forced_contrast": "Manufactured antithesis, X-not-Y, not only X, but Y, "

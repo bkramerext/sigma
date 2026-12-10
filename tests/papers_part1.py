@@ -3654,6 +3654,11 @@ def _legacy_document_checkpoint_save(original_save):
     return save
 
 
+@patch.object(
+    papers.paper_editorial_revision.prose_policy,
+    "ACTIVE_VERSION",
+    papers.paper_editorial_revision.prose_policy.INCREMENTAL_VERSION,
+)
 def test_editorial_revision_dispatches_for_all_generation_modes() -> None:
     for long_form in (False, True):
         for auto_score in (False, True):
@@ -3741,6 +3746,11 @@ def test_editorial_revision_dispatches_for_all_generation_modes() -> None:
                     assert "diagnosis-1-right" in record["editorial_revision"]["units"]
 
 
+@patch.object(
+    papers.paper_editorial_revision.prose_policy,
+    "ACTIVE_VERSION",
+    papers.paper_editorial_revision.prose_policy.INCREMENTAL_VERSION,
+)
 def test_local_review_timeout_publishes_the_previously_verified_edits() -> None:
     from sigma import paper_editorial_revision as editorial
 
@@ -3846,6 +3856,11 @@ def test_local_review_timeout_publishes_the_previously_verified_edits() -> None:
         )
 
 
+@patch.object(
+    papers.paper_editorial_revision.prose_policy,
+    "ACTIVE_VERSION",
+    papers.paper_editorial_revision.prose_policy.INCREMENTAL_VERSION,
+)
 def test_document_followup_preserves_accepted_local_publication() -> None:
     from sigma import paper_editorial_revision as editorial
     from sigma import paper_rewind
@@ -4116,6 +4131,11 @@ def test_document_followup_preserves_accepted_local_publication() -> None:
                 assert papers.get_pdf(path, result["paper_id"]) == b"%PDF-fixture"
 
 
+@patch.object(
+    papers.paper_editorial_revision.prose_policy,
+    "ACTIVE_VERSION",
+    papers.paper_editorial_revision.prose_policy.INCREMENTAL_VERSION,
+)
 def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip() -> None:
     """Persist skip/undo, cancel a late proofreader and publish validated authored work."""
     from sigma import paper_editorial_revision, paper_scores
@@ -4334,6 +4354,11 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
             assert record["generation"]["proofreading"]["provider_calls_attempted"] == 1
 
 
+@patch.object(
+    papers.paper_editorial_revision.prose_policy,
+    "ACTIVE_VERSION",
+    papers.paper_editorial_revision.prose_policy.INCREMENTAL_VERSION,
+)
 def test_failed_diagnosis_checkpoint_resumes_without_rewriting() -> None:
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "diagnosis-resume.sigma"
@@ -7039,6 +7064,11 @@ def test_pdf_compilation_recovers_from_unrecorded_proofreader_tex_change() -> No
     _run_pdf_recovery_for_bad_proofreader_tex([])
 
 
+@patch.object(
+    papers.paper_editorial_revision.prose_policy,
+    "ACTIVE_VERSION",
+    papers.paper_editorial_revision.prose_policy.INCREMENTAL_VERSION,
+)
 def test_native_prose_suppression_and_explicit_editorial_restart() -> None:
     """New generation and restart use the same rubric, repair and independent recheck."""
     from sigma import paper_editorial_revision as editorial
@@ -7173,6 +7203,11 @@ def test_native_prose_suppression_and_explicit_editorial_restart() -> None:
             assert record["draft"] == record["editorial_revision"]["candidate"]
 
 
+@patch.object(
+    papers.paper_editorial_revision.prose_policy,
+    "ACTIVE_VERSION",
+    papers.paper_editorial_revision.prose_policy.INCREMENTAL_VERSION,
+)
 def test_native_prose_repair_preserves_covered_disclosure_in_local_and_document() -> None:
     """An overconfident prose reviewer cannot erase a native covered caveat."""
     from sigma import paper_editorial_revision as editorial
@@ -7293,3 +7328,126 @@ def test_native_prose_repair_preserves_covered_disclosure_in_local_and_document(
                 assert document["prose_audit"]["status"] == "residual"
                 assert document["acceptance"]["disclosure_coverage"][0]["id"] == "consent"
                 assert record["draft"] == document["candidate"]
+
+
+
+def test_manuscript_editorial_fresh_and_archived_restart_use_two_requests() -> None:
+    """Exercise the actual publication entry and rewind, not just the editor helper."""
+    from sigma import paper_manuscript_revision as manuscript, paper_rewind, prose_policy
+
+    with TemporaryDirectory() as temporary:
+        path = str(Path(temporary) / "manuscript-editorial.sigma")
+        view = initialize_project(Path(path), "Editorial assessment", "Inspect saved evidence")
+        account = {"identity": "fixture", "mode": "api_key", "token": "unused"}
+        config = {"available": True, "model": "fixture-model", "reasoning_effort": "low"}
+        authored = draft(f"project:{view.project.id}")
+        heading = "Where the evidence speaks"
+        body = "The complete snapshot was retained."
+        authored.sections[0].heading = heading
+        authored.sections[0].paragraphs = [body, body]
+        fixture = EditorialFixture()
+        calls = []
+        writing = []
+
+        async def author(*_args, **_kwargs):
+            writing.append(True)
+            return authored, config["model"]
+
+        async def structured(value, binding, settings, *, schema_name, response_model, **kwargs):
+            calls.append(schema_name)
+            if response_model is manuscript.ManuscriptEdits:
+                assert value["scope"] == "reading_path"
+                assert any(block["id"] == "conclusions" for block in value["original"])
+                return response_model(
+                    edits=[
+                        manuscript.Block(
+                            id="section:1", heading="Evidence reviewed", paragraphs=[body]
+                        )
+                    ]
+                ), settings["model"]
+            if response_model is manuscript.ManuscriptReview:
+                before = manuscript.reading_text(value["original"])
+                after = manuscript.reading_text(value["candidate"])
+                assert before.count(body) == 2
+                assert after.count(body) == 1
+                categories = [
+                    manuscript.Category(
+                        category=category,
+                        preference="better" if category == "clever_heading" else "same",
+                        before=[heading] if category == "clever_heading" else [],
+                        after=[],
+                        introduced=[],
+                        reason="The concrete heading describes the evidence.",
+                    )
+                    for category in prose_policy.ANTIPATTERNS
+                ]
+                return response_model(
+                    fidelity=True,
+                    material_losses=[],
+                    quality=manuscript.Quality(
+                        comprehension="same",
+                        progression="same",
+                        economy="better",
+                        naturalness="better",
+                        persuasive_force="same",
+                    ),
+                    categories=categories,
+                    reason="The candidate retains the finding and removes duplication.",
+                ), settings["model"]
+            return await fixture.structured_provider(
+                value, binding, settings,
+                schema_name=schema_name, response_model=response_model, **kwargs
+            )
+
+        def generate(attention):
+            return asyncio.run(
+                papers.generate(
+                    path, account["identity"], view.project.id,
+                    automatically_score_paper=False, editorial_attention=attention,
+                )
+            )
+
+        def assert_revised(result):
+            record = papers.get_paper(path, result["paper_id"])
+            receipt = record["editorial_revision"]
+            assert receipt["prose_protocol"] == prose_policy.MANUSCRIPT_VERSION
+            assert receipt["prose_audit"]["scope"] == "reading_path"
+            assert receipt["prose_audit"]["status"] == "clear"
+            assert record["draft"]["sections"][0]["heading"] == "Evidence reviewed"
+            assert record["draft"]["sections"][0]["paragraphs"] == [body]
+            assert record["draft"]["claims"] == authored.model_dump()["claims"]
+            assert record["draft"] == receipt["candidate"]
+            assert record["generation"]["editorial_provider_calls"] == 2
+            assert [name for name in calls if name.startswith("sigma_editorial_")] == [
+                "sigma_editorial_manuscriptedits", "sigma_editorial_manuscriptreview"
+            ]
+
+        with (
+            patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=account)),
+            patch.object(
+                papers, "configuration", new=lambda **_kw: asyncio.sleep(0, result=config)
+            ),
+            patch.object(papers, "_provider", new=author),
+            patch.object(papers, "_provider_structured", new=structured),
+            patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+            mock_pdf_inspection(),
+        ):
+            assert_revised(generate("local"))
+            calls.clear()
+            baseline = generate("none")
+            archived = papers.get_paper(path, baseline["paper_id"])
+            assert archived["draft"]["sections"][0]["heading"] == heading
+            assert not any(name.startswith("sigma_editorial_") for name in calls)
+            calls.clear()
+            before_writing = len(writing)
+            asyncio.run(
+                paper_rewind.create(
+                    path, baseline["paper_id"], view.project.id, archived["pdf_sha256"],
+                    "editorial_revision", auth=account, config=config,
+                    editorial_attention="local",
+                )
+            )
+            assert_revised(generate("local"))
+            assert len(writing) == before_writing
+            assert papers.get_paper(path, baseline["paper_id"]) == archived
+            assert papers.get_pdf(path, baseline["paper_id"]) == b"%PDF-fixture"

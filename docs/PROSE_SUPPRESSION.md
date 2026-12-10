@@ -75,3 +75,41 @@ The adapter records one bounded failure reason for unavailable attempts
 (timeout, transport, response_invalid, safe_retry) without claiming no charge.
 Independent group review is bounded context, not a whole-document quality
 certificate. No new UI or provider allowance.
+
+
+## v3: manuscript-aware production editorial revision (#1313)
+
+Fresh editorial admissions now use v3; v1/v2 receipts and interrupted runs
+retain their frozen protocols. The old row-level audit/repair/recheck fan-out
+is not invoked by v3. The author sees complete narrative blocks, the commission,
+frozen guide, relevant immutable claims/attachments and all disclosure facts.
+One request returns all worthwhile edits across the fourteen categories. A
+second request independently compares the actual projected reading paths and
+judges fidelity, consequential coverage and five reader-quality dimensions.
+Exact example counts are observations, not exhaustive detector counts.
+
+The compact 90 KB wire budget follows the existing transfer campaign bound.
+An admitted fitting path uses at most two initial requests per pass. Larger
+papers use at most eight coherent groups within the existing attempt budget;
+individually oversized groups remain unchanged. The preflight checks both the
+author and comparison size, and rechecks the actual candidate size. Each group
+uses at most one author and one reviewer request. Grouped review is honestly
+partial, not a full-document clearance. The existing explicit two-pass Document
+setting remains a second pass on the accepted Local draft; None stays the default.
+The new schema deadlines are bounded at 180 seconds per request. These are
+engineering limits, not measured latency improvements or a provider allowance.
+
+The author may consolidate paragraphs within a section and, for an explicit
+layout, absorb redundant methods into existing framing with deterministic claim
+link transfer. Protected numbers, notation, quotations, sources, attachment
+identity, example placement and required disclosure facts remain guarded.
+Unsafe block proposals are withheld; the reviewer evaluates the actual
+projected result. The original remains usable if a request is unavailable,
+the comparison does not support improvement, or capacity is insufficient.
+Completed paid units are reused; only explicit uncertain-unit recovery can
+repeat an unsettled dispatch. Publication verifies the projection and the
+accepted candidate against the actual durable request/result receipts.
+
+This is a domain-independent implementation of the campaign methodology, not
+an import of C23's manuscript-specific edits. No live provider run or empirical
+claim of C23-equivalent quality is part of this change.

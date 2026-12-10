@@ -278,12 +278,12 @@ class ProductionProseTests(unittest.IsolatedAsyncioTestCase):
         self.cancel_recheck = True
         with patch.object(self, "provider", new=provider):
             with self.assertRaises(asyncio.CancelledError):
-                await self.run_stage(protocol=prose_policy.ACTIVE_VERSION)
+                await self.run_stage(protocol=prose_policy.INCREMENTAL_VERSION)
             assert self.saved is not None
             recovery = e.recoverable_unit(self.saved)
             self.assertIsNotNone(recovery)
             native_calls = self.calls.count("sigma_editorial_localproseedits")
-            result = await self.run_stage(recovery=recovery, protocol=prose_policy.ACTIVE_VERSION)
+            result = await self.run_stage(recovery=recovery, protocol=prose_policy.INCREMENTAL_VERSION)
         assert self.saved is not None
         self.assertEqual(result["sections"][3]["heading"], "Evidence and consent")
         self.assertEqual(self.saved["prose_audit"]["status"], "partial")
@@ -297,3 +297,230 @@ class ProductionProseTests(unittest.IsolatedAsyncioTestCase):
         forged["prose_audit"]["status"] = "clear"
         with self.assertRaises(e.EditorialError):
             e.accepted_candidate(forged)
+
+
+class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from sigma import paper_manuscript_revision as manuscript
+
+        self.m = manuscript
+        self.original = {
+            "title": "A conditional engineering assessment",
+            "abstract": "The available evidence establishes a conditional engineering judgment. Consent remains essential to the proposed action.",
+            "problem_framing": ["The assessment concerns the available evidence."],
+            "problem_framing_claim_ids": ["C1"],
+            "methods": ["The assessment uses the recorded evidence."],
+            "methods_claim_ids": ["C2"],
+            "publication_layout": {
+                "academic_abstract": False,
+                "summary_heading": "Principal judgment",
+                "framing_heading": "The question",
+                "methods_heading": "Analytical method",
+                "uncertainty_heading": "Limits",
+                "conclusion_heading": "Conclusion",
+            },
+            "sections": [
+                {
+                    "heading": "Where the evidence speaks",
+                    "paragraphs": [
+                        "The response requires consent.",
+                        "The response requires consent.",
+                        "The latency is 12 ms.",
+                    ],
+                    "claim_ids": ["C1"],
+                    "tables": [{"caption": "Recorded measurements", "headers": ["Name", "Value"],
+                                "rows": [["Latency", "12 ms"]], "claim_ids": ["C1"]}],
+                    "examples": [],
+                },
+                {
+                    "heading": "Required condition",
+                    "paragraphs": ["The outcome remains conditional on verified consent."],
+                    "claim_ids": ["C2"],
+                    "examples": [{"title": "Consent example", "text": "A protected example.",
+                                  "after_paragraph": 1, "claim_ids": ["C2"]}],
+                },
+            ],
+            "claims": [
+                {"id": "C1", "statement": "Consent matters.", "status": "established"},
+                {"id": "C2", "statement": "The evidence is recorded.", "status": "established"},
+            ],
+            "diagrams": [{"caption": "Measured delay", "placement_after_section": "Where the evidence speaks"}],
+            "limitations": ["Consent has not been verified."],
+            "conclusions": ["Verify consent before acting."],
+        }
+        self.disclosures = [{"id": "consent", "fact": "Consent has not been verified.", "source_refs": []}]
+        self.saved = None
+        self.calls = []
+        self.cancel = False
+        self.timeout = False
+        self.reject = False
+        self.incomplete = False
+
+    def save(self, state):
+        self.saved = deepcopy(state)
+
+    async def provider(self, name, packet, prompt, model, usage):
+        self.calls.append(name)
+        self.assertTrue(all(category in prompt for category in prose_policy.ANTIPATTERNS))
+        m = self.m
+        if model is m.ManuscriptEdits:
+            ids = {block["id"] for block in packet["original"]}
+            edits = [
+                m.Block(id="problem_framing", heading="The question",
+                        paragraphs=["The assessment concerns the available recorded evidence."]),
+                m.Block(id="methods", heading=None, paragraphs=[]),
+                m.Block(id="section:1", heading="Evidence and consent",
+                        paragraphs=["The response requires consent.", "The latency is 12 ms."]),
+                # Two deliberately unsafe proposals; independent useful edits survive.
+                m.Block(id="section:2", heading="Required condition", paragraphs=["Changed.", "Extra."]),
+                m.Block(id="limitations", heading="Limits", paragraphs=["No limits."]),
+            ]
+            return model(edits=[edit for edit in edits if edit.id in ids])
+        self.assertIs(model, m.ManuscriptReview)
+        if self.cancel:
+            self.cancel = False
+            raise asyncio.CancelledError
+        if self.timeout:
+            raise e.LocalBatchUnavailable("timeout")
+        before = m.reading_text(packet["original"])
+        after = m.reading_text(packet["candidate"])
+        self.assertNotIn("No limits.", after)
+        if "The latency is 12 ms." in before:
+            self.assertIn("The latency is 12 ms.", after)
+        categories = []
+        for category in prose_policy.ANTIPATTERNS:
+            if self.incomplete and category == "overstructure":
+                continue
+            examples = (
+                ["Where the evidence speaks"]
+                if category == "clever_heading" and "Where the evidence speaks" in before
+                else []
+            )
+            residual = [quote for quote in examples if quote in after]
+            categories.append(
+                m.Category(
+                    category=category,
+                    preference="better" if examples and not residual else "same",
+                    before=examples,
+                    after=residual,
+                    introduced=[],
+                    reason="Representative comparison of the actual reading paths.",
+                )
+            )
+        return model(
+            fidelity=not self.reject,
+            material_losses=["Material condition lost."] if self.reject else [],
+            quality=m.Quality(
+                comprehension="same", progression="better", economy="better",
+                naturalness="better", persuasive_force="same",
+            ),
+            categories=categories,
+            reason="Independent comparison of the candidate and original.",
+        )
+
+    async def run_stage(self, recovery=None, budget=24):
+        async def progress(*_args):
+            pass
+
+        return await e.revise(
+            self.original,
+            checkpoint=self.saved,
+            snapshot_sha256="a" * 64,
+            policy="Preserve evidence and material uncertainty.",
+            commission={"problem": "Assess the recorded engineering evidence."},
+            disclosures=self.disclosures,
+            validate=lambda value: value,
+            call=self.provider,
+            save=self.save,
+            progress=progress,
+            local=True,
+            recovery_unit=recovery,
+            max_attempts=budget,
+            render_missing_local_disclosures=True,
+            prose_protocol=prose_policy.MANUSCRIPT_VERSION,
+        )
+
+    async def test_full_path_two_calls_and_structural_relocation(self):
+        result = await self.run_stage()
+        self.assertEqual(self.calls, [
+            "sigma_editorial_manuscriptedits", "sigma_editorial_manuscriptreview"
+        ])
+        self.assertEqual(result["methods"], [])
+        self.assertIsNone(result["publication_layout"]["methods_heading"])
+        self.assertEqual(result["methods_claim_ids"], [])
+        self.assertEqual(result["problem_framing_claim_ids"], ["C1", "C2"])
+        self.assertEqual(result["sections"][0]["paragraphs"], [
+            "The response requires consent.", "The latency is 12 ms."
+        ])
+        self.assertEqual(result["sections"][1], self.original["sections"][1])
+        self.assertEqual(result["limitations"], self.original["limitations"])
+        self.assertEqual(result["claims"], self.original["claims"])
+        self.assertEqual(result["sections"][0]["tables"], self.original["sections"][0]["tables"])
+        self.assertEqual(result["diagrams"][0]["placement_after_section"], "Evidence and consent")
+        self.assertEqual(self.saved["prose_audit"]["scope"], "reading_path")
+        self.assertEqual(self.saved["prose_audit"]["status"], "clear")
+        self.assertEqual(e.accepted_candidate(self.saved), result)
+        forged = deepcopy(self.saved)
+        forged["prose_audit"]["remaining"] = 1
+        with self.assertRaises(e.EditorialError):
+            e.accepted_candidate(forged)
+
+    async def test_rejected_or_timed_out_review_retains_original(self):
+        self.reject = True
+        self.assertEqual(await self.run_stage(), self.original)
+        self.assertEqual(self.saved["prose_audit"]["remaining"], 1)
+        self.saved = None
+        self.reject = False
+        self.timeout = True
+        self.calls.clear()
+        self.assertEqual(await self.run_stage(), self.original)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.saved["prose_audit"]["status"], "unverified")
+        self.assertEqual(e.accepted_candidate(self.saved), self.original)
+
+    async def test_uncertain_review_recovery_reuses_author(self):
+        self.cancel = True
+        with self.assertRaises(asyncio.CancelledError):
+            await self.run_stage()
+        unit = e.recoverable_unit(self.saved)
+        self.assertEqual(unit, self.m.REVIEW_KEY + "1")
+        with self.assertRaisesRegex(e.EditorialError, "explicit matching"):
+            await self.run_stage()
+        result = await self.run_stage(recovery=unit)
+        self.assertEqual(result["methods"], [])
+        self.assertEqual(self.calls.count("sigma_editorial_manuscriptedits"), 1)
+        self.assertEqual(self.calls.count("sigma_editorial_manuscriptreview"), 2)
+
+    async def test_incomplete_category_evidence_is_not_a_clear_certificate(self):
+        self.incomplete = True
+        result = await self.run_stage()
+        self.assertEqual(result["methods"], [])
+        self.assertEqual(self.saved["prose_audit"]["status"], "partial")
+        self.assertEqual(e.accepted_candidate(self.saved), result)
+
+    async def test_no_budget_no_dispatch_and_honest_unverified(self):
+        result = await self.run_stage(budget=1)
+        self.assertEqual(result, self.original)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.saved["prose_audit"]["status"], "unverified")
+
+    def test_large_manuscript_plan_reserves_comparison_capacity(self):
+        original = deepcopy(self.original)
+        original["sections"] += [
+            {
+                "heading": f"Detailed section {i}",
+                "paragraphs": [("A long independent passage of evidence. " * 250)],
+                "claim_ids": ["C1"],
+            }
+            for i in range(12)
+        ]
+        context = {"policy": "Preserve evidence.", "commission": {}, "disclosures": [],
+                   "local": True, "budget": 8}
+        groups = self.m.plan(original, context)
+        self.assertGreater(len(groups), 1)
+        self.assertLessEqual(len(groups), 4)
+        for group in groups:
+            packet = self.m.author_packet(original, group, context)
+            self.assertTrue(self.m.fits(packet, self.m.AUTHOR + context["policy"], self.m.ManuscriptEdits))
+            self.assertTrue(self.m.fits(self.m.review_packet(packet, original),
+                                       self.m.REVIEW + context["policy"], self.m.ManuscriptReview))

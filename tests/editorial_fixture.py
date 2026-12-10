@@ -54,7 +54,26 @@ class EditorialFixture:
             return None
         name = schema_name.removeprefix("sigma_editorial_")
         self.calls.append(schema_name)
-        if name == "diagnosis":
+        if name == "manuscriptedits":
+            result = {"edits": []}
+        elif name == "manuscriptreview":
+            from sigma import prose_policy
+
+            result = {
+                "fidelity": True,
+                "material_losses": [],
+                "quality": dict.fromkeys(
+                    ("comprehension", "progression", "economy", "naturalness", "persuasive_force"),
+                    "same",
+                ),
+                "categories": [
+                    {"category": category, "preference": "same", "before": [], "after": [],
+                     "introduced": [], "reason": "No observed defect."}
+                    for category in prose_policy.ANTIPATTERNS
+                ],
+                "reason": "The deterministic fixture retains the original manuscript.",
+            }
+        elif name == "diagnosis":
             rows = packet["rows"]
             if any(row.get("id") == "p1" and row.get("path") == ["title"] for row in rows):
                 self.section_ids = []
