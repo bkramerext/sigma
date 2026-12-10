@@ -213,29 +213,7 @@ jobs:
       - name: Mandatory strict production replay
         if: ${{ always() && matrix.shard == '5' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-strict-production-replay {0}
-        run: |
-          mkdir -p "$RUNNER_TEMP/inference-migration"
-          SIGMA_INFERENCE_EVIDENCE="$RUNNER_TEMP/inference-migration/openai-wire.json" \
-            uv run --locked --no-sync python tests/inference_replay_evidence.py
-      - name: Provider-neutral acceptance oracle and source sweep
-        if: ${{ always() && matrix.shard == '5' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/inference-migration"
-          uv run --locked --no-sync python tests/inference_acceptance_harness.py --self-test
-          git rev-parse HEAD > "$RUNNER_TEMP/inference-migration/checked-out-sha.txt"
-          # Matched identifiers only; never upload whole source lines or prompt bodies.
-          git grep -n -I -o -E 'api[.]openai[.]com|chatgpt[.]com|backend-api|openai_connection|model_dispatch|personal_inference|provider_endpoint|private_response_if_selected|_provider_structured|_call_provider|response[.]completed|response[.]failed|previous_response_id|json_schema|request_body_sha256|reserved_request_sha256|input_tokens_details|model_catalog|auth_context|cloud_credential|sponsored_auth_context|reserve_call|settle_call|reserve_before_dispatch|reasoning_effort|SIGMA_AI_MODEL|gpt-6[.]?[a-z0-9-]*' -- '*.py' '*.ts' '*.tsx' '*.js' '*.mjs' '*.sh' 'sigma' '*.yml' > "$RUNNER_TEMP/inference-migration/source-identifiers.txt"
-          wc -l "$RUNNER_TEMP/inference-migration/source-identifiers.txt"
-      - name: Upload sanitized inference migration evidence
-        if: ${{ always() && matrix.shard == '5' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: inference-migration-${{ github.sha }}
-          path: ${{ runner.temp }}/inference-migration/
-          if-no-files-found: error
-          retention-days: 14
+        run: uv run --locked --no-sync python tests/provider_replay.py
       - name: Upload per-shard test timing
         if: always()
         uses: actions/upload-artifact@v4

@@ -45,10 +45,51 @@ Coordinator arbitration. D owns acceptance fixtures, not production code.
 | I27 | chatgpt_auth.py:25 OpenAI resource, 709 disconnect; cloud_personal.py:10 `auth_context`; personal_browser.py, personal_browser_proxy.py:203 private socket connect | A1/B1/B4; existing provider authorization and private worker isolation, not the general Google SIGMA identity; retain scoped transport and disconnect semantics |
 | I28 | cli.py:194 `main`, research_batch.py:367 `run`; research_literature.py:351 `delivery` | B2/B3/C; CLI/batch and evidence-delivery entrypoints; inspect delegated execution rather than treating metadata lookup as an LLM call |
 
-Additional audit required: classify the full CI-generated source sweep,
-inspect all storage/export serializers and pricing/capability references,
-and each direct HTTP or SDK call that survives the scan. The above is a
-source-inspected migration seed, not an exhaustive negative assertion.
+| I29 | text_conversion.py:229 convert_text, 258 _convert_text, 419 auth_context, 486 Personal worker, 508 direct Responses; api.py:3343 text_conversion_view | B2/B4; format conversion across project/research blocks, Q&A and transcript, source digest recheck, independent funding, bounded JSON/SSE and accepted conversion provenance |
+| I30 | paper_preview_markdown.py:40 format_paper_preview, 55 papers._provider_structured; api.py:1517 | B3; separate preview conversion, exact paper binding and funding |
+| I31 | auth-poc/model_gateway.py:221 response, 252 direct Responses, verifies RPC key, expected account binding and model; auth-poc-container.yml and deploy/personal-shared.compose.yaml | A1/B1; despite directory name, actual isolated Personal worker gateway, preserve upstream native transport and secret boundary; no migration to main-process credentials |
+| I32 | research_sessions.py:23454 separate direct HTTP in reference compiler, streaming cap and Retry-After validation; same path also intercepts private dispatch | B2/B1; do not assume role transport migration covers compiler; preserve explicit bounded funding, error handling and frozen reference fallback |
+| I33 | projects.py:139 settings, 556 strategy provenance, 893 validate_pair, 1588 save settings; project_collaboration.py:1443 model_settings, 1512 save_settings; recents.py:440,539–568; global_research_settings.py:55,110,134 | B4/A3; persisted old model/effort, per-user collaborative selections, paper/session activity projections, strategy provenance; import without forcing removed-model validation |
+| I34 | prose_campaign.py:563 structured paper call, 742 campaign; prose_transfer.py:222 campaign, 242 auth_context, 295/322 runner.call; campaign variants | B3/C; explicitly invoked research/evaluation tools reuse paper transport; preserve frozen experiment provenance and do not treat as interactive product routing |
+| I35 | deployment_health.py:26 sponsored_auth_context; context_optimization/tokenization.py, diagnostics.py; research_metrics.py and session_observability.py | B4/B2; deployment health and model-specific token estimates are not generation; preserve provider-specific measurement and capability/funding readiness |
+| I36 | frontend/src/GlobalModelPill.tsx, GlobalSettingsDialog.tsx, LeanExplorerPage.tsx, model-display.ts, main.tsx; lean_explorer_dossiers.py and python_sandbox.py | A3/B4/C; all displayed and persisted effort/model references including Lean and computation context, not necessarily additional generation paths |
+
+### Executed repository-wide identifier sweep
+
+Artifact [16434060798](https://github.com/bkramerext/sigma/actions/runs/48605127356/artifacts/16434060798)
+from tested merge `83840c79ac931d582c8586be4f8916594ebe1e77`:
+2,871 matching identifier occurrences in 243 tracked files.
+Top-level classification: 82 src, 111 tests, 32 browser checks,
+6 frontend, 5 auth-poc, 3 sandbox-poc, 2 workflows, 1 docs,
+1 scripts. The 82 src matches include direct/delegated dispatch,
+pricing/schema/context/ledger, history/settings, evaluation and
+non-inference evidence/presentation. The auth-poc gateway is actual
+worker dispatch; the four auth-poc test files and sandbox-poc
+checks are fixtures/probes, not a new general product adapter.
+All matched literal OpenAI endpoint-bearing production files:
+agentic, chat, chatgpt_auth (authorization/resource), openai_connection
+(endpoint resolution), papers (two sites), research_curation_transport,
+research_sessions (two sites), rq_live_calibration, text_conversion,
+and auth-poc/model_gateway. Other endpoint matches are fixture,
+UI/help text or the scan's own regex. This scan is exact for the
+tracked patterns and file types, not a proof against dynamically
+constructed or differently named SDK calls.
+
+Remaining cross-cutting classification: all matched prose_campaign
+variants are research/evaluation harnesses and recorded-model
+references, not independent transport implementations; verify
+their delegated runner path on migration. RQ architecture, campaign,
+history, matched-run and evaluation helpers retain sealed admission
+and experimental comparator contracts. research_advancement,
+research_continuity, research_verification_observations,
+project_diagnostic_bundle and context_optimization diagnostics
+retain exact historical request identities; project_bundle,
+project_collaboration, recents, projects and global settings retain
+saved selection/provenance. tests/browser_checks and other fixtures
+must be retained as regression evidence, not migrated as production
+dispatch. Further exact per-consumer runtime coverage and broader
+SDK/dynamic endpoint audit remain necessary.
+
 On a checkout, start with:
 
 ```sh
@@ -136,15 +177,21 @@ ensure no accidental real funding connection. Record baseline and
 candidate SHAs, actual test commands, exit codes, exact synthetic
 wire digests or equivalent durable replay evidence, and comparison.
 Existing verify.yml runs provider_replay.py and curation transport.
-Coordinator authorized registration in message 20261210092502. The
-existing Part 5 replay now runs through a thin evidence wrapper that
-executes the unchanged strict replay main and captures only validated
-synthetic request digests, response status and content type from
-integration tapes. The source identifier sweep and oracle self-test
-run in the same shard. The artifact contains no raw prompts or responses.
-Generated digest values may vary across fresh runs because fixture IDs
-and clocks vary; strict replay equivalence is within each recorded run,
-not fabricated byte equality across different runs.
+Coordinator authorized registration in message 20261210092502. Initial
+Part 5 registration successfully generated evidence, but modifying
+verify.yml violated the pinned CI dispatch digest. Message
+20261210094002 authorized a separate workflow instead. Restore
+verify.yml byte-for-byte (blob d98a110d588d2ebc8599c28415f34e40c592a631)
+and retain all existing checks. The isolated inference-migration.yml
+workflow runs the unchanged strict replay main through a thin evidence
+wrapper capturing only validated synthetic request digests, response
+status and content type; source identifier sweep and oracle self-test
+are separate steps. Replay, process recovery, schema and curation
+checks run in an isolated network namespace with a sanitized environment.
+The artifact contains no raw prompts or responses. Generated digest
+values may vary across fresh runs because fixture IDs and clocks vary;
+strict replay equivalence is within each recorded run, not fabricated
+byte equality across different runs.
 
 ## Provider-neutral observation harness
 
@@ -199,9 +246,10 @@ responses do not waive actual production dispatch/admission/storage.
 
 ## Current evidence and gates
 
-- Source inspected at pinned baseline for 28 named seams. Complete
-  classification of the repository-wide identifier sweep and exact
-  per-consumer coverage remain outstanding.
+- Source inspected at pinned baseline for 36 named seams, with an
+  executed repository-wide identifier sweep and grouped classifications
+  above. Exact per-consumer runtime coverage and broader dynamic/SDK
+  discovery remain outstanding.
 - Standalone standard-library harness executed locally on original
   PR head: 15 fixture scenarios and 215 rejected mutations. This is
   oracle validation only. Ruff subsequently identified two lint and
@@ -222,9 +270,25 @@ responses do not waive actual production dispatch/admission/storage.
   No product code differed from pinned main at this head.
   [Ruff](https://github.com/bkramerext/sigma/actions/runs/48602933309)
   failed only on the new oracle, not production source.
-- Newly registered evidence wrapper and source sweep await exact-head
-  CI. Full per-fixture results and actual wire artifact not yet
-  obtained; no paid calls or deployment. Independent review pending.
+- Second PR head `c46f8d7312d8d6b0851f837ab217bd9dd09ec5d7`:
+  [Ruff](https://github.com/bkramerext/sigma/actions/runs/48605127335),
+  [browser](https://github.com/bkramerext/sigma/actions/runs/48605127322),
+  real PDF, Part 5 replay and source sweep all passed. Eight core
+  shards failed solely at the host/tooling step because of the pinned
+  workflow digest (tests/ci_rebalance_inventory.py:164). Restored
+  original workflow and moved registration to its own workflow;
+  no changes to guard or historical digest. New exact-head CI pending.
+- Downloaded and inspected actual [artifact 16434060798](https://github.com/bkramerext/sigma/actions/runs/48605127356/artifacts/16434060798).
+  Four recorded tapes, lengths 2, 2, 5, 6: 15 recorded exchanges
+  (14 successful, one 503; four SSE completions). First two tapes
+  contain identical exact request SHA-256 values:
+  `6f13ad7e419588e905e3d8fba55bf1661d27505c507d11521ae247a6de17da62`
+  and `d7a3f5912fc3503ca68131da06e569b48a8d4ee064e8a8a64a35e70bf3e46de9`.
+  The 503 and subsequent successful streamed retry share exact hash
+  `fcee3db1c9b8ebeb9d542e9d99f55e6350f8f3c3d1b4ee133bce919401dafbdb`.
+  This is observed synthetic wire evidence from production call paths,
+  not 15 independent production charges or evidence of Gemini.
+  Full current-head CI and independent review remain pending.
 - Coordinator provisionally approved shared seam per mailbox:
   opaque connection/model/effort, separate stable SIGMA and inference
   principal, project/funding binding, provider family distinct from
