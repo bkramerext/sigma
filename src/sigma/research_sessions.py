@@ -250,6 +250,10 @@ restrict_obligation_citations_to_supplied_context = (
     research_context_budget.restrict_obligation_citations_to_supplied_context
 )
 
+if TYPE_CHECKING:
+    from sigma.research_role_scheduler import AdmittedSelection
+
+
 CALL_LIMIT = 6
 # Only known, settled clipped responses may be retried automatically.
 MAX_CLIPPED_AUTO_RETRIES = 1
@@ -9060,10 +9064,6 @@ async def preview_bounded_arm(
     )
 
 
-if TYPE_CHECKING:
-    from sigma.research_role_scheduler import AdmittedSelection
-
-
 async def start_session(
     path: str,
     strategy_id: str,
@@ -9087,7 +9087,9 @@ async def start_session(
 
     preview_only = _bounded_preview is not None
     admitted = _admitted_selection is not None
-    if admitted and (preview_only or matched_arm_slot is not None):
+    if admitted and (
+        preview_only or matched_arm_slot is not None or _bounded_historical_restore is not None
+    ):
         raise ProjectError("Admitted research cannot use a bounded experimental slot.")
     if _bounded_queued_capture is not None and (preview_only or matched_arm_slot is None):
         raise ProjectError("Queued capture is reserved for an explicit live bounded slot")
@@ -9293,6 +9295,10 @@ async def start_session(
         credential = None
         identity = _admitted_selection.connection_id
         mode = "api_key"
+        if identity != expected_binding:
+            raise ProjectError(
+                "AI account or billing mode changed; review the connection before starting"
+            )
         config = {
             "available": True,
             "model": _admitted_selection.model,
@@ -9309,14 +9315,14 @@ async def start_session(
             credential = await auth_context()
         identity = credential["identity"]
         mode = credential["mode"]
+        if identity != expected_binding:
+            raise ProjectError(
+                "AI account or billing mode changed; review the connection before starting"
+            )
         config = (
             _bounded_arm_configuration(arm_marker)
             if arm_marker is not None
             else await configuration(view=view, context=credential)
-        )
-    if identity != expected_binding:
-        raise ProjectError(
-            "AI account or billing mode changed; review the connection before starting"
         )
     if not config["available"]:
         raise ProjectError(config["message"])
@@ -10071,6 +10077,8 @@ async def control_session(
                     if record["status"] in {"paused", "stopped", "completed", "ended", "failed"}:
                         return _public(record)
                     record["status"] = "paused"
+                    if admitted:
+                        record["stopped_at"] = _now()
                     record["message"] = (
                         "Paused by user. A dispatched provider request may still consume allowance."
                     )
