@@ -1,0 +1,178 @@
+"""Offline B4 pure contract tests; no credentials, provider or ledger access."""
+
+import unittest
+from dataclasses import replace
+from decimal import Decimal
+
+from sigma.provider_accounting import Tariff, maximum_liability, usage_cost
+from sigma.provider_routing import (
+    ConnectionOption,
+    ModelEvidence,
+    ReviewedCapability,
+    inventory_dto,
+    model_availability,
+    resolve_selection,
+    validate_choice,
+)
+
+
+class RoutingTests(unittest.TestCase):
+    def setUp(self):
+        self.personal = ConnectionOption("owner", "p", "chatgpt", "available", True)
+        self.gemini = ConnectionOption("owner", "g", "gemini", "available", True)
+        self.sponsor = ConnectionOption("owner", "s", "chatgpt_sponsored", "available", True)
+
+    def resolve(self, options, **changes):
+        args = {
+            "owner": "owner",
+            "options": tuple(options),
+            "requested": None,
+            "last_selected": {},
+            "sponsor_eligible": True,
+        }
+        args.update(changes)
+        return resolve_selection(**args)
+
+    def test_precedence_and_eligibility(self):
+        self.assertEqual(self.resolve([self.sponsor, self.gemini, self.personal]).effective, "p")
+        self.assertEqual(self.resolve([self.sponsor, self.gemini]).effective, "g")
+        self.assertEqual(self.resolve([self.sponsor]).effective, "s")
+        self.assertIsNone(self.resolve([self.sponsor], sponsor_eligible=False).effective)
+        self.assertIsNone(self.resolve([replace(self.gemini, authorized=False)]).effective)
+
+    def test_explicit_unavailable_never_switches(self):
+        unavailable = replace(self.gemini, health="temporarily_throttled")
+        result = self.resolve([self.personal, unavailable], requested="g")
+        self.assertEqual(result.requested, "g")
+        self.assertIsNone(result.effective)
+        self.assertIsNone(self.resolve([self.personal], requested="missing").effective)
+        self.assertEqual(self.resolve([self.personal, unavailable]).effective, "p")
+
+    def test_deterministic_multiple_accounts(self):
+        second = replace(self.gemini, connection_id="a")
+        self.assertEqual(self.resolve([self.gemini, second]).effective, "a")
+        self.assertEqual(
+            self.resolve([second, self.gemini], last_selected={"gemini": "g"}).effective, "g"
+        )
+        self.assertEqual(
+            self.resolve(
+                [second, replace(self.gemini, health="unavailable")],
+                last_selected={"gemini": "g"},
+            ).effective,
+            "a",
+        )
+        self.assertIsNone(self.resolve([second], requested="g").effective)
+
+    def test_forced_sponsor_cannot_escape_or_grant_eligibility(self):
+        self.assertEqual(
+            self.resolve([self.personal, self.sponsor], force_sponsored=True).effective, "s"
+        )
+        self.assertIsNone(
+            self.resolve([self.personal, self.sponsor], force_sponsored=True, requested="p").effective
+        )
+        self.assertIsNone(
+            self.resolve(
+                [self.personal, self.sponsor], force_sponsored=True, sponsor_eligible=False
+            ).effective
+        )
+
+    def test_foreign_and_duplicate_rejected(self):
+        with self.assertRaises(ValueError):
+            self.resolve([replace(self.gemini, owner="foreign")])
+        with self.assertRaises(ValueError):
+            self.resolve([self.gemini, self.gemini])
+
+    def test_dto_omits_authority_and_activation(self):
+        options = (self.personal, replace(self.gemini, project_id="cloud-project"), self.sponsor)
+        selection = self.resolve(options, sponsor_eligible=False)
+        dto = inventory_dto(
+            owner="owner",
+            options=options,
+            selection=selection,
+            revision="fixture",
+            sponsor_eligible=False,
+        )
+        self.assertNotIn("provider_ui_version", dto)
+        self.assertEqual(dto["connections"][1]["project_id"], "cloud-project")
+        self.assertEqual(dto["connections"][2]["availability"], "unavailable")
+        for row in dto["connections"]:
+            self.assertNotIn("owner", row)
+            self.assertNotIn("authorized", row)
+
+
+class CatalogTests(unittest.TestCase):
+    def test_reviewed_compatibility_and_access_separate(self):
+        model = ReviewedCapability("m", "M", (("high", "High"),), True, True)
+        evidence = ModelEvidence("m", True, False, "available")
+        self.assertEqual(model_availability(model, evidence, require_streaming=True), "advertised")
+        with self.assertRaises(ValueError):
+            validate_choice(model, evidence, "m", "high", require_streaming=True)
+        verified = replace(evidence, access_verified=True)
+        validate_choice(model, verified, "m", "high", require_streaming=True)
+        with self.assertRaises(ValueError):
+            validate_choice(model, verified, "m", "other", require_streaming=True)
+        self.assertEqual(
+            model_availability(
+                replace(model, structured_output=False), verified, require_streaming=True
+            ),
+            "unavailable",
+        )
+        self.assertEqual(
+            model_availability(
+                model, replace(verified, health="temporarily_throttled"), require_streaming=True
+            ),
+            "temporarily_throttled",
+        )
+        self.assertEqual(model_availability(model, verified, require_streaming=True), "available")
+
+
+class AccountingTests(unittest.TestCase):
+    def setUp(self):
+        self.tariff = Tariff("v1", Decimal(2), Decimal(10), Decimal(1), Decimal(10))
+
+    def cost(self, **changes):
+        fields = {
+            "input_tokens": 1_000_000,
+            "output_tokens": 100_000,
+            "cached_input_tokens": 500_000,
+            "reasoning_output_tokens": 50_000,
+        }
+        fields.update(changes)
+        return usage_cost(self.tariff, **fields)
+
+    def test_inclusive_child_counts(self):
+        self.assertEqual(self.cost(), Decimal("2.5"))
+        self.assertEqual(self.cost(reasoning_output_tokens=None), Decimal("2.5"))
+        self.assertEqual(self.cost(cached_input_tokens=0), Decimal(3))
+        self.assertEqual(maximum_liability(self.tariff, 1_000_000, 100_000), Decimal(3))
+
+    def test_unknown_invalid_and_zero(self):
+        for changes in (
+            {"input_tokens": None},
+            {"cached_input_tokens": None},
+            {"cached_input_tokens": 1_000_001},
+            {"reasoning_output_tokens": -1},
+            {"output_tokens": True},
+            {"output_tokens": 0},
+        ):
+            self.assertIsNone(self.cost(**changes))
+        self.assertEqual(
+            self.cost(
+                input_tokens=0, output_tokens=0, cached_input_tokens=0, reasoning_output_tokens=0
+            ),
+            Decimal(0),
+        )
+        with self.assertRaises(ValueError):
+            maximum_liability(None, 1, 1)
+        with self.assertRaises(ValueError):
+            maximum_liability(self.tariff, 1, 0)
+        with self.assertRaises(ValueError):
+            Tariff("bad", Decimal("NaN"), Decimal(1))
+
+    def test_maximum_includes_more_expensive_child_rate(self):
+        tariff = Tariff("v2", Decimal(2), Decimal(10), Decimal(3), Decimal(12))
+        self.assertEqual(maximum_liability(tariff, 1_000_000, 100_000), Decimal("4.2"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,176 @@
+"""Pure B4 inventory routing and reviewed model metadata; no provider I/O.
+
+These are credential-free inventory projections, not the trusted B1 dispatch
+binding. Only a verified server-side owner may supply inventory rows.
+"""
+
+from dataclasses import dataclass
+from typing import Literal
+
+Kind = Literal["chatgpt", "gemini", "chatgpt_sponsored"]
+Health = Literal["available", "unavailable", "temporarily_throttled"]
+Availability = Literal["available", "advertised", "unavailable", "temporarily_throttled"]
+_ORDER = ("chatgpt", "gemini", "chatgpt_sponsored")
+
+
+@dataclass(frozen=True)
+class ConnectionOption:
+    owner: str
+    connection_id: str
+    kind: Kind
+    health: Health
+    authorized: bool
+    account_label: str | None = None
+    project_id: str | None = None
+
+
+@dataclass(frozen=True)
+class Selection:
+    requested: str | None
+    effective: str | None
+    reason: str | None
+
+
+def resolve_selection(
+    *,
+    owner: str,
+    options: tuple[ConnectionOption, ...],
+    requested: str | None,
+    last_selected: dict[Kind, str],
+    sponsor_eligible: bool,
+    force_sponsored: bool = False,
+) -> Selection:
+    """Resolve a NEW operation only; not a retry or resumed admitted attempt."""
+    if not owner or len(options) > 64:
+        raise ValueError("Invalid connection inventory")
+    by_id = {}
+    for option in options:
+        if (
+            option.owner != owner
+            or not option.connection_id
+            or option.connection_id in by_id
+            or option.kind not in _ORDER
+            or option.health not in ("available", "unavailable", "temporarily_throttled")
+        ):
+            raise ValueError("Invalid connection inventory")
+        by_id[option.connection_id] = option
+
+    def eligible(option: ConnectionOption) -> bool:
+        return (
+            option.authorized
+            and option.health == "available"
+            and (option.kind != "chatgpt_sponsored" or sponsor_eligible)
+            and (not force_sponsored or option.kind == "chatgpt_sponsored")
+        )
+
+    if requested is not None:
+        option = by_id.get(requested)
+        if option is not None and eligible(option):
+            return Selection(requested, requested, None)
+        return Selection(requested, None, "explicit_connection_unavailable")
+    for kind in _ORDER:
+        ids = sorted(
+            option.connection_id
+            for option in options
+            if option.kind == kind and eligible(option)
+        )
+        if ids:
+            preferred = last_selected.get(kind)
+            return Selection(None, preferred if preferred in ids else ids[0], None)
+    return Selection(None, None, "no_eligible_connection")
+
+
+def inventory_dto(
+    *,
+    owner: str,
+    options: tuple[ConnectionOption, ...],
+    selection: Selection,
+    revision: str,
+    sponsor_eligible: bool,
+    force_sponsored: bool = False,
+) -> dict:
+    """Version-one shape, deliberately without the production activation marker."""
+    if not revision or any(option.owner != owner for option in options):
+        raise ValueError("Invalid inventory projection")
+    connections = []
+    for option in options:
+        available = (
+            option.authorized
+            and (option.kind != "chatgpt_sponsored" or sponsor_eligible)
+            and (not force_sponsored or option.kind == "chatgpt_sponsored")
+        )
+        row = {
+            "connection_id": option.connection_id,
+            "provider": option.kind,
+            "availability": option.health if available else "unavailable",
+        }
+        if option.account_label is not None:
+            row["account_label"] = option.account_label
+        if option.kind == "gemini" and option.project_id is not None:
+            row["project_id"] = option.project_id
+        connections.append(row)
+    result = {
+        "revision": revision,
+        "mode": "auto" if selection.requested is None else "explicit",
+        "requested_connection_id": selection.requested,
+        "effective_connection_id": selection.effective,
+        "connections": connections,
+    }
+    if selection.reason is not None:
+        result["unavailable_reason"] = selection.reason
+    return result
+
+
+@dataclass(frozen=True)
+class ReviewedCapability:
+    model_id: str
+    label: str
+    efforts: tuple[tuple[str, str], ...]
+    structured_output: bool
+    streaming: bool
+    relative_cost: str | None = None
+
+
+@dataclass(frozen=True)
+class ModelEvidence:
+    model_id: str
+    advertised: bool
+    access_verified: bool
+    health: Health
+
+
+def model_availability(
+    capability: ReviewedCapability, evidence: ModelEvidence, *, require_streaming: bool
+) -> Availability:
+    """Discovery is not an inference probe or a grant of dispatch authority."""
+    if (
+        capability.model_id != evidence.model_id
+        or not capability.structured_output
+        or (require_streaming and not capability.streaming)
+        or not capability.efforts
+    ):
+        return "unavailable"
+    if evidence.health == "temporarily_throttled":
+        return "temporarily_throttled"
+    if evidence.health == "unavailable":
+        return "unavailable"
+    if evidence.access_verified:
+        return "available"
+    return "advertised" if evidence.advertised else "unavailable"
+
+
+def validate_choice(
+    capability: ReviewedCapability,
+    evidence: ModelEvidence,
+    model_id: str,
+    effort: str,
+    *,
+    require_streaming: bool,
+) -> None:
+    if (
+        model_id != capability.model_id
+        or effort not in {identifier for identifier, _ in capability.efforts}
+        or model_availability(capability, evidence, require_streaming=require_streaming)
+        != "available"
+    ):
+        raise ValueError("Selected model or Thinking level is not verified available")

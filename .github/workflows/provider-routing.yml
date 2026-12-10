@@ -1,0 +1,28 @@
+name: Offline provider routing helpers
+
+on:
+  pull_request:
+    paths:
+      - 'src/sigma/provider_routing.py'
+      - 'src/sigma/provider_accounting.py'
+      - 'tests/test_provider_routing_1340.py'
+      - '.github/workflows/provider-routing.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  helpers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run pure routing and pricing contracts without network
+        run: |
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+            PATH="$PATH" PYTHONPATH="$PWD/src" python tests/test_provider_routing_1340.py
