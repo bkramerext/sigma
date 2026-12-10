@@ -132,9 +132,9 @@ class _ObservedStream(httpx2.AsyncByteStream):
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         async for chunk in self.response.aiter_bytes():
-            self.capture.body.extend(chunk)
-            if len(self.capture.body) > self.capture.limits.max_response_bytes:
+            if len(chunk) > self.capture.limits.max_response_bytes - len(self.capture.body):
                 raise ProjectError("Vertex response exceeds configured limit.")
+            self.capture.body.extend(chunk)
             yield chunk
         self.capture.eof = True
 
@@ -306,8 +306,24 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
                 invalid_terminal = True
                 continue
             if "usageMetadata" in event:
-                usage = vertex_usage(event)
-                usage_invalid = usage_invalid or usage.invalid
+                current = vertex_usage(event)
+                # A later cumulative observation cannot erase an earlier
+                # contradiction or silently reduce already reported counts.
+                pairs = (
+                    (usage.input_tokens, current.input_tokens),
+                    (usage.output_tokens, current.output_tokens),
+                    (usage.cached_input_tokens, current.cached_input_tokens),
+                    (usage.reasoning_output_tokens, current.reasoning_output_tokens),
+                )
+                usage_invalid = (
+                    usage_invalid
+                    or current.invalid
+                    or any(
+                        prior is not None and new is not None and new < prior
+                        for prior, new in pairs
+                    )
+                )
+                usage = current
             if "responseId" in event:
                 observed_id = event["responseId"]
                 if (
@@ -336,9 +352,12 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
                 if not isinstance(candidate, dict):
                     invalid_terminal = True
                     continue
+                index = candidate.get("index", 0)
+                if type(index) is not int or index != 0:
+                    invalid_terminal = True
                 finish = candidate.get("finishReason")
-                if finish:
-                    if not isinstance(finish, str) or reason is not None:
+                if "finishReason" in candidate:
+                    if not isinstance(finish, str) or not finish or reason is not None:
                         invalid_terminal = True
                     else:
                         reason = finish
