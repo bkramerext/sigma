@@ -159,3 +159,40 @@ transport parity and atomic worker admission; Gemini connection metadata is
 scoped under the vault lock, but no selectable model is fabricated without
 reviewed Vertex capability and pricing. The project execution/lease fence
 and operator secret rotation contract remain activation gates.
+
+
+## Detached project admission fence
+
+The proposed lock sequence extends the approved vault→auth→ledger fence
+to provider lifecycle→project file→collaboration DB→auth DB→ledger. No
+await inside the project/auth/ledger critical section. It uses the real
+project file mutex, collaboration BEGIN IMMEDIATE, current membership,
+immutable project identity, exact run reservation and runner hash, bound
+research lease (when shared), and refuses deletion/expired/mismatched
+leases. Paper respects current per-run execution reservation and any live
+project lease. The exact canonical workspace-relative project locator and
+job kind must match the active durable ledger row. No history model/funding
+pin, no missing legacy reservation fallback. Domain integration still must
+supply exact execution identity and verify lock order against all actual
+call sites; inactive legacy routes unchanged. The detached fixtures and
+code are not yet verified by CI.
+
+## Detached actual sponsored fixture and monetary precision
+
+Offline fixture exercises real signed-in auth, cached verified model metadata
+(no network), scoped preference and route, real project fence and ledger,
+credential/mode/owner mismatches and logout before/after claim. Exact integer
+ratio nano-dollar conversion uses upward liability and downward cap rounding
+independent of Decimal context, with bounded SQLite integers. Legacy REAL
+projections no longer divide using ambient Decimal precision. Absent/None
+openai_mode is omitted from historical binding JSON, preserving old digests.
+The fixture is authored but not yet CI verified.
+
+Reconciled on main 3ec07e8; preserved landed explicit-mode serializer and
+binding behavior. New sponsored route explicitly binds api_key; no default
+plan activation until enforceable cap evidence. Research operation/job/run
+IDs must agree; optional trusted scheduler attempt ID is preserved for
+Blue's RoleIdentity. Existing isolated low-level fixtures retain no-project
+fence only for compatibility; domain RouteResolver requires execution.
+Pinned local Ruff/Pyright and complete checkout are unavailable in the
+connector environment, so CI is the execution gate for this increment.

@@ -1,7 +1,7 @@
 """Actual auth-DB and Gemini credential fencing for B4 (not activated).
 
 The verified browser proof is transient server memory; never persisted by
-this module. Vault -> auth DB -> ledger is the lock order.
+this module. Vault -> project execution -> auth DB -> ledger is the lock order.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -18,6 +18,8 @@ from sigma import cloud_auth, cloud_research, cloud_workspaces, gemini_connectio
 from sigma.inference_adapter import AttemptReceipt, CredentialLease, InferenceBinding, WireAdmission
 from sigma.projects import ProjectError
 from sigma.provider_admission import AdmissionPolicy, FencedQuota, finish_intent, reserve_intent
+
+ProjectFence = Callable[[], AbstractContextManager[None]]
 
 
 @dataclass(frozen=True, repr=False)
@@ -175,9 +177,12 @@ class GeminiAttemptAuthority:
         self,
         browser: BrowserAuthority,
         policy: Callable[[WireAdmission, cloud_auth.Principal], AdmissionPolicy],
+        *,
+        project_fence: ProjectFence = nullcontext,
     ) -> None:
         self._browser = browser
         self._policy = policy
+        self._project_fence = project_fence
 
     def _principal(self, binding: InferenceBinding) -> cloud_auth.Principal:
         verified = BrowserAuthority.verify(self._browser.proof)
@@ -238,7 +243,11 @@ class GeminiAttemptAuthority:
         async with gemini_connection.service_for_verified_principal(
             principal, browser_binding=self._browser.proof
         ) as service:
-            with service.dispatch_fence(expected) as fresh, role_fence(self._browser) as live:
+            with (
+                service.dispatch_fence(expected) as fresh,
+                self._project_fence(),
+                role_fence(self._browser) as live,
+            ):
                 if not _matches(binding, fresh):
                     raise ProjectError("Gemini credential binding changed.")
                 policy = self._policy(wire, live.principal)

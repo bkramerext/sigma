@@ -12,7 +12,7 @@ from __future__ import annotations
 import hmac
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 
 from sigma import (
     ai_store,
@@ -28,7 +28,7 @@ from sigma.openai_connection import AuthContext, sponsored_auth_context
 from sigma.projects import ProjectError
 from sigma.provider_admission import AdmissionPolicy, finish_intent, reserve_intent
 from sigma.provider_inventory import opaque_connection_id, openai_scope
-from sigma.provider_lifecycle import BrowserAuthority, locked_quota, role_fence
+from sigma.provider_lifecycle import BrowserAuthority, ProjectFence, locked_quota, role_fence
 from sigma.provider_routing import CatalogScope, ConnectionOption, Kind
 
 
@@ -135,16 +135,22 @@ class OpenAIAttemptAuthority:
         self,
         browser: BrowserAuthority,
         policy: Callable[[WireAdmission, cloud_auth.Principal], AdmissionPolicy],
+        *,
+        project_fence: ProjectFence = nullcontext,
     ) -> None:
         self.browser = browser
         self.policy = policy
+        self.project_fence = project_fence
 
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         workspace = _verified_workspace(self.browser)
         kind = _kind(binding)
         if kind == "chatgpt_sponsored":
-            if cloud_sponsor.inference_provider() != "api_key":
-                raise ProjectError("Sponsored ChatGPT plan transport awaits adapter parity.")
+            if (
+                binding.effective_openai_mode() != "api_key"
+                or cloud_sponsor.inference_provider() != "api_key"
+            ):
+                raise ProjectError("Sponsored ChatGPT plan transport awaits verified bounds.")
             context = await sponsored_auth_context(workspace.subject_hash)
         else:
             context = await cloud_personal.auth_context(workspace.subject_hash)
@@ -167,10 +173,14 @@ class OpenAIAttemptAuthority:
         if lease.binding != binding:
             raise ProjectError("Provider credential binding changed.")
         kind = _kind(binding)
-        if kind != "chatgpt_sponsored" or cloud_sponsor.inference_provider() != "api_key":
+        if (
+            kind != "chatgpt_sponsored"
+            or binding.effective_openai_mode() != "api_key"
+            or cloud_sponsor.inference_provider() != "api_key"
+        ):
             raise ProjectError("Selected plan transport awaits adapter parity.")
         async with credential_fence(self.browser, kind) as fresh:
-            with role_fence(self.browser) as live:
+            with self.project_fence(), role_fence(self.browser) as live:
                 token = lease.credential.get("token")
                 if (
                     not isinstance(token, str)
