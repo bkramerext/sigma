@@ -11,6 +11,7 @@ import httpx
 from sigma.inference_adapter import (
     AttemptReceipt,
     CredentialLease,
+    IncompleteInference,
     InferenceBinding,
     Limits,
     UsageObservation,
@@ -112,6 +113,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
         claims = []
         receipts = []
+        observed = []
         started = asyncio.Event()
         release = asyncio.Event()
 
@@ -137,15 +139,226 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 limits=LIMITS,
                 authority=authority,
                 transport=httpx.MockTransport(handle),
+                on_observation=observed.append,
             )
         )
         await asyncio.wait_for(started.wait(), 2)
         with self.assertRaisesRegex(ProjectError, "Duplicate attempt"):
-            await dispatch_openai(prepared, limits=LIMITS, authority=authority)
+            await dispatch_openai(
+                prepared, limits=LIMITS, authority=authority, on_observation=observed.append
+            )
         self.assertEqual(receipts, [])
+        self.assertEqual(observed, [])
         release.set()
         self.assertEqual(await first, RAW)
         self.assertEqual(receipts, [AttemptReceipt("terminal", openai_usage(RAW), 200)])
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(observed[0].claim_id, claims[0])
+        self.assertEqual(observed[0].receipt, receipts[0])
+
+    async def test_incomplete_observation_after_settlement(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+        observed = []
+
+        def observe(observation):
+            authority.finish.assert_awaited_once()
+            observed.append(observation)
+
+        async def handle(_request):
+            return httpx.Response(
+                200,
+                headers={"x-request-id": "req-synthetic"},
+                json={
+                    **RAW,
+                    "status": "incomplete",
+                    "incomplete_details": {"reason": "max_output_tokens"},
+                    "output": [
+                        {"type": "message", "content": [{"type": "output_text", "text": "partial"}]}
+                    ],
+                },
+            )
+
+        with self.assertRaises(IncompleteInference) as caught:
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+                on_observation=observe,
+            )
+        self.assertEqual(caught.exception.partial_text, "partial")
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(observed[0].receipt.state, "terminal")
+        self.assertEqual(observed[0].request_sha256, prepared.admission.body_sha256)
+        self.assertEqual(observed[0].provider_request_id, "req-synthetic")
+        self.assertIsNone(observed[0].response_bytes)
+        self.assertNotIn(CREDENTIAL["token"], repr(observed[0]))
+
+    async def test_stream_incomplete_is_not_success(self):
+        prepared = prepare_openai(BINDING, {**PAYLOAD, "stream": True}, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+        observed = []
+        events = [
+            {"type": "response.created", "sequence_number": 0, "response": {"id": "r1"}},
+            {"type": "response.output_text.delta", "sequence_number": 1, "delta": "partial"},
+            {
+                "type": "response.incomplete",
+                "sequence_number": 2,
+                "response": {
+                    **RAW,
+                    "id": "r1",
+                    "status": "incomplete",
+                    "incomplete_details": {"reason": "max_output_tokens"},
+                },
+            },
+        ]
+        body = "".join("data: " + json.dumps(event) + "\n\n" for event in events).encode()
+
+        async def handle(_request):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+        with self.assertRaises(IncompleteInference) as caught:
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+                on_observation=observed.append,
+            )
+        self.assertEqual(caught.exception.partial_text, "partial")
+        self.assertEqual(observed[0].receipt.state, "terminal")
+        self.assertEqual(observed[0].receipt.usage, openai_usage(RAW))
+
+        # A terminal-like frame with corrupt JSON or conflicting trailing
+        # bytes cannot establish a proven incomplete response.
+        for invalid in (body[:-10], body + b"data: {bad}\n\n", body + b"data: {"):
+            with self.subTest(invalid=invalid[-20:]):
+                authority.reset_mock()
+                observed.clear()
+
+                async def corrupt(_request, invalid=invalid):
+                    return httpx.Response(
+                        200, headers={"content-type": "text/event-stream"}, content=invalid
+                    )
+
+                with self.assertRaises((ProjectError, ValueError)) as failure:
+                    await dispatch_openai(
+                        prepared,
+                        limits=LIMITS,
+                        authority=authority,
+                        transport=httpx.MockTransport(corrupt),
+                        on_observation=observed.append,
+                    )
+                self.assertNotIsInstance(failure.exception, IncompleteInference)
+                self.assertEqual(observed[0].receipt.state, "unknown")
+
+    async def test_observer_only_after_confirmed_claim(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+        observed = []
+
+        async def handle(_request):
+            return httpx.Response(200, json=RAW)
+
+        transport = httpx.MockTransport(handle)
+        authority.before_dispatch.side_effect = ProjectError("Duplicate attempt")
+        with self.assertRaisesRegex(ProjectError, "Duplicate"):
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=transport,
+                on_observation=observed.append,
+            )
+        self.assertEqual(observed, [])
+        authority.finish.assert_awaited_once()
+        authority.reset_mock()
+
+        async def commit_then_cancel(*_args):
+            raise asyncio.CancelledError
+
+        authority.before_dispatch.side_effect = commit_then_cancel
+        with self.assertRaises(asyncio.CancelledError):
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=transport,
+                on_observation=observed.append,
+            )
+        self.assertEqual(observed, [])
+        authority.finish.assert_awaited_once()
+        self.assertEqual(
+            authority.finish.await_args.args[2], authority.before_dispatch.await_args.args[2]
+        )
+        authority.reset_mock()
+        authority.before_dispatch.side_effect = None
+        await dispatch_openai(
+            prepared,
+            limits=LIMITS,
+            authority=authority,
+            transport=transport,
+            on_observation=observed.append,
+        )
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(observed[0].claim_id, authority.before_dispatch.await_args.args[2])
+
+    async def test_selected_credential_excluded_from_exact_wire(self):
+        for token in ("non-pattern-secret-942", 'escaped-"secret"-942'):
+            with self.subTest(escaped='"' in token):
+                authority = AsyncMock()
+                authority.resolve.return_value = CredentialLease(
+                    BINDING, {**CREDENTIAL, "token": token}
+                )
+                prepared = prepare_openai(
+                    BINDING, {**PAYLOAD, "input": [{"content": f"Evidence {token}"}]}, LIMITS
+                )
+                sends = []
+                observed = []
+
+                async def handle(request, sends=sends):
+                    sends.append(request)
+                    return httpx.Response(200, json=RAW)
+
+                with self.assertRaisesRegex(ProjectError, "credential is present") as caught:
+                    await dispatch_openai(
+                        prepared,
+                        limits=LIMITS,
+                        authority=authority,
+                        transport=httpx.MockTransport(handle),
+                        on_observation=observed.append,
+                    )
+                self.assertNotIn(token, str(caught.exception))
+                authority.before_dispatch.assert_not_awaited()
+                authority.finish.assert_not_awaited()
+                self.assertEqual(sends, [])
+                self.assertEqual(observed, [])
+
+    async def test_observer_failure_preserves_provider_error(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+
+        def broken(_observation):
+            raise RuntimeError("private observer error")
+
+        async def handle(request):
+            raise httpx.ReadError("provider transport loss", request=request)
+
+        with self.assertRaisesRegex(httpx.ReadError, "provider transport loss"):
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+                on_observation=broken,
+            )
+        authority.finish.assert_awaited_once()
+        self.assertEqual(authority.finish.await_args.args[1].state, "unknown")
 
     async def test_exact_wire_and_settlement(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
@@ -193,6 +406,11 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         authority = AsyncMock()
         authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
         started = asyncio.Event()
+        observed = []
+
+        def broken(observation):
+            observed.append(observation)
+            raise RuntimeError("private observer error")
 
         async def handle(_request):
             started.set()
@@ -205,6 +423,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 limits=LIMITS,
                 authority=authority,
                 transport=httpx.MockTransport(handle),
+                on_observation=broken,
             )
         )
         await asyncio.wait_for(started.wait(), 2)
@@ -212,6 +431,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
         authority.finish.assert_awaited_once_with(BINDING, AttemptReceipt("unknown"), ANY)
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(observed[0].receipt.state, "unknown")
 
     async def test_personal_worker_no_fallback(self):
         binding = replace(BINDING, kind="chatgpt", funding="personal")

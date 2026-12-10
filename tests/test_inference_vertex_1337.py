@@ -13,12 +13,13 @@ from pydantic_ai import ModelRequest
 from pydantic_ai.exceptions import ModelConnectionError
 from pydantic_ai.messages import SystemPromptPart
 
-from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits
+from sigma.inference_adapter import CredentialLease, IncompleteInference, InferenceBinding, Limits
 from sigma.inference_vertex import (
     NativeContinuation,
     SemanticTurn,
     VertexCapability,
     dispatch_vertex,
+    dispatch_vertex_raw,
     semantic_messages,
 )
 from sigma.projects import ProjectError
@@ -261,8 +262,10 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.last_receipt.state, "unknown")
 
     async def test_stream_non_stop_terminal(self):
-        with self.assertRaises(ProjectError):
+        with self.assertRaises(IncompleteInference) as caught:
             await self._stream(self._frames(reason="MAX_TOKENS"))
+        self.assertEqual(caught.exception.reason, "MAX_TOKENS")
+        self.assertEqual(caught.exception.partial_text, '{"result":"ok"}')
         self.assertEqual(self.last_receipt.state, "terminal")
         self.assertEqual(self.last_receipt.usage.output_tokens, 40)
 
@@ -363,6 +366,117 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
             )
         authority.resolve.assert_not_awaited()
         authority.before_dispatch.assert_not_awaited()
+
+    async def test_raw_schema_preserves_domain_normalization(self):
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, {"access_token": "synthetic"})
+        observed = []
+        schema = Answer.model_json_schema()
+
+        def observe(observation):
+            authority.finish.assert_awaited_once()
+            observed.append(observation)
+
+        async def handle(request):
+            body = json.loads(request.content)
+            config = body["generationConfig"]
+            native = config.get("responseJsonSchema") or config.get("responseSchema")
+            self.assertEqual(native["required"], ["result"])
+            self.assertEqual(native["properties"]["result"]["type"].lower(), "string")
+            self.assertEqual(config["responseMimeType"], "application/json")
+            return httpx2.Response(
+                200,
+                headers={"x-request-id": "req-vertex"},
+                json={
+                    "responseId": "raw-receipt",
+                    "modelVersion": BINDING.model,
+                    "candidates": [
+                        {
+                            "content": {"role": "model", "parts": [{"text": '{"result":42}'}]},
+                            "finishReason": "STOP",
+                        }
+                    ],
+                },
+            )
+
+        raw = await dispatch_vertex_raw(
+            BINDING,
+            capability=CAPABILITY,
+            messages=semantic_messages(HISTORY),
+            json_schema=schema,
+            schema_name="Answer",
+            limits=LIMITS,
+            authority=authority,
+            transport=httpx2.MockTransport(handle),
+            on_observation=observe,
+        )
+        with self.assertRaises(ValidationError):
+            Answer.model_validate_json(raw)
+        normalized = Answer.model_validate({"result": str(json.loads(raw)["result"])})
+        self.assertEqual(normalized.result, "42")
+        self.assertEqual(observed[0].receipt.state, "terminal")
+        self.assertEqual(
+            observed[0].request_sha256, authority.before_dispatch.await_args.args[0].body_sha256
+        )
+        self.assertIsNone(observed[0].response_bytes)
+
+    async def test_vertex_denied_claim_has_no_observation(self):
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, {"access_token": "synthetic"})
+        authority.before_dispatch.side_effect = ProjectError("Duplicate attempt")
+        observed = []
+        sends = []
+
+        async def handle(request):
+            sends.append(request)
+            return httpx2.Response(200, json={})
+
+        with self.assertRaises(ProjectError):
+            await dispatch_vertex(
+                BINDING,
+                capability=CAPABILITY,
+                messages=semantic_messages(HISTORY),
+                schema=Answer,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx2.MockTransport(handle),
+                on_observation=observed.append,
+            )
+        self.assertEqual(observed, [])
+        self.assertEqual(sends, [])
+        authority.finish.assert_awaited_once()
+        self.assertEqual(
+            authority.finish.await_args.args[2], authority.before_dispatch.await_args.args[2]
+        )
+
+    async def test_vertex_selected_credential_excluded_before_claim(self):
+        for token in ("non-pattern-secret-942", 'escaped-"secret"-942'):
+            with self.subTest(escaped='"' in token):
+                authority = AsyncMock()
+                authority.resolve.return_value = CredentialLease(BINDING, {"access_token": token})
+                sends = []
+                observed = []
+
+                async def handle(request, sends=sends):
+                    sends.append(request)
+                    return httpx2.Response(200, json={})
+
+                with self.assertRaisesRegex(ProjectError, "credential is present") as caught:
+                    await dispatch_vertex(
+                        BINDING,
+                        capability=CAPABILITY,
+                        messages=semantic_messages([SemanticTurn("user", f"Evidence {token}")]),
+                        schema=Answer,
+                        limits=LIMITS,
+                        authority=authority,
+                        transport=httpx2.MockTransport(handle),
+                        on_observation=observed.append,
+                    )
+                self.assertNotIn(token, str(caught.exception))
+                authority.before_dispatch.assert_not_awaited()
+                authority.finish.assert_not_awaited()
+                self.assertEqual(sends, [])
+                self.assertEqual(observed, [])
 
     async def test_vertex_single_deadline(self):
         authority = AsyncMock()
