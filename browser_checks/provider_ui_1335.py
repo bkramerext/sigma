@@ -1,0 +1,525 @@
+"""Mock-only provider header and Gemini lifecycle acceptance for #1335."""
+
+import os
+import re
+from urllib.parse import urlparse
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import expect, sync_playwright
+
+BASE_URL = os.environ.get("SIGMA_BROWSER_BASE_URL", "http://127.0.0.1:5173").rstrip("/")
+FIXTURE_URL = os.environ.get("SIGMA_BROWSER_FIXTURE_URL", "http://127.0.0.1:8001").rstrip("/")
+
+
+def forward_api(route):
+    headers = dict(route.request.headers)
+    headers["origin"] = os.environ.get("SIGMA_BROWSER_REQUEST_ORIGIN", BASE_URL)
+    route.fulfill(
+        response=route.fetch(url=route.request.url.replace(BASE_URL, FIXTURE_URL), headers=headers)
+    )
+
+
+personal = {
+    "connection_id": "personal-fixture",
+    "provider": "chatgpt",
+    "availability": "available",
+}
+sponsored = {
+    "connection_id": "sponsored-fixture",
+    "provider": "chatgpt_sponsored",
+    "availability": "available",
+}
+state = {
+    "revision": 1,
+    "selected": personal["connection_id"],
+    "mode": "auto",
+    "connections": [personal, sponsored],
+    "scenario": "single",
+    "attempt": 0,
+    "inventory_failure": False,
+    "preference_conflict": False,
+    "catalog_failure_after_commit": False,
+    "catalog_failure": False,
+    "capability": True,
+    "session_generation": "fixture-session-a",
+    "selection_uncertain": False,
+}
+calls = []
+preferences = {}
+catalog_revisions = {}
+late_starts = []
+late_confirms = []
+receipts = {}
+
+
+def inventory():
+    return {
+        "provider_ui_version": 1,
+        "revision": str(state["revision"]),
+        "mode": state["mode"],
+        "requested_connection_id": state["selected"] if state["mode"] == "explicit" else None,
+        "effective_connection_id": state["selected"],
+        "connections": state["connections"],
+    }
+
+
+def model_catalog(connection_id):
+    if connection_id == personal["connection_id"]:
+        models = [
+            {
+                "id": "personal-model",
+                "label": "Personal model",
+                "availability": "available",
+                "efforts": [{"id": "high", "label": "High"}],
+            }
+        ]
+    else:
+        efforts = [
+            {"id": "dynamic-a", "label": "Dynamic A"},
+            {"id": "dynamic-b", "label": "Dynamic B"},
+        ]
+        models = [
+            {
+                "id": "fixture-gemini-a",
+                "label": "Fixture Gemini A",
+                "availability": "available",
+                "relative_cost": "$",
+                "efforts": efforts,
+            },
+            {
+                "id": "fixture-gemini-b",
+                "label": "Fixture Gemini B",
+                "availability": "available",
+                "relative_cost": "$$",
+                "efforts": efforts,
+            },
+            {
+                "id": "fixture-throttled",
+                "label": "Temporarily throttled",
+                "availability": "temporarily_throttled",
+                "efforts": efforts,
+            },
+        ]
+    selected = preferences.get(connection_id, (models[0]["id"], models[0]["efforts"][0]["id"]))
+    return {
+        "connection_id": connection_id,
+        "revision": str(catalog_revisions.get(connection_id, 0)),
+        "models": models,
+        "selected_model_id": selected[0],
+        "selected_thinking_id": selected[1],
+    }
+
+
+def provider_api(route):
+    path = urlparse(route.request.url).path.removeprefix("/api/ai/")
+    body = route.request.post_data_json if route.request.method != "GET" else None
+    calls.append((path, body))
+    if "/operations/" in path:
+        operation_id = path.rsplit("/", 1)[1]
+        result = receipts.get(operation_id, {"operation_id": operation_id, "status": "unknown"})
+        route.fulfill(json=result)
+        return
+    if path == "providers":
+        if state["inventory_failure"]:
+            route.fulfill(status=503, json={"detail": "fixture unavailable"})
+            return
+        result = inventory()
+    elif path == "providers/select":
+        operation_id = body["operation_id"]
+        assert operation_id not in receipts
+        assert body["expected_revision"] == str(state["revision"])
+        if state["selection_uncertain"]:
+            receipts[operation_id] = {"operation_id": operation_id, "status": "pending"}
+            route.fulfill(status=503, json={"detail": "fixture outcome unknown"})
+            return
+        receipts[operation_id] = {"operation_id": operation_id, "status": "applied"}
+        if body["connection_id"] is None:
+            state.update(selected=personal["connection_id"], mode="auto")
+        else:
+            assert body["connection_id"] in {c["connection_id"] for c in state["connections"]}
+            state.update(selected=body["connection_id"], mode="explicit")
+        state["revision"] += 1
+        result = inventory()
+    elif path.startswith("providers/"):
+        _, connection_id, action = path.split("/")
+        if action == "preferences":
+            operation_id = body["operation_id"]
+            assert operation_id not in receipts
+            assert body["expected_revision"] == str(catalog_revisions.get(connection_id, 0))
+            if state["preference_conflict"]:
+                state["preference_conflict"] = False
+                # A concurrent preference update advances the revision; this
+                # operation is durably rejected, not a lost applied response.
+                preferences[connection_id] = (body["model_id"], body["thinking_id"])
+                catalog_revisions[connection_id] = catalog_revisions.get(connection_id, 0) + 1
+                receipts[operation_id] = {"operation_id": operation_id, "status": "rejected"}
+                route.fulfill(status=409, json={"detail": "fixture CAS conflict"})
+                return
+            receipts[operation_id] = {"operation_id": operation_id, "status": "applied"}
+            preferences[connection_id] = (body["model_id"], body["thinking_id"])
+            catalog_revisions[connection_id] = catalog_revisions.get(connection_id, 0) + 1
+            if state["catalog_failure_after_commit"]:
+                state["catalog_failure_after_commit"] = False
+                state["catalog_failure"] = True
+        else:
+            assert action == "models"
+            if state["catalog_failure"]:
+                route.fulfill(status=503, json={"detail": "fixture catalog unavailable"})
+                return
+        result = model_catalog(connection_id)
+    elif path == "gemini/start":
+        assert body == {}
+        assert route.request.headers["content-type"].startswith("application/json")
+        state["attempt"] += 1
+        result = {
+            "attempt_id": f"attempt-{state['attempt']}",
+            "authorization_url": "https://accounts.google.com/o/oauth2/v2/auth?fixture=1",
+        }
+        if state["scenario"] == "late_start":
+            late_starts.append((route, result))
+            return
+    elif path == "gemini/status":
+        assert body["attempt_id"] == f"attempt-{state['attempt']}"
+        result = {
+            "status": "authorizing" if state["scenario"] == "waiting" else "project_selection",
+            "pending_id": f"pending-{state['attempt']}",
+            "account_label": "fixture-b@example.invalid"
+            if state["scenario"] == "multiple"
+            else "fixture-a@example.invalid",
+        }
+    elif path == "gemini/projects":
+        assert body["pending_id"] == f"pending-{state['attempt']}"
+        projects = [{"project_id": "sample-project-a", "display_name": "Sample A"}]
+        if state["scenario"] == "multiple":
+            projects.append({"project_id": "sample-project-b", "display_name": "Sample B"})
+        elif state["scenario"] == "manual":
+            projects = []
+        result = {
+            "projects": projects,
+            "discovery_status": "unavailable" if state["scenario"] == "manual" else "complete",
+            "manual_allowed": True,
+            "confirmation_required": True,
+        }
+    elif path == "gemini/cancel":
+        assert body in (
+            {"attempt_id": f"attempt-{state['attempt']}"},
+            {"pending_id": f"pending-{state['attempt']}"},
+        )
+        result = {"cancelled": True, "remote_revoked": False}
+    elif path == "gemini/confirm":
+        operation_id = body["operation_id"]
+        assert operation_id not in receipts
+        assert body["pending_id"] == f"pending-{state['attempt']}"
+        assert body["location"] == "global"
+        connection = {
+            "connection_id": "gemini-fixture",
+            "provider": "gemini",
+            "account_label": "fixture-a@example.invalid",
+            "project_id": body["project_id"],
+            "availability": "available",
+        }
+        result = {
+            **connection,
+            "location": "global",
+            "status": "connected",
+            "validation": {"iam": "verified"},
+        }
+        if state["scenario"] == "late_confirm":
+            late_confirms.append((route, result))
+            return
+        receipts[operation_id] = {
+            "operation_id": operation_id,
+            "status": "applied",
+            "connection_id": connection["connection_id"],
+        }
+        state["connections"] = [personal, sponsored, connection]
+        state["revision"] += 1
+    elif path == "gemini/disconnect":
+        operation_id = body["operation_id"]
+        assert operation_id not in receipts
+        assert body["connection_id"] == "gemini-fixture"
+        receipts[operation_id] = {"operation_id": operation_id, "status": "applied"}
+        state["connections"] = [personal, sponsored]
+        state.update(selected=personal["connection_id"], mode="auto")
+        state["revision"] += 1
+        result = {"disconnected": True, "remote_revoked": False}
+    else:
+        raise AssertionError(path)
+    route.fulfill(json=result)
+
+
+def count(path):
+    return sum(name == path for name, _ in calls)
+
+
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(
+        executable_path=os.environ.get(
+            "SIGMA_BROWSER_EXECUTABLE",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ),
+        headless=True,
+    )
+    page = browser.new_page(viewport={"width": 1280, "height": 850})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    # No external provider navigation or inference traffic.
+    page.add_init_script("window.open = () => null;")
+    page.route("https://accounts.google.com/**", lambda route: route.abort())
+    page.route("**/api/**", forward_api)
+
+    def cloud_status(route):
+        response = route.fetch(url=route.request.url.replace(BASE_URL, FIXTURE_URL))
+        result = response.json()
+        if state["capability"]:
+            result["provider_ui_version"] = 1
+        result["provider_session_generation"] = state["session_generation"]
+        route.fulfill(response=response, json=result)
+
+    page.route("**/api/cloud-auth/status", cloud_status)
+    page.route(re.compile(r"/api/ai/providers(?:/.*)?$"), provider_api)
+    page.route("**/api/ai/gemini/**", provider_api)
+    page.route("**/api/projects/research-presence?*", lambda route: route.fulfill(status=204))
+    page.goto(BASE_URL)
+    pill = page.get_by_role("combobox", name="Provider · ChatGPT", exact=True)
+    expect(pill).to_be_visible()
+    pill.click()
+    menu = page.get_by_role("listbox", name="Provider", exact=True)
+    expect(menu.get_by_role("option", name="Claude · Not yet supported")).to_be_disabled()
+    menu.get_by_role("option", name="Gemini", exact=True).focus()
+    page.keyboard.press("ArrowDown")
+    # Disabled Claude is skipped even when it is adjacent in the menu.
+    expect(menu.get_by_role("option", name="Disconnect ChatGPT", exact=True)).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(pill).to_be_focused()
+
+    def open_gemini():
+        pill.click()
+        menu.get_by_role("option", name="Gemini", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Connect to Gemini")
+        expect(dialog).to_be_visible()
+        dialog.get_by_role("button", name="Choose Google account", exact=True).click()
+        return dialog
+
+    dialog = open_gemini()
+    expect(dialog.get_by_role("combobox", name="Google Cloud project")).to_have_attribute(
+        "data-value", "sample-project-a"
+    )
+    expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
+    assert count("gemini/confirm") == 0
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_have_count(0)
+    expect(pill).to_be_focused()
+    assert ("gemini/cancel", {"pending_id": "pending-1"}) in calls
+    assert state["selected"] == personal["connection_id"]
+
+    state["scenario"] = "multiple"
+    dialog = open_gemini()
+    expect(dialog.get_by_text("Google account: fixture-b@example.invalid")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_disabled()
+    dialog.get_by_role("combobox", name="Google Cloud project").click()
+    page.get_by_role("option", name="Sample B (sample-project-b)").click()
+    expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert count("gemini/confirm") == 0
+
+    state["scenario"] = "waiting"
+    dialog = open_gemini()
+    expect(dialog.get_by_text("Waiting for Google account authorization…")).to_be_visible()
+    expect(dialog.get_by_role("link", name="Open Google account chooser")).to_be_visible()
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert ("gemini/cancel", {"attempt_id": "attempt-3"}) in calls
+
+    state["scenario"] = "late_start"
+    with page.expect_request("**/api/ai/gemini/start"):
+        dialog = open_gemini()
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_have_count(0)
+    late_route, late_result = late_starts.pop()
+    with page.expect_request("**/api/ai/gemini/cancel"):
+        late_route.fulfill(json=late_result)
+    assert count("gemini/confirm") == 0
+
+    state["scenario"] = "manual"
+    dialog = open_gemini()
+    expect(dialog.get_by_text("Google Cloud project discovery is not permitted.")).to_be_visible()
+    dialog.get_by_role("checkbox", name="Enter project ID manually").check()
+    dialog.get_by_role("textbox", name="Google Cloud project ID").fill("../invalid")
+    expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_disabled()
+    dialog.get_by_role("textbox", name="Google Cloud project ID").fill("manual-project")
+    dialog.get_by_role("button", name="Connect", exact=True).click()
+    expect(dialog).to_have_count(0)
+    gemini_pill = page.get_by_role("combobox", name="Provider · Gemini", exact=True)
+    expect(gemini_pill).to_be_visible()
+    expect(gemini_pill).to_contain_text("manual-project")
+    assert count("gemini/confirm") == 1
+    model = page.locator(".home-account-grid .global-model-pill")
+    expect(model).to_contain_text("Fixture Gemini A")
+    expect(model).to_contain_text("Dynamic A")
+    state["preference_conflict"] = True
+    model.focus()
+    page.keyboard.press("ArrowDown")
+    expect(model).to_contain_text("Dynamic B")
+    expect(
+        page.get_by_text("Model preference could not be confirmed. Check the saved selection.")
+    ).to_be_visible()
+    model.click(position={"x": 10, "y": 5})
+    confirmation = page.get_by_role("group", name="Confirm higher model cost")
+    expect(confirmation).to_be_visible()
+    confirmation.get_by_role("button", name="Confirm", exact=True).click()
+    expect(model).to_contain_text("Fixture Gemini B")
+    assert preferences["gemini-fixture"] == ("fixture-gemini-b", "dynamic-b")
+
+    # A committed preference followed by an unavailable catalog is a
+    # read-only recovery case, not an unresolved mutation. Keep inventory
+    # revision constant so a component remount cannot mask this regression.
+    inventory_revision = state["revision"]
+    preference_path = "providers/gemini-fixture/preferences"
+    previous_writes = count(preference_path)
+    state["catalog_failure_after_commit"] = True
+    model.focus()
+    page.keyboard.press("ArrowDown")
+    expect(
+        page.get_by_text(
+            "Model preference saved; catalog unavailable. Retry to read the saved selection."
+        )
+    ).to_be_visible()
+    expect(model).to_be_disabled()
+    assert state["revision"] == inventory_revision
+    assert count(preference_path) == previous_writes + 1
+    assert preferences["gemini-fixture"] == ("fixture-gemini-b", "dynamic-a")
+    state["catalog_failure"] = False
+    page.locator(".global-model-error").get_by_role("button", name="Retry").click()
+    expect(model).to_contain_text("Dynamic A")
+    expect(model).to_be_enabled()
+    assert count(preference_path) == previous_writes + 1
+
+    for width in (390, 320, 1280):
+        page.set_viewport_size({"width": width, "height": 850})
+        gemini_pill.click()
+        expect(menu).to_be_visible()
+        assert menu.evaluate(
+            "m => m.getBoundingClientRect().right <= innerWidth && m.getBoundingClientRect().left >= 0"
+        )
+        page.keyboard.press("Escape")
+
+    gemini_pill.click()
+    menu.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(pill).to_be_visible()
+    expect(model).to_contain_text("Personal model")
+    pill.click()
+    menu.get_by_role("option", name="Disconnect Gemini", exact=True).click()
+    nonselected = page.get_by_role("dialog", name="Disconnect Gemini?")
+    expect(nonselected).to_contain_text("manual-project")
+    nonselected.get_by_role("button", name="Cancel", exact=True).click()
+    expect(nonselected).to_have_count(0)
+    pill.click()
+    menu.get_by_role("option", name="Gemini · manual-project", exact=True).click()
+    expect(gemini_pill).to_be_visible()
+    expect(model).to_contain_text("Fixture Gemini B")
+    gemini_pill.click()
+    menu.get_by_role("option", name="Disconnect Gemini", exact=True).click()
+    disconnect = page.get_by_role("dialog", name="Disconnect Gemini?")
+    expect(disconnect).to_be_visible()
+    disconnect.get_by_role("button", name="Disconnect", exact=True).click()
+    expect(pill).to_be_visible()
+    expect(model).to_contain_text("Personal model")
+    assert count("gemini/disconnect") == 1
+    pill.click()
+    menu.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    sponsor_pill = page.get_by_role("combobox", name="Provider · ChatGPT Sponsored", exact=False)
+    expect(sponsor_pill).to_be_visible()
+    expect(sponsor_pill.locator(".sponsored-allowance-inline")).to_be_visible()
+    sponsor_pill.click()
+    menu.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(pill).to_be_visible()
+    pill.click()
+    menu.get_by_role("option", name="Use automatic selection", exact=True).click()
+    expect(pill).to_be_visible()
+    assert state["mode"] == "auto"
+    state["inventory_failure"] = True
+    page.reload()
+    expect(page.get_by_text("Provider status unavailable", exact=True)).to_be_visible()
+    expect(model).to_have_count(0)
+    assert page.get_by_role("combobox", name="Provider · ChatGPT", exact=True).count() == 0
+    # Recover through the same explicit refresh event used by the UI. The
+    # status summary can disappear as soon as any authoritative read succeeds.
+    with page.expect_request(re.compile(r"/api/ai/providers$")):
+        page.get_by_label("Provider status unavailable", exact=True).click()
+    expect(page.get_by_text("Provider status unavailable", exact=True)).to_be_visible()
+    state["inventory_failure"] = False
+    page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+    expect(pill).to_be_visible()
+
+    # Losing a previously advertised marker is not authoritative legacy.
+    state["capability"] = False
+    page.evaluate("window.dispatchEvent(new Event('sigma-cloud-auth-refresh'))")
+    expect(page.get_by_text("Provider status unavailable", exact=True)).to_be_visible()
+    expect(model).to_have_count(0)
+    state["capability"] = True
+    page.evaluate("window.dispatchEvent(new Event('sigma-cloud-auth-refresh'))")
+    expect(pill).to_be_visible()
+
+    # A late confirm from the old session must not select a connection in
+    # the newly mounted session. Server fixtures never transfer that grant.
+    state["scenario"] = "late_confirm"
+    dialog = open_gemini()
+    expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
+    select_count = count("providers/select")
+    with page.expect_request("**/api/ai/gemini/confirm"):
+        dialog.get_by_role("button", name="Connect", exact=True).click()
+    state["session_generation"] = "fixture-session-b"
+    page.evaluate("window.dispatchEvent(new Event('sigma-cloud-auth-refresh'))")
+    expect(dialog).to_have_count(0)
+    expect(pill).to_be_visible()
+    late_route, late_result = late_confirms.pop()
+    # Browser abort may already have cancelled this HTTP exchange.
+    try:
+        late_route.fulfill(json=late_result)
+    except PlaywrightError as error:
+        if not any(
+            message in str(error).lower()
+            for message in (
+                "invalid interceptionid",
+                "invalid interception id",
+                "request is already handled",
+                "request was canceled",
+                "request was cancelled",
+            )
+        ):
+            raise
+        print(f"Old-session confirmation response discarded by browser: {error}")
+    expect(model).to_contain_text("Personal model")
+    assert count("providers/select") == select_count
+    assert state["selected"] == personal["connection_id"]
+
+    # 503 might be a lost response to a committed operation; a later GET
+    # is not proof of settlement. Keep the old session fenced.
+    state["selection_uncertain"] = True
+    pill.click()
+    menu.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    expect(page.get_by_text(re.compile("Provider change outcome is unresolved"))).to_be_visible()
+    expect(model).to_have_count(0)
+    select_count = count("providers/select")
+    operation_id = next(key for key, value in receipts.items() if value["status"] == "pending")
+    state["selection_uncertain"] = False
+    page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+    expect(page.get_by_text(re.compile("Provider change outcome is unresolved"))).to_be_visible()
+    assert count("providers/select") == select_count
+    page.reload()
+    expect(page.get_by_text("Provider status unavailable", exact=True)).to_be_visible()
+    expect(model).to_have_count(0)
+    # Delayed commit after response loss and an earlier read; only the
+    # matching applied receipt permits adoption of the changed inventory.
+    state.update(selected=sponsored["connection_id"], mode="explicit")
+    state["revision"] += 1
+    receipts[operation_id]["status"] = "applied"
+    page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+    expect(sponsor_pill).to_be_visible()
+    assert count("providers/select") == select_count
+    assert not errors, errors
+    browser.close()
+
+print("PASS provider UI mock acceptance; no provider calls.")

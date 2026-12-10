@@ -1,0 +1,54 @@
+/** UI-facing logical contract; HTTP adapter belongs at the agreed API boundary. */
+export type ProviderKind = 'chatgpt' | 'chatgpt_sponsored' | 'gemini';
+export type Connection = {
+  connection_id: string; provider: ProviderKind; account_label?: string; project_id?: string;
+  availability: 'available' | 'unavailable' | 'temporarily_throttled';
+};
+export type Inventory = {
+  provider_ui_version?: 1; revision: string; mode: 'auto' | 'explicit';
+  requested_connection_id: string | null; effective_connection_id: string | null;
+  unavailable_reason?: string; connections: Connection[];
+};
+export const providerKinds = ['chatgpt', 'chatgpt_sponsored', 'gemini', 'claude'] as const;
+export const providerLabels = { chatgpt: 'ChatGPT', chatgpt_sponsored: 'ChatGPT Sponsored', gemini: 'Gemini', claude: 'Claude' } as const;
+export function effectiveConnection(inventory: Inventory): Connection | undefined {
+  // The server is the only authority for effective selection. Do not resolve
+  // auto precedence here, and never turn unavailable explicit into auto.
+  if (inventory.mode === 'explicit' && inventory.requested_connection_id !== inventory.effective_connection_id) return undefined;
+  return inventory.connections.find(c => c.connection_id === inventory.effective_connection_id && c.availability === 'available');
+}
+export type ProjectDiscovery = {
+  pending_id: string; account_label: string; projects: { project_id: string; label: string }[];
+  discovery_status: 'ready' | 'empty' | 'discovery_denied' | 'truncated' | 'error';
+  manual_allowed: boolean;
+};
+export function preselectedProject(discovery: ProjectDiscovery): string {
+  return discovery.discovery_status === 'ready' && discovery.projects.length === 1 ? discovery.projects[0].project_id : '';
+}
+export function canConfirmProject(discovery: ProjectDiscovery, project: string, manual: boolean): boolean {
+  if (manual) return discovery.manual_allowed && /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project);
+  return (discovery.discovery_status === 'ready' || discovery.discovery_status === 'truncated') && discovery.projects.some(p => p.project_id === project);
+}
+export type Effort = { id: string; label: string };
+export type Model = {
+  id: string; label: string; efforts: Effort[]; relative_cost?: string;
+  availability: 'available' | 'advertised' | 'unavailable' | 'temporarily_throttled';
+};
+export type Catalog = {
+  connection_id: string; revision: string; models: Model[];
+  selected_model_id: string | null; selected_thinking_id: string | null;
+};
+export function eligibleModels(catalog: Catalog): Model[] {
+  return catalog.models.filter(m => m.availability === 'available' && m.efforts.length > 0);
+}
+export function compatibleEffort(model: Model, current: string | null): string | null {
+  return model.efforts.find(e => e.id === current)?.id ?? model.efforts[0]?.id ?? null;
+}
+export function catalogMatches(catalog: Catalog, connection: Connection): boolean {
+  return catalog.connection_id === connection.connection_id;
+}
+export function isHigherCost(current: Model | undefined, next: Model): boolean {
+  const tier = (m?: Model) => m?.relative_cost && /^[$]{1,3}$/.test(m.relative_cost) ? m.relative_cost.length : null;
+  const before = tier(current), after = tier(next);
+  return before !== null && after !== null && after > before;
+}
