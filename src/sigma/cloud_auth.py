@@ -2124,9 +2124,16 @@ def status(request: Request, response: Response):
             "personal_chatgpt_notice_preview": personal_chatgpt_notice_preview,
         }
     account = None
+    provider_epoch = None
     if principal is not None:
         try:
             raw = _raw_session(request, cfg)
+            if (
+                raw
+                and principal.role in {"member", "admin"}
+                and not principal.subject.startswith(("local-admin:", "mock:"))
+            ):
+                provider_epoch = _provider_session_generation(raw)
             if raw and principal.role in {"member", "admin"}:
                 renewed = None
                 with _db(cfg) as db:
@@ -2194,11 +2201,7 @@ def status(request: Request, response: Response):
         "local_setup_missing": local_setup_missing,
         "authenticated": principal is not None,
         "user": principal.public() if principal else None,
-        "provider_session_generation": (
-            verified_provider_session_generation(_raw_session(request, cfg))
-            if principal is not None
-            else None
-        ),
+        "provider_session_generation": provider_epoch,
         "account": account,
         "admin_contact_email": cfg.admin_contact_email if cfg.enabled and not cfg.error else None,
         "target": "local" if cfg.local else "hosted" if cfg.enabled else "local",

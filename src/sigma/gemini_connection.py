@@ -193,12 +193,19 @@ class GeminiService:
         if state is None:
             return {
                 "version": 1,
+                "browser_epoch_version": 2,
                 "client_id": self._config.client_id,
                 "accounts": {},
                 "connections": {},
             }
         if state.get("version") != 1 or state.get("client_id") != self._config.client_id:
             raise _fail("configuration_changed", "Gemini authorization configuration has changed.")
+        if state.get("browser_epoch_version") != 2:
+            # Old ephemeral records were bound to a rotating cookie proof.
+            # Do not accept them under a different binding algorithm.
+            for key in ("flow", "pending", "attempt"):
+                state.pop(key, None)
+            state["browser_epoch_version"] = 2
         return state
 
     def _write(self, state: dict[str, Any]) -> None:

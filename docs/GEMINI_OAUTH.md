@@ -142,7 +142,7 @@ The 512-record owner cap fails closed rather than evicting live replay protectio
 records expire after 31 days, beyond the 30-day absolute login lifetime. A busy,
 unknown or storage failure must remain unresolved in the UI. Proof renewal does
 not change the verified session epoch; new login/window adoption does. Pre-upgrade
-pending OAuth flows may require a fresh connection attempt; confirmed connections
+pending OAuth flows are invalidated locally and require a fresh attempt; confirmed connections
 and historical project artifacts remain unchanged. Disconnect affects only future
 authorization, never accepted project history. No live activation is established by
 these offline tests.
