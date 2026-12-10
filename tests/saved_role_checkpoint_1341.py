@@ -52,7 +52,8 @@ from sigma.provider_project_fence import (
 )
 
 
-async def run(*, interrupt: bool = False) -> None:
+async def run(*, interrupt: bool = False, clean_resume: bool = False) -> None:
+    assert not (interrupt and clean_resume)
     scheduler_fixture = AdmittedScheduler()
     ledger = AdmissionTests()
     try:
@@ -123,6 +124,8 @@ async def run(*, interrupt: bool = False) -> None:
             routes: list[tuple[scheduler.RoleIdentity, InferenceBinding]] = []
             physical: list[str] = []
             third_sent = asyncio.Event()
+            before_third = asyncio.Event()
+            resume_ready = False
             never = asyncio.Event()
 
             def credential(binding):
@@ -303,6 +306,10 @@ async def run(*, interrupt: bool = False) -> None:
 
             async def select_role(identity):
                 nonlocal selected
+                if clean_resume and len(routes) == 2 and not resume_ready:
+                    before_third.set()
+                    await never.wait()
+                    raise AssertionError("Stopped route preflight must not continue")
                 template = second if len(routes) == 1 else first
                 selected = replace(
                     template,
@@ -330,12 +337,13 @@ async def run(*, interrupt: bool = False) -> None:
                 patch.object(research_role_ingress, "dispatch_vertex_raw", vertex_role_transport),
                 patch.object(rs, "configuration", side_effect=AssertionError("Legacy model")),
             ):
-                if interrupt:
+                if interrupt or clean_resume:
                     worker = asyncio.create_task(
                         scheduler.run_admitted_portfolio(view.path, operation, select_role)
                     )
                     try:
-                        await asyncio.wait_for(third_sent.wait(), 10)
+                        boundary = before_third if clean_resume else third_sent
+                        await asyncio.wait_for(boundary.wait(), 10)
                         stopped = await rs.control_session(view.path, operation, "stop")
                         assert stopped["status"] == "stopped"
                         try:
@@ -344,14 +352,43 @@ async def run(*, interrupt: bool = False) -> None:
                             pass
                         else:
                             raise AssertionError("Stopped worker did not cancel")
-                        try:
+                        if interrupt:
+                            try:
+                                await scheduler.run_admitted_portfolio(
+                                    view.path, operation, select_role
+                                )
+                            except ProjectError as exc:
+                                assert "explicit attempt reconciliation" in str(exc)
+                            else:
+                                raise AssertionError("Uncertain attempt was replayed")
+                        else:
+                            # This Stop won before a third route returned or a
+                            # durable claim existed. Only the accepted pair is saved.
+                            before = rs._read(view.path, operation)
+                            assert len(before["artifacts"]) == 1
+                            assert len(before["steps"]) == len(routes) == len(physical) == 2
+                            assert all(step["status"] == "completed" for step in before["steps"])
+                            accepted_rows = {
+                                binding.attempt_id: ledger.rows(binding.attempt_id)
+                                for _, binding in routes
+                            }
+                            with ledger.transaction() as db:
+                                assert db.execute(
+                                    "SELECT COUNT(*) FROM provider_attempts_v1"
+                                ).fetchone()[0] == 2
+                            queued = await scheduler.prepare_admitted_resume(view.path, operation)
+                            assert queued["status"] == "queued"
+                            after = rs._read(view.path, operation)
+                            for key in ("steps", "artifacts", "call_limit", "calls_used"):
+                                assert before[key] == after[key]
+                            # A new resolver invocation must select a new binding;
+                            # it cannot redispatch either accepted physical attempt.
+                            resume_ready = True
                             await scheduler.run_admitted_portfolio(
                                 view.path, operation, select_role
                             )
-                        except ProjectError as exc:
-                            assert "explicit attempt reconciliation" in str(exc)
-                        else:
-                            raise AssertionError("Uncertain attempt was replayed")
+                            for attempt_id, rows in accepted_rows.items():
+                                assert ledger.rows(attempt_id) == rows
                     finally:
                         if not worker.done():
                             worker.cancel()
@@ -633,6 +670,8 @@ async def run(*, interrupt: bool = False) -> None:
             ]
             if interrupt:
                 print("PASS stopped scheduler unknown hold, no replay, recipient continuation")
+            elif clean_resume:
+                print("PASS clean preclaim Stop, actual admitted Resume, no replay, transfer")
             else:
                 print(
                     "PASS actual scheduler, project fence, B3 checkpoint and fresh recipient payer"
@@ -654,3 +693,4 @@ async def _denied(resolve, binding) -> bool:
 if __name__ == "__main__":
     asyncio.run(run())
     asyncio.run(run(interrupt=True))
+    asyncio.run(run(clean_resume=True))
