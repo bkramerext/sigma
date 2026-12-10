@@ -5436,6 +5436,22 @@ def _validate_editorial_checkpoint(
     return attempts_total
 
 
+def _valid_section_attempts(
+    work: Mapping[str, Any], sections: Mapping[str, Any]
+) -> dict[str, Any]:
+    attempts = work.get("section_attempts")
+    if not isinstance(attempts, dict):
+        return {}
+    canonical_keys = {str(number) for number in range(1, MAX_LONG_PAPER_SECTIONS + 1)}
+    return {
+        key: attempt
+        for key, attempt in attempts.items()
+        if key in canonical_keys
+        and (key in sections or work.get("validated_draft") is not None)
+        and paper_inference.valid_attempt_metadata(attempt)
+    }
+
+
 def _load_work(path: str) -> dict[str, Any] | None:
     # The reset receipt is authoritative until another Play is accepted;
     # stale disk checkpoints must not resurrect the previous generation.
@@ -5977,20 +5993,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
     ):
         value.pop("plan_attempt")
     if "section_attempts" in value:
-        attempts = value["section_attempts"]
-        value["section_attempts"] = (
-            {
-                key: attempt
-                for key, attempt in attempts.items()
-                if (key in sections or value.get("validated_draft") is not None)
-                and isinstance(key, str)
-                and key.isdigit()
-                and 1 <= int(key) <= MAX_LONG_PAPER_SECTIONS
-                and paper_inference.valid_attempt_metadata(attempt)
-            }
-            if isinstance(attempts, dict)
-            else {}
-        )
+        value["section_attempts"] = _valid_section_attempts(value, sections)
     proofreading = value.get("proofreading")
     if proofreading is not None:
         if (
@@ -12997,6 +13000,18 @@ def _provider_input_text(input_value: Any, schema_name: str, max_input_bytes: in
     return input_text
 
 
+def _stage_section_attempt(
+    candidate: dict[str, Any], section_key: str, usage: Mapping[str, Any]
+) -> None:
+    attempt = usage.get("accepted_attempt")
+    attempts = dict(candidate.get("section_attempts", {}))
+    attempts.pop(section_key, None)
+    if isinstance(attempt, dict) and paper_inference.valid_attempt_metadata(attempt):
+        attempts[section_key] = dict(attempt)
+    if attempts or "section_attempts" in candidate:
+        candidate["section_attempts"] = attempts
+
+
 async def _generate_long_draft(
     package: dict[str, Any],
     binding: Mapping[str, Any],
@@ -14285,12 +14300,7 @@ or document markup."""
             "section_drafts": {**saved_sections, section_key: payload},
             "provider_calls": calls,
         }
-        attempt = section_usage.get("accepted_attempt")
-        if paper_inference.valid_attempt_metadata(attempt):
-            candidate["section_attempts"] = {
-                **state.get("section_attempts", {}),
-                section_key: dict(attempt),
-            }
+        _stage_section_attempt(candidate, section_key, section_usage)
         try:
             save_state(candidate)
         except (OSError, ProjectError) as exc:
@@ -16646,6 +16656,14 @@ def _save_one_shot_attempt(work: dict[str, Any], accepted_attempt: dict[str, str
         work["one_shot_attempt"] = dict(accepted_attempt)
 
 
+def _accepted_authoring_provenance(work: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        key: work[key]
+        for key in ("one_shot_attempt", "plan_attempt", "section_attempts")
+        if work.get(key)
+    }
+
+
 async def _generate_impl(
     path: str,
     expected_binding: str | None = None,
@@ -18140,11 +18158,7 @@ async def _generate_impl(
                 "progress_run_id": run_id,
                 "rewind_origin": work.get("rewind_origin"),
                 **_planning_provenance(work),
-                **{
-                    key: work[key]
-                    for key in ("one_shot_attempt", "plan_attempt", "section_attempts")
-                    if work.get(key)
-                },
+                **_accepted_authoring_provenance(work),
                 "generation_elapsed_seconds": whole_elapsed(),
                 "long_form": long_form,
                 "include_research_details": include_research_details,
