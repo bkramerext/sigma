@@ -100,13 +100,25 @@ jobs:
               for formula in formulas:
                   assert formula.replace("\x04", "\\") in fixed
               Path("/tmp/sigma-style-smoke/paper-9-control-leq-recovered.pdf").write_bytes(pdf)
+              # Recompile from the archived Report source, then back again.
+              restored = canonical_tex(fixed, "report")
+              academic_tex, academic_pdf, academic_receipt = await compile_style(restored, "academic")
+              assert academic_receipt["page_count"] >= 1
+              assert canonical_tex(academic_tex, "academic") == actual_case
+              assert academic_tex.count("SIGMA REPORT STYLE MATH v4") == 2
+              for formula in formulas:
+                  assert formula.replace("\x04", "\\") in academic_tex
+              Path("/tmp/sigma-style-smoke/paper-9-academic-recovered.pdf").write_bytes(academic_pdf)
+              again, _, _ = await compile_style(canonical_tex(academic_tex, "academic"), "report")
+              assert again == fixed
               unrepairable = actual_case.replace("[U+0004]leq", "[U+0005]leq")
-              try:
-                  await compile_style(unrepairable, "report")
-              except ProjectError as exc:
-                  assert "possible printed math commands" in str(exc), str(exc)
-              else:
-                  raise AssertionError("Unknown control placeholder was accepted")
+              for style in ("report", "academic"):
+                  try:
+                      await compile_style(unrepairable, style)
+                  except ProjectError as exc:
+                      assert "possible printed math commands" in str(exc), str(exc)
+                  else:
+                      raise AssertionError("Unknown control placeholder was accepted")
               bad = canonical.replace(
                   r"\texttt{\textbackslash{}frac\{1\}\{2\}}",
                   r"\textbackslash{}frac\{1\}\{2\}",

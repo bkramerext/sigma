@@ -244,6 +244,49 @@ def test_report_layout_failure_categories_are_private_and_checkpoint_retry_is_lo
             raise AssertionError("An incomplete checkpoint must not trigger authoring")
 
 
+def test_cosmetic_style_warnings_are_reviewable() -> None:
+    import asyncio
+
+    from sigma import paper_restyle, papers
+    from sigma.projects import ProjectError
+
+    canonical = "\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n"
+    raw_box = r"Underfull \hbox (badness 10000) in paragraph PRIVATE"
+    raw_glyph = "Missing character: PRIVATE"
+
+    def compile_fixture(tex, **kwargs):
+        kwargs["diagnostics"].append(raw_box)
+        return b"%PDF-fixture"
+
+    with (
+        patch.object(papers, "_compile_pdf", side_effect=compile_fixture),
+        patch.object(papers, "_pdf_text_bounds_diagnostics", return_value=(1, [])),
+    ):
+        for style in ("academic", "report"):
+            _, _, receipt = asyncio.run(paper_restyle.compile_style(canonical, style))
+            generation = {"layout_status": "needs_review", "layout_warnings": ["canonical"]}
+            paper_restyle.record_styled_layout(generation, receipt)
+            assert generation["publication_status"] == "needs_review"
+            assert generation["layout_status"] == "needs_review"
+            assert generation["layout_warnings"] == ["underfull horizontal box (1; badness 10000)"]
+            assert generation["canonical_layout"]["layout_warnings"] == ["canonical"]
+
+    def compile_missing(tex, **kwargs):
+        kwargs["diagnostics"].extend([raw_box, raw_glyph])
+        return b"%PDF-fixture"
+
+    with (
+        patch.object(papers, "_compile_pdf", side_effect=compile_missing),
+        patch.object(papers, "_pdf_text_bounds_diagnostics", return_value=(1, [])),
+    ):
+        try:
+            asyncio.run(paper_restyle.compile_style(canonical, "academic"))
+        except ProjectError as exc:
+            assert "missing glyph" in str(exc)
+        else:
+            raise AssertionError("Missing glyphs must still block publication")
+
+
 def test_report_reversible_math_recovery() -> None:
     from sigma import paper_publication_template as template
     from sigma.project_reports import _latex
@@ -282,7 +325,14 @@ def test_report_reversible_math_recovery() -> None:
         assert literal in repaired
     assert template.canonical_tex(repaired, "report") == canonical
     assert template.canonical_tex(old, "report") == canonical
-    assert template.render_tex(canonical, "academic") == canonical
+    academic = template.render_tex(canonical, "academic")
+    assert academic != canonical
+    assert template.canonical_tex(academic, "academic") == canonical
+    assert template.render_tex(canonical, "academic", revision=0) == canonical
+    assert template.template_revision(canonical, "academic") == 4
+    assert template.render_key(canonical, "academic") != template.render_key(
+        canonical, "academic", revision=0
+    )
     assert template.render_key(canonical, "report", revision=2) != template.render_key(
         canonical, "report"
     )
@@ -331,7 +381,32 @@ def test_report_control_leq_recovery() -> None:
     assert template.canonical_tex(old, "report") == canonical
     revision_two = template.render_tex(canonical, "report", revision=2)
     assert template.canonical_tex(revision_two, "report") == canonical
-    assert template.render_tex(canonical, "academic") == canonical
+    academic = template.render_tex(canonical, "academic")
+    assert academic != canonical
+    assert template.canonical_tex(academic, "academic") == canonical
+    assert template.render_tex(canonical, "academic", revision=0) == canonical
+    assert template.template_revision(canonical, "academic") == 4
+    assert template.render_key(canonical, "academic") != template.render_key(
+        canonical, "academic", revision=0
+    )
+    for formula in formulas:
+        assert formula.replace("\x04", "\\") in academic
+    for untouched in (unsafe, wrong, other, invalid_context, repeated, literal):
+        assert untouched in academic
+    # Both directions restore the exact canonical source and produce the same
+    # deterministic output across repeated style changes.
+    for _ in range(3):
+        academic = template.render_tex(template.canonical_tex(repaired, "report"), "academic")
+        assert template.canonical_tex(academic, "academic") == canonical
+        assert (
+            template.render_tex(template.canonical_tex(academic, "academic"), "report") == repaired
+        )
+    try:
+        template.canonical_tex(academic.replace(r"\leq R", r"\geq R"), "academic")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("An altered Academic repair receipt must not reverse")
 
 
 def test_report_font_failure_and_revision_roundtrip() -> None:
@@ -341,6 +416,11 @@ def test_report_font_failure_and_revision_roundtrip() -> None:
     canonical = "\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n"
     old = template.render_tex(canonical, "report", revision=1)
     new = template.render_tex(canonical, "report")
+    assert template.render_tex(canonical, "academic") == canonical
+    assert template.template_revision(canonical, "academic") == 0
+    assert template.render_key(canonical, "academic") == template.render_key(
+        canonical, "academic", revision=0
+    )
     assert old != new
     assert template.canonical_tex(old, "report") == canonical
     assert template.canonical_tex(new, "report") == canonical
@@ -769,6 +849,7 @@ def main() -> None:
     test_macos_report_fonts_verified_setup_and_read_only_staging()
     test_linux_report_fonts_reject_missing_corrupt_and_wrong_faces()
     test_report_layout_failure_categories_are_private_and_checkpoint_retry_is_local()
+    test_cosmetic_style_warnings_are_reviewable()
     test_report_reversible_math_recovery()
     test_report_control_leq_recovery()
     test_report_font_failure_and_revision_roundtrip()

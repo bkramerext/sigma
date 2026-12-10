@@ -233,13 +233,12 @@ async def compile_style(
     if not pdf.startswith(b"%PDF-"):
         raise ProjectError("Publication style produced an invalid PDF.")
     if inspect_math:
-        await asyncio.to_thread(_inspect_math_candidates, pdf, "Report")
+        await asyncio.to_thread(_inspect_math_candidates, pdf, style.title())
     pages, pdf_warnings = await asyncio.to_thread(papers._pdf_text_bounds_diagnostics, pdf)
     box_warnings = papers._publication_layout_warnings(diagnostics)
-    warnings = list(dict.fromkeys([*box_warnings, *pdf_warnings]))
     # Missing glyphs are content loss even if the engine exits successfully.
     missing = [line for line in diagnostics if "missing character" in line.casefold()]
-    if pages < 1 or warnings or missing:
+    if pages < 1 or pdf_warnings or missing:
         categories = _safe_layout_categories(pages, box_warnings, pdf_warnings, missing)
         logging.getLogger("sigma.lifecycle").warning(
             "paper.publication_style_validation_failed style=%s pages=%d categories=%s",
@@ -254,7 +253,17 @@ async def compile_style(
             "Publication style has unresolved PDF layout or glyph warnings: "
             f"{detail}. The accepted source remains unchanged."
         )
-    return tex, pdf, {"page_count": pages, "compiler_diagnostics": diagnostics[:100]}
+    # Box warnings alone are reviewable, provided actual PDF geometry and glyph
+    # checks passed. Preserve the complete styled TeX and explicit review state.
+    return (
+        tex,
+        pdf,
+        {
+            "page_count": pages,
+            "compiler_diagnostics": diagnostics[:100],
+            "layout_warnings": _safe_layout_categories(pages, box_warnings, [], []),
+        },
+    )
 
 
 def record_styled_layout(generation: dict[str, Any], diagnostics: dict[str, Any]) -> None:
@@ -265,8 +274,11 @@ def record_styled_layout(generation: dict[str, Any], diagnostics: dict[str, Any]
         if key in generation
     }
     generation.setdefault("canonical_layout", previous)
-    generation["layout_status"] = "no_severe_box_warnings_reported"
-    generation["layout_warnings"] = []
+    warnings = diagnostics.get("layout_warnings", [])
+    generation["layout_status"] = "needs_review" if warnings else "no_severe_box_warnings_reported"
+    generation["layout_warnings"] = warnings
+    if warnings:
+        generation["publication_status"] = "needs_review"
     generation["publication_style_diagnostics"] = diagnostics
 
 
@@ -323,7 +335,8 @@ async def create(
         if any(item["paper_id"] == request_id for item in papers.list_papers(path)):
             prior = papers.get_paper(path, request_id)
             revision = prior["generation"].get(
-                "publication_template_revision", paper_publication_template.REPORT_TEMPLATE_REVISION
+                "publication_template_revision",
+                paper_publication_template.REPORT_TEMPLATE_REVISION if style == "report" else 0,
             )
             if style == "report" and revision not in (
                 1,
@@ -332,6 +345,11 @@ async def create(
                 paper_publication_template.REPORT_TEMPLATE_REVISION,
             ):
                 raise ProjectError("Restyle request has an unknown publication template revision.")
+            if style == "academic" and revision not in (
+                0,
+                paper_publication_template.ACADEMIC_REPAIR_REVISION,
+            ):
+                raise ProjectError("Restyle request has an unknown Academic repair revision.")
             prior_key = paper_publication_template.render_key(canonical, style, revision=revision)
             if (
                 prior["generation"].get("restyle_origin") != origin
@@ -372,8 +390,8 @@ async def create(
         record_styled_layout(generation, diagnostics)
         generation.update(
             publication_style=style,
-            publication_template_revision=(
-                paper_publication_template.REPORT_TEMPLATE_REVISION if style == "report" else 0
+            publication_template_revision=paper_publication_template.template_revision(
+                canonical, style
             ),
             publication_render_key=key,
             canonical_tex_sha256=canonical_digest,
@@ -381,8 +399,6 @@ async def create(
             restyle_origin=origin,
             progress_run_id=papers._paper_run_id.get() or request_id,
             automatically_score_paper=False,
-            layout_status="no_severe_box_warnings_reported",
-            layout_warnings=[],
             generation_elapsed_seconds=0,
         )
         generation["optional_stages"] = {
