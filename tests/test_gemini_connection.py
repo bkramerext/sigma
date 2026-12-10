@@ -7,6 +7,7 @@ import os
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -301,6 +302,108 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.connections(), [])
         with self.assertRaises(g.GeminiConnectionError):
             await self.service.access(identifier)
+
+    async def test_dispatch_fence_exact_lease_and_competing_mutations(self):
+        self.service._revalidate = lambda: True
+        public = await self.service.confirm(
+            await self.pending(), self.browser, "first-project", "global", operation_id=str(uuid4())
+        )
+        connection_id = public["connection_id"]
+        original = await self.service.access(connection_id)
+        pending = await self.pending()
+        confirm_id = str(uuid4())
+        disconnect_id = str(uuid4())
+        # A second service instance represents a competing request for this owner.
+        competitor = g.GeminiService(
+            "sigma-owner-a",
+            "primary@example.invalid",
+            self.config,
+            self.vault,
+            self.client,
+            revalidate=lambda: True,
+        )
+        with self.service.dispatch_fence(original) as fenced:
+            self.assertIs(fenced, original)
+            # The test deliberately tries competing operations while holding
+            # the lock. Production admission does not await inside the fence.
+            with self.assertRaises(g.GeminiConnectionError) as busy:
+                await competitor.disconnect(connection_id, self.browser, operation_id=disconnect_id)
+            self.assertEqual(busy.exception.code, "busy")
+            with self.assertRaises(g.GeminiConnectionError) as busy:
+                await competitor.confirm(
+                    pending, self.browser, "first-project", "global", operation_id=confirm_id
+                )
+            self.assertEqual(busy.exception.code, "busy")
+        for changed in (
+            replace(original, access_token="wrong"),
+            replace(original, project_id="different-project"),
+            replace(original, credential_generation="different-generation"),
+            replace(original, location="us"),
+            replace(original, account_subject="different-account"),
+            replace(original, expires_at=original.expires_at + 1),
+        ):
+            with (
+                self.assertRaises(g.GeminiConnectionError) as denied,
+                self.service.dispatch_fence(changed),
+            ):
+                self.fail("stale credential lease admitted")
+            self.assertEqual(denied.exception.code, "binding_changed")
+        reauthorized = await competitor.confirm(
+            pending, self.browser, "first-project", "global", operation_id=confirm_id
+        )
+        self.assertEqual(reauthorized["connection_id"], connection_id)
+        fresh = await self.service.access(connection_id)
+        self.assertNotEqual(fresh.credential_generation, original.credential_generation)
+        with (
+            self.assertRaises(g.GeminiConnectionError) as denied,
+            self.service.dispatch_fence(original),
+        ):
+            self.fail("reauthorized lease admitted")
+        self.assertEqual(denied.exception.code, "binding_changed")
+        with self.service.dispatch_fence(fresh):
+            pass
+        await competitor.disconnect(connection_id, self.browser, operation_id=disconnect_id)
+        with (
+            self.assertRaises(g.GeminiConnectionError) as denied,
+            self.service.dispatch_fence(fresh),
+        ):
+            self.fail("disconnected lease admitted")
+        self.assertEqual(denied.exception.code, "binding_changed")
+
+    async def test_dispatch_fence_rejects_expiry_and_revocation(self):
+        self.service._revalidate = lambda: True
+        public = await self.service.confirm(
+            await self.pending(), self.browser, "first-project", "global", operation_id=str(uuid4())
+        )
+        lease = await self.service.access(public["connection_id"])
+        with (
+            patch.object(g.time, "time", return_value=lease.expires_at),
+            self.assertRaises(g.GeminiConnectionError) as denied,
+            self.service.dispatch_fence(lease),
+        ):
+            self.fail("expired credential lease admitted")
+        self.assertEqual(denied.exception.code, "binding_changed")
+        self.service._revalidate = lambda: False
+        with (
+            self.assertRaises(g.GeminiConnectionError) as denied,
+            self.service.dispatch_fence(lease),
+        ):
+            self.fail("revoked session admitted")
+        self.assertEqual(denied.exception.code, "session_invalid")
+        self.service._revalidate = lambda: True
+        for field in ("invalid", "verification_pending"):
+            stored = self.vault.read(self.service._owner)
+            assert stored is not None
+            stored["accounts"][self.subject][field] = True
+            self.vault.write(self.service._owner, stored)
+            with (
+                self.assertRaises(g.GeminiConnectionError) as denied,
+                self.service.dispatch_fence(lease),
+            ):
+                self.fail("invalid or unverified credential lease admitted")
+            self.assertEqual(denied.exception.code, "binding_changed")
+            stored["accounts"][self.subject].pop(field)
+            self.vault.write(self.service._owner, stored)
 
     async def test_cancel_expiry_scope_and_refresh_denial(self):
         state = await self.start()

@@ -919,6 +919,39 @@ class GeminiService:
                 stored, operation_id, browser, fingerprint, connection_id=connection_id
             )
 
+    @contextmanager
+    def dispatch_fence(self, expected: GeminiAccess) -> Iterator[GeminiAccess]:
+        """Fence a short, durable admission transaction against grant changes.
+
+        The caller must verify the trusted session and reserve/claim the attempt
+        inside the fence. No await, network I/O, or credential refresh inside it.
+        A separate auth database fence is required for session/role revocation.
+        Acquire the vault lock before the admission database transaction.
+        """
+        if self._revalidate is None or not isinstance(expected, GeminiAccess):
+            raise _fail("session_invalid", "A verified Gemini admission is required.")
+        with self._locked():
+            self._check_live()
+            stored = self._read()
+            connection = stored["connections"].get(expected.connection_id)
+            account = stored["accounts"].get(connection["subject"]) if connection else None
+            if (
+                not connection
+                or not account
+                or account.get("invalid")
+                or account.get("verification_pending")
+                or account["expires_at"] <= time.time()
+                or account["expires_at"] != expected.expires_at
+                or account["generation"] != expected.credential_generation
+                or connection["subject"] != expected.account_subject
+                or connection["project_id"] != expected.project_id
+                or connection["location"] != expected.location
+                or not hmac.compare_digest(account["access_token"], expected.access_token)
+            ):
+                raise _fail("binding_changed", "Gemini admission binding is no longer current.")
+            self._check_live()
+            yield expected
+
     async def access(self, connection_id: str) -> GeminiAccess:
         """No ambient ADC, project substitution, account fallback or model selection."""
         with self._locked():
