@@ -1,0 +1,50 @@
+name: B1 inference adapter compatibility
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/sigma/inference_adapter.py'
+      - 'tests/test_inference_adapter_1337.py'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/inference-adapter-1337.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - name: Resolve pinned candidate lock
+        run: |
+          uv add --no-sync 'pydantic-ai-slim[openai,google]==2.79.0'
+          uv sync --locked
+          uv lock --check
+          sha256sum pyproject.toml uv.lock
+          echo 'BEGIN_LOCK_DIFF_1337'
+          git diff --no-ext-diff --no-color -- uv.lock
+          echo 'END_LOCK_DIFF_1337'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inference-adapter-candidate-lock
+          path: |
+            pyproject.toml
+            uv.lock
+      - name: Offline adapter tests
+        run: |
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_inference_adapter_1337.py
+      - name: Lint and format
+        if: always()
+        run: |
+          uv run --locked --no-sync ruff check src/sigma/inference_adapter.py tests/test_inference_adapter_1337.py
+          uv run --locked --no-sync ruff format --check src/sigma/inference_adapter.py tests/test_inference_adapter_1337.py
