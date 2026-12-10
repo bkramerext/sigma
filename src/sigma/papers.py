@@ -16350,12 +16350,13 @@ async def _apply_publication_style(
 ) -> tuple[str, bytes]:
     """Keep canonical accepted TeX and its proofreading receipt independent of style."""
     generation["publication_style"] = style
-    generation["publication_template_revision"] = (
-        paper_publication_template.REPORT_TEMPLATE_REVISION if style == "report" else 0
+    revision = paper_publication_template.template_revision(tex, style)
+    generation["publication_template_revision"] = revision
+    generation["publication_render_key"] = paper_publication_template.render_key(
+        tex, style, revision=revision
     )
-    generation["publication_render_key"] = paper_publication_template.render_key(tex, style)
     generation["canonical_tex_sha256"] = hashlib.sha256(tex.encode()).hexdigest()
-    if style == "report":
+    if style == "report" or revision != 0:
         from sigma.paper_restyle import compile_style, record_styled_layout
 
         tex, pdf, diagnostics = await compile_style(tex, style)

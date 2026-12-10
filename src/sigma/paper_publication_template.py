@@ -7,6 +7,8 @@ from sigma.publication_styles import PublicationStyle
 
 REPORT_TEMPLATE_REVISION = 4
 MARKER = "% SIGMA REPORT STYLE"
+ACADEMIC_REPAIR_REVISION = 4
+_ACADEMIC_PREFIX = "% SIGMA ACADEMIC REPAIR v4\n"
 _REPORT_PREFIX_V1 = r"\PassOptionsToPackage{table}{xcolor}% SIGMA REPORT STYLE OPTIONS v1" + "\n"
 _REPORT_PREAMBLE_V1 = r"""% SIGMA REPORT STYLE BEGIN v1
 \usepackage{fontspec,caption,fancyhdr,etoolbox,colortbl}
@@ -269,10 +271,17 @@ def render_tex(
     canonical: str, style: PublicationStyle, *, revision: int = REPORT_TEMPLATE_REVISION
 ) -> str:
     """Apply a reversible deterministic overlay, including exact math escape recovery."""
-    if MARKER in canonical:
+    if MARKER in canonical or _ACADEMIC_PREFIX in canonical:
         raise ValueError("Canonical TeX contains a reserved publication style marker")
     if style == "academic":
-        return canonical
+        if revision == 0:
+            return canonical
+        if revision != ACADEMIC_REPAIR_REVISION:
+            raise ValueError("Unknown Academic repair revision")
+        if "\\begin{document}\n" not in canonical:
+            return canonical
+        repaired = _recover_report_math(canonical, revision)
+        return _ACADEMIC_PREFIX + repaired if repaired != canonical else canonical
     if style != "report":
         raise ValueError("Unknown publication style")
     begin = r"\begin{document}" + "\n"
@@ -305,8 +314,15 @@ def render_tex(
 def canonical_tex(rendered: str, style: PublicationStyle) -> str:
     """Reverse only a known, exact overlay; reject unknown or altered templates."""
     if style == "academic":
-        if MARKER in rendered:
-            raise ValueError("Academic TeX unexpectedly contains a Report overlay")
+        if rendered.startswith(_ACADEMIC_PREFIX):
+            source = _reverse_report_math(
+                rendered.removeprefix(_ACADEMIC_PREFIX), ACADEMIC_REPAIR_REVISION
+            )
+            if render_tex(source, "academic", revision=ACADEMIC_REPAIR_REVISION) != rendered:
+                raise ValueError("Academic repair does not reproduce the archived rendering")
+            return source
+        if MARKER in rendered or _ACADEMIC_PREFIX in rendered:
+            raise ValueError("Academic TeX unexpectedly contains a publication overlay")
         return rendered
     if style != "report":
         raise ValueError("Unknown publication style")
@@ -333,8 +349,13 @@ def canonical_tex(rendered: str, style: PublicationStyle) -> str:
     return canonical
 
 
-def render_key(
-    canonical: str, style: PublicationStyle, *, revision: int = REPORT_TEMPLATE_REVISION
-) -> str:
-    revision = revision if style == "report" else 0
+def template_revision(canonical: str, style: PublicationStyle) -> int:
+    if style == "report":
+        return REPORT_TEMPLATE_REVISION
+    return ACADEMIC_REPAIR_REVISION if render_tex(canonical, style) != canonical else 0
+
+
+def render_key(canonical: str, style: PublicationStyle, *, revision: int | None = None) -> str:
+    if revision is None:
+        revision = template_revision(canonical, style)
     return hashlib.sha256(f"{style}\0{revision}\0{canonical}".encode()).hexdigest()
