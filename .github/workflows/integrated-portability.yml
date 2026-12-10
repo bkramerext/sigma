@@ -1,0 +1,118 @@
+name: Integrated domain portability acceptance
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/integrated-portability.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/integrated-portability.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integrated-portability-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  paper-ledger:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Only this draft's candidate job overlays exact reviewed/staged
+      # snapshots. Other PRs and main test their own checkout, never drafts.
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 1355
+        with:
+          ref: f6566952aff9d40167568fcb33ee60dba45b87c7
+          path: .candidate-b3
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 1355
+        with:
+          ref: 7aac54ed8bb93adc10c52640458266a4e40d9b20
+          path: .candidate-b4
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 1355
+        with:
+          ref: 095c286be85f6ddd41d8c5c344753876fc59057b
+          path: .candidate-b1
+          persist-credentials: false
+      - name: Assemble exact staged integration candidate (not main)
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 1355
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C .candidate-b3 rev-parse HEAD)" = f6566952aff9d40167568fcb33ee60dba45b87c7
+          test "$(git -C .candidate-b4 rev-parse HEAD)" = 7aac54ed8bb93adc10c52640458266a4e40d9b20
+          test "$(git -C .candidate-b1 rev-parse HEAD)" = 095c286be85f6ddd41d8c5c344753876fc59057b
+          for file in src/sigma/papers.py src/sigma/paper_inference.py; do
+            cp ".candidate-b3/$file" "$file"
+          done
+          for file in src/sigma/cloud_research.py src/sigma/provider_admission.py tests/test_provider_admission_1340.py; do
+            cp ".candidate-b4/$file" "$file"
+          done
+          for file in src/sigma/inference_vertex.py tests/test_inference_vertex_1337.py; do
+            cp ".candidate-b1/$file" "$file"
+          done
+          rm -rf .candidate-b1 .candidate-b3 .candidate-b4
+          echo "## Staged overlay: B1 095c286 / B3 f656695 / B4 7aac54e; NOT landed integration" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check integration prerequisites
+        id: prerequisite
+        shell: bash
+        run: |
+          if [[ -f src/sigma/paper_inference.py && -f src/sigma/provider_admission.py ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            if [[ "${{ github.event_name }}" == "pull_request" && "${{ github.event.pull_request.number }}" == "1355" ]]; then
+              echo "::error::Staged integration candidate prerequisites are missing."
+              exit 1
+            fi
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Integrated paper/ledger evidence BLOCKED: B3/B4 ingress absent."
+            echo "## BLOCKED: B3/B4 ingress not present" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.prerequisite.outputs.ready == 'true'
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        if: steps.prerequisite.outputs.ready == 'true'
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        if: steps.prerequisite.outputs.ready == 'true'
+        with:
+          node-version: "22"
+      - name: Install locked dependencies
+        if: steps.prerequisite.outputs.ready == 'true'
+        run: SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
+      - name: Execute actual paper ingress and durable ledger offline
+        if: steps.prerequisite.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+            PATH="$PATH" HOME="$HOME" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
+            SIGMA_REFERENCE_COMPILATION_ENABLED=false \
+            "$PWD/.venv/bin/python" tests/integrated_portability_1341.py
+          echo "## Paper ingress + SQLite ledger + saved artifact tier executed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Record remaining integration gaps
+        if: always()
+        run: |
+          echo "## NOT CERTIFIED: B2 research ingress, full paper workflow, production credential fence" >> "$GITHUB_STEP_SUMMARY"

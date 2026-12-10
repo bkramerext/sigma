@@ -146,3 +146,16 @@ pending OAuth flows are invalidated locally and require a fresh attempt; confirm
 and historical project artifacts remain unchanged. Disconnect affects only future
 authorization, never accepted project history. No live activation is established by
 these offline tests.
+
+### Dispatch admission fence
+
+The server-side `GeminiService.dispatch_fence(expected: GeminiAccess)` holds
+the owner vault lock, checks the exact current confirmed grant and access lease,
+and revalidates session/role. Use it only around the short durable attempt claim
+and budget reservation transaction. Acquire vault before admission DB; release
+before provider I/O. No network or await inside this synchronous context.
+The caller must independently serialize actual session/role revocation with
+admission in the auth database; the vault lock alone cannot guarantee that.
+A competing disconnect or reauthorization either wins before admission, making
+the old lease stale, or fails busy while the claim is fenced. A later revocation
+cannot erase an admitted attempt or its original payer. Do not persist a token.
