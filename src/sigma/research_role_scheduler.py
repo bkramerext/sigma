@@ -329,72 +329,73 @@ async def _admitted_role_with_capacity(
     ):
         raise ProjectError("Research route does not match its requested execution identity.")
     async with state_lock:
-        record = rs._read(path, session_id)
-        require_admitted_session(record, path)
-        branch = _branch(record, strategy_id)
-        if not _slot_ready(record, branch, role, cycle):
-            return False
-        if rs._stop_advisory_requested(record, path):
+        with project_write_lock(path):
+            record = rs._read(path, session_id)
+            require_admitted_session(record, path)
+            branch = _branch(record, strategy_id)
+            if not _slot_ready(record, branch, role, cycle):
+                return False
+            if rs._stop_advisory_requested(record, path):
+                rs._save(path, record)
+                return False
+            if inspect_project(path).project.id != identity.project_id:
+                raise ProjectError("Project identity changed before research preparation.")
+            context, _, guidance, _, _ = rs._portfolio_dispatch_context(
+                record, branch, role, cycle, strategy_id, None, tools
+            )
+            checkpoint = ingress.semantic_checkpoint(record, role, context)
+            record["calls_used"] += 1
+            branch["calls_used"] += 1
+            branch.update(status="running", current_action=role.title(), cycle=cycle)
+            record.update(
+                status="running",
+                cycle=max(item["cycle"] for item in record["strategy_runs"]),
+                current_action=f"{role.title()} · {branch['strategy_title']}",
+                current_question=branch["current_question"],
+                message=f"{role.title()} agent call in progress.",
+            )
+            step = {
+                "id": identity.attempt_id,
+                "attempt_id": identity.attempt_id,
+                "inference_admission_version": ingress.VERSION,
+                "semantic_checkpoint": checkpoint,
+                "backend_build_commit": rs.build_commit(),
+                "execution_settings": rs._steering_execution_settings(record),
+                "resume_sequence": rs.session_observability.resume_sequence(record),
+                "cycle": cycle,
+                "role": role,
+                "strategy_id": strategy_id,
+                "strategy_title": branch["strategy_title"],
+                "model": binding.model,
+                "reasoning_effort": binding.effort,
+                "status": "running",
+                "started_at": rs._now(),
+                "call_number": record["calls_used"],
+                "context_artifact_ids": context["context_artifact_ids"],
+                "context_manifest": context["context_manifest"],
+                "prior_session_artifact_ids": context["prior_session_artifact_ids"],
+                "context_obligation_count": rs._context_obligation_count(context),
+                "computation_inspections": rs._context_computation_inspections(context),
+                "peer_strategy_artifact_ids": [
+                    item["artifact_id"] for item in context.get("other_strategy_evidence", [])
+                ],
+                "execution_tools": context.get("execution_tools", []),
+                "human_intervention_ids": [item["intervention_id"] for item in guidance],
+            }
+            rs._record_guidance_delivery(
+                record,
+                strategy_id=strategy_id,
+                role=role,
+                cycle=cycle,
+                step_id=identity.attempt_id,
+                guidance=guidance,
+            )
+            record["steps"].append(step)
+            record["estimated_cost_usd"] = None
+            record["cost_status"] = "unavailable"
+            _finish_step(record)
+            rs._event(record, "call.started", record["message"], role)
             rs._save(path, record)
-            return False
-        if inspect_project(path).project.id != identity.project_id:
-            raise ProjectError("Project identity changed before research preparation.")
-        context, _, guidance, _, _ = rs._portfolio_dispatch_context(
-            record, branch, role, cycle, strategy_id, None, tools
-        )
-        checkpoint = ingress.semantic_checkpoint(record, role, context)
-        record["calls_used"] += 1
-        branch["calls_used"] += 1
-        branch.update(status="running", current_action=role.title(), cycle=cycle)
-        record.update(
-            status="running",
-            cycle=max(item["cycle"] for item in record["strategy_runs"]),
-            current_action=f"{role.title()} · {branch['strategy_title']}",
-            current_question=branch["current_question"],
-            message=f"{role.title()} agent call in progress.",
-        )
-        step = {
-            "id": identity.attempt_id,
-            "attempt_id": identity.attempt_id,
-            "inference_admission_version": ingress.VERSION,
-            "semantic_checkpoint": checkpoint,
-            "backend_build_commit": rs.build_commit(),
-            "execution_settings": rs._steering_execution_settings(record),
-            "resume_sequence": rs.session_observability.resume_sequence(record),
-            "cycle": cycle,
-            "role": role,
-            "strategy_id": strategy_id,
-            "strategy_title": branch["strategy_title"],
-            "model": binding.model,
-            "reasoning_effort": binding.effort,
-            "status": "running",
-            "started_at": rs._now(),
-            "call_number": record["calls_used"],
-            "context_artifact_ids": context["context_artifact_ids"],
-            "context_manifest": context["context_manifest"],
-            "prior_session_artifact_ids": context["prior_session_artifact_ids"],
-            "context_obligation_count": rs._context_obligation_count(context),
-            "computation_inspections": rs._context_computation_inspections(context),
-            "peer_strategy_artifact_ids": [
-                item["artifact_id"] for item in context.get("other_strategy_evidence", [])
-            ],
-            "execution_tools": context.get("execution_tools", []),
-            "human_intervention_ids": [item["intervention_id"] for item in guidance],
-        }
-        rs._record_guidance_delivery(
-            record,
-            strategy_id=strategy_id,
-            role=role,
-            cycle=cycle,
-            step_id=identity.attempt_id,
-            guidance=guidance,
-        )
-        record["steps"].append(step)
-        record["estimated_cost_usd"] = None
-        record["cost_status"] = "unavailable"
-        _finish_step(record)
-        rs._event(record, "call.started", record["message"], role)
-        rs._save(path, record)
 
     observations: list[InferenceObservation] = []
     try:
@@ -410,36 +411,37 @@ async def _admitted_role_with_capacity(
         )
     except (Exception, asyncio.CancelledError) as exc:
         async with state_lock:
-            record = rs._read(path, session_id)
-            # Stop may already have made the session terminal. Preserve its
-            # status but close this specific step, never publish its output.
-            saved = next(
-                (item for item in record["steps"] if item["id"] == identity.attempt_id), None
-            )
-            observed = _retain_unaccepted_observation(
-                record, identity, checkpoint, binding, observations
-            )
-            if saved is not None and saved["status"] == "running":
-                saved.update(
-                    status="incomplete" if isinstance(exc, IncompleteInference) else "interrupted",
-                    finished_at=rs._now(),
-                    failure_kind="admitted_attempt_not_accepted",
-                    token_usage_status="unavailable",
+            with project_write_lock(path):
+                record = rs._read(path, session_id)
+                # Stop may already have made the session terminal. Preserve its
+                # status but close this specific step, never publish its output.
+                saved = next(
+                    (item for item in record["steps"] if item["id"] == identity.attempt_id), None
                 )
-                if isinstance(exc, IncompleteInference):
-                    saved["incomplete_reason"] = "max_output_tokens"
-                rs._record_guidance_interruption(record, saved, "interrupted")
-                branch = _branch(record, strategy_id)
-                if record["status"] not in TERMINAL:
-                    branch.update(
-                        status="paused",
-                        current_action="Paused · provider attempt",
-                        reason="Provider attempt was not accepted; explicit recovery is required.",
+                observed = _retain_unaccepted_observation(
+                    record, identity, checkpoint, binding, observations
+                )
+                if saved is not None and saved["status"] == "running":
+                    saved.update(
+                        status="incomplete" if isinstance(exc, IncompleteInference) else "interrupted",
+                        finished_at=rs._now(),
+                        failure_kind="admitted_attempt_not_accepted",
+                        token_usage_status="unavailable",
                     )
-                _finish_step(record)
-                rs._save(path, record)
-            elif observed:
-                rs._save(path, record)
+                    if isinstance(exc, IncompleteInference):
+                        saved["incomplete_reason"] = "max_output_tokens"
+                    rs._record_guidance_interruption(record, saved, "interrupted")
+                    branch = _branch(record, strategy_id)
+                    if record["status"] not in TERMINAL:
+                        branch.update(
+                            status="paused",
+                            current_action="Paused · provider attempt",
+                            reason="Provider attempt was not accepted; explicit recovery is required.",
+                        )
+                    _finish_step(record)
+                    rs._save(path, record)
+                elif observed:
+                    rs._save(path, record)
         if isinstance(exc, asyncio.CancelledError):
             raise
         return False
