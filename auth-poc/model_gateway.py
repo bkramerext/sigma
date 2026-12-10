@@ -154,6 +154,7 @@ async def _authorize_dispatch(expected_binding: str, token: str) -> None:
     async with ai_store.transaction() as state:
         identifier = state.get("active")
         account = state["accounts"].get(identifier)
+        expiry = account.get("expires_at") if isinstance(account, dict) else None
         if (
             state.get("mode") != "chatgpt"
             or not isinstance(identifier, str)
@@ -163,8 +164,8 @@ async def _authorize_dispatch(expected_binding: str, token: str) -> None:
             or not chatgpt_auth.PLAN_SCOPES.issubset(account.get("scopes", []))
             or not isinstance(account.get("access_token"), str)
             or not hmac.compare_digest(account["access_token"].encode(), token.encode())
-            or not isinstance(account.get("expires_at"), (int, float))
-            or account["expires_at"] <= time.time()
+            or type(expiry) not in (int, float)
+            or not time.time() < expiry < float("inf")
         ):
             raise HTTPException(409, "The selected ChatGPT account or credential changed.")
 

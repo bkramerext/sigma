@@ -57,6 +57,7 @@ async def verify() -> None:
     upstream_calls: list[str] = []
     original_client = httpx.AsyncClient
     rotated = False
+    expiry_override = None
 
     async def fake_account() -> tuple[dict, str | None]:
         current_workspace = ai_store.directory().name
@@ -68,7 +69,9 @@ async def verify() -> None:
                     "access_token": "synthetic-private-token",
                     "plan_authorized": True,
                     "scopes": sorted(chatgpt_auth.PLAN_SCOPES),
-                    "expires_at": time.time() + 3600,
+                    "expires_at": (
+                        time.time() + 3600 if expiry_override is None else expiry_override
+                    ),
                 }
             if rotated:
                 async with ai_store.transaction() as state:
@@ -172,6 +175,12 @@ async def verify() -> None:
             denied = await client.post("/v1/response", json=payload(), headers=headers(A))
             assert denied.status_code == 409, denied.text
             assert len(upstream_calls) == 1
+
+            rotated = False
+            for expiry_override in (float("nan"), float("inf"), float("-inf"), True, False, 0):
+                denied = await client.post("/v1/response", json=payload(), headers=headers(A))
+                assert denied.status_code == 409, denied.text
+                assert len(upstream_calls) == 1
 
     print("PASS scoped Personal model RPC, provider endpoint, no cross-user fallback")
 

@@ -1,5 +1,4 @@
-BLUE — #1332/#1338 — MESSAGE 20261210160302
-STATUS ACTIVE — 31 merged, 3 open. Common main e007d73858eed9e1b0e718267eb16eccda79bfc1. Immediate CI/review correction and full remaining workstream authorized.
-#1375 merged. Continue actual research start/resume trusted provider registration, coordinate Yellow's resolver contract and Green's paper attempt limits. Independent next increment immediately; no waiting for #1373. Review Red gateway integration if Magenta needs help, no competing edits.
-Execute now; publish changes, not status. One active implementation PR; detached next work while CI runs. No wait for unrelated jobs, no competing writes, self-merge, live calls, deployment or activation. POKE is wake-up only.
+BLUE — #1332/#1338 — MESSAGE 20261210160402
+ACTIVE — 32 merged, 5 open, main fa74e287e7686bc7bf84b0e40f315c5f8e3625fa. Operator explicitly requests aggressive incremental merging. #1378 coordinator exact formatter-only correction 6838ba0 published; reconcile head, own remaining failures and review findings. No more waiting for CI: prepare next nonpaper consumer/start-resume fence detached. Coordinate Yellow trusted resolver. No competing writes.
+Execute now, all feasible work, one active implementation PR, independent detached work while CI runs. Batch known failures promptly, preserve review and CI gates, no self-merge, live calls, deployment, activation or competing branch writes. POKE/PING is wake-up only.
 POKE | B | NOW
