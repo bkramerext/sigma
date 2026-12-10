@@ -123,6 +123,7 @@ async def integrated_paper() -> None:
                     Decimal(10),
                     ledger.tariff,
                     True,
+                    session_generation="fixture-session-generation",
                 )
 
             authority = admission.DurableAttemptAuthority(resolve_credential, fence)
@@ -273,6 +274,9 @@ async def integrated_paper() -> None:
             assert vertex_rows[0]["charged_units"] > 0 and vertex_rows[1]["amount_usd"] == 0
             assert ledger.rows(first.attempt_id) == original
             assert ledger.rows(uncertain.attempt_id) == held
+            assert admission.historical_binding(first.attempt_id) == first
+            assert admission.historical_binding(uncertain.attempt_id) == uncertain
+            assert admission.historical_binding(second.attempt_id) == second
 
             # Save a fixture manuscript using the real paper storage and bundle
             # APIs. The stage outputs above are actual validated ingress outputs;
@@ -298,6 +302,7 @@ async def integrated_paper() -> None:
                 assert b"SYNTHETIC-SECRET-" not in raw
                 assert b"former-account" not in raw
                 assert b"first-generation" not in raw
+                assert b"fixture-session-generation" not in raw
             recipient = root / "recipient.sigma"
             project_transfer.import_project(payload, recipient)
             recipient_id = inspect_project(recipient).project.id
@@ -308,7 +313,8 @@ async def integrated_paper() -> None:
             manuscripts = [
                 json.loads(raw)
                 for name, raw in exported.items()
-                if name.endswith(".json") and "generated_papers/" in name
+                if name.endswith(".json")
+                and "generated_papers/" in name
                 and "draft" in json.loads(raw)
             ]
             matching = [
