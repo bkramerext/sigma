@@ -11,7 +11,7 @@ import asyncio
 import hashlib
 import json
 import math
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -105,6 +105,7 @@ class UsageObservation:
     output_tokens: int | None
     cached_input_tokens: int | None
     reasoning_output_tokens: int | None
+    invalid: bool = False
 
 
 def _count(data: Mapping[str, Any], key: str) -> int | None:
@@ -120,14 +121,32 @@ def _subset(child: int | None, parent: int | None) -> int | None:
     return child if child is not None and parent is not None and child <= parent else None
 
 
+def _invalid_count(data: Mapping[str, Any], key: str) -> bool:
+    return key in data and _count(data, key) is None
+
+
 def openai_usage(raw: Mapping[str, Any]) -> UsageObservation:
     usage = _mapping(raw.get("usage"))
     incoming = _count(usage, "input_tokens")
     outgoing = _count(usage, "output_tokens")
-    cached = _count(_mapping(usage.get("input_tokens_details")), "cached_tokens")
-    reasoning = _count(_mapping(usage.get("output_tokens_details")), "reasoning_tokens")
+    input_details = _mapping(usage.get("input_tokens_details"))
+    output_details = _mapping(usage.get("output_tokens_details"))
+    cached = _count(input_details, "cached_tokens")
+    reasoning = _count(output_details, "reasoning_tokens")
+    invalid = (
+        any(_invalid_count(usage, key) for key in ("input_tokens", "output_tokens"))
+        or _invalid_count(input_details, "cached_tokens")
+        or _invalid_count(output_details, "reasoning_tokens")
+        or (cached is not None and incoming is not None and cached > incoming)
+        or (reasoning is not None and outgoing is not None and reasoning > outgoing)
+        or ("usage" in raw and not isinstance(raw["usage"], Mapping))
+        or any(
+            key in usage and not isinstance(usage[key], Mapping)
+            for key in ("input_tokens_details", "output_tokens_details")
+        )
+    )
     return UsageObservation(
-        incoming, outgoing, _subset(cached, incoming), _subset(reasoning, outgoing)
+        incoming, outgoing, _subset(cached, incoming), _subset(reasoning, outgoing), invalid
     )
 
 
@@ -139,13 +158,30 @@ def vertex_usage(raw: Mapping[str, Any]) -> UsageObservation:
     cached = _count(usage, "cachedContentTokenCount")
     outgoing = candidates + reasoning if candidates is not None and reasoning is not None else None
     total = _count(usage, "totalTokenCount")
-    if total is not None and incoming is not None and outgoing is not None:
-        if total != incoming + outgoing:
-            outgoing = None
-    return UsageObservation(
-        incoming, outgoing, _subset(cached, incoming), _subset(reasoning, outgoing)
+    invalid = (
+        any(
+            _invalid_count(usage, key)
+            for key in (
+                "promptTokenCount",
+                "candidatesTokenCount",
+                "thoughtsTokenCount",
+                "cachedContentTokenCount",
+                "totalTokenCount",
+            )
+        )
+        or (cached is not None and incoming is not None and cached > incoming)
+        or ("usageMetadata" in raw and not isinstance(raw["usageMetadata"], Mapping))
     )
-
+    if (
+        total is not None
+        and incoming is not None
+        and outgoing is not None
+        and total != incoming + outgoing
+    ):
+        invalid = True
+    return UsageObservation(
+        incoming, outgoing, _subset(cached, incoming), _subset(reasoning, outgoing), invalid
+    )
 
 UNKNOWN_USAGE = UsageObservation(None, None, None, None)
 
@@ -169,12 +205,57 @@ class AttemptReceipt:
     http_status: int | None = None
 
 
+@dataclass(frozen=True, repr=False)
+class CredentialLease:
+    """Ephemeral authority-issued credential; never a persisted request field."""
+
+    binding: InferenceBinding
+    credential: Mapping[str, Any] = field(repr=False)
+
+
 class AttemptAuthority(Protocol):
-    async def before_dispatch(self, wire: WireAdmission) -> None:
-        """Revalidate, reserve and durably mark dispatch intent atomically/fail closed."""
+    async def resolve(self, binding: InferenceBinding) -> CredentialLease:
+        """Resolve a fresh exact credential; does not reserve or authorize I/O."""
+
+    async def before_dispatch(self, wire: WireAdmission, lease: CredentialLease) -> None:
+        """Atomically verify lease/generation, reserve and record one dispatch intent.
+
+        This is the revocation/dispatch linearization point. Duplicate attempt
+        IDs or stale/rebound leases fail closed. A later revoke cannot undo a
+        previously admitted dispatch. No provider I/O occurs in this method.
+        """
 
     async def finish(self, binding: InferenceBinding, receipt: AttemptReceipt) -> None:
-        """Durably reconcile once, including unknown liability."""
+        """Idempotently reconcile; absent reservation is a no-op, foreign is denied.
+
+        Must preserve durable unknown liability on cancellation/process loss.
+        """
+
+
+async def _finish(
+    authority: AttemptAuthority, binding: InferenceBinding, receipt: AttemptReceipt
+) -> None:
+    # Independent bounded reconciliation; the durable intent remains the
+    # recovery source if this task is interrupted or the process disappears.
+    async def settle() -> None:
+        async with asyncio.timeout(30):
+            await authority.finish(binding, receipt)
+
+    task = asyncio.create_task(settle())
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # Do not cancel durable settlement on a second caller cancellation.
+        # Retrieve a later exception to avoid an unobserved task warning.
+        task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        raise
+
+
+async def _lease(authority: AttemptAuthority, binding: InferenceBinding) -> CredentialLease:
+    lease = await authority.resolve(binding)
+    if not isinstance(lease, CredentialLease) or lease.binding != binding:
+        raise ProjectError("Inference credential binding changed.")
+    return lease
 
 
 @dataclass(frozen=True)
@@ -227,10 +308,12 @@ def prepare_openai(
         raise ProjectError("Invalid Personal worker binding.")
     cap = payload.get("max_output_tokens")
     if cap is None:
-        if binding.kind != "chatgpt":
+        if not personal_worker:
             raise ProjectError("Missing provider output bound.")
     elif type(cap) is not int or cap <= 0 or cap > limits.output_tokens:
         raise ProjectError("Invalid provider output bound.")
+    if "stream" in payload and type(payload["stream"]) is not bool:
+        raise ProjectError("Invalid stream policy.")
     body = httpx.Request("POST", "https://api.openai.com/v1/responses", json=payload).content
     return PreparedOpenAI(
         admit_wire(binding, body, limits), payload.get("stream") is True, personal_worker
@@ -264,6 +347,14 @@ async def dispatch_openai(
     if wire != admit_wire(wire.binding, wire.body, limits):
         raise ProjectError("Prepared inference wire changed.")
     binding = wire.binding
+    payload = json.loads(wire.body)
+    if not isinstance(payload, dict) or prepared != prepare_openai(
+        binding, payload, limits, personal_worker=prepared.personal_worker
+    ):
+        raise ProjectError("Prepared inference policy changed.")
+    async with asyncio.timeout(limits.timeout_seconds):
+        lease = await _lease(authority, binding)
+    credential = lease.credential
     if binding.kind == "chatgpt":
         mode = "chatgpt"
     else:
@@ -278,11 +369,11 @@ async def dispatch_openai(
     if not prepared.personal_worker and (not isinstance(token, str) or not token):
         raise ProjectError("Inference credential unavailable.")
     receipt = AttemptReceipt("unknown")
-    admitted = False
-    async with asyncio.timeout(limits.timeout_seconds):
-        try:
-            await authority.before_dispatch(wire)
-            admitted = True
+    admission_started = False
+    try:
+        async with asyncio.timeout(limits.timeout_seconds):
+            admission_started = True
+            await authority.before_dispatch(wire, lease)
             if prepared.personal_worker:
                 raw = await model_dispatch.private_response_if_selected(
                     credential,
@@ -295,6 +386,7 @@ async def dispatch_openai(
                 if len(json.dumps(raw, ensure_ascii=False).encode()) > limits.max_response_bytes:
                     raise ProjectError("Inference response exceeds configured limit.")
             else:
+                assert isinstance(token, str)
                 headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
                 if prepared.stream:
                     headers["Accept"] = "text/event-stream"
@@ -330,24 +422,29 @@ async def dispatch_openai(
                             raw = {}
                         if not isinstance(raw, dict):
                             raw = {}
-                        receipt = AttemptReceipt(
-                            "unknown", openai_usage(raw), response.status_code
-                        )
+                        receipt = AttemptReceipt("unknown", openai_usage(raw), response.status_code)
                         if response.status_code != 200:
                             failure(response.status_code, raw, mode, guard)
-            receipt = AttemptReceipt("terminal", openai_usage(raw), receipt.http_status)
-        finally:
-            if admitted:
-                await authority.finish(binding, receipt)
+            terminal = raw.get("status") in ("completed", "failed", "incomplete")
+            receipt = AttemptReceipt(
+                "terminal" if terminal else "unknown", openai_usage(raw), receipt.http_status
+            )
+    finally:
+        if admission_started:
+            await _finish(authority, binding, receipt)
     # Settlement precedes domain acceptance, even for malformed output.
     if raw.get("status") != "completed" or raw.get("model") != binding.model:
         raise ProjectError("Inference response did not complete for the selected model.")
-    if any(
-        part.get("type") == "refusal"
-        for item in raw.get("output", [])
-        if isinstance(item, dict)
-        for part in item.get("content", [])
-        if isinstance(part, dict)
-    ):
-        raise ProjectError("Inference response was refused.")
+    output = raw.get("output")
+    if not isinstance(output, list):
+        raise ProjectError("Invalid inference output.")
+    for item in output:
+        if not isinstance(item, dict):
+            raise ProjectError("Invalid inference output.")
+        if item.get("type") == "message":
+            content = item.get("content")
+            if not isinstance(content, list) or any(not isinstance(part, dict) for part in content):
+                raise ProjectError("Invalid inference output.")
+            if any(part.get("type") == "refusal" for part in content):
+                raise ProjectError("Inference response was refused.")
     return raw

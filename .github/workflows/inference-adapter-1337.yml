@@ -27,13 +27,9 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Resolve pinned candidate lock
         run: |
-          uv add --no-sync 'pydantic-ai-slim[openai,google]==2.79.0'
           uv sync --locked
           uv lock --check
           sha256sum pyproject.toml uv.lock
-          echo 'BEGIN_LOCK_DIFF_1337'
-          git diff --no-ext-diff --no-color -- uv.lock
-          echo 'END_LOCK_DIFF_1337'
       - uses: actions/upload-artifact@v4
         with:
           name: inference-adapter-candidate-lock

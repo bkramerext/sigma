@@ -8,8 +8,10 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
+from sigma.projects import ProjectError
 from sigma.inference_adapter import (
     AttemptReceipt,
+    CredentialLease,
     InferenceBinding,
     Limits,
     UsageObservation,
@@ -76,19 +78,49 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             UsageObservation(10, 5, 0, 2),
         )
 
+    async def test_wrong_lease_and_forged_wire(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(
+            replace(BINDING, owner="other"), CREDENTIAL
+        )
+        with self.assertRaisesRegex(ProjectError, "credential binding changed"):
+            await dispatch_openai(prepared, limits=LIMITS, authority=authority)
+        authority.before_dispatch.assert_not_awaited()
+        with self.assertRaisesRegex(ProjectError, "policy changed"):
+            await dispatch_openai(
+                replace(prepared, stream=True), limits=LIMITS, authority=authority
+            )
+        authority.before_dispatch.assert_not_awaited()
+
+    async def test_admission_cancellation(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+
+        async def committed_then_cancel(*_args):
+            raise asyncio.CancelledError
+
+        authority.before_dispatch.side_effect = committed_then_cancel
+        with self.assertRaises(asyncio.CancelledError):
+            await dispatch_openai(prepared, limits=LIMITS, authority=authority)
+        authority.finish.assert_awaited_once_with(BINDING, AttemptReceipt("unknown"))
+
     async def test_exact_wire_and_settlement(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
         authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
 
         async def handle(request):
-            authority.before_dispatch.assert_awaited_once_with(prepared.admission)
+            authority.before_dispatch.assert_awaited_once_with(
+                prepared.admission, authority.resolve.return_value
+            )
             self.assertEqual(request.content, prepared.admission.body)
             self.assertEqual(json.loads(request.content), PAYLOAD)
             return httpx.Response(200, json=RAW)
 
         result = await dispatch_openai(
             prepared,
-            credential=CREDENTIAL,
             limits=LIMITS,
             authority=authority,
             transport=httpx.MockTransport(handle),
@@ -101,6 +133,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
     async def test_ambiguous_loss(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
         authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
 
         async def handle(request):
             raise httpx.ReadError("synthetic", request=request)
@@ -108,8 +141,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(httpx.ReadError):
             await dispatch_openai(
                 prepared,
-                credential=CREDENTIAL,
-                limits=LIMITS,
+                    limits=LIMITS,
                 authority=authority,
                 transport=httpx.MockTransport(handle),
             )
@@ -118,6 +150,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_after_dispatch(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
         authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
         started = asyncio.Event()
 
         async def handle(_request):
@@ -128,8 +161,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(
             dispatch_openai(
                 prepared,
-                credential=CREDENTIAL,
-                limits=LIMITS,
+                    limits=LIMITS,
                 authority=authority,
                 transport=httpx.MockTransport(handle),
             )
@@ -145,6 +177,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         payload = {**PAYLOAD, "stream": True}
         prepared = prepare_openai(binding, payload, LIMITS, personal_worker=True)
         authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
         credential = {
             "mode": "chatgpt",
             "status": "connected",
@@ -152,13 +185,14 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             "worker_binding": "a" * 64,
             "token": "",
         }
+        authority.resolve.return_value = CredentialLease(binding, credential)
         with patch(
             "sigma.model_dispatch.private_response_if_selected", new_callable=AsyncMock
         ) as worker:
             worker.return_value = RAW
             self.assertEqual(
                 await dispatch_openai(
-                    prepared, credential=credential, limits=LIMITS, authority=authority
+                    prepared, limits=LIMITS, authority=authority
                 ),
                 RAW,
             )
