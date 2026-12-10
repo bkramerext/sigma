@@ -310,7 +310,7 @@ async def check(path):
                     "request_id": "00000000-0000-4000-8000-000000000332",
                 },
             )
-            assert replay.status_code == 200, replay.text()
+            assert replay.status_code == 200, replay.text
             assert replay.json() == inferred_data, (inferred_data, replay.json())
             inference_count = len(inference_calls)
             removed = api.post(
@@ -553,7 +553,7 @@ async def check(path):
             recovered_write = api.post(
                 "/api/projects/strategy-inference", json=inference_request(write_failure_id)
             )
-            assert recovered_write.status_code == 200, recovered_write.text()
+            assert recovered_write.status_code == 200, recovered_write.text
             assert recovered_write.json()["strategy"]["title"] == inference_output["title"]
             assert len(inference_calls) == before_write_failure + 1
 
@@ -757,7 +757,7 @@ async def check(path):
                 commit_race = api.post(
                     "/api/projects/strategy-inference", json=inference_request(commit_race_id)
                 )
-            assert commit_race.status_code == 200, commit_race.text()
+            assert commit_race.status_code == 200, commit_race.text
             assert commit_race.json()["strategy"]["title"] == inference_output["title"]
             assert writer_finished.wait(3)
             assert len(inference_calls) == before_commit_race + 1

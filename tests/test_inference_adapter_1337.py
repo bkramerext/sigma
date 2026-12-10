@@ -1,0 +1,244 @@
+"""B1 transport tests; synthetic inputs, no real credentials or network."""
+
+import asyncio
+import json
+import unittest
+from dataclasses import replace
+from unittest.mock import ANY, AsyncMock, patch
+
+import httpx
+
+from sigma.inference_adapter import (
+    AttemptReceipt,
+    CredentialLease,
+    InferenceBinding,
+    Limits,
+    UsageObservation,
+    dispatch_openai,
+    openai_usage,
+    prepare_openai,
+    vertex_usage,
+)
+from sigma.projects import ProjectError
+
+BINDING = InferenceBinding(
+    owner="owner",
+    project="project",
+    operation_id="operation",
+    attempt_id="attempt",
+    connection_id="connection",
+    family="openai",
+    kind="chatgpt_sponsored",
+    funding="sponsored",
+    inference_principal="inference-principal",
+    billing_project=None,
+    location=None,
+    authorization_generation="generation",
+    model="gpt-6.1-sol",
+    effort="high",
+)
+LIMITS = Limits(5, 20000, 20000, 1000)
+PAYLOAD = {
+    "model": BINDING.model,
+    "reasoning": {"effort": BINDING.effort},
+    "store": False,
+    "input": "Synthetic evidence.",
+    "max_output_tokens": 1000,
+}
+RAW = {
+    "model": BINDING.model,
+    "status": "completed",
+    "output": [],
+    "usage": {
+        "input_tokens": 10,
+        "output_tokens": 5,
+        "input_tokens_details": {"cached_tokens": 0},
+        "output_tokens_details": {"reasoning_tokens": 2},
+    },
+}
+CREDENTIAL = {"mode": "api_key", "status": "connected", "token": "synthetic-token"}
+
+
+class AdapterTests(unittest.IsolatedAsyncioTestCase):
+    def test_usage_presence(self):
+        self.assertEqual(openai_usage({}), UsageObservation(None, None, None, None))
+        self.assertEqual(openai_usage(RAW), UsageObservation(10, 5, 0, 2))
+        self.assertEqual(
+            vertex_usage(
+                {
+                    "usageMetadata": {
+                        "promptTokenCount": 10,
+                        "candidatesTokenCount": 3,
+                        "thoughtsTokenCount": 2,
+                        "cachedContentTokenCount": 0,
+                        "totalTokenCount": 15,
+                    }
+                }
+            ),
+            UsageObservation(10, 5, 0, 2),
+        )
+
+    async def test_wrong_lease_and_forged_wire(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(
+            replace(BINDING, owner="other"), CREDENTIAL
+        )
+        with self.assertRaisesRegex(ProjectError, "credential binding changed"):
+            await dispatch_openai(prepared, limits=LIMITS, authority=authority)
+        authority.before_dispatch.assert_not_awaited()
+        with self.assertRaisesRegex(ProjectError, "policy changed"):
+            await dispatch_openai(
+                replace(prepared, stream=True), limits=LIMITS, authority=authority
+            )
+        authority.before_dispatch.assert_not_awaited()
+
+    async def test_admission_cancellation(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+
+        async def committed_then_cancel(*_args):
+            raise asyncio.CancelledError
+
+        authority.before_dispatch.side_effect = committed_then_cancel
+        with self.assertRaises(asyncio.CancelledError):
+            await dispatch_openai(prepared, limits=LIMITS, authority=authority)
+        authority.finish.assert_awaited_once_with(BINDING, AttemptReceipt("unknown"), ANY)
+
+    async def test_duplicate_claim_cannot_settle_first_attempt(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+        claims = []
+        receipts = []
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def admit(_wire, _lease, claim_id):
+            if claims:
+                raise ProjectError("Duplicate attempt")
+            claims.append(claim_id)
+
+        async def finish(_binding, receipt, claim_id):
+            if claim_id == claims[0]:
+                receipts.append(receipt)
+
+        async def handle(_request):
+            started.set()
+            await release.wait()
+            return httpx.Response(200, json=RAW)
+
+        authority.before_dispatch.side_effect = admit
+        authority.finish.side_effect = finish
+        first = asyncio.create_task(
+            dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+            )
+        )
+        await asyncio.wait_for(started.wait(), 2)
+        with self.assertRaisesRegex(ProjectError, "Duplicate attempt"):
+            await dispatch_openai(prepared, limits=LIMITS, authority=authority)
+        self.assertEqual(receipts, [])
+        release.set()
+        self.assertEqual(await first, RAW)
+        self.assertEqual(receipts, [AttemptReceipt("terminal", openai_usage(RAW), 200)])
+
+    async def test_exact_wire_and_settlement(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+
+        async def handle(request):
+            authority.before_dispatch.assert_awaited_once_with(
+                prepared.admission, authority.resolve.return_value, ANY
+            )
+            self.assertEqual(request.content, prepared.admission.body)
+            self.assertEqual(json.loads(request.content), PAYLOAD)
+            return httpx.Response(200, json=RAW)
+
+        result = await dispatch_openai(
+            prepared,
+            limits=LIMITS,
+            authority=authority,
+            transport=httpx.MockTransport(handle),
+        )
+        self.assertEqual(result, RAW)
+        authority.finish.assert_awaited_once_with(
+            BINDING, AttemptReceipt("terminal", openai_usage(RAW), 200), ANY
+        )
+
+    async def test_ambiguous_loss(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+
+        async def handle(request):
+            raise httpx.ReadError("synthetic", request=request)
+
+        with self.assertRaises(httpx.ReadError):
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+            )
+        authority.finish.assert_awaited_once_with(BINDING, AttemptReceipt("unknown"), ANY)
+
+    async def test_cancel_after_dispatch(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+        started = asyncio.Event()
+
+        async def handle(_request):
+            started.set()
+            await asyncio.Event().wait()
+            raise AssertionError("Unexpected completion")
+
+        task = asyncio.create_task(
+            dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+            )
+        )
+        await asyncio.wait_for(started.wait(), 2)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        authority.finish.assert_awaited_once_with(BINDING, AttemptReceipt("unknown"), ANY)
+
+    async def test_personal_worker_no_fallback(self):
+        binding = replace(BINDING, kind="chatgpt", funding="personal")
+        payload = {**PAYLOAD, "stream": True}
+        prepared = prepare_openai(binding, payload, LIMITS, personal_worker=True)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+        credential = {
+            "mode": "chatgpt",
+            "status": "connected",
+            "transport": "personal_worker",
+            "worker_binding": "a" * 64,
+            "token": "",
+        }
+        authority.resolve.return_value = CredentialLease(binding, credential)
+        with patch(
+            "sigma.model_dispatch.private_response_if_selected", new_callable=AsyncMock
+        ) as worker:
+            worker.return_value = RAW
+            self.assertEqual(
+                await dispatch_openai(prepared, limits=LIMITS, authority=authority),
+                RAW,
+            )
+            worker.assert_awaited_once_with(
+                credential, payload, timeout_seconds=5, request_id=binding.attempt_id
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

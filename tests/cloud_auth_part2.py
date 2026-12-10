@@ -72,6 +72,7 @@ class CloudAuthTests(CloudAuthFixture):
             )
             restarted = restart_context.__enter__()
             self.addCleanup(restart_context.__exit__, None, None, None)
+            assert cookie is not None
             restarted.cookies.set(cookie_name, cookie)
             status = restarted.get("/api/cloud-auth/status")
             self.assertEqual(status.status_code, 200, status.text)
