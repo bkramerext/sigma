@@ -5,7 +5,24 @@ import { REQUEST_TOAST_EXIT_MS } from './request-toast-store.js';
 export function retainPendingRows<T>(next: T[], previous: T[], pending: ReadonlySet<string>, key: (row: T) => string): T[] {
   const retained = previous.filter(row => pending.has(key(row)));
   const ids = new Set(retained.map(key));
-  return [...next.filter(row => !ids.has(key(row))), ...retained];
+  const result = next.filter(row => !ids.has(key(row)));
+  // Reinsert each retained object before its next surviving old neighbour
+  // (or after its preceding one). New server rows retain their own order.
+  for (let index = 0; index < previous.length; index++) {
+    const row = previous[index];
+    if (!ids.has(key(row))) continue;
+    const following = previous.slice(index + 1).find(item =>
+      result.some(candidate => key(candidate) === key(item)));
+    if (following) {
+      result.splice(result.findIndex(item => key(item) === key(following)), 0, row);
+      continue;
+    }
+    const preceding = previous.slice(0, index).reverse().find(item =>
+      result.some(candidate => key(candidate) === key(item)));
+    if (preceding) result.splice(result.findIndex(item => key(item) === key(preceding)) + 1, 0, row);
+    else result.splice(Math.min(index, result.length), 0, row);
+  }
+  return result;
 }
 
 /** Same downward fade, ease and duration as request-toast dismissal.

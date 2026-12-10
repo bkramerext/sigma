@@ -16332,6 +16332,7 @@ def _guard_pdf_only_restart(work: Mapping[str, Any], *, raw_tex_sha256: str | No
     if not isinstance(ready, dict) or ready["input_sha256"] != raw_tex_sha256:
         raise ProjectError(
             "PDF restart cannot verify the saved typesetting source. "
+            "Proofreading was not repeated. "
             "Restore the previous rendering options or explicitly restart at Proofread."
         )
 

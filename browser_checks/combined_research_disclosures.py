@@ -1204,11 +1204,15 @@ def main():
                     assert deletion_attempts[kind] == 2
                 # Reduced motion removes an accepted row without any animated exit.
                 page.emulate_media(reduced_motion="reduce")
+                def reduced_motion_delete(route):
+                    if route.request.method == "DELETE":
+                        route.fulfill(json={"removed": True})
+                    else:
+                        route.fallback()
+
                 page.route(
                     "**/api/projects/papers/collapse-fixture?*",
-                    lambda route: route.fulfill(json={"removed": True})
-                    if route.request.method == "DELETE"
-                    else route.fallback(),
+                    reduced_motion_delete,
                 )
                 reduced_row = page.locator("[data-paper-id='collapse-fixture']")
                 expect(reduced_row).to_be_visible()

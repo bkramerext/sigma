@@ -6302,6 +6302,7 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
           <p>{unfinishedStepRestart.startFresh
             ? `Restart paper from beginning?`
             : `${unfinishedStepRestart.stage === 'started' ? 'Restart paper from beginning?' : `${paperRuns.some(run => run.run_id === unfinishedStepRestart.runId && ['active', 'queued'].includes(run.status)) ? 'Stop and restart' : 'Restart'} paper ${unfinishedStepRestart.number ?? ''} at ${paperUnfinishedStageLabel(unfinishedStepRestart.stage)}?`}`}</p>
+          {unfinishedStepRestart.stage === 'pdf' && !unfinishedStepRestart.startFresh && <p>Reuse saved typesetting without repeating proofreading. If the source cannot be verified, generation stops. Automatic scoring, if enabled, may use AI.</p>}
           {unfinishedStepRestart.error && <p role="alert" className="ai-paper-warning">{paperUserMessage(unfinishedStepRestart.error)}</p>}
           <div className="session-remove-confirm-actions">
             <button type="button" className="text-view-link" disabled={unfinishedStepRestart.checking || !!unfinishedStepRestart.error || unfinishedRestartBusy || !binding}
