@@ -44,8 +44,11 @@ jobs:
           uv run --no-sync python -u - <<'PY'
           import asyncio
           from pathlib import Path
+          from sigma import papers
           from sigma.paper_publication_template import canonical_tex, render_tex
           from sigma.paper_restyle import compile_style
+          from sigma.project_reports import _latex
+          from sigma.projects import ProjectError
           canonical = Path("tests/fixtures/report-style-smoke.tex").read_text()
           assert canonical_tex(render_tex(canonical, "report"), "report") == canonical
           async def main():
@@ -55,6 +58,66 @@ jobs:
                   assert receipt["page_count"] >= 1
                   Path(f"/tmp/sigma-style-smoke/production-{style}.pdf").write_bytes(pdf)
                   print(f"{style}: {receipt['page_count']} pages, layout checks passed", flush=True)
+              # Reproduce the exact rendered-text failure on the previous
+              # template, then exercise the reversible recovery on the current revision.
+              recoverable = canonical.replace(
+                  r"The maximum number of regions is \(1+n(n+1)/2\).",
+                  r"The boundary is \$n=0\$. The equation is \$x=1\$.",
+              )
+              assert recoverable != canonical
+              old_tex = render_tex(recoverable, "report", revision=2)
+              old_pdf = papers._compile_pdf(old_tex, timeout_seconds=300)
+              _, old_warnings = papers._pdf_text_bounds_diagnostics(old_pdf)
+              assert any("Potential unrendered mathematical TeX" in x for x in old_warnings)
+              new_tex, new_pdf, new_receipt = await compile_style(recoverable, "report")
+              assert new_receipt["page_count"] >= 1
+              assert canonical_tex(new_tex, "report") == recoverable
+              assert new_tex.count("SIGMA REPORT STYLE MATH v4") == 2
+              Path("/tmp/sigma-style-smoke/recovered-math-report.pdf").write_bytes(new_pdf)
+              # Exact two equations from the actual failed Paper 9 inspection.
+              # Generate the escaped renderer input and its control placeholder.
+              formulas = (
+                  "$R_k\x04leq R_{k-1}+k$",
+                  "$R_n\x04leq " + r"1+\sum_{k=1}^n k=1+n(n+1)/2$",
+              )
+              escaped = [_latex(formula) for formula in formulas]
+              escaped[1] = escaped[1].replace(r"\_", r"\_\allowbreak{}")
+              corrupt, codes = papers._visible_invalid_tex_controls("\n\n".join(escaped))
+              assert codes == ["U+0004"]
+              actual_case = canonical.replace(
+                  r"The maximum number of regions is \(1+n(n+1)/2\).", corrupt
+              )
+              assert actual_case != canonical
+              for revision in (2, 3):
+                  prior = render_tex(actual_case, "report", revision=revision)
+                  prior_pdf = papers._compile_pdf(prior, timeout_seconds=300)
+                  _, warnings = papers._pdf_text_bounds_diagnostics(prior_pdf)
+                  assert any("Potential unrendered mathematical TeX" in x for x in warnings)
+              fixed, pdf, receipt = await compile_style(actual_case, "report")
+              assert receipt["page_count"] >= 1
+              assert fixed.count("SIGMA REPORT STYLE MATH v4") == 2
+              assert canonical_tex(fixed, "report") == actual_case
+              for formula in formulas:
+                  assert formula.replace("\x04", "\\") in fixed
+              Path("/tmp/sigma-style-smoke/paper-9-control-leq-recovered.pdf").write_bytes(pdf)
+              unrepairable = actual_case.replace("[U+0004]leq", "[U+0005]leq")
+              try:
+                  await compile_style(unrepairable, "report")
+              except ProjectError as exc:
+                  assert "possible printed math commands" in str(exc), str(exc)
+              else:
+                  raise AssertionError("Unknown control placeholder was accepted")
+              bad = canonical.replace(
+                  r"\texttt{\textbackslash{}frac\{1\}\{2\}}",
+                  r"\textbackslash{}frac\{1\}\{2\}",
+              )
+              assert bad != canonical
+              try:
+                  await compile_style(bad, "report")
+              except ProjectError as exc:
+                  assert "possible printed math commands" in str(exc), str(exc)
+              else:
+                  raise AssertionError("Literal unrendered math was accepted")
           asyncio.run(main())
           PY
       - name: Retain synthetic visual acceptance evidence

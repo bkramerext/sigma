@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import hashlib
+import logging
+import re
 import time
 from copy import deepcopy
 from typing import Any
+
+import pypdfium2
 
 from sigma import paper_publication_template, paper_rewind, papers, project_collaboration
 from sigma.projects import ProjectError, project_path, project_write_lock
@@ -50,8 +55,154 @@ def _fence_reservation(path: str, request_id: str, *, published: bool = False) -
             )
 
 
+def _safe_layout_categories(
+    pages: int, box_warnings: list[str], pdf_warnings: list[str], missing: list[str]
+) -> list[str]:
+    """Return only controlled categories, bounded counts and numeric locations.
+
+    Compiler messages can contain TeX excerpts and PDFium overlap warnings
+    include actual glyph pairs. Never copy either into logs or error metadata.
+    """
+    groups: dict[str, list[str]] = {}
+
+    def add(category: str, location: str = "") -> None:
+        groups.setdefault(category, []).append(location)
+
+    if pages < 1:
+        add("no PDF pages")
+    for line in box_warnings:
+        box = re.search(r"\b(Overfull|Underfull)\s+\\([hv])box\b", line, re.IGNORECASE)
+        if box is None:
+            add("unclassified TeX layout warning")
+            continue
+        kind = box.group(1).lower()
+        axis = "horizontal" if box.group(2).lower() == "h" else "vertical"
+        location = ""
+        if kind == "overfull":
+            amount = re.search(r"\(([0-9]{1,7}(?:\.[0-9]{1,6})?)pt too (?:wide|high)\)", line)
+            if amount:
+                location = f"{amount.group(1)} pt"
+        else:
+            badness = re.search(r"\bbadness\s+([0-9]{1,5})\b", line, re.IGNORECASE)
+            if badness:
+                location = f"badness {badness.group(1)}"
+        add(f"{kind} {axis} box", location)
+
+    geometry_categories = (
+        ("Potential obscured text", "overlapping glyphs"),
+        ("extends beyond horizontal page bounds", "horizontal page overflow"),
+        ("extends beyond vertical page bounds", "vertical page overflow"),
+        ("has no inspectable glyph bounds", "uninspectable glyph bounds"),
+        ("Potential unrendered mathematical TeX", "possible printed math commands"),
+        ("Rendered math inspection reached", "math inspection limit"),
+        ("PDF geometry inspection reached", "geometry inspection limit"),
+        ("Text overlap inspection reached", "overlap inspection limit"),
+    )
+    for line in pdf_warnings:
+        category = next(
+            (label for fragment, label in geometry_categories if fragment in line),
+            "unclassified PDF inspection warning",
+        )
+        page = re.search(r"\bPDF page ([0-9]{1,7})\b", line)
+        add(category, f"page {int(page.group(1))}" if page else "")
+    for _ in missing:
+        add("missing glyph")
+
+    # Counts describe the warnings actually returned by the bounded inspections.
+    # Only the first three distinct numeric locations per category are exposed.
+    result: list[str] = []
+    for category, locations in groups.items():
+        examples = list(dict.fromkeys(value for value in locations if value))[:3]
+        detail = f"; {', '.join(examples)}" if examples else ""
+        result.append(f"{category} ({len(locations)}{detail})")
+    return result
+
+
+def _inspect_math_candidates(pdf: bytes, label: str) -> None:
+    """Explicit local diagnostic only: no extracted prose or formula operands."""
+    doc = pypdfium2.PdfDocument(pdf)
+    count = 0
+    inspected = 0
+    try:
+        for page_number in range(len(doc)):
+            page = doc[page_number]
+            try:
+                textpage = page.get_textpage()
+                try:
+                    inspected += textpage.count_chars()
+                    if inspected > papers.MAX_PDF_TEXT_BOXES:
+                        print(f"{label}: text inspection limit reached")
+                        return
+                    text = textpage.get_text_range(errors="replace")
+                    for match in papers._PDF_PRINTED_MATH.finditer(text):
+                        if count >= 30:
+                            print(f"{label}: candidate diagnostic limit reached")
+                            return
+                        count += 1
+                        span = match.group()
+                        if span.startswith("\\"):
+                            command = re.match(r"\\([A-Za-z]+|[\[\]()])", span)
+                            kind = f"backslash {command.group(1)}" if command else "backslash"
+                        else:
+                            kind = (
+                                "dollar factorial"
+                                if span.rstrip("$ ").endswith("!")
+                                else "dollar operator"
+                            )
+                        offset = len(text[: match.start()].encode("utf-16-le")) // 2
+                        fonts: list[str] = []
+                        mapped_anchor = False
+                        for i, char in enumerate(span):
+                            index = pypdfium2.raw.FPDFText_GetCharIndexFromTextIndex(
+                                textpage, offset
+                            )
+                            offset += len(char.encode("utf-16-le")) // 2
+                            if index < 0:
+                                fonts.append("unmapped")
+                                continue
+                            if i == 0:
+                                mapped_anchor = textpage.get_text_range(index, 1) == char
+                            obj = textpage.get_textobj(index)
+                            font = "unknown"
+                            if obj is not None:
+                                try:
+                                    name = obj.get_font().get_base_name()
+                                except (RuntimeError, ValueError):
+                                    name = ""
+                                if re.fullmatch(r"[A-Za-z0-9+._-]{1,100}", name):
+                                    font = name
+                            fonts.append(font)
+                        anchor = fonts[0] if fonts else "unknown"
+                        exempt = bool(
+                            re.search(
+                                r"mono|courier|cmtt|lmtt|typewriter|math|cmsy|cmex|cmmi",
+                                anchor,
+                                re.IGNORECASE,
+                            )
+                        )
+                        price_shape = span.startswith("$") and len(span) > 1 and span[1].isdigit()
+                        closing_price_shape = (
+                            span.startswith("$") and text[match.end() : match.end() + 1].isdigit()
+                        )
+                        print(
+                            f"{label} page {page_number + 1}: {kind}; anchor={anchor}; "
+                            f"mapped={mapped_anchor}; exempt={exempt}; "
+                            f"span_fonts={','.join(dict.fromkeys(fonts))}; "
+                            f"opening_dollar_before_digit={price_shape}; "
+                            f"closing_dollar_before_digit={closing_price_shape}"
+                        )
+                finally:
+                    textpage.close()
+            finally:
+                page.close()
+    finally:
+        doc.close()
+    if not count:
+        print(f"{label}: no printed-math candidates")
+
+
 async def compile_style(
-    canonical: str, style: PublicationStyle
+    canonical: str, style: PublicationStyle, *, inspect_math: bool = False
 ) -> tuple[str, bytes, dict[str, Any]]:
     """Compile the exact styled source; do not retry by removing manuscript content."""
     try:
@@ -81,16 +232,27 @@ async def compile_style(
         ) from exc
     if not pdf.startswith(b"%PDF-"):
         raise ProjectError("Publication style produced an invalid PDF.")
+    if inspect_math:
+        await asyncio.to_thread(_inspect_math_candidates, pdf, "Report")
     pages, pdf_warnings = await asyncio.to_thread(papers._pdf_text_bounds_diagnostics, pdf)
-    warnings = list(
-        dict.fromkeys([*papers._publication_layout_warnings(diagnostics), *pdf_warnings])
-    )
+    box_warnings = papers._publication_layout_warnings(diagnostics)
+    warnings = list(dict.fromkeys([*box_warnings, *pdf_warnings]))
     # Missing glyphs are content loss even if the engine exits successfully.
     missing = [line for line in diagnostics if "missing character" in line.casefold()]
     if pages < 1 or warnings or missing:
+        categories = _safe_layout_categories(pages, box_warnings, pdf_warnings, missing)
+        logging.getLogger("sigma.lifecycle").warning(
+            "paper.publication_style_validation_failed style=%s pages=%d categories=%s",
+            style,
+            pages,
+            "; ".join(categories),
+        )
+        detail = "; ".join(categories[:3])
+        if len(categories) > 3:
+            detail += f"; {len(categories) - 3} more categories"
         raise ProjectError(
-            "Publication style has unresolved PDF layout or glyph warnings. "
-            "The accepted source remains unchanged."
+            "Publication style has unresolved PDF layout or glyph warnings: "
+            f"{detail}. The accepted source remains unchanged."
         )
     return tex, pdf, {"page_count": pages, "compiler_diagnostics": diagnostics[:100]}
 
@@ -165,6 +327,8 @@ async def create(
             )
             if style == "report" and revision not in (
                 1,
+                2,
+                3,
                 paper_publication_template.REPORT_TEMPLATE_REVISION,
             ):
                 raise ProjectError("Restyle request has an unknown publication template revision.")
@@ -240,3 +404,48 @@ async def create(
             papers._save(path, record, pdf)
             _fence_reservation(path, request_id, published=True)
         return {"paper_id": request_id, "created": True, "generation": generation}
+
+
+async def diagnose_checkpoint(
+    path: str, run_id: str, *, inspect_math: bool = False
+) -> dict[str, Any]:
+    """Compile a verified ready canonical checkpoint without publishing or AI."""
+    with papers.paper_run_scope(run_id):
+        work = papers._load_work(path)
+        checkpoint = (work or {}).get("pdf_checkpoint")
+        if not isinstance(checkpoint, dict) or checkpoint.get("ready") is not True:
+            raise ProjectError("No ready canonical PDF checkpoint; do not restart earlier stages.")
+        # Check the existing canonical PDF identity before using its saved TeX.
+        canonical_pdf = papers._load_pdf_pass(path, checkpoint)
+        if inspect_math:
+            await asyncio.to_thread(_inspect_math_candidates, canonical_pdf, "Academic")
+        _, _, receipt = await compile_style(checkpoint["tex"], "report", inspect_math=inspect_math)
+        return {"page_count": receipt["page_count"]}
+
+
+def _main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Provider-free Report diagnostic from a stopped canonical PDF checkpoint."
+    )
+    parser.add_argument("project", help="Local project path")
+    parser.add_argument("run_id", help="Exact stopped Paper run ID (32 lowercase hex digits)")
+    parser.add_argument(
+        "--inspect-math", action="store_true", help="Compare safe math candidate metadata locally"
+    )
+    args = parser.parse_args()
+    try:
+        receipt = asyncio.run(
+            diagnose_checkpoint(args.project, args.run_id, inspect_math=args.inspect_math)
+        )
+    except ProjectError as exc:
+        print(str(exc))
+        return 1
+    except ValueError:
+        print("Checkpoint or run identity is invalid; no publication was created.")
+        return 1
+    print(f"Report validation passed: {receipt['page_count']} pages. No publication was created.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

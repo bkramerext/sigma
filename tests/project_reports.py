@@ -183,6 +183,157 @@ def test_linux_report_fonts_reject_missing_corrupt_and_wrong_faces() -> None:
                 assert not report_fonts._valid_linux_face(regular)
 
 
+def test_report_layout_failure_categories_are_private_and_checkpoint_retry_is_local() -> None:
+    import asyncio
+
+    from sigma import paper_restyle, papers
+    from sigma.projects import ProjectError
+
+    canonical = "\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n"
+    checkpoint = {"ready": True, "tex": canonical}
+    work = {"pdf_checkpoint": checkpoint}
+    raw_box = r"Overfull \hbox (12.345pt too wide) in paragraph PRIVATE MANUSCRIPT"
+    raw_glyph = "Missing character: PRIVATE GLYPH"
+    raw_overlap = "Potential obscured text on PDF page 7: glyphs 'PRIVATE' and 'SECRET'"
+    categories = paper_restyle._safe_layout_categories(8, [raw_box], [raw_overlap], [raw_glyph])
+    assert categories == [
+        "overfull horizontal box (1; 12.345 pt)",
+        "overlapping glyphs (1; page 7)",
+        "missing glyph (1)",
+    ]
+
+    def compile_fixture(tex, **kwargs):
+        assert "SIGMA REPORT STYLE" in tex
+        kwargs["diagnostics"].extend([raw_box, raw_glyph])
+        return b"%PDF-fixture"
+
+    with (
+        patch.object(papers, "_load_work", return_value=work),
+        patch.object(papers, "_load_pdf_pass", return_value=b"%PDF-canonical") as verified,
+        patch.object(papers, "_compile_pdf", side_effect=compile_fixture),
+        patch.object(papers, "_pdf_text_bounds_diagnostics", return_value=(8, [raw_overlap])),
+        patch.object(papers, "_save_work", side_effect=AssertionError("checkpoint write")),
+        patch.object(papers, "_provider_structured", side_effect=AssertionError("paid call")),
+        patch.object(paper_restyle.logging, "getLogger") as logger,
+    ):
+        try:
+            asyncio.run(paper_restyle.diagnose_checkpoint("fixture", "a" * 32))
+        except ProjectError as exc:
+            message = str(exc)
+            for category in categories:
+                assert category in message
+            assert "accepted source remains unchanged" in message
+            assert "PRIVATE" not in message and "SECRET" not in message
+        else:
+            raise AssertionError("Layout and glyph failures must prevent publication")
+        verified.assert_called_once_with("fixture", checkpoint)
+        logged = str(logger.return_value.warning.call_args)
+        assert "PRIVATE" not in logged and "SECRET" not in logged
+        assert "overlapping glyphs" in logged
+    assert work == {"pdf_checkpoint": {"ready": True, "tex": canonical}}
+
+    with (
+        patch.object(papers, "_load_work", return_value={"pdf_checkpoint": {"ready": False}}),
+        patch.object(papers, "_compile_pdf", side_effect=AssertionError("unexpected compile")),
+    ):
+        try:
+            asyncio.run(paper_restyle.diagnose_checkpoint("fixture", "a" * 32))
+        except ProjectError as exc:
+            assert "No ready canonical PDF checkpoint" in str(exc)
+        else:
+            raise AssertionError("An incomplete checkpoint must not trigger authoring")
+
+
+def test_report_reversible_math_recovery() -> None:
+    from sigma import paper_publication_template as template
+    from sigma.project_reports import _latex
+
+    math = _latex("$n=0$")
+    exponent = _latex("$x^2=1$")
+    fraction = _latex(r"$x=\frac{1}{2}$")
+    unsafe = _latex(r"$x=\input{private-file}$")
+    currency = _latex("$5 for x=1 and $7 for x=2")
+    code = r"\texttt{" + math + "}"
+    multiline_code = "\\texttt{\n" + math + "\n}"
+    existing_math = "$a+" + math + "+b$"
+    canonical = "\n".join(
+        [
+            r"\documentclass{article}",
+            r"\begin{document}",
+            f"Boundary case {math}.",
+            f"Another equation {exponent}.",
+            f"Fraction {fraction}.",
+            currency,
+            code,
+            multiline_code,
+            existing_math,
+            unsafe,
+            r"\end{document}",
+            "",
+        ]
+    )
+    old = template.render_tex(canonical, "report", revision=2)
+    repaired = template.render_tex(canonical, "report", revision=3)
+    assert repaired.count("SIGMA REPORT STYLE MATH v3") == 3
+    assert "\n$n=0$." in repaired
+    assert "\n$x^2=1$." in repaired
+    assert "\n$x=\\frac{1}{2}$." in repaired
+    for literal in (currency, code, multiline_code, existing_math, unsafe):
+        assert literal in repaired
+    assert template.canonical_tex(repaired, "report") == canonical
+    assert template.canonical_tex(old, "report") == canonical
+    assert template.render_tex(canonical, "academic") == canonical
+    assert template.render_key(canonical, "report", revision=2) != template.render_key(
+        canonical, "report"
+    )
+    try:
+        template.canonical_tex(repaired.replace("\n$n=0$.", "\n$n=1$."), "report")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("An altered repair receipt must not reverse")
+
+
+def test_report_control_leq_recovery() -> None:
+    from sigma import paper_publication_template as template
+    from sigma import papers
+    from sigma.project_reports import _latex
+
+    # Actual Paper 9 equations, prior to the control-character placeholder pass.
+    formulas = (
+        "$R_k\x04leq R_{k-1}+k$",
+        "$R_n\x04leq " + r"1+\sum_{k=1}^n k=1+n(n+1)/2$",
+    )
+    escaped = [_latex(formula) for formula in formulas]
+    escaped[1] = escaped[1].replace(r"\_", r"\_\allowbreak{}")
+    corrupt, codes = papers._visible_invalid_tex_controls("\n".join(escaped))
+    assert codes == ["U+0004"]
+    unsafe = _latex(r"$R_k[U+0004]leq \input{private}$")
+    wrong = _latex("$R_k[U+0005]leq k$")
+    other = _latex("$R_k[U+0004]geq k$")
+    invalid_context = _latex("$[U+0004]leq k$")
+    repeated = _latex("$R_k[U+0004]leq R_n[U+0004]leq k$")
+    literal = r"\texttt{" + corrupt.splitlines()[0] + "}"
+    canonical = (
+        "\\documentclass{article}\n\\begin{document}\n"
+        f"{corrupt}\n{unsafe}\n{wrong}\n{other}\n{invalid_context}\n{repeated}\n{literal}\n"
+        "\\end{document}\n"
+    )
+    old = template.render_tex(canonical, "report", revision=3)
+    assert "[U+0004]leq" in old
+    repaired = template.render_tex(canonical, "report")
+    assert repaired.count("SIGMA REPORT STYLE MATH v4") == 2
+    for formula in formulas:
+        assert formula.replace("\x04", "\\") in repaired
+    for untouched in (unsafe, wrong, other, invalid_context, repeated, literal):
+        assert untouched in repaired
+    assert template.canonical_tex(repaired, "report") == canonical
+    assert template.canonical_tex(old, "report") == canonical
+    revision_two = template.render_tex(canonical, "report", revision=2)
+    assert template.canonical_tex(revision_two, "report") == canonical
+    assert template.render_tex(canonical, "academic") == canonical
+
+
 def test_report_font_failure_and_revision_roundtrip() -> None:
     from sigma import paper_publication_template as template
     from sigma.project_reports import _safe_tectonic_failure_summary
@@ -617,6 +768,9 @@ def main() -> None:
     test_tectonic_failure_hides_raw_output_but_records_backend_diagnostics()
     test_macos_report_fonts_verified_setup_and_read_only_staging()
     test_linux_report_fonts_reject_missing_corrupt_and_wrong_faces()
+    test_report_layout_failure_categories_are_private_and_checkpoint_retry_is_local()
+    test_report_reversible_math_recovery()
+    test_report_control_leq_recovery()
     test_report_font_failure_and_revision_roundtrip()
     test_pdf_compiler_unrecognized_error_never_echoes_manuscript()
     test_pdf_compiler_architecture_failure_is_classified_without_source_leak()
