@@ -4,15 +4,21 @@ Run from a prepared checkout before publication:
 
 ```sh
 python3 scripts/ci_preflight.py --ruff-only
+python3 scripts/ci_preflight.py --inventory-only
 python3 scripts/ci_preflight.py
 python3 scripts/ci_preflight.py --test tests/test_provider_admission_1340.py
 ```
 
-The first command runs the exact lockfile Ruff version and the same full lint
-scope as the Ruff workflow; both lint and format run even if one fails. The
-second adds the project-locked Pyright check. Repeat `--test` only for known
+`--ruff-only` runs the exact lockfile Ruff version and the same full lint
+scope as the Ruff workflow; both lint and format run even if one fails.
+`--inventory-only` executes the exact historical workflow/command inventory
+and shell-wrapper guard using the standard library and Bash, without uv or a
+virtual environment. The default runs both groups plus project-locked Pyright.
+This catches unauthorized workflow drift before eight core shards encounter
+the same assertion. Repeat `--test` only for known
 offline test entrypoints relevant to the patch. This is not a network sandbox:
-do not select live-provider tests. The helper disables cloud auth, returns a
+do not select live-provider tests. The helper disables cloud auth, removes the
+bootstrap administrator environment override (matching core CI), returns a
 nonzero status for any failed check and does not auto-format or modify sources.
 Use Python 3.11+ and uv; the local package environment may need initial setup.
 No new mandatory CI job is introduced. Preflight is not a substitute for CI,

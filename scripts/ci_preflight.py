@@ -21,7 +21,11 @@ def run(command: list[str]) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ruff-only", action="store_true", help="Run lint and format checks only.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--ruff-only", action="store_true", help="Run lint and format checks only.")
+    modes.add_argument(
+        "--inventory-only", action="store_true", help="Run the exact workflow inventory guard only."
+    )
     parser.add_argument(
         "--test",
         action="append",
@@ -36,8 +40,13 @@ def main() -> int:
         if not path.is_relative_to(ROOT / "tests") or path.suffix != ".py" or not path.is_file():
             parser.error(f"Expected an existing Python test under tests/: {name}")
         tests.append(str(path.relative_to(ROOT)))
-    if args.ruff_only and tests:
-        parser.error("--ruff-only cannot be combined with --test")
+    if (args.ruff_only or args.inventory_only) and tests:
+        parser.error("--test requires the complete preflight")
+    os.environ["SIGMA_CLOUD_AUTH_ENABLED"] = "false"
+    os.environ.pop("SIGMA_CLOUD_BOOTSTRAP_ADMIN_EMAIL", None)
+    inventory = ["python3", "tests/ci_rebalance_inventory.py"]
+    if args.inventory_only:
+        return 0 if run(inventory) else 1
     packages = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
     version = next(p["version"] for p in packages if p["name"] == "ruff")
     prefix = ["uvx", "--from", f"ruff=={version}", "ruff"]
@@ -46,9 +55,9 @@ def main() -> int:
         [*prefix, "format", "--check", *RUFF_PATHS],
     ]
     if not args.ruff_only:
+        checks.insert(0, inventory)
         checks.append(["uv", "run", "--locked", "pyright"])
         checks.extend(["uv", "run", "--locked", "python", path] for path in tests)
-    os.environ["SIGMA_CLOUD_AUTH_ENABLED"] = "false"
     # Evaluate every check even when a previous one fails, for one fix batch.
     results = [run(command) for command in checks]
     print(f"Preflight: {sum(results)}/{len(results)} checks passed.", flush=True)
