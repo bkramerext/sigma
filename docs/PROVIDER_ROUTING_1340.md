@@ -72,8 +72,7 @@ Mutation receipts use schema v2 (additive v1 migration), owner+operation ID,
 opaque verified session generation and request digest. Applied or rejected
 receipt and settings update commit in the same transaction. Missing receipt
 is unknown, not definitive rejection; a conflicting operation ID cannot
-write again. Existing internal select/save_preference helpers are fixture
-and migration conveniences only; future HTTP mutations must use mutate.
+write again. All settings mutations use the single receipt-backed mutate entrypoint.
 No production auth/session-generation source or API is mounted yet.
 
 Portability requirement: project/session/paper historical model and provider
@@ -86,3 +85,30 @@ history; bundle transfer must not grant dispatch authority or import tokens.
 Actual domain restart/import integration and real bundle regressions require
 B1/B2/B3; the current helper tests demonstrate fresh selection across
 unavailable historical provider only, not migrated production callers.
+
+
+## Fourth isolated increment: preference proof and migration isolation
+
+The preference write accepts freshly established trusted CatalogScope, a
+reviewed capability, and evidence for that exact scope; separate unscoped
+verified-pair lists are removed. This proves scope consistency, not session
+liveness or actual provider access; the eventual router must obtain fresh
+scope from the authoritative owner-bound credential resolver and fence
+authorization at admission. Settings DB initialization rejects unrelated
+table sets, foreign application IDs, and unsupported versions before changing
+SQLite metadata. v1 migration preserves selection/preferences and introduces
+the receipt table. No shared cloud DB path is permitted.
+
+Portability source audit: research_sessions.py _frozen_session_configuration
+(8137) and _apply_live_model_selection (8149, used in several restart/dispatch
+paths) already separate live model selection from dispatched calls; B2 must
+replace connection identity admission at 9264 and all continuation/restart
+paths with new-attempt binding, not compare history against current provider.
+papers.py start/restart expected_binding gates around 7443/7940/16513/19088/
+19266 and model response check at 12035 need B3 review; actual response model
+validation remains per attempt, not historical paper-wide pin. project_bundle
+portable_bundle at 172 and project_copy rebase_copy at 190 are transfer
+boundaries: keep accepted artifacts and historic provenance immutable, strip
+usable native continuation/credential authority, new owner resolves their own
+selection. Actual imported session/paper mixed-provider tests remain required
+before activation; no edits to these worker-owned paths here.

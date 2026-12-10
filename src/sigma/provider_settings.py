@@ -12,13 +12,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from sigma.provider_routing import Kind
+from sigma.provider_routing import CatalogScope, Kind, ModelEvidence, ReviewedCapability, validate_choice
 
 _SCHEMA = 2
-
-
-class StaleRevision(RuntimeError):
-    """An independent inventory or preferences CAS failed."""
+_APPLICATION_ID = 0x53475052
 
 
 @dataclass(frozen=True)
@@ -53,8 +50,23 @@ class ProviderSettings:
         self._path = path
         with self._write() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, _SCHEMA):
-                raise ValueError("Unsupported provider settings schema")
+            app_id = db.execute("PRAGMA application_id").fetchone()[0]
+            tables = {
+                row[0]
+                for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                )
+            }
+            expected = {"provider_selection", "provider_preferences"}
+            if version == 2:
+                expected.add("provider_mutations")
+            if (
+                app_id not in (0, _APPLICATION_ID)
+                or version not in (0, 1, _SCHEMA)
+                or tables != (expected if version else set())
+            ):
+                raise ValueError("Database is not an isolated provider settings store")
+            db.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
             db.execute(
                 """CREATE TABLE IF NOT EXISTS provider_selection (
                     owner TEXT PRIMARY KEY,
@@ -125,37 +137,6 @@ class ProviderSettings:
             )
             return self._selection(db, owner)
 
-    def select(
-        self,
-        owner: str,
-        *,
-        expected_revision: str,
-        connection_id: str | None,
-        verified_connections: dict[str, Kind],
-    ) -> SavedSelection:
-        _identifier(owner)
-        if connection_id is not None:
-            _identifier(connection_id)
-            if verified_connections.get(connection_id) not in (
-                "chatgpt",
-                "gemini",
-                "chatgpt_sponsored",
-            ):
-                raise ValueError("Connection is not owned and authorized")
-        with self._write() as db:
-            current = self._selection(db, owner)
-            if current.revision == "0" or current.revision != expected_revision:
-                raise StaleRevision("Selection changed")
-            last = dict(current.last_selected)
-            if connection_id is not None:
-                last[verified_connections[connection_id]] = connection_id
-            db.execute(
-                "UPDATE provider_selection SET revision=revision+1,requested=?,"
-                "unresolved_legacy=NULL,last_selected=? WHERE owner=?",
-                (connection_id, json.dumps(last, sort_keys=True), owner),
-            )
-            return self._selection(db, owner)
-
     @staticmethod
     def _preference(db: sqlite3.Connection, owner: str, connection_id: str) -> SavedPreference:
         row = db.execute(
@@ -173,37 +154,6 @@ class ProviderSettings:
         with self._write() as db:
             return self._preference(db, owner, connection_id)
 
-    def save_preference(
-        self,
-        owner: str,
-        connection_id: str,
-        *,
-        expected_revision: str,
-        model_id: str,
-        thinking_id: str,
-        verified_pairs: frozenset[tuple[str, str]],
-        verified_connections: frozenset[str],
-    ) -> SavedPreference:
-        for value in (owner, connection_id, model_id, thinking_id):
-            _identifier(value)
-        if (
-            connection_id not in verified_connections
-            or (model_id, thinking_id) not in verified_pairs
-        ):
-            raise ValueError("Model preference is not verified available")
-        with self._write() as db:
-            current = self._preference(db, owner, connection_id)
-            if current.revision != expected_revision:
-                raise StaleRevision("Model preference changed")
-            db.execute(
-                "INSERT INTO provider_preferences VALUES (?,?,1,?,?) "
-                "ON CONFLICT(owner,connection_id) DO UPDATE SET revision=revision+1,"
-                "model_id=excluded.model_id,thinking_id=excluded.thinking_id",
-                (owner, connection_id, model_id, thinking_id),
-            )
-            return self._preference(db, owner, connection_id)
-
-
     @staticmethod
     def _receipt(db: sqlite3.Connection, owner: str, operation_id: str):
         return db.execute(
@@ -212,9 +162,7 @@ class ProviderSettings:
             (owner, operation_id),
         ).fetchone()
 
-    def operation_status(
-        self, owner: str, session_generation: str, operation_id: str
-    ) -> dict:
+    def operation_status(self, owner: str, session_generation: str, operation_id: str) -> dict:
         for value in (owner, session_generation, operation_id):
             _identifier(value)
         with self._write() as db:
@@ -244,7 +192,10 @@ class ProviderSettings:
         verified_connections: dict[str, Kind],
         model_id: str | None = None,
         thinking_id: str | None = None,
-        verified_pairs: frozenset[tuple[str, str]] = frozenset(),
+        current_scope: CatalogScope | None = None,
+        capability: ReviewedCapability | None = None,
+        evidence: ModelEvidence | None = None,
+        require_streaming: bool = False,
     ) -> dict:
         """Atomic settings change + receipt, not a network operation.
 
@@ -279,9 +230,11 @@ class ProviderSettings:
                     error = "stale_revision"
                 elif model_id is not None or thinking_id is not None:
                     error = "invalid_selection"
-                elif connection_id is not None and verified_connections.get(
-                    connection_id
-                ) not in ("chatgpt", "gemini", "chatgpt_sponsored"):
+                elif connection_id is not None and verified_connections.get(connection_id) not in (
+                    "chatgpt",
+                    "gemini",
+                    "chatgpt_sponsored",
+                ):
                     error = "connection_unavailable"
                 else:
                     last = dict(current.last_selected)
@@ -298,14 +251,31 @@ class ProviderSettings:
                 or model_id is None
                 or thinking_id is None
                 or connection_id not in verified_connections
-                or (model_id, thinking_id) not in verified_pairs
+                or current_scope is None
+                or current_scope.owner != owner
+                or current_scope.connection_id != connection_id
+                or current_scope.family
+                != ("vertex" if verified_connections[connection_id] == "gemini" else "openai")
+                or capability is None
+                or evidence is None
             ):
                 error = "preference_unavailable"
             else:
+                try:
+                    validate_choice(
+                        capability,
+                        evidence,
+                        model_id,
+                        thinking_id,
+                        scope=current_scope,
+                        require_streaming=require_streaming,
+                    )
+                except ValueError:
+                    error = "preference_unavailable"
                 current_pref = self._preference(db, owner, connection_id)
                 if current_pref.revision != expected_revision:
                     error = "stale_revision"
-                else:
+                if error is None:
                     db.execute(
                         "INSERT INTO provider_preferences VALUES (?,?,1,?,?) "
                         "ON CONFLICT(owner,connection_id) DO UPDATE SET revision=revision+1,"

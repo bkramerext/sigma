@@ -230,7 +230,9 @@ def validate_choice(
     if (
         model_id != capability.model_id
         or effort not in {identifier for identifier, _ in capability.efforts}
-        or model_availability(capability, evidence, scope=scope, require_streaming=require_streaming)
+        or model_availability(
+            capability, evidence, scope=scope, require_streaming=require_streaming
+        )
         != "available"
     ):
         raise ValueError("Selected model or Thinking level is not verified available")

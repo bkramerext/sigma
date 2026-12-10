@@ -7,7 +7,6 @@ from collections.abc import Awaitable, Callable
 
 from sigma.provider_routing import CatalogScope, ModelEvidence, ReviewedCapability, catalog_dto
 
-
 CatalogRows = tuple[tuple[ReviewedCapability, ModelEvidence], ...]
 
 

@@ -117,7 +117,9 @@ class CatalogTests(unittest.TestCase):
         model = ReviewedCapability("m", "M", (("high", "High"),), True, True)
         scope = CatalogScope("o", "c", "openai", "a", None, None, "g", "v")
         evidence = ModelEvidence(scope, "m", True, False, "available")
-        self.assertEqual(model_availability(model, evidence, scope=scope, require_streaming=True), "advertised")
+        self.assertEqual(
+            model_availability(model, evidence, scope=scope, require_streaming=True), "advertised"
+        )
         with self.assertRaises(ValueError):
             validate_choice(model, evidence, "m", "high", scope=scope, require_streaming=True)
         verified = replace(evidence, access_verified=True)
@@ -126,17 +128,25 @@ class CatalogTests(unittest.TestCase):
             validate_choice(model, verified, "m", "other", scope=scope, require_streaming=True)
         self.assertEqual(
             model_availability(
-                replace(model, structured_output=False), verified, scope=scope, require_streaming=True
+                replace(model, structured_output=False),
+                verified,
+                scope=scope,
+                require_streaming=True,
             ),
             "unavailable",
         )
         self.assertEqual(
             model_availability(
-                model, replace(verified, health="temporarily_throttled"), scope=scope, require_streaming=True
+                model,
+                replace(verified, health="temporarily_throttled"),
+                scope=scope,
+                require_streaming=True,
             ),
             "temporarily_throttled",
         )
-        self.assertEqual(model_availability(model, verified, scope=scope, require_streaming=True), "available")
+        self.assertEqual(
+            model_availability(model, verified, scope=scope, require_streaming=True), "available"
+        )
 
 
     def test_stale_scope_and_duplicate_efforts(self):
