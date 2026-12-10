@@ -1204,6 +1204,7 @@ def main():
                     assert deletion_attempts[kind] == 2
                 # Reduced motion removes an accepted row without any animated exit.
                 page.emulate_media(reduced_motion="reduce")
+
                 def reduced_motion_delete(route):
                     if route.request.method == "DELETE":
                         route.fulfill(json={"removed": True})
