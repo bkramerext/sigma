@@ -483,7 +483,9 @@ async def test_mixed_queue_stop_and_resume(root):
             assert dispatched == ["sagemath"] and stopped["calls_used"] == 2
             assert stopped["artifacts"] == []
             sage_branch = next(
-                branch for branch in stopped["strategy_runs"] if branch["strategy_id"] == strategy_a.id
+                branch
+                for branch in stopped["strategy_runs"]
+                if branch["strategy_id"] == strategy_a.id
             )
             saved = sage_branch["pending_investigation"]["sage_execution"]
             assert saved["status"] == "completed" and saved["agent"]["role"] == "investigator"
