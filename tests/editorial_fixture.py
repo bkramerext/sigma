@@ -119,6 +119,18 @@ class EditorialFixture:
                 "disclosures": disclosures,
                 "summary": "The candidate preserves the original argument and all required qualifications.",
             }
+        elif name == "localproseedits":
+            result = {"edits": []}
+        elif name == "proseaudit":
+            from sigma import prose_policy
+
+            result = {
+                "reviewed": [row["id"] for row in packet["rows"]],
+                "categories": list(prose_policy.ANTIPATTERNS),
+                "fidelity": True,
+                "defects": [],
+                "reason": "No defects in this deterministic fixture.",
+            }
         elif name == "verdict":
             children = packet["children"]
             changed = packet["changed"]

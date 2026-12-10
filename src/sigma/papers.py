@@ -5251,11 +5251,15 @@ def _validate_editorial_checkpoint(
         "synthesis_recovery",
         "patch_diagnostics",
         "local_review_scope",
+        "prose_protocol",
+        "prose_audit",
     }
     if (
         not isinstance(checkpoint, dict)
         or set(checkpoint) - allowed
         or checkpoint.get("version") != paper_editorial_revision.VERSION
+        or checkpoint.get("prose_protocol")
+        not in (None, paper_editorial_revision.prose_policy.VERSION)
         or checkpoint.get("status") not in {"running", "accepted", "failed"}
         or checkpoint.get("local_review_scope")
         not in (
@@ -5314,7 +5318,20 @@ def _validate_editorial_checkpoint(
             not isinstance(key, str)
             or not 1 <= len(key) <= 100
             or not isinstance(unit, dict)
-            or set(unit) - {"input_sha256", "attempts", "result", "result_sha256"}
+            or set(unit) - {"input_sha256", "attempts", "result", "result_sha256", "prose_input"}
+            or (
+                "prose_input" in unit
+                and (
+                    checkpoint.get("prose_protocol") is None
+                    or not key.startswith(("local-prose-audit-", "local-prose-recheck-"))
+                    or not isinstance(unit["prose_input"], dict)
+                    or not paper_editorial_revision._fits(
+                        unit["prose_input"],
+                        paper_editorial_revision.PROSE_AUDIT_PROMPT,
+                        paper_editorial_revision.ProseAudit,
+                    )
+                )
+            )
             or not isinstance(unit.get("input_sha256"), str)
             or re.fullmatch(r"[0-9a-f]{64}", unit["input_sha256"]) is None
             or not isinstance(unit.get("attempts"), list)
@@ -16178,6 +16195,13 @@ async def _revise_paper_manuscript(
             state.get("status", "new"),
             recorded_attempts(state),
         )
+        protocol = (
+            state.get("prose_protocol")
+            if state
+            else paper_editorial_revision.prose_policy.VERSION
+            if field == "editorial_revision"
+            else (work.get("editorial_revision") or {}).get("prose_protocol")
+        )
         try:
             candidate = await paper_editorial_revision.revise(
                 original.model_dump(mode="json"),
@@ -16194,6 +16218,7 @@ async def _revise_paper_manuscript(
                 local=local,
                 max_attempts=max_attempts,
                 render_missing_local_disclosures=local,
+                prose_protocol=protocol,
             )
         except Exception as exc:
             state = work.get(field) or {}
