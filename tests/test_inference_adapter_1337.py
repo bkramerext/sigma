@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from sigma.projects import ProjectError
 from sigma.inference_adapter import (
     AttemptReceipt,
     CredentialLease,
@@ -20,6 +19,7 @@ from sigma.inference_adapter import (
     prepare_openai,
     vertex_usage,
 )
+from sigma.projects import ProjectError
 
 BINDING = InferenceBinding(
     owner="owner",
@@ -141,7 +141,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(httpx.ReadError):
             await dispatch_openai(
                 prepared,
-                    limits=LIMITS,
+                limits=LIMITS,
                 authority=authority,
                 transport=httpx.MockTransport(handle),
             )
@@ -161,7 +161,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(
             dispatch_openai(
                 prepared,
-                    limits=LIMITS,
+                limits=LIMITS,
                 authority=authority,
                 transport=httpx.MockTransport(handle),
             )
@@ -191,9 +191,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         ) as worker:
             worker.return_value = RAW
             self.assertEqual(
-                await dispatch_openai(
-                    prepared, limits=LIMITS, authority=authority
-                ),
+                await dispatch_openai(prepared, limits=LIMITS, authority=authority),
                 RAW,
             )
             worker.assert_awaited_once_with(

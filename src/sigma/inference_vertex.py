@@ -1,0 +1,369 @@
+"""Explicit Vertex direct-model integration, with one admitted HTTP dispatch.
+
+The SDK may serialize request objects; the guarded transport owns actual wire
+admission and captures independent terminal/usage evidence. No ADC, retries,
+provider fallback, or caller-visible native reasoning data.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from collections.abc import AsyncIterator, Callable, Sequence
+from dataclasses import dataclass
+from typing import Any, TypeVar
+
+import httpx2
+from google.genai.types import HttpRetryOptions, ThinkingLevel
+from google.oauth2.credentials import Credentials
+from pydantic import BaseModel
+from pydantic_ai import ModelRequest, ModelResponse, TextPart
+from pydantic_ai.direct import model_request, model_request_stream
+from pydantic_ai.messages import ModelMessage, ThinkingPart
+from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.models.google import GoogleModel, GoogleModelSettings
+from pydantic_ai.output import OutputObjectDefinition
+from pydantic_ai.providers.google_cloud import GoogleCloudProvider
+
+from sigma.inference_adapter import (
+    UNKNOWN_USAGE,
+    AttemptAuthority,
+    AttemptReceipt,
+    CredentialLease,
+    InferenceBinding,
+    Limits,
+    _finish,
+    _lease,
+    admit_wire,
+    vertex_usage,
+)
+from sigma.projects import ProjectError
+
+T = TypeVar("T", bound=BaseModel)
+_IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
+
+
+@dataclass(frozen=True)
+class VertexCapability:
+    """Trusted reviewed catalog entry for this exact connection/model/location.
+
+    No model-name heuristics, inferred thinking capabilities or downgrade.
+    """
+
+    connection_id: str
+    model: str
+    location: str
+    effort: str
+    thinking_level: str
+    response_models: tuple[str, ...]
+    supports_stream: bool
+
+    def validate(self, binding: InferenceBinding, stream: bool) -> ThinkingLevel:
+        if (
+            binding.family != "vertex"
+            or self.connection_id != binding.connection_id
+            or self.model != binding.model
+            or self.location != binding.location
+            or self.effort != binding.effort
+            or not self.response_models
+            or (stream and not self.supports_stream)
+        ):
+            raise ProjectError("Unsupported Vertex model or thinking selection.")
+        if self.thinking_level not in {"MINIMAL", "LOW", "MEDIUM", "HIGH"}:
+            raise ProjectError("Unsupported Vertex thinking level.")
+        return ThinkingLevel(self.thinking_level)
+
+
+@dataclass(frozen=True)
+class SemanticTurn:
+    role: str
+    text: str
+
+
+def semantic_messages(turns: Sequence[SemanticTurn]) -> list[ModelMessage]:
+    """Rebuild only domain-approved text; history is not provider-bound.
+
+    Caller authorizes the semantic history for the current project, including
+    imported history. It does not need the former provider or its credentials.
+    """
+    result: list[ModelMessage] = []
+    for turn in turns:
+        if not isinstance(turn.text, str) or not turn.text.strip():
+            raise ProjectError("Invalid semantic history.")
+        if turn.role == "user":
+            result.append(ModelRequest.user_text_prompt(turn.text))
+        elif turn.role == "model":
+            result.append(ModelResponse(parts=[TextPart(turn.text)]))
+        else:
+            raise ProjectError("Invalid semantic history role.")
+    return result
+
+
+@dataclass(frozen=True, repr=False)
+class NativeContinuation:
+    """Server-only optional opaque native state; never exported or transferred."""
+
+    scope: tuple[str | None, ...]
+    messages: tuple[ModelMessage, ...]
+
+    def for_attempt(self, binding: InferenceBinding) -> tuple[ModelMessage, ...] | None:
+        return self.messages if self.scope == binding.native_scope() else None
+
+
+class _ObservedStream(httpx2.AsyncByteStream):
+    def __init__(self, response: httpx2.Response, capture: _GuardedTransport) -> None:
+        self.response = response
+        self.capture = capture
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        async for chunk in self.response.aiter_bytes():
+            self.capture.body.extend(chunk)
+            if len(self.capture.body) > self.capture.limits.max_response_bytes:
+                raise ProjectError("Vertex response exceeds configured limit.")
+            yield chunk
+        self.capture.eof = True
+
+    async def aclose(self) -> None:
+        await self.response.aclose()
+
+
+class _GuardedTransport(httpx2.AsyncBaseTransport):
+    def __init__(
+        self,
+        binding: InferenceBinding,
+        lease: CredentialLease,
+        authority: AttemptAuthority,
+        limits: Limits,
+        capability: VertexCapability,
+        stream: bool,
+        token: str,
+        inner: httpx2.AsyncBaseTransport,
+    ) -> None:
+        self.binding = binding
+        self.lease = lease
+        self.authority = authority
+        self.limits = limits
+        self.capability = capability
+        self.stream = stream
+        self.token = token
+        self.inner = inner
+        self.admission_started = False
+        self.status: int | None = None
+        self.body = bytearray()
+        self.eof = False
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if self.admission_started:
+            raise ProjectError("Duplicate Vertex dispatch denied.")
+        binding = self.binding
+        project, location, model = binding.billing_project, binding.location, binding.model
+        if not all(value and _IDENTIFIER.fullmatch(value) for value in (project, location, model)):
+            raise ProjectError("Invalid Vertex endpoint binding.")
+        host = "aiplatform.googleapis.com"
+        if location != "global":
+            host = f"{location}-{host}"
+        method = "streamGenerateContent" if self.stream else "generateContent"
+        suffix = f"/projects/{project}/locations/{location}/publishers/google/models/{model}:{method}"
+        if (
+            request.method != "POST"
+            or request.url.scheme != "https"
+            or request.url.host != host
+            or request.url.path not in {"/v1" + suffix, "/v1beta1" + suffix}
+            or request.headers.get("authorization") != "Bearer " + self.token
+            or request.url.params.get("key") is not None
+        ):
+            raise ProjectError("Vertex endpoint or credential binding changed.")
+        wire = await request.aread()
+        if len(wire) > self.limits.max_request_bytes:
+            raise ProjectError("Vertex request exceeds configured limit.")
+        body = json.loads(wire)
+        config = body.get("generationConfig", {})
+        thinking = config.get("thinkingConfig", {})
+        levels = [thinking[k] for k in ("thinkingLevel", "thinking_level") if k in thinking]
+        if (
+            levels != [self.capability.thinking_level]
+            or {"thinkingBudget", "thinking_budget"} & thinking.keys()
+            or config.get("maxOutputTokens") != self.limits.output_tokens
+            or config.get("responseMimeType") != "application/json"
+            or not (config.get("responseJsonSchema") or config.get("responseSchema"))
+            or body.get("tools")
+        ):
+            raise ProjectError("Vertex SDK wire policy changed.")
+        # Normalize only the known nested SDK spelling to documented REST JSON.
+        # The transformed bytes, not the original SDK bytes, are admitted/sent.
+        if "thinking_level" in thinking:
+            thinking["thinkingLevel"] = thinking.pop("thinking_level")
+            wire = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+            headers = dict(request.headers)
+            headers.pop("content-length", None)
+            request = httpx2.Request(
+                request.method, request.url, headers=headers, content=wire,
+                extensions=request.extensions,
+            )
+        admission = admit_wire(binding, wire, self.limits)
+        self.admission_started = True
+        await self.authority.before_dispatch(admission, self.lease)
+        response = await self.inner.handle_async_request(request)
+        self.status = response.status_code
+        headers = dict(response.headers)
+        for key in ("content-length", "content-encoding", "transfer-encoding"):
+            headers.pop(key, None)
+        return httpx2.Response(
+            response.status_code,
+            headers=headers,
+            stream=_ObservedStream(response, self),
+            extensions=response.extensions,
+        )
+
+    async def aclose(self) -> None:
+        await self.inner.aclose()
+
+    def observed(self) -> tuple[AttemptReceipt, str | None, str | None]:
+        """Independent wire terminal proof; SDK completion alone is insufficient."""
+        receipt = AttemptReceipt("unknown", UNKNOWN_USAGE, self.status)
+        if not self.body:
+            return receipt, None, None
+        try:
+            if self.stream:
+                events = [
+                    json.loads(line[5:].strip())
+                    for line in self.body.decode().splitlines()
+                    if line.startswith("data:")
+                ]
+            else:
+                events = [json.loads(self.body)]
+        except (ValueError, UnicodeError):
+            return receipt, None, None
+        reason = None
+        model = None
+        usage = UNKNOWN_USAGE
+        invalid_terminal = False
+        for event in events:
+            if not isinstance(event, dict):
+                invalid_terminal = True
+                continue
+            if "usageMetadata" in event:
+                usage = vertex_usage(event)
+            if event.get("modelVersion"):
+                if model is not None and model != event["modelVersion"]:
+                    invalid_terminal = True
+                model = event["modelVersion"]
+            candidates = event.get("candidates", [])
+            if not isinstance(candidates, list) or len(candidates) > 1:
+                invalid_terminal = True
+                continue
+            for candidate in candidates:
+                if not isinstance(candidate, dict):
+                    invalid_terminal = True
+                    continue
+                finish = candidate.get("finishReason")
+                if finish:
+                    if reason is not None:
+                        invalid_terminal = True
+                    reason = finish
+                elif reason is not None:
+                    invalid_terminal = True
+        terminal = (
+            self.eof and self.status == 200 and isinstance(reason, str) and not invalid_terminal
+        )
+        return AttemptReceipt(
+            "terminal" if terminal else "unknown", usage, self.status
+        ), reason, model
+
+
+def _text(response: ModelResponse) -> str:
+    if any(not isinstance(part, (TextPart, ThinkingPart)) for part in response.parts):
+        raise ProjectError("Unexpected Vertex output part.")
+    return "".join(part.content for part in response.parts if isinstance(part, TextPart))
+
+
+async def dispatch_vertex(
+    binding: InferenceBinding,
+    *,
+    capability: VertexCapability,
+    messages: Sequence[ModelMessage],
+    schema: type[T],
+    limits: Limits,
+    authority: AttemptAuthority,
+    stream: bool = False,
+    on_text_delta: Callable[[str], None] | None = None,
+    transport: httpx2.AsyncBaseTransport | None = None,
+) -> T:
+    """One physical Vertex attempt, settling independent wire usage before validation."""
+    thinking = capability.validate(binding, stream)
+    async with asyncio.timeout(limits.timeout_seconds):
+        lease = await _lease(authority, binding)
+    token = lease.credential.get("access_token")
+    if not isinstance(token, str) or not token:
+        raise ProjectError("Vertex credential unavailable.")
+    inner = transport or httpx2.AsyncHTTPTransport(retries=0, trust_env=False)
+    capture = _GuardedTransport(binding, lease, authority, limits, capability, stream, token, inner)
+    response: ModelResponse
+    try:
+        async with (
+            asyncio.timeout(limits.timeout_seconds),
+            httpx2.AsyncClient(
+                transport=capture,
+                timeout=limits.timeout_seconds,
+                trust_env=False,
+                follow_redirects=False,
+            ) as client,
+        ):
+            provider = GoogleCloudProvider(
+                project=binding.billing_project,
+                location=binding.location,
+                credentials=Credentials(token=token),
+                http_client=client,
+                retry_options=HttpRetryOptions(attempts=1),
+            )
+            model = GoogleModel(binding.model, provider=provider)
+            settings = GoogleModelSettings(
+                max_tokens=limits.output_tokens,
+                google_thinking_config={"thinking_level": thinking},
+                max_retries=0,
+            )
+            parameters = ModelRequestParameters(
+                output_mode="native",
+                output_object=OutputObjectDefinition(
+                    json_schema=schema.model_json_schema(), name=schema.__name__
+                ),
+            )
+            if stream:
+                async with model_request_stream(
+                    model,
+                    messages,
+                    model_settings=settings,
+                    model_request_parameters=parameters,
+                    instrument=False,
+                ) as result:
+                    previous = ""
+                    async for _event in result:
+                        if on_text_delta is not None:
+                            current = _text(result.get())
+                            if current.startswith(previous):
+                                if current != previous:
+                                    on_text_delta(current[len(previous):])
+                                previous = current
+                    response = result.get()
+            else:
+                response = await model_request(
+                    model,
+                    messages,
+                    model_settings=settings,
+                    model_request_parameters=parameters,
+                    instrument=False,
+                )
+    finally:
+        receipt, reason, actual_model = capture.observed()
+        if capture.admission_started:
+            await _finish(authority, binding, receipt)
+    if (
+        receipt.state != "terminal"
+        or reason != "STOP"
+        or actual_model not in capability.response_models
+        or response.state != "complete"
+        or response.finish_reason != "stop"
+    ):
+        raise ProjectError("Vertex response did not complete for the selected model.")
+    return schema.model_validate_json(_text(response))

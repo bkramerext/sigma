@@ -13,6 +13,7 @@ import json
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, Literal, Protocol
 
 import httpx
@@ -183,6 +184,7 @@ def vertex_usage(raw: Mapping[str, Any]) -> UsageObservation:
         incoming, outgoing, _subset(cached, incoming), _subset(reasoning, outgoing), invalid
     )
 
+
 UNKNOWN_USAGE = UsageObservation(None, None, None, None)
 
 
@@ -212,10 +214,14 @@ class CredentialLease:
     binding: InferenceBinding
     credential: Mapping[str, Any] = field(repr=False)
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "credential", MappingProxyType(dict(self.credential)))
+
 
 class AttemptAuthority(Protocol):
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         """Resolve a fresh exact credential; does not reserve or authorize I/O."""
+        ...
 
     async def before_dispatch(self, wire: WireAdmission, lease: CredentialLease) -> None:
         """Atomically verify lease/generation, reserve and record one dispatch intent.
@@ -228,7 +234,7 @@ class AttemptAuthority(Protocol):
     async def finish(self, binding: InferenceBinding, receipt: AttemptReceipt) -> None:
         """Idempotently reconcile; absent reservation is a no-op, foreign is denied.
 
-        Must preserve durable unknown liability on cancellation/process loss.
+        Must preserve durable unknown liability on cancellation/process loss.\n        An unknown receipt cannot overwrite a previously settled terminal receipt.
         """
 
 
@@ -332,7 +338,6 @@ async def _read_response(response: httpx.Response, limit: int) -> bytes:
 async def dispatch_openai(
     prepared: PreparedOpenAI,
     *,
-    credential: Mapping[str, Any],
     limits: Limits,
     authority: AttemptAuthority,
     transport: httpx.AsyncBaseTransport | None = None,
