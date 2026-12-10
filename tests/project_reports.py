@@ -273,7 +273,7 @@ def test_report_reversible_math_recovery() -> None:
         ]
     )
     old = template.render_tex(canonical, "report", revision=2)
-    repaired = template.render_tex(canonical, "report")
+    repaired = template.render_tex(canonical, "report", revision=3)
     assert repaired.count("SIGMA REPORT STYLE MATH v3") == 3
     assert "\n$n=0$." in repaired
     assert "\n$x^2=1$." in repaired
@@ -292,6 +292,55 @@ def test_report_reversible_math_recovery() -> None:
         pass
     else:
         raise AssertionError("An altered repair receipt must not reverse")
+
+
+def test_report_control_leq_recovery() -> None:
+    from sigma import paper_publication_template as template, papers
+    from sigma.project_reports import _latex
+
+    # Actual Paper 9 equations, prior to the control-character placeholder pass.
+    formulas = (
+        "$R_k\x04leq R_{k-1}+k$",
+        "$R_n\x04leq " + r"1+\sum_{k=1}^n k=1+n(n+1)/2$",
+    )
+    escaped = [_latex(formula) for formula in formulas]
+    escaped[1] = escaped[1].replace(r"\_", r"\_\allowbreak{}")
+    corrupt, codes = papers._visible_invalid_tex_controls("\n".join(escaped))
+    assert codes == ["U+0004"]
+    unsafe = _latex(r"$R_k[U+0004]leq \input{private}$")
+    wrong = _latex("$R_k[U+0005]leq k$")
+    other = _latex("$R_k[U+0004]geq k$")
+    invalid_context = _latex("$[U+0004]leq k$")
+    repeated = _latex("$R_k[U+0004]leq R_n[U+0004]leq k$")
+    literal = r"\texttt{" + corrupt.splitlines()[0] + "}"
+    canonical = "\n".join(
+        [
+            r"\documentclass{article}",
+            r"\begin{document}",
+            corrupt,
+            unsafe,
+            wrong,
+            other,
+            invalid_context,
+            repeated,
+            literal,
+            r"\end{document}",
+            "",
+        ]
+    )
+    old = template.render_tex(canonical, "report", revision=3)
+    assert "[U+0004]leq" in old
+    repaired = template.render_tex(canonical, "report")
+    assert repaired.count("SIGMA REPORT STYLE MATH v4") == 2
+    for formula in formulas:
+        assert formula.replace("\x04", "\\") in repaired
+    for untouched in (unsafe, wrong, other, invalid_context, repeated, literal):
+        assert untouched in repaired
+    assert template.canonical_tex(repaired, "report") == canonical
+    assert template.canonical_tex(old, "report") == canonical
+    revision_two = template.render_tex(canonical, "report", revision=2)
+    assert template.canonical_tex(revision_two, "report") == canonical
+    assert template.render_tex(canonical, "academic") == canonical
 
 
 def test_report_font_failure_and_revision_roundtrip() -> None:
@@ -730,6 +779,7 @@ def main() -> None:
     test_linux_report_fonts_reject_missing_corrupt_and_wrong_faces()
     test_report_layout_failure_categories_are_private_and_checkpoint_retry_is_local()
     test_report_reversible_math_recovery()
+    test_report_control_leq_recovery()
     test_report_font_failure_and_revision_roundtrip()
     test_pdf_compiler_unrecognized_error_never_echoes_manuscript()
     test_pdf_compiler_architecture_failure_is_classified_without_source_leak()

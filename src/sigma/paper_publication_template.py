@@ -5,7 +5,7 @@ import re
 
 from sigma.publication_styles import PublicationStyle
 
-REPORT_TEMPLATE_REVISION = 3
+REPORT_TEMPLATE_REVISION = 4
 MARKER = "% SIGMA REPORT STYLE"
 _REPORT_PREFIX_V1 = r"\PassOptionsToPackage{table}{xcolor}% SIGMA REPORT STYLE OPTIONS v1" + "\n"
 _REPORT_PREAMBLE_V1 = r"""% SIGMA REPORT STYLE BEGIN v1
@@ -85,7 +85,14 @@ _REPORT_PREFIX_V3 = _REPORT_PREFIX.replace("v2", "v3")
 _REPORT_PREAMBLE_V3 = REPORT_PREAMBLE.replace("STYLE BEGIN v2", "STYLE BEGIN v3").replace(
     "STYLE END v2", "STYLE END v3"
 )
-_MATH_REPAIR = re.compile(r"% SIGMA REPORT STYLE MATH v3 ([0-9]{1,5}) ([0-9a-f]{2,32000})\n")
+_REPORT_PREFIX_V4 = _REPORT_PREFIX.replace("v2", "v4")
+_REPORT_PREAMBLE_V4 = REPORT_PREAMBLE.replace("STYLE BEGIN v2", "STYLE BEGIN v4").replace(
+    "STYLE END v2", "STYLE END v4"
+)
+_MATH_REPAIR = re.compile(
+    r"% SIGMA REPORT STYLE MATH v([34]) ([0-9]{1,5}) ([0-9a-f]{2,32000})\n"
+)
+_CORRUPTED_LEQ = re.compile(r"(?<=[A-Za-z0-9})\]])\[U\+0004\]leq(?=\s+[A-Za-z0-9({\\])")
 _ESCAPED_REPORT_MATH = re.compile(
     r"\\\$[^\r\n]{1,4000}?\\\$"
     r"|\\textbackslash\{\}\([^\r\n]{1,4000}?\\textbackslash\{\}\)"
@@ -98,10 +105,35 @@ _LITERAL_LINE = re.compile(
 _TEX_STATE_TOKEN = re.compile(r"\\(?:[A-Za-z@]+|.)|%[^\n]*|\$\$?|[{}]")
 
 
-def _repair_math_span(escaped: str) -> str:
+def _repair_control_leq(escaped: str) -> str:
+    """Repair only the observed corrupt relational operator in exact escaped math."""
+    from sigma import papers
+    from sigma.project_reports import _latex
+
+    if escaped.count("[U+0004]leq") != 1 or escaped.count("[U+") != 1:
+        return escaped
+    original = escaped
+    for encoded, literal in papers._LATEX_ESCAPE_INVERSE:
+        original = original.replace(encoded, literal)
+    if not (original.startswith("$") and original.endswith("$")):
+        return escaped
+    encoded = _latex(original)
+    if escaped not in (encoded, encoded.replace(r"\_", r"\_\allowbreak{}")):
+        return escaped
+    body = original[1:-1]
+    repaired, count = _CORRUPTED_LEQ.subn(lambda _: r"\leq", body)
+    if count != 1 or not papers._safe_math(repaired):
+        return escaped
+    return "$" + repaired + "$"
+
+
+def _repair_math_span(escaped: str, *, revision: int = REPORT_TEMPLATE_REVISION) -> str:
     """Recover an exact renderer escape, never arbitrary printable TeX."""
     from sigma import papers
     from sigma.project_reports import _latex
+
+    if revision >= 4 and "[U+" in escaped:
+        return _repair_control_leq(escaped)
 
     # Existing safe restoration already handles explicit paired delimiters and
     # commands. Plain equations were excluded by its backslash requirement.
@@ -130,7 +162,7 @@ def _repair_math_span(escaped: str) -> str:
     return original
 
 
-def _recover_report_math(tex: str) -> str:
+def _recover_report_math(tex: str, revision: int) -> str:
     """Reversible, deterministic rendering repair; retain literal/code lines."""
     begin = "\\begin{document}\n"
     head, body = tex.split(begin, 1)
@@ -178,11 +210,15 @@ def _recover_report_math(tex: str) -> str:
             advance(prefix)
             parts.append(prefix)
             original = match.group()
-            replacement = _repair_math_span(original) if depth == 0 and math is None else original
+            replacement = (
+                _repair_math_span(original, revision=revision)
+                if depth == 0 and math is None
+                else original
+            )
             if replacement != original:
                 receipt = original.encode("utf-8").hex()
                 parts.append(
-                    f"% SIGMA REPORT STYLE MATH v3 {len(replacement)} {receipt}\n{replacement}"
+                    f"% SIGMA REPORT STYLE MATH v{revision} {len(replacement)} {receipt}\n{replacement}"
                 )
             else:
                 parts.append(original)
@@ -195,17 +231,19 @@ def _recover_report_math(tex: str) -> str:
     return head + begin + "".join(lines)
 
 
-def _reverse_report_math(tex: str) -> str:
+def _reverse_report_math(tex: str, revision: int) -> str:
     result: list[str] = []
     cursor = 0
     for match in _MATH_REPAIR.finditer(tex):
         if match.start() < cursor:
             raise ValueError("Overlapping Report math repair receipts")
         result.append(tex[cursor : match.start()])
-        length = int(match.group(1))
-        original = bytes.fromhex(match.group(2)).decode("utf-8")
+        if int(match.group(1)) != revision:
+            raise ValueError("Unexpected Report math repair revision")
+        length = int(match.group(2))
+        original = bytes.fromhex(match.group(3)).decode("utf-8")
         end = match.end() + length
-        if _repair_math_span(original) != tex[match.end() : end]:
+        if _repair_math_span(original, revision=revision) != tex[match.end() : end]:
             raise ValueError("Altered Report math repair receipt")
         result.append(original)
         cursor = end
@@ -214,7 +252,7 @@ def _reverse_report_math(tex: str) -> str:
 
 
 def uses_static_fonts(tex: str) -> bool:
-    return tex.startswith((_REPORT_PREFIX, _REPORT_PREFIX_V3))
+    return tex.startswith((_REPORT_PREFIX, _REPORT_PREFIX_V3, _REPORT_PREFIX_V4))
 
 
 def _overlay(revision: int) -> tuple[str, str]:
@@ -222,8 +260,10 @@ def _overlay(revision: int) -> tuple[str, str]:
         return _REPORT_PREFIX_V1, _REPORT_PREAMBLE_V1
     if revision == 2:
         return _REPORT_PREFIX, REPORT_PREAMBLE
-    if revision == REPORT_TEMPLATE_REVISION:
+    if revision == 3:
         return _REPORT_PREFIX_V3, _REPORT_PREAMBLE_V3
+    if revision == REPORT_TEMPLATE_REVISION:
+        return _REPORT_PREFIX_V4, _REPORT_PREAMBLE_V4
     raise ValueError("Unknown publication style template revision")
 
 
@@ -261,7 +301,7 @@ def render_tex(
     if tables:
         raise ValueError("Report style requires balanced table boundaries")
     rendered = "".join(result)
-    return _recover_report_math(rendered) if revision == 3 else rendered
+    return _recover_report_math(rendered, revision) if revision >= 3 else rendered
 
 
 def canonical_tex(rendered: str, style: PublicationStyle) -> str:
@@ -276,12 +316,14 @@ def canonical_tex(rendered: str, style: PublicationStyle) -> str:
         revision = 1
     elif rendered.startswith(_REPORT_PREFIX):
         revision = 2
+    elif rendered.startswith(_REPORT_PREFIX_V3):
+        revision = 3
     else:
         revision = REPORT_TEMPLATE_REVISION
     prefix, preamble = _overlay(revision)
     if not rendered.startswith(prefix) or rendered.count(preamble) != 1:
         raise ValueError("Unknown or altered publication style template")
-    source = _reverse_report_math(rendered) if revision == 3 else rendered
+    source = _reverse_report_math(rendered, revision) if revision >= 3 else rendered
     canonical = (
         source.removeprefix(prefix)
         .replace(preamble, "", 1)
