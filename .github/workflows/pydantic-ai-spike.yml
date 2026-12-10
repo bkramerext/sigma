@@ -32,7 +32,13 @@ jobs:
           uv pip show pydantic-ai-slim pydantic google-genai openai httpx
       - name: Execute mock probe with network namespace isolated
         run: |
-          sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" spikes/pydantic_ai_1333.py
+          status=0
+          for group in direct google legacy-wire legacy-stream; do
+            echo "::group::Probe $group"
+            sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" spikes/pydantic_ai_1333.py "$group" || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
       - name: Check spike lint and format
         if: always()
         run: |

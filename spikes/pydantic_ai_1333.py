@@ -1,7 +1,7 @@
 """Isolated A1 compatibility probe; no real model, credential or network calls.
 
 Run from a configured SIGMA checkout:
-    uv run --with 'pydantic-ai-slim[openai,google]==2.79.0' python spikes/pydantic_ai_1333.py
+    uv run --with 'pydantic-ai-slim[openai,google]==2.79.0' python spikes/pydantic_ai_1333.py direct
 
 This is a candidate probe and baseline wire replay, not production inference.
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from contextlib import ExitStack
 from importlib.metadata import version
 from types import SimpleNamespace
@@ -17,14 +18,15 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import httpx2
-from google.genai.types import HttpRetryOptions
+from google.genai.types import HttpRetryOptions, ThinkingLevel
 from google.oauth2.credentials import Credentials
 from pydantic import ValidationError
 from pydantic_ai import ModelRequest, ModelResponse, TextPart
 from pydantic_ai.direct import model_request, model_request_stream
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import FunctionModel
-from pydantic_ai.models.google import GoogleModel
+from pydantic_ai.models.google import GoogleModel, GoogleModelSettings
 from pydantic_ai.output import OutputObjectDefinition
 from pydantic_ai.providers.google_cloud import GoogleCloudProvider
 from pydantic_ai.usage import RequestUsage
@@ -187,7 +189,11 @@ async def google_wire():
             assert config["responseMimeType"] == "application/json"
             schema = config.get("responseJsonSchema") or config.get("responseSchema")
             assert set(FIXTURE.model_dump()) <= set(schema["properties"])
-            assert config["thinkingConfig"]["thinkingLevel"].upper() == "HIGH"
+            thinking = config["thinkingConfig"]
+            # The SDK may serialize nested fields in snake_case (python-genai #2031).
+            levels = [thinking[k] for k in ("thinkingLevel", "thinking_level") if k in thinking]
+            assert levels == ["HIGH"], f"Unexpected synthetic thinking configuration: {thinking}"
+            assert not {"thinkingBudget", "thinking_budget"} & thinking.keys()
             assert config["maxOutputTokens"] == 8000
             calls.append(label)
             if reject:
@@ -220,7 +226,7 @@ async def google_wire():
             )
 
         async with httpx2.AsyncClient(
-            transport=httpx2.MockTransport(handler), trust_env=False
+            transport=httpx2.MockTransport(handler), trust_env=False, timeout=120
         ) as client:
             provider = GoogleCloudProvider(
                 project=project,
@@ -230,17 +236,19 @@ async def google_wire():
                 retry_options=HttpRetryOptions(attempts=1),
             )
             model = GoogleModel(model_id, provider=provider)
-            return await model_request(
-                model,
-                [ModelRequest.user_text_prompt("Review the synthetic evidence.")],
-                model_settings={
-                    "max_tokens": 8000,
-                    "google_thinking_config": {"thinking_level": "HIGH"},
-                    "max_retries": 0,
-                },
-                model_request_parameters=parameters(),
-                instrument=False,
+            settings = GoogleModelSettings(
+                max_tokens=8000,
+                google_thinking_config={"thinking_level": ThinkingLevel.HIGH},
+                max_retries=0,
             )
+            async with asyncio.timeout(120):
+                return await model_request(
+                    model,
+                    [ModelRequest.user_text_prompt("Review the synthetic evidence.")],
+                    model_settings=settings,
+                    model_request_parameters=parameters(),
+                    instrument=False,
+                )
 
     first, second = await asyncio.gather(request("a"), request("b"))
     assert sorted(calls) == ["a", "b"]
@@ -252,8 +260,8 @@ async def google_wire():
         assert response.usage.output_tokens == 40
     try:
         await request("reject", reject=True)
-    except Exception as exc:
-        assert getattr(exc, "status_code", None) == 503
+    except ModelHTTPError as exc:
+        assert exc.status_code == 503
     else:
         raise AssertionError("Provider rejection became success")
     assert calls.count("reject") == 1, "SDK made an unauthorized retry"
@@ -442,7 +450,7 @@ async def legacy_stream():
 
     def response(items):
         body = "".join(
-            f"data: {json.dumps({**event, 'sequence_number': i})}\\n\\n"
+            f"data: {json.dumps({**event, 'sequence_number': i})}\n\n"
             for i, event in enumerate(items)
         )
         return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
@@ -459,12 +467,13 @@ async def legacy_stream():
     print("PASS: existing SSE terminal receipt, deltas and interrupted stream")
 
 
-async def run_all():
-    await main()
-    await google_wire()
-    await legacy_wire()
-    await legacy_stream()
-
-
 if __name__ == "__main__":
-    asyncio.run(run_all())
+    groups = {
+        "direct": main,
+        "google": google_wire,
+        "legacy-wire": legacy_wire,
+        "legacy-stream": legacy_stream,
+    }
+    if len(sys.argv) != 2 or sys.argv[1] not in groups:
+        raise SystemExit(f"Select one probe group: {', '.join(groups)}")
+    asyncio.run(groups[sys.argv[1]]())
