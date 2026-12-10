@@ -229,6 +229,7 @@ async def run() -> None:
                 return httpx2.Response(
                     200,
                     json={
+                        "responseId": "fixture-saved-role-paper",
                         "modelVersion": writer.model,
                         "candidates": [
                             {
