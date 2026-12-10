@@ -28,6 +28,7 @@ from sigma.projects import ProjectError
 Family = Literal["openai", "vertex"]
 Kind = Literal["chatgpt", "chatgpt_sponsored", "gemini", "api_key"]
 Funding = Literal["personal", "sponsored", "google_project", "api_key"]
+OpenAIMode = Literal["chatgpt", "api_key"]
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,9 @@ class InferenceBinding:
     authorization_generation: str
     model: str
     effort: str
+    # Explicit only for the sponsored route, whose funding identity alone
+    # cannot distinguish the designated plan from operator API billing.
+    openai_mode: OpenAIMode | None = None
 
     def __post_init__(self) -> None:
         for value in (
@@ -83,6 +87,17 @@ class InferenceBinding:
             or self.location is not None
         ):
             raise ValueError("Invalid OpenAI binding")
+        if self.openai_mode is not None and (
+            self.kind != "chatgpt_sponsored" or self.openai_mode not in {"chatgpt", "api_key"}
+        ):
+            raise ValueError("Invalid explicit sponsored transport mode")
+
+    def effective_openai_mode(self) -> OpenAIMode:
+        if self.family != "openai":
+            raise ValueError("Not an OpenAI binding")
+        if self.openai_mode is not None:
+            return self.openai_mode
+        return "chatgpt" if self.kind == "chatgpt" else "api_key"
 
     def native_scope(self) -> tuple[str | None, ...]:
         return (
@@ -98,6 +113,7 @@ class InferenceBinding:
             self.location,
             self.authorization_generation,
             self.model,
+            self.effective_openai_mode() if self.family == "openai" else None,
         )
 
 
@@ -453,6 +469,15 @@ def prepare_openai(
         raise ProjectError("Invalid provider output bound.")
     if "stream" in payload and type(payload["stream"]) is not bool:
         raise ProjectError("Invalid stream policy.")
+    # The reviewed direct plan wire is SSE. Historical uncapped requests
+    # remain on their legacy route; never silently insert a cap or change
+    # billing to satisfy a hard-reservation attempt.
+    if (
+        binding.kind == "chatgpt_sponsored"
+        and binding.effective_openai_mode() == "chatgpt"
+        and payload.get("stream") is not True
+    ):
+        raise ProjectError("Sponsored ChatGPT-plan inference requires bounded streaming.")
     body = httpx.Request("POST", "https://api.openai.com/v1/responses", json=payload).content
     return PreparedOpenAI(
         admit_wire(binding, body, limits), payload.get("stream") is True, personal_worker
@@ -496,10 +521,7 @@ async def dispatch_openai(
     async with asyncio.timeout_at(deadline):
         lease = await _lease(authority, binding)
     credential = lease.credential
-    if binding.kind == "chatgpt":
-        mode = "chatgpt"
-    else:
-        mode = "api_key"
+    mode = binding.effective_openai_mode()
     if credential.get("mode") != mode or credential.get("status") != "connected":
         raise ProjectError("Inference credential mode changed.")
     if model_dispatch.uses_personal_worker(credential) != prepared.personal_worker:

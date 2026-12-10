@@ -48,7 +48,11 @@ class AdmissionPolicy:
 
 
 def _binding_json(binding: InferenceBinding) -> str:
-    return json.dumps(asdict(binding), sort_keys=True, separators=(",", ":"))
+    snapshot = asdict(binding)
+    # Preserve existing durable evidence/digests for pre-mode bindings.
+    if binding.openai_mode is None:
+        snapshot.pop("openai_mode")
+    return json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
 
 
 def _digest(binding: InferenceBinding) -> str:

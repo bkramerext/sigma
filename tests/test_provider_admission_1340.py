@@ -4,11 +4,12 @@ Requires landed B1 adapter and B4 tariff helper. No live credentials or calls.
 """
 
 import hashlib
+import json
 import sqlite3
 import tempfile
 import unittest
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +25,8 @@ from sigma.inference_adapter import (
 from sigma.provider_accounting import Tariff
 from sigma.provider_admission import (
     AdmissionPolicy,
+    _binding_json,
+    _digest,
     finish_intent,
     historical_binding,
     reserve_intent,
@@ -97,6 +100,28 @@ class AdmissionTests(unittest.TestCase):
             model="model",
             effort="high",
         )
+
+    def test_legacy_binding_digest_and_explicit_sponsor_mode(self):
+        legacy = asdict(self.binding)
+        self.assertIsNone(legacy.pop("openai_mode"))
+        expected = json.dumps(legacy, sort_keys=True, separators=(",", ":"))
+        self.assertEqual(_binding_json(self.binding), expected)
+        self.assertEqual(_digest(self.binding), hashlib.sha256(expected.encode()).hexdigest())
+        self.assertEqual(InferenceBinding(**json.loads(expected)), self.binding)
+        sponsored = replace(
+            self.binding,
+            family="openai",
+            kind="chatgpt_sponsored",
+            funding="sponsored",
+            billing_project=None,
+            location=None,
+            openai_mode="chatgpt",
+        )
+        encoded = _binding_json(sponsored)
+        self.assertEqual(json.loads(encoded)["openai_mode"], "chatgpt")
+        self.assertEqual(InferenceBinding(**json.loads(encoded)), sponsored)
+        self.assertNotEqual(_digest(sponsored), _digest(replace(sponsored, openai_mode="api_key")))
+        self.assertNotEqual(_digest(sponsored), _digest(replace(sponsored, openai_mode=None)))
 
     @contextmanager
     def transaction(self):
