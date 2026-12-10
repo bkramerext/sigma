@@ -40,6 +40,7 @@ from sigma import (
     cloud_demo,
     cloud_research,
     cloud_workspaces,
+    gemini_router,
     lean_explorer,
     lean_explorer_dossiers,
     lean_explorer_local,
@@ -4424,6 +4425,10 @@ async def auth_begin(body: AuthBeginRequest):
             "the hosted HTTPS callback is not a supported ChatGPT OAuth redirect.",
         )
     return await chatgpt_auth.begin(body.account_id, body.enable_plan, body.retry_attempt_id)
+
+
+# Specific callback must precede the existing ChatGPT parameterized route.
+app.include_router(gemini_router.router)
 
 
 @app.get("/api/ai/auth/callback/{identifier}")
