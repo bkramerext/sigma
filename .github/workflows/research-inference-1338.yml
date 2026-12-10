@@ -7,6 +7,8 @@ on:
       - 'src/sigma/agentic.py'
       - 'src/sigma/research_sessions.py'
       - 'src/sigma/research_role_ingress.py'
+      - 'src/sigma/research_role_scheduler.py'
+      - 'tests/test_research_role_scheduler.py'
       - 'tests/test_research_role_ingress.py'
       - 'src/sigma/inference_adapter.py'
       - 'src/sigma/inference_vertex.py'
@@ -33,8 +35,10 @@ jobs:
         run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_agentic_inference_1338.py
       - name: Offline persistent research role fixture
         run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_research_role_ingress.py
+      - name: Offline actual portfolio scheduler fixture
+        run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_research_role_scheduler.py
       - name: Lint and format
         if: always()
         run: |
-          uv run --locked --no-sync ruff check src/sigma/agentic.py src/sigma/research_sessions.py src/sigma/research_role_ingress.py tests/test_agentic_inference_1338.py tests/test_research_role_ingress.py
-          uv run --locked --no-sync ruff format --check src/sigma/agentic.py src/sigma/research_sessions.py src/sigma/research_role_ingress.py tests/test_agentic_inference_1338.py tests/test_research_role_ingress.py
+          uv run --locked --no-sync ruff check src/sigma/agentic.py src/sigma/research_sessions.py src/sigma/research_role_ingress.py src/sigma/research_role_scheduler.py tests/test_agentic_inference_1338.py tests/test_research_role_ingress.py tests/test_research_role_scheduler.py
+          uv run --locked --no-sync ruff format --check src/sigma/agentic.py src/sigma/research_sessions.py src/sigma/research_role_ingress.py src/sigma/research_role_scheduler.py tests/test_agentic_inference_1338.py tests/test_research_role_ingress.py tests/test_research_role_scheduler.py

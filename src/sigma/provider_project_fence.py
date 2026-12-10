@@ -92,8 +92,14 @@ def project_admission_fence(
                     reservation is None
                     or (reservation["runner_hash"] or reservation["creator_hash"])
                     != workspace.subject_hash
-                    or reservation["status"] == "discarded"
-                    or reservation["artifact_id"] is not None
+                    or reservation["status"] != "reserved"
+                    or (
+                        reservation["artifact_id"] is not None
+                        and (
+                            execution.kind != "session"
+                            or reservation["artifact_id"] != execution.run_id
+                        )
+                    )
                 ):
                     raise projects.ProjectError("Project execution reservation is unavailable.")
                 lease = db.execute(

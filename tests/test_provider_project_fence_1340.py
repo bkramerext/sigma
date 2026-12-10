@@ -85,6 +85,27 @@ class ProjectFenceTests(unittest.TestCase):
         with self.assertRaises(projects.ProjectError), self.fence():
             self.fail("Discarded execution admitted")
 
+    def test_reserved_session_attribution_and_foreign_or_completed_artifact(self):
+        project_collaboration.note_execution_artifact_author(
+            self.path, "session", self.execution.run_id, self.execution.run_id
+        )
+        with self.fence():
+            pass
+        with project_collaboration._db() as db:
+            db.execute(
+                "UPDATE shared_run_reservations SET artifact_id='foreign' WHERE run_id=?",
+                (self.execution.run_id,),
+            )
+        with self.assertRaises(projects.ProjectError), self.fence():
+            self.fail("Foreign artifact admitted")
+        with project_collaboration._db() as db:
+            db.execute(
+                "UPDATE shared_run_reservations SET artifact_id=?,status='complete' WHERE run_id=?",
+                (self.execution.run_id, self.execution.run_id),
+            )
+        with self.assertRaises(projects.ProjectError), self.fence():
+            self.fail("Completed execution admitted")
+
     def test_project_identity_and_locator_mismatch_rejected(self):
         for project_id, locator in (("different", self.locator), (self.project_id, "other.sigma")):
             with (

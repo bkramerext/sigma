@@ -4,6 +4,14 @@ on:
   pull_request:
     paths:
       - 'src/sigma/research_role_ingress.py'
+      - 'src/sigma/inference_adapter.py'
+      - 'src/sigma/inference_vertex.py'
+      - 'src/sigma/research_sessions.py'
+      - 'src/sigma/papers.py'
+      - 'src/sigma/provider_lifecycle.py'
+      - 'src/sigma/provider_resolver.py'
+      - 'tests/test_provider_admission_1340.py'
+      - 'tests/test_inference_vertex_1337.py'
       - 'src/sigma/paper_inference.py'
       - 'src/sigma/provider_admission.py'
       - 'src/sigma/project_transfer.py'
@@ -14,6 +22,14 @@ on:
     branches: [main]
     paths:
       - 'src/sigma/research_role_ingress.py'
+      - 'src/sigma/inference_adapter.py'
+      - 'src/sigma/inference_vertex.py'
+      - 'src/sigma/research_sessions.py'
+      - 'src/sigma/papers.py'
+      - 'src/sigma/provider_lifecycle.py'
+      - 'src/sigma/provider_resolver.py'
+      - 'tests/test_provider_admission_1340.py'
+      - 'tests/test_inference_vertex_1337.py'
       - 'src/sigma/paper_inference.py'
       - 'src/sigma/provider_admission.py'
       - 'src/sigma/project_transfer.py'

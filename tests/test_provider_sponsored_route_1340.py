@@ -108,6 +108,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         project_collaboration.reserve_execution_run(
             self.view.path, "session", self.run_id, 0, model="gpt-6.1-sol", thinking="high"
         )
+        project_collaboration.note_execution_artifact_author(
+            self.view.path, "session", self.run_id, self.run_id
+        )
         locator = execution_locator(self.browser, self.view.path)
         with cloud_research._transaction() as db:
             now = cloud_research._now()
