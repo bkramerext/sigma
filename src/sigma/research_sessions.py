@@ -7534,11 +7534,15 @@ async def ensure_queued_workers(path: str) -> None:
     """Restart only durable queued jobs when their owner reconnects."""
     if not cloud_research.billing_enabled():
         return
+    # Admitted sessions require a fresh trusted resolver, not a legacy
+    # credential or orphan-job recovery. Leave them for explicit admission.
     # A mock-only workspace must never touch the hosted job service.
     queued = [
         record
         for record in _all(path)
-        if not record.get("simulated") and record.get("status") == "queued"
+        if not record.get("simulated")
+        and record.get("status") == "queued"
+        and "inference_admission_version" not in record
     ]
     if not queued:
         return
@@ -7554,6 +7558,7 @@ async def ensure_queued_workers(path: str) -> None:
                 record.get("simulated")
                 or record.get("status") != "queued"
                 or record["id"] in _tasks
+                or "inference_admission_version" in record
             ):
                 continue
             try:
@@ -7572,7 +7577,10 @@ async def ensure_queued_workers(path: str) -> None:
             # worker; an interrupted/uncertain dispatch is never auto-replayed.
             with _project_manager_lock(path):
                 latest = _recover(_read(path, record["id"]))
-                if latest.get("status") != "queued":
+                if (
+                    latest.get("status") != "queued"
+                    or "inference_admission_version" in latest
+                ):
                     continue
             event = asyncio.Event()
             _control[record["id"]] = event
