@@ -1550,8 +1550,11 @@ async def revise(
                 except EditorialReceiptError:
                     raise
                 except (LocalBatchUnavailable, ValueError):
+                    # A later authorized recovery is not a failure of this group.
+                    # A newly dispatched unsettled request must still fail closed.
                     if any(
-                        unit["attempts"][-1]["status"] == "dispatched" for unit in units.values()
+                        key != recovery_unit and unit["attempts"][-1]["status"] == "dispatched"
+                        for key, unit in units.items()
                     ):
                         raise
                     continue
@@ -1582,9 +1585,7 @@ async def revise(
                         repair, repair_packet, repair_prompt, ProseRepair
                     )
                     allowed = {row["id"] for row in eligible}
-                    by_id = {
-                        row["id"]: row for row in manifest(current, whole_abstract=True)
-                    }
+                    by_id = {row["id"]: row for row in manifest(current, whole_abstract=True)}
                     patches = []
                     seen = set()
                     for edit in proposal.edits:
@@ -1615,17 +1616,12 @@ async def revise(
                     _require(
                         projected.keys() == current_inventory.keys()
                         and all(
-                            projected[key][:2] == current_inventory[key][:2]
-                            for key in projected
+                            projected[key][:2] == current_inventory[key][:2] for key in projected
                         ),
                         "Prose repair changed the reader field inventory.",
                     )
-                    changed = {
-                        row["id"] for row in pairs if row["value"] != row["candidate"]
-                    }
-                    final_group = [
-                        {**row, "candidate": projected[row["id"]][2]} for row in group
-                    ]
+                    changed = {row["id"] for row in pairs if row["value"] != row["candidate"]}
+                    final_group = [{**row, "candidate": projected[row["id"]][2]} for row in group]
                     _require(
                         changed <= {row["id"] for row in final_group},
                         "Prose repair escaped its group.",
@@ -1648,8 +1644,11 @@ async def revise(
                 except EditorialReceiptError:
                     raise
                 except (LocalBatchUnavailable, ValueError):
+                    # A later authorized recovery is not a failure of this group.
+                    # A newly dispatched unsettled request must still fail closed.
                     if any(
-                        unit["attempts"][-1]["status"] == "dispatched" for unit in units.values()
+                        key != recovery_unit and unit["attempts"][-1]["status"] == "dispatched"
+                        for key, unit in units.items()
                     ):
                         raise
                     continue
