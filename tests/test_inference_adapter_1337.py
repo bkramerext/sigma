@@ -10,6 +10,7 @@ import httpx
 
 from sigma.inference_adapter import (
     AttemptReceipt,
+    IncompleteInference,
     CredentialLease,
     InferenceBinding,
     Limits,
@@ -146,6 +147,46 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         release.set()
         self.assertEqual(await first, RAW)
         self.assertEqual(receipts, [AttemptReceipt("terminal", openai_usage(RAW), 200)])
+
+    async def test_incomplete_observation_after_settlement(self):
+        prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+        observed = []
+
+        def observe(observation):
+            authority.finish.assert_awaited_once()
+            observed.append(observation)
+
+        async def handle(_request):
+            return httpx.Response(
+                200,
+                headers={"x-request-id": "req-synthetic"},
+                json={
+                    **RAW,
+                    "status": "incomplete",
+                    "incomplete_details": {"reason": "max_output_tokens"},
+                    "output": [
+                        {"type": "message", "content": [{"type": "output_text", "text": "partial"}]}
+                    ],
+                },
+            )
+
+        with self.assertRaises(IncompleteInference) as caught:
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+                on_observation=observe,
+            )
+        self.assertEqual(caught.exception.partial_text, "partial")
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(observed[0].receipt.state, "terminal")
+        self.assertEqual(observed[0].request_sha256, prepared.admission.body_sha256)
+        self.assertEqual(observed[0].provider_request_id, "req-synthetic")
+        self.assertIsNone(observed[0].response_bytes)
+        self.assertNotIn(CREDENTIAL["token"], repr(observed[0]))
 
     async def test_exact_wire_and_settlement(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)

@@ -19,6 +19,7 @@ from sigma.inference_vertex import (
     SemanticTurn,
     VertexCapability,
     dispatch_vertex,
+    dispatch_vertex_raw,
     semantic_messages,
 )
 from sigma.projects import ProjectError
@@ -363,6 +364,59 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
             )
         authority.resolve.assert_not_awaited()
         authority.before_dispatch.assert_not_awaited()
+
+    async def test_raw_schema_preserves_domain_normalization(self):
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, {"access_token": "synthetic"})
+        observed = []
+        schema = Answer.model_json_schema()
+
+        def observe(observation):
+            authority.finish.assert_awaited_once()
+            observed.append(observation)
+
+        async def handle(request):
+            body = json.loads(request.content)
+            config = body["generationConfig"]
+            native = config.get("responseJsonSchema") or config.get("responseSchema")
+            self.assertEqual(native["required"], ["result"])
+            self.assertEqual(native["properties"]["result"]["type"].lower(), "string")
+            self.assertEqual(config["responseMimeType"], "application/json")
+            return httpx2.Response(
+                200,
+                headers={"x-request-id": "req-vertex"},
+                json={
+                    "responseId": "raw-receipt",
+                    "modelVersion": BINDING.model,
+                    "candidates": [
+                        {
+                            "content": {"role": "model", "parts": [{"text": '{"result":42}'}]},
+                            "finishReason": "STOP",
+                        }
+                    ],
+                },
+            )
+
+        raw = await dispatch_vertex_raw(
+            BINDING,
+            capability=CAPABILITY,
+            messages=semantic_messages(HISTORY),
+            json_schema=schema,
+            schema_name="Answer",
+            limits=LIMITS,
+            authority=authority,
+            transport=httpx2.MockTransport(handle),
+            on_observation=observe,
+        )
+        with self.assertRaises(ValidationError):
+            Answer.model_validate_json(raw)
+        normalized = Answer.model_validate({"result": str(json.loads(raw)["result"])})
+        self.assertEqual(normalized.result, "42")
+        self.assertEqual(observed[0].receipt.state, "terminal")
+        self.assertEqual(
+            observed[0].request_sha256, authority.before_dispatch.await_args.args[0].body_sha256
+        )
+        self.assertIsNone(observed[0].response_bytes)
 
     async def test_vertex_single_deadline(self):
         authority = AsyncMock()

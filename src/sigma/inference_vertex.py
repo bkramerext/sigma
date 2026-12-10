@@ -11,8 +11,9 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, replace
-from typing import TypeVar, overload
+from typing import Any, TypeVar, overload
 from uuid import uuid4
 
 import httpx2
@@ -32,8 +33,12 @@ from sigma.inference_adapter import (
     AttemptAuthority,
     AttemptReceipt,
     CredentialLease,
+    IncompleteInference,
     InferenceBinding,
+    InferenceObservation,
     Limits,
+    WireAdmission,
+    _emit_observation,
     _finish,
     _lease,
     admit_wire,
@@ -162,6 +167,8 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         self.structured = structured
         self.system_instruction = system_instruction
         self.admission_started = False
+        self.admission: WireAdmission | None = None
+        self.provider_request_id: str | None = None
         self.status: int | None = None
         self.body = bytearray()
         self.eof = False
@@ -230,10 +237,12 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
                 extensions=request.extensions,
             )
         admission = admit_wire(binding, wire, self.limits)
+        self.admission = admission
         self.admission_started = True
         await self.authority.before_dispatch(admission, self.lease, self.claim_id)
         response = await self.inner.handle_async_request(request)
         self.status = response.status_code
+        self.provider_request_id = response.headers.get("x-request-id")
         headers = dict(response.headers)
         for key in ("content-length", "content-encoding", "transfer-encoding"):
             headers.pop(key, None)
@@ -376,6 +385,7 @@ async def dispatch_vertex(
     on_text_delta: Callable[[str], None] | None = None,
     transport: httpx2.AsyncBaseTransport | None = None,
     system_instruction: str | None = None,
+    on_observation: Callable[[InferenceObservation], None] | None = None,
 ) -> T: ...
 
 
@@ -392,6 +402,7 @@ async def dispatch_vertex(
     on_text_delta: Callable[[str], None] | None = None,
     transport: httpx2.AsyncBaseTransport | None = None,
     system_instruction: str | None = None,
+    on_observation: Callable[[InferenceObservation], None] | None = None,
 ) -> str: ...
 
 
@@ -407,9 +418,79 @@ async def dispatch_vertex(
     on_text_delta: Callable[[str], None] | None = None,
     transport: httpx2.AsyncBaseTransport | None = None,
     system_instruction: str | None = None,
+    on_observation: Callable[[InferenceObservation], None] | None = None,
 ) -> T | str:
+    """Validate typed output only after the physical attempt is settled."""
+    definition = (
+        OutputObjectDefinition(json_schema=schema.model_json_schema(), name=schema.__name__)
+        if schema is not None
+        else None
+    )
+    text = await _dispatch_vertex_text(
+        binding,
+        capability=capability,
+        messages=messages,
+        output_object=definition,
+        limits=limits,
+        authority=authority,
+        stream=stream,
+        on_text_delta=on_text_delta,
+        transport=transport,
+        system_instruction=system_instruction,
+        on_observation=on_observation,
+    )
+    return schema.model_validate_json(text) if schema is not None else text
+
+
+async def dispatch_vertex_raw(
+    binding: InferenceBinding,
+    *,
+    capability: VertexCapability,
+    messages: Sequence[ModelMessage],
+    json_schema: dict[str, Any],
+    schema_name: str,
+    limits: Limits,
+    authority: AttemptAuthority,
+    stream: bool = False,
+    on_text_delta: Callable[[str], None] | None = None,
+    transport: httpx2.AsyncBaseTransport | None = None,
+    system_instruction: str | None = None,
+    on_observation: Callable[[InferenceObservation], None] | None = None,
+) -> str:
+    """Native structured wire; caller must normalize and validate before acceptance."""
+    if not isinstance(json_schema, dict) or not json_schema or not schema_name.strip():
+        raise ProjectError("Invalid native structured output schema.")
+    return await _dispatch_vertex_text(
+        binding,
+        capability=capability,
+        messages=messages,
+        output_object=OutputObjectDefinition(json_schema=deepcopy(json_schema), name=schema_name),
+        limits=limits,
+        authority=authority,
+        stream=stream,
+        on_text_delta=on_text_delta,
+        transport=transport,
+        system_instruction=system_instruction,
+        on_observation=on_observation,
+    )
+
+
+async def _dispatch_vertex_text(
+    binding: InferenceBinding,
+    *,
+    capability: VertexCapability,
+    messages: Sequence[ModelMessage],
+    output_object: OutputObjectDefinition | None,
+    limits: Limits,
+    authority: AttemptAuthority,
+    stream: bool,
+    on_text_delta: Callable[[str], None] | None,
+    transport: httpx2.AsyncBaseTransport | None,
+    system_instruction: str | None,
+    on_observation: Callable[[InferenceObservation], None] | None,
+) -> str:
     """One physical Vertex attempt, settling independent wire usage before validation."""
-    thinking = capability.validate(binding, stream, structured=schema is not None)
+    thinking = capability.validate(binding, stream, structured=output_object is not None)
     if system_instruction is not None and not system_instruction.strip():
         raise ProjectError("Empty Vertex system instruction.")
     # Support the previously published messages contract as well as the
@@ -455,7 +536,7 @@ async def dispatch_vertex(
         token,
         inner,
         claim_id,
-        schema is not None,
+        output_object is not None,
         system_instruction,
     )
     response: ModelResponse
@@ -485,11 +566,9 @@ async def dispatch_vertex(
             parameters = (
                 ModelRequestParameters(
                     output_mode="native",
-                    output_object=OutputObjectDefinition(
-                        json_schema=schema.model_json_schema(), name=schema.__name__
-                    ),
+                    output_object=output_object,
                 )
-                if schema is not None
+                if output_object is not None
                 else ModelRequestParameters()
             )
             if stream:
@@ -521,6 +600,12 @@ async def dispatch_vertex(
         receipt, reason, actual_model = capture.observed()
         if capture.admission_started:
             await _finish(authority, binding, receipt, claim_id)
+            if capture.admission is not None:
+                _emit_observation(
+                    on_observation, capture.admission, receipt, reason, capture.provider_request_id
+                )
+    if receipt.state == "terminal" and reason == "MAX_TOKENS":
+        raise IncompleteInference("vertex", reason, _text(response))
     if (
         receipt.state != "terminal"
         or reason != "STOP"
@@ -532,4 +617,4 @@ async def dispatch_vertex(
     text = _text(response)
     if not text.strip():
         raise ProjectError("Vertex response is empty.")
-    return schema.model_validate_json(text) if schema is not None else text
+    return text
