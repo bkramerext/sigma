@@ -11,7 +11,9 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
+import httpx2
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.messages import ModelRequest, SystemPromptPart, UserPromptPart
 
 from sigma import cloud_research, cloud_workspaces, research_sessions
@@ -303,8 +305,7 @@ def _validate_role_result(result: Candidate | Review) -> Candidate | Review:
         result.public_summary = _complete_summary(result.public_summary)
     if isinstance(result, Candidate):
         if any(
-            isinstance(value, str) and not value.strip()
-            for value in result.model_dump().values()
+            isinstance(value, str) and not value.strip() for value in result.model_dump().values()
         ):
             raise ValueError("Empty candidate field")
         if "\n" in result.summary or "\r" in result.summary:
@@ -393,10 +394,24 @@ async def _invoke_admitted(
         return _validate_role_result(result)
     except ProjectError:
         raise
-    except (TimeoutError, httpx.TimeoutException) as exc:
-        raise ProjectError("A research step timed out. No strategy was saved.") from exc
-    except httpx.HTTPError as exc:
-        raise ProjectError("Could not reach the selected provider. No strategy was saved.") from exc
+    except (TimeoutError, httpx.TimeoutException, httpx2.TimeoutException):
+        raise ProjectError("A research step timed out. No strategy was saved.") from None
+    except ModelConnectionError as exc:
+        # Pydantic AI wraps the SDK's httpx2 transport failures. Do not expose
+        # provider exception text, and never retry against another connection.
+        if isinstance(exc.__cause__, (TimeoutError, httpx2.TimeoutException)):
+            raise ProjectError("A research step timed out. No strategy was saved.") from None
+        raise ProjectError("Could not reach the selected provider. No strategy was saved.") from None
+    except ModelHTTPError:
+        raise ProjectError(
+            "The selected provider rejected the request. No strategy was saved."
+        ) from None
+    except (httpx.HTTPError, httpx2.HTTPError):
+        raise ProjectError("Could not reach the selected provider. No strategy was saved.") from None
+    except UnexpectedModelBehavior:
+        raise ProjectError(
+            "Provider returned malformed research output; no strategy was saved."
+        ) from None
     except (ValueError, KeyError, TypeError, AttributeError, ValidationError) as exc:
         raise ProjectError(
             "Provider returned malformed research output; no strategy was saved."
