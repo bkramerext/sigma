@@ -8205,6 +8205,21 @@ function ProjectClassificationDialog({ initial, collaborationRevision, onSaved, 
     return () => { window.clearTimeout(timeout); controller.abort(); };
   }, [initial.path, collaborationRevision]);
   const nonOwnerCollaborator = !!shared?.owner && shared.owner !== shared.you;
+  // A project path is a physical directory, not a collaborator-visible setting.
+  // Require the confirmed local deployment and current ownership; never infer
+  // permission from a path, a cached project view, or a pending ACL response.
+  const showProjectLocation = cloudIdentity?.target === 'local' && !!shared && !loading
+    && (!cloudIdentity.enabled ? !shared.owner
+      : cloudIdentity.authenticated && cloudIdentity.user?.role !== 'guest'
+        && !!shared.owner && shared.owner === shared.you
+        && shared.you === cloudIdentity.user?.email?.toLowerCase());
+  const [copiedLocation, setCopiedLocation] = useState<string | null>(null);
+  async function copyProjectLocation() {
+    try {
+      await navigator.clipboard.writeText(initial.path);
+      setCopiedLocation(initial.path);
+    } catch (cause) { reportRequestFailure(`Could not copy project location: ${errorMessage(cause)}`); }
+  }
   const canEditClassification = !!shared && !nonOwnerCollaborator;
   const changed = (canEditClassification && (
     projectType !== baseline.project.investigation_type || difficulty !== baseline.project.difficulty
@@ -8357,6 +8372,10 @@ function ProjectClassificationDialog({ initial, collaborationRevision, onSaved, 
             Sign in with an authorized account to share this project.
           </p>}
         </fieldset>
+        {showProjectLocation && <p className="project-destination sigma-project-location">
+          <span>Project location <CopyToClipboardButton name="project location" copied={copiedLocation === initial.path} onCopy={() => void copyProjectLocation()}/></span>
+          <code>{initial.path}</code>
+        </p>}
         {loading && <p className="settings-hint">Loading shared settings…</p>}
         {error && <p role="alert" className="error">{error}</p>}
       </div>

@@ -1042,3 +1042,10 @@
 .project-evidence-dialog .project-evidence-entry button { flex: 0 0 auto; }
 .project-header-title-row .project-evidence-launch { display: inline-flex; align-items: center; justify-content: center; margin-left: 8px; padding: 2px; border: 0; background: none; color: var(--sigma-copper-foreground); cursor: pointer; }
 .project-header-title-row .project-evidence-launch .sigma-action-glyph { width: 19px; height: 19px; }
+
+/* Restore the existing project-destination presentation in Project Settings. */
+.sigma-project-classification-dialog .sigma-project-location > span { display: flex; align-items: center; gap: 6px; }
+.sigma-project-classification-dialog .sigma-project-location > code { user-select: text; }
+.sigma-project-classification-dialog .sigma-project-location button.text-copy-button { box-sizing: border-box; display: inline-flex; width: 28px; height: 28px; min-width: 28px; padding: 4px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--sigma-copper-foreground); }
+.sigma-project-classification-dialog .sigma-project-location .text-copy-button svg { width: 18px; height: 18px; }
+.sigma-project-classification-dialog .sigma-project-location button.text-copy-button:is(:hover, :focus-visible) { border-color: #ac7054; background: #3b3029; }

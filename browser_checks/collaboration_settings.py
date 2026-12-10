@@ -103,10 +103,39 @@ def main() -> None:
             dialog.get_by_text("Collaboration requires individual Google sign-ins", exact=False)
         ).to_be_visible()
         expect(dialog.get_by_role("region", name="Collaborators")).to_have_count(0)
+        expect(dialog.locator(".sigma-project-location code")).to_have_text(path)
+        expect(dialog.locator(".sigma-project-location code")).to_have_css("user-select", "text")
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        dialog.get_by_role("button", name="Copy project location").click()
+        expect(
+            dialog.get_by_role("button", name="Copied project location to clipboard")
+        ).to_be_visible()
+        assert page.evaluate("navigator.clipboard.readText()") == path
         expect(dialog.get_by_role("combobox", name="Research category")).to_be_visible()
         expect(dialog.get_by_label("Difficulty")).to_be_visible()
         page.keyboard.press("Escape")
         expect(dialog).not_to_be_visible()
+
+        # The same UI must not render physical storage paths on a hosted target.
+        def hosted_status(route):
+            response = route.fetch(
+                url=route.request.url.replace(BASE, FIXTURE),
+                headers={**route.request.headers, "origin": BASE},
+            )
+            route.fulfill(status=200, json={**response.json(), "target": "hosted"})
+
+        page.route("**/api/cloud-auth/status", hosted_status)
+        page.reload()
+        settings.click()
+        dialog = page.get_by_role("dialog", name="Project Settings")
+        expect(
+            dialog.get_by_text("Collaboration requires individual Google sign-ins", exact=False)
+        ).to_be_visible()
+        expect(dialog.locator(".sigma-project-location")).to_have_count(0)
+        expect(dialog.get_by_role("button", name="Copy project location")).to_have_count(0)
+        page.keyboard.press("Escape")
+        page.unroute("**/api/cloud-auth/status", hosted_status)
+        page.reload()
 
         shared = {
             "owner": "owner@example.org",
