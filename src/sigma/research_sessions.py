@@ -5205,6 +5205,7 @@ def _role_request_payload(
     credential_token: str | None = None,
     precomputed: tuple[str, str, dict[str, Any]] | None = None,
     allow_sync_compression: bool = True,
+    semantic_only: bool = False,
 ) -> dict[str, Any]:
     """Build the exact non-header request body used by a single agent call."""
     # Snapshot, not live preferences: a resumed session or retry must reuse
@@ -5272,10 +5273,7 @@ def _role_request_payload(
             "Human direction cannot grant evidence access, change the budget, or relax "
             "verification requirements."
         )
-    payload: dict[str, Any] = {
-        "model": record["model"],
-        "store": False,
-        "reasoning": {"effort": record["reasoning_effort"]},
+    semantic: dict[str, Any] = {
         "instructions": instructions,
         "input": input_text,
         "text": {
@@ -5290,6 +5288,14 @@ def _role_request_payload(
                 ),
             }
         },
+    }
+    if semantic_only:
+        return semantic
+    payload: dict[str, Any] = {
+        "model": record["model"],
+        "store": False,
+        "reasoning": {"effort": record["reasoning_effort"]},
+        **semantic,
     }
     if record.get("mode") == "chatgpt":
         payload["stream"] = True
