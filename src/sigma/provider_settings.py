@@ -1,0 +1,299 @@
+"""Isolated, additive B4 settings storage. No production caller or auth mount.
+
+The server must choose the database path and verify the owner before using
+this store. No credentials, provider tokens, project data or ledger rows.
+"""
+
+import hashlib
+import json
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from sigma.provider_routing import (
+    CatalogScope,
+    Kind,
+    ModelEvidence,
+    ReviewedCapability,
+    validate_choice,
+)
+
+_SCHEMA = 2
+_APPLICATION_ID = 0x53475052
+
+
+@dataclass(frozen=True)
+class SavedSelection:
+    revision: str
+    requested: str | None
+    unresolved_legacy: str | None
+    last_selected: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class SavedPreference:
+    revision: str
+    model_id: str | None
+    thinking_id: str | None
+
+
+def _identifier(value: str) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > 512:
+        raise ValueError("Invalid settings identifier")
+    return value
+
+
+class ProviderSettings:
+    """Versioned independent SQLite store; explicit transaction CAS.
+
+    Import old explicit intent exactly once. An unresolved legacy kind is not
+    Auto: future admission must block pending explicit verified selection.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        with self._write() as db:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            app_id = db.execute("PRAGMA application_id").fetchone()[0]
+            tables = {
+                row[0]
+                for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                )
+            }
+            expected = {"provider_selection", "provider_preferences"}
+            if version == 2:
+                expected.add("provider_mutations")
+            if (
+                app_id not in (0, _APPLICATION_ID)
+                or version not in (0, 1, _SCHEMA)
+                or tables != (expected if version else set())
+            ):
+                raise ValueError("Database is not an isolated provider settings store")
+            db.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS provider_selection (
+                    owner TEXT PRIMARY KEY,
+                    revision INTEGER NOT NULL,
+                    requested TEXT,
+                    unresolved_legacy TEXT,
+                    last_selected TEXT NOT NULL
+                )"""
+            )
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS provider_preferences (
+                    owner TEXT NOT NULL,
+                    connection_id TEXT NOT NULL,
+                    revision INTEGER NOT NULL,
+                    model_id TEXT NOT NULL,
+                    thinking_id TEXT NOT NULL,
+                    PRIMARY KEY(owner, connection_id)
+                )"""
+            )
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS provider_mutations (
+                    owner TEXT NOT NULL,
+                    operation_id TEXT NOT NULL,
+                    session_generation TEXT NOT NULL,
+                    digest TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('applied','rejected')),
+                    revision TEXT,
+                    error_code TEXT,
+                    PRIMARY KEY(owner, operation_id)
+                )"""
+            )
+            db.execute("PRAGMA user_version = 2")
+
+    @contextmanager
+    def _write(self):
+        db = sqlite3.connect(self._path, timeout=5, isolation_level=None)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    @staticmethod
+    def _selection(db: sqlite3.Connection, owner: str) -> SavedSelection:
+        row = db.execute(
+            "SELECT revision,requested,unresolved_legacy,last_selected "
+            "FROM provider_selection WHERE owner=?",
+            (owner,),
+        ).fetchone()
+        if row is None:
+            return SavedSelection("0", None, None, ())
+        return SavedSelection(
+            str(row[0]), row[1], row[2], tuple(sorted(json.loads(row[3]).items()))
+        )
+
+    def initialize(self, owner: str, *, legacy_explicit_kind: Kind | None = None) -> SavedSelection:
+        _identifier(owner)
+        if legacy_explicit_kind not in (None, "chatgpt", "chatgpt_sponsored"):
+            raise ValueError("Invalid legacy selection")
+        with self._write() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO provider_selection VALUES (?,1,NULL,?,?)",
+                (owner, legacy_explicit_kind, "{}"),
+            )
+            return self._selection(db, owner)
+
+    @staticmethod
+    def _preference(db: sqlite3.Connection, owner: str, connection_id: str) -> SavedPreference:
+        row = db.execute(
+            "SELECT revision,model_id,thinking_id FROM provider_preferences "
+            "WHERE owner=? AND connection_id=?",
+            (owner, connection_id),
+        ).fetchone()
+        if row is None:
+            return SavedPreference("0", None, None)
+        return SavedPreference(str(row[0]), row[1], row[2])
+
+    def preference(self, owner: str, connection_id: str) -> SavedPreference:
+        _identifier(owner)
+        _identifier(connection_id)
+        with self._write() as db:
+            return self._preference(db, owner, connection_id)
+
+    @staticmethod
+    def _receipt(db: sqlite3.Connection, owner: str, operation_id: str):
+        return db.execute(
+            "SELECT session_generation,digest,status,revision,error_code FROM provider_mutations "
+            "WHERE owner=? AND operation_id=?",
+            (owner, operation_id),
+        ).fetchone()
+
+    def operation_status(self, owner: str, session_generation: str, operation_id: str) -> dict:
+        for value in (owner, session_generation, operation_id):
+            _identifier(value)
+        with self._write() as db:
+            row = self._receipt(db, owner, operation_id)
+            if row is None or row[0] != session_generation:
+                return {"operation_id": operation_id, "status": "unknown"}
+            return self._public_receipt(operation_id, row)
+
+    @staticmethod
+    def _public_receipt(operation_id: str, row) -> dict:
+        receipt = {"operation_id": operation_id, "status": row[2]}
+        if row[3] is not None:
+            receipt["revision"] = row[3]
+        if row[4] is not None:
+            receipt["error_code"] = row[4]
+        return receipt
+
+    def mutate(
+        self,
+        owner: str,
+        session_generation: str,
+        operation_id: str,
+        *,
+        action: Literal["select", "preference"],
+        expected_revision: str,
+        connection_id: str | None,
+        verified_connections: dict[str, Kind],
+        model_id: str | None = None,
+        thinking_id: str | None = None,
+        current_scope: CatalogScope | None = None,
+        capability: ReviewedCapability | None = None,
+        evidence: ModelEvidence | None = None,
+        require_streaming: bool = False,
+    ) -> dict:
+        """Atomic settings change + receipt, not a network operation.
+
+        Owner/session and availability inputs must be freshly established by
+        the future trusted router. A missing receipt is never proof of failure.
+        Conflicting reuse is a protocol error, not a new mutation.
+        """
+        for value in (owner, session_generation, operation_id, expected_revision):
+            _identifier(value)
+        for optional in (connection_id, model_id, thinking_id):
+            if optional is not None:
+                _identifier(optional)
+        if action not in ("select", "preference"):
+            raise ValueError("Invalid mutation")
+        digest = hashlib.sha256(
+            json.dumps(
+                [action, expected_revision, connection_id, model_id, thinking_id],
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        with self._write() as db:
+            previous = self._receipt(db, owner, operation_id)
+            if previous is not None:
+                if previous[:2] != (session_generation, digest):
+                    raise ValueError("Conflicting operation identity")
+                return self._public_receipt(operation_id, previous)
+            error = None
+            revision = None
+            if action == "select":
+                current = self._selection(db, owner)
+                if current.revision == "0" or current.revision != expected_revision:
+                    error = "stale_revision"
+                elif model_id is not None or thinking_id is not None:
+                    error = "invalid_selection"
+                elif connection_id is not None and verified_connections.get(connection_id) not in (
+                    "chatgpt",
+                    "gemini",
+                    "chatgpt_sponsored",
+                ):
+                    error = "connection_unavailable"
+                else:
+                    last = dict(current.last_selected)
+                    if connection_id is not None:
+                        last[verified_connections[connection_id]] = connection_id
+                    db.execute(
+                        "UPDATE provider_selection SET revision=revision+1,requested=?,"
+                        "unresolved_legacy=NULL,last_selected=? WHERE owner=?",
+                        (connection_id, json.dumps(last, sort_keys=True), owner),
+                    )
+                    revision = self._selection(db, owner).revision
+            elif (
+                connection_id is None
+                or model_id is None
+                or thinking_id is None
+                or connection_id not in verified_connections
+                or current_scope is None
+                or current_scope.owner != owner
+                or current_scope.connection_id != connection_id
+                or current_scope.family
+                != ("vertex" if verified_connections[connection_id] == "gemini" else "openai")
+                or capability is None
+                or evidence is None
+            ):
+                error = "preference_unavailable"
+            else:
+                try:
+                    validate_choice(
+                        capability,
+                        evidence,
+                        model_id,
+                        thinking_id,
+                        scope=current_scope,
+                        require_streaming=require_streaming,
+                    )
+                except ValueError:
+                    error = "preference_unavailable"
+                current_pref = self._preference(db, owner, connection_id)
+                if current_pref.revision != expected_revision:
+                    error = "stale_revision"
+                if error is None:
+                    db.execute(
+                        "INSERT INTO provider_preferences VALUES (?,?,1,?,?) "
+                        "ON CONFLICT(owner,connection_id) DO UPDATE SET revision=revision+1,"
+                        "model_id=excluded.model_id,thinking_id=excluded.thinking_id",
+                        (owner, connection_id, model_id, thinking_id),
+                    )
+                    revision = self._preference(db, owner, connection_id).revision
+            status = "rejected" if error is not None else "applied"
+            db.execute(
+                "INSERT INTO provider_mutations VALUES (?,?,?,?,?,?,?)",
+                (owner, operation_id, session_generation, digest, status, revision, error),
+            )
+            return self._public_receipt(
+                operation_id, (session_generation, digest, status, revision, error)
+            )
