@@ -239,7 +239,6 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 credential, payload, timeout_seconds=5, request_id=binding.attempt_id
             )
 
-
     async def test_slow_resolution_and_dispatch_share_deadline(self):
         limits = replace(LIMITS, timeout_seconds=0.3)
         prepared = prepare_openai(BINDING, PAYLOAD, limits)

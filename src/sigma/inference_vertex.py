@@ -11,7 +11,7 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TypeVar
 from uuid import uuid4
 
@@ -262,12 +262,14 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         model = None
         usage = UNKNOWN_USAGE
         response_id = None
+        usage_invalid = False
         for event in events:
             if not isinstance(event, dict):
                 invalid_terminal = True
                 continue
             if "usageMetadata" in event:
                 usage = vertex_usage(event)
+                usage_invalid = usage_invalid or usage.invalid
             if "responseId" in event:
                 observed_id = event["responseId"]
                 if not isinstance(observed_id, str) or not observed_id:
@@ -276,10 +278,14 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
                     invalid_terminal = True
                 else:
                     response_id = observed_id
-            if event.get("modelVersion"):
-                if model is not None and model != event["modelVersion"]:
+            if "modelVersion" in event:
+                observed_model = event["modelVersion"]
+                if not isinstance(observed_model, str) or not observed_model:
                     invalid_terminal = True
-                model = event["modelVersion"]
+                elif model is not None and model != observed_model:
+                    invalid_terminal = True
+                else:
+                    model = observed_model
             candidates = event.get("candidates", [])
             if not isinstance(candidates, list) or len(candidates) > 1:
                 invalid_terminal = True
@@ -290,16 +296,33 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
                     continue
                 finish = candidate.get("finishReason")
                 if finish:
-                    if reason is not None:
+                    if not isinstance(finish, str) or reason is not None:
                         invalid_terminal = True
-                    reason = finish
+                    else:
+                        reason = finish
                 elif reason is not None:
                     invalid_terminal = True
+        if usage_invalid and not usage.invalid:
+            usage = replace(usage, invalid=True)
         terminal = (
             self.eof
             and self.status == 200
-            and isinstance(reason, str)
+            and reason in {
+                "STOP",
+                "MAX_TOKENS",
+                "SAFETY",
+                "RECITATION",
+                "OTHER",
+                "BLOCKLIST",
+                "PROHIBITED_CONTENT",
+                "SPII",
+                "MALFORMED_FUNCTION_CALL",
+                "UNEXPECTED_TOOL_CALL",
+                "TOO_MANY_TOOL_CALLS",
+                "MISSING_THOUGHT_SIGNATURE",
+            }
             and bool(response_id)
+            and model in self.capability.response_models
             and not invalid_terminal
         )
         return (

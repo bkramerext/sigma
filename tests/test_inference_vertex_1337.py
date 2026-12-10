@@ -3,6 +3,7 @@
 import asyncio
 import json
 import unittest
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
@@ -49,6 +50,22 @@ HISTORY = [
     SemanticTurn("model", "Accepted context"),
     SemanticTurn("user", "Continue investigation"),
 ]
+
+
+class ChunkedSSE(httpx2.AsyncByteStream):
+    def __init__(self, body: bytes, *, interrupted: bool = False) -> None:
+        self.body = body
+        self.interrupted = interrupted
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for offset in range(0, len(self.body), 29):
+            await asyncio.sleep(0)
+            yield self.body[offset : offset + 29]
+        if self.interrupted:
+            raise httpx2.ReadError("synthetic interrupted stream")
+
+    async def aclose(self) -> None:
+        pass
 
 
 class VertexTests(unittest.IsolatedAsyncioTestCase):
@@ -120,12 +137,9 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receipt.state, "terminal")
         self.assertEqual(receipt.usage.output_tokens, 40)
 
-
-    async def _stream(self, frames, *, finish=None, limits=LIMITS):
+    async def _stream(self, frames, *, interrupted=False, limits=LIMITS):
         authority = AsyncMock()
         authority.resolve.return_value = CredentialLease(BINDING, {"access_token": "synthetic"})
-        if finish is not None:
-            authority.finish.side_effect = finish
         deltas = []
         sends = []
 
@@ -137,7 +151,9 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(wire.body, request.content)
             self.assertEqual(lease.binding, BINDING)
             return httpx2.Response(
-                200, headers={"content-type": "text/event-stream"}, content=frames
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=ChunkedSSE(frames, interrupted=interrupted),
             )
 
         try:
@@ -196,8 +212,12 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
                 "totalTokenCount": 140,
             }
         return (
-            "data: " + json.dumps(first) + "\n\n"
-            + "data: " + json.dumps(last) + ("\n\n" if delimiter else "")
+            "data: "
+            + json.dumps(first)
+            + "\n\n"
+            + "data: "
+            + json.dumps(last)
+            + ("\n\n" if delimiter else "")
         ).encode()
 
     async def test_actual_stream_usage_and_progress(self):
@@ -221,6 +241,21 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
             await self._stream(self._frames(delimiter=False))
         self.assertEqual(self.last_receipt.state, "unknown")
 
+    async def test_stream_disconnect_after_terminal_frame(self):
+        # A terminal frame followed by a transport error is not a clean EOF.
+        with self.assertRaises((httpx2.ReadError, ProjectError)):
+            await self._stream(self._frames(), interrupted=True)
+        self.assertEqual(self.last_receipt.state, "unknown")
+        self.assertEqual(self.last_receipt.usage.output_tokens, 40)
+
+    async def test_stream_conflicting_model_is_unknown(self):
+        frames = self._frames().replace(
+            b'"modelVersion": "gemini-3.5-flash"', b'"modelVersion": "other-model"'
+        )
+        with self.assertRaises(ProjectError):
+            await self._stream(frames)
+        self.assertEqual(self.last_receipt.state, "unknown")
+
     async def test_stream_non_stop_terminal(self):
         with self.assertRaises(ProjectError):
             await self._stream(self._frames(reason="MAX_TOKENS"))
@@ -241,16 +276,16 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_vertex_single_deadline(self):
         authority = AsyncMock()
-        limits = replace(LIMITS, timeout_seconds=0.3)
+        limits = replace(LIMITS, timeout_seconds=1.5)
         sent = asyncio.Event()
 
         async def resolve(binding):
-            await asyncio.sleep(0.15)
+            await asyncio.sleep(0.7)
             return CredentialLease(binding, {"access_token": "synthetic"})
 
         async def handle(_request):
             sent.set()
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(1.1)
             return httpx2.Response(200, json={})
 
         authority.resolve.side_effect = resolve
