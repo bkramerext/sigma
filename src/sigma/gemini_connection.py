@@ -595,6 +595,8 @@ class GeminiService:
             stored = self._read()
             pending = self._pending(stored, pending_id, browser)
             token = await self._access_token(stored, pending["account"])
+            self._check_live()
+            self._pending(stored, pending_id, browser)
             projects: dict[str, dict[str, str]] = {}
             seen: set[str] = set()
             cursor = ""
@@ -606,6 +608,8 @@ class GeminiService:
                 result = await self._json(
                     "GET", _RESOURCE + "/projects:search", token=token, params=params, optional=True
                 )
+                self._check_live()
+                self._pending(stored, pending_id, browser)
                 if result is None:
                     status = "unavailable"
                     break
@@ -634,6 +638,8 @@ class GeminiService:
                 seen.add(cursor)
             else:
                 status = "truncated"
+            self._check_live()
+            self._pending(stored, pending_id, browser)
             return {
                 "projects": sorted(projects.values(), key=lambda item: item["project_id"]),
                 "discovery_status": status,
@@ -796,6 +802,7 @@ class GeminiService:
                 raise _fail("connection_unknown", "Gemini connection is unavailable.")
             account = stored["accounts"][connection["subject"]]
             token = await self._access_token(stored, account)
+            self._check_live()
             return GeminiAccess(
                 connection_id=connection_id,
                 credential_generation=account["generation"],
@@ -866,6 +873,7 @@ async def service_for_verified_principal(
         raise _fail("storage_unavailable", "Gemini credential storage is unavailable.") from None
     config = OAuthConfig(client_id, client_secret, cfg.origin + "/api/ai/auth/callback/gemini")
     vault = Vault(root, Path(key_name))
+
     def revalidate() -> bool:
         if cloud_auth.account_role(principal) not in {"member", "admin"}:
             return False

@@ -407,6 +407,79 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(denied.exception.code, "session_invalid")
         self.assertEqual(self.service.connections(), [])
 
+    async def test_revocation_during_awaited_refresh_blocks_token_return(self):
+        pending = await self.pending()
+        public = await self.service.confirm(pending, self.browser, "first-project", "global")
+        identifier = public["connection_id"]
+        original = await self.service.access(identifier)
+        stored = self.vault.read(self.service._owner)
+        assert stored is not None
+        stored["accounts"][self.subject]["expires_at"] = 0
+        self.vault.write(self.service._owner, stored)
+        live = True
+        self.service._revalidate = lambda: live
+        original_json = self.service._json
+
+        async def revoke_on_refresh(*args, **kwargs):
+            nonlocal live
+            result = await original_json(*args, **kwargs)
+            if args[1] == g._TOKEN:
+                live = False
+            return result
+
+        with patch.object(self.service, "_json", side_effect=revoke_on_refresh):
+            with self.assertRaises(g.GeminiConnectionError) as denied:
+                await self.service.access(identifier)
+        self.assertEqual(denied.exception.code, "session_invalid")
+        self.assertEqual(self.refresh_calls, 1)
+        live = True
+        current = await self.service.access(identifier)
+        self.assertEqual(current.credential_generation, original.credential_generation)
+        self.assertEqual(current.access_token, "fixture-refreshed")
+        self.assertEqual(self.refresh_calls, 1)
+
+    async def test_discovery_rechecks_session_and_pending_expiry_after_await(self):
+        pending = await self.pending()
+        self.pages = 2
+        live = True
+        self.service._revalidate = lambda: live
+        original_json = self.service._json
+
+        async def revoke_on_discovery(*args, **kwargs):
+            nonlocal live
+            result = await original_json(*args, **kwargs)
+            if args[1].endswith("/projects:search"):
+                live = False
+            return result
+
+        with patch.object(self.service, "_json", side_effect=revoke_on_discovery):
+            with self.assertRaises(g.GeminiConnectionError) as denied:
+                await self.service.projects(pending, self.browser)
+        self.assertEqual(denied.exception.code, "session_invalid")
+        search_calls = [url for _, url in self.calls if url.endswith("/projects:search")]
+        self.assertEqual(len(search_calls), 1)
+
+        live = True
+        now = time.time()
+        stored = self.vault.read(self.service._owner)
+        assert stored is not None
+        expired = stored["pending"]["expires_at"]
+
+        async def expire_on_discovery(*args, **kwargs):
+            result = await original_json(*args, **kwargs)
+            if args[1].endswith("/projects:search"):
+                clock.return_value = expired + 1
+            return result
+
+        with (
+            patch.object(g.time, "time", return_value=now) as clock,
+            patch.object(self.service, "_json", side_effect=expire_on_discovery),
+        ):
+            with self.assertRaises(g.GeminiConnectionError) as denied:
+                await self.service.projects(pending, self.browser)
+        self.assertEqual(denied.exception.code, "confirmation_expired")
+        self.assertEqual(self.service.connections(), [])
+
     async def test_real_router_and_cloud_middleware_window_csrf_and_callback(self):
         origin = "https://sigma.example"
         window = "a" * 32
