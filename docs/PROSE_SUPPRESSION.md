@@ -97,15 +97,20 @@ and complete evidence for all fourteen categories before an edit is accepted.
 The C5 safe/material purpose controls and exact consequential reader takeaways
 help distinguish useful preservation from mere word-count reduction. A failed
 calibration, incomplete review or unsupported improvement retains the incumbent.
+A category preference alone is insufficient when the reported defects remain
+and every reader-quality dimension ties.
 Zero quoted residuals is labelled observed_clear, not proof of C23 equivalence;
 the treatment field distinguishes improvement, no edit, and fallback.
-Each grouped request sees the current accepted outline. Grouped edits keep
-headings and paragraph count, may not relocate material, and must preserve
-cross-group dependencies; unreviewed narrative blocks are explicit.
+Each grouped request sees the current accepted outline. Grouped edits preserve
+section headings, may consolidate redundant paragraphs and may absorb methods
+into framing when both are in the same group. Anchored examples retain their
+paragraph placement. Cross-group dependencies must be preserved; unreviewed
+narrative blocks are explicit.
 Grouped assessments cannot certify whole-document fidelity or style. The
 authoritative disclosure renderer remains enabled instead of inferring
-coverage from a substring. New validation warnings withhold invalid atomic
-edits while retaining valid ones for the same independent comparison.
+coverage from a substring. New validation warnings are compared against the
+full internal warning inventory, not the capped display list. Invalid atomic
+edits are withheld while valid ones remain available for comparison.
 An admitted fitting path uses at most two initial requests per pass. Larger
 papers use at most eight coherent groups within the existing attempt budget;
 individually oversized groups remain unchanged. The preflight checks both the

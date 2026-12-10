@@ -7330,6 +7330,27 @@ def test_native_prose_repair_preserves_covered_disclosure_in_local_and_document(
                 assert record["draft"] == document["candidate"]
 
 
+def test_editorial_validation_uses_uncapped_warning_inventory() -> None:
+    authored = draft()
+    package = {
+        "sources": [{"id": "project:pid", "kind": "project", "data": {}}],
+        "editorial_guide": {"version": "1.3"},
+    }
+    baseline = [f"Existing warning {index}" for index in range(25)]
+    with patch.object(papers, "_intent_coverage_warnings", return_value=baseline):
+        displayed = papers._validate(authored, package)
+        all_warnings = papers._validate(authored, package, full_warnings=True)
+    with patch.object(
+        papers, "_intent_coverage_warnings", return_value=[*baseline, "New material warning."]
+    ):
+        changed_displayed = papers._validate(authored, package)
+        changed_all = papers._validate(authored, package, full_warnings=True)
+    assert len(displayed) == 20
+    assert displayed == changed_displayed
+    assert len(all_warnings) > 20
+    assert set(changed_all) - set(all_warnings) == {"New material warning."}
+
+
 def test_manuscript_editorial_fresh_and_archived_restart_use_two_requests() -> None:
     """Exercise the actual publication entry and rewind, not just the editor helper."""
     from sigma import paper_manuscript_revision as manuscript

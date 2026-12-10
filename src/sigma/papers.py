@@ -8009,7 +8009,9 @@ def _intent_coverage_warnings(
     return warnings
 
 
-def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
+def _validate(
+    draft: PaperDraft, package: dict[str, Any], *, full_warnings: bool = False
+) -> list[str]:
     source_ids = {item["id"] for item in package["sources"]}
     warnings = list(draft.validation_warnings)
     if "editorial_guide" in package:
@@ -8163,7 +8165,8 @@ def _validate(draft: PaperDraft, package: dict[str, Any]) -> list[str]:
         warnings.append(
             "AI-authored analysis is not independent formal verification; model agreement does not establish proof."
         )
-    return list(dict.fromkeys(warnings))[:20]
+    unique_warnings = list(dict.fromkeys(warnings))
+    return unique_warnings if full_warnings else unique_warnings[:20]
 
 
 def _validate_with_local_recovery(
@@ -16292,7 +16295,7 @@ async def _revise_paper_manuscript(
         )
 
         def warning_keys(draft: PaperDraft) -> set[str]:
-            warnings = _validate(draft, package)
+            warnings = _validate(draft, package, full_warnings=True)
             # Normalize only the known heading-dependent missing-link warning.
             for index, section in enumerate(draft.sections, 1):
                 prefix = f"The section {section.heading} narrative has no linked claim IDs;"

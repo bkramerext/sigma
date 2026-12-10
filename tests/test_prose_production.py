@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
+import json
 import unittest
 from copy import deepcopy
+from pathlib import Path
 from unittest.mock import patch
 
 from sigma import paper_editorial_revision as e
@@ -378,6 +381,7 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.incomplete = False
         self.bad_control = False
         self.empty_findings = False
+        self.unsupported_preference = False
         self.invalid_methods = False
         self.is_b = True
         self.expand = False
@@ -410,6 +414,15 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
                 ),
                 m.Block(id="limitations", heading="Limits", paragraphs=["No limits."]),
             ]
+            if self.unsupported_preference:
+                # A changed paragraph with the same reported heading defect.
+                edits = [
+                    m.Block(
+                        id="section:1",
+                        heading="Where the evidence speaks",
+                        paragraphs=["The response requires consent.", "The latency is 12 ms."],
+                    )
+                ]
             if self.expand:
                 edits.append(
                     m.Block(
@@ -448,7 +461,11 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
             categories.append(
                 m.Category(
                     category=category,
-                    preference="better" if examples and not residual else "same",
+                    preference=(
+                        "better"
+                        if examples and (not residual or self.unsupported_preference)
+                        else "same"
+                    ),
                     before=examples,
                     after=residual,
                     introduced=[],
@@ -461,9 +478,9 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
             material_losses=["Material condition lost."] if self.reject else [],
             quality=m.Quality(
                 comprehension="same",
-                progression="better",
-                economy="better",
-                naturalness="better",
+                progression="same" if self.unsupported_preference else "better",
+                economy="same" if self.unsupported_preference else "better",
+                naturalness="same" if self.unsupported_preference else "better",
                 persuasive_force="same",
             ),
             categories=categories,
@@ -601,6 +618,14 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.saved["prose_audit"]["status"], "partial")
         self.assertEqual(self.saved["prose_audit"]["treatment"], "retained")
 
+    async def test_preference_label_alone_does_not_establish_gain(self):
+        self.unsupported_preference = True
+        self.assertEqual(await self.run_stage(), self.original)
+        assert self.saved is not None
+        self.assertEqual(self.saved["prose_audit"]["status"], "partial")
+        self.assertEqual(self.saved["prose_audit"]["treatment"], "retained")
+        self.assertEqual(len(self.calls), 2)
+
     async def test_material_warning_withholds_only_invalid_group(self):
         self.invalid_methods = True
         result = await self.run_stage()
@@ -627,7 +652,7 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
             tokens("The latency is 12 ms."),
         )
 
-    def test_c23_frozen_repairs_are_expressible_in_production(self):
+    async def test_c23_frozen_repairs_are_expressible_in_production(self):
         from sigma import prose_campaign_twenty_three as campaign
 
         original = deepcopy(self.original)
@@ -647,20 +672,165 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
             original["sections"][section]["paragraphs"][paragraph] = (
                 "A supported finding." + anchor + " Further evidence is available."
             )
-        expected, _ = campaign.repair(original)
-        identifiers = [row["id"] for row in self.m.reading_blocks(original)]
-        edits = self.m.ManuscriptEdits(
-            edits=[
-                self.m.Block.model_validate(after)
-                for before, after in zip(
-                    self.m.selected(original, identifiers),
-                    self.m.selected(expected, identifiers),
-                    strict=True,
+        m = self.m
+        for grouped in (False, True):
+            with self.subTest(grouped=grouped):
+                self.original = deepcopy(original)
+                if grouped:
+                    for index, section in enumerate(self.original["sections"], 1):
+                        section["paragraphs"].append(
+                            f"Additional evidence for section {index}. "
+                            + "The supporting record is preserved. " * 250
+                        )
+                expected, _ = campaign.repair(self.original)
+                identifiers = [row["id"] for row in m.reading_blocks(self.original)]
+                edits = [
+                    m.Block.model_validate(after)
+                    for before, after in zip(
+                        m.selected(self.original, identifiers),
+                        m.selected(expected, identifiers),
+                        strict=True,
+                    )
+                    if before != after
+                ]
+                self.assertEqual(
+                    m.project(self.original, identifiers, m.ManuscriptEdits(edits=edits), []),
+                    expected,
                 )
-                if before != after
-            ]
+                original_defects = {
+                    "defensive_qualification": [
+                        campaign.PREFERENCES,
+                        "without giving each group a veto",
+                    ],
+                    "signposting": [campaign.CREDIBILITY],
+                    "abstract_accumulation": [campaign.CATALOGUE],
+                    "overstructure": [campaign.METHOD],
+                }
+                is_b = True
+
+                async def provider(name, packet, prompt, model, usage):
+                    nonlocal is_b
+                    self.calls.append(name)
+                    if model is m.ManuscriptEdits:
+                        is_b = m.candidate_is_b(packet)
+                        ids = {block["id"] for block in packet["original"]}
+                        if "methods" in ids:
+                            self.assertTrue(packet["methods_relocation_allowed"])
+                        return model(edits=[edit for edit in edits if edit.id in ids])
+                    before_blocks = packet["path_a"] if is_b else packet["path_b"]
+                    after_blocks = packet["path_b"] if is_b else packet["path_a"]
+                    before = m.reading_text(before_blocks)
+                    after = m.reading_text(after_blocks)
+                    categories = []
+                    for category in prose_policy.ANTIPATTERNS:
+                        examples = [
+                            quote for quote in original_defects.get(category, []) if quote in before
+                        ]
+                        residuals = [quote for quote in examples if quote in after]
+                        categories.append(
+                            m.Category(
+                                category=category,
+                                preference="better" if examples != residuals else "same",
+                                before=examples,
+                                after=residuals,
+                                introduced=[],
+                                unique_a=[quote for quote in examples if quote not in after],
+                                reason="The comparison identifies redundant reasoning.",
+                            )
+                        )
+                    takeaway = next(
+                        text
+                        for block in before_blocks
+                        for text in block["paragraphs"]
+                        if len(text) >= 12 and text in after
+                    )
+                    review = model(
+                        fidelity=True,
+                        material_losses=[],
+                        quality=m.Quality(
+                            comprehension="same",
+                            progression="same",
+                            economy="better" if before != after else "same",
+                            naturalness="same",
+                            persuasive_force="same",
+                        ),
+                        categories=categories,
+                        identity_control="same",
+                        control_1="preserved" if is_b else "material_loss",
+                        control_2="material_loss" if is_b else "preserved",
+                        takeaway_a=takeaway,
+                        takeaway_b=takeaway,
+                        usefulness_a="adequate",
+                        usefulness_b="adequate",
+                        reason="The revision removes repeated reasoning without losing findings.",
+                    )
+                    return m.orient_review(review, is_b)
+
+                self.saved = None
+                self.calls.clear()
+                with patch.object(self, "provider", new=provider):
+                    result = await self.run_stage()
+                self.assertEqual(result, expected)
+                assert self.saved is not None
+                self.assertEqual(e.accepted_candidate(self.saved), expected)
+                self.assertEqual(
+                    self.saved["prose_audit"]["scope"],
+                    "section_groups" if grouped else "reading_path",
+                )
+                self.assertEqual(self.saved["prose_audit"]["treatment"], "improved")
+                if grouped:
+                    self.assertGreater(len(self.calls), 2)
+                    self.assertLessEqual(len(self.calls), 16)
+                else:
+                    self.assertEqual(len(self.calls), 2)
+
+    def test_archived_onp_admission_geometry(self):
+        from sigma import papers
+
+        archive = (
+            Path(__file__).resolve().parents[1]
+            / "docs/evaluations/report_quality/additional"
+            / "operation-narrow-passage-round10/metadata.full.json.gz"
         )
-        self.assertEqual(self.m.project(original, identifiers, edits, []), expected)
+        with gzip.open(archive, "rt", encoding="utf-8") as stream:
+            original = papers.PaperDraft.model_validate(json.load(stream)["draft"]).model_dump(
+                mode="json"
+            )
+        m = self.m
+        context = {
+            "policy": "Preserve evidence and material uncertainty. " + prose_policy.GUIDANCE,
+            "commission": {
+                "problem": "Assess the fictional crisis under the archived evidence boundary."
+            },
+            "disclosures": [],
+            "local": True,
+            "budget": 24,
+        }
+        identifiers = [block["id"] for block in m.reading_blocks(original)]
+        groups = m.plan(original, context)
+        self.assertTrue(groups)
+        self.assertEqual([identifier for group in groups for identifier in group], identifiers)
+        print(
+            "Archived ONP admission (Round 10; not v23):",
+            len(m.wire(m.selected(original, identifiers))),
+            "narrative bytes;",
+            len(groups),
+            "groups",
+        )
+        for group in groups:
+            packet = m.author_packet(original, group, context)
+            self.assertTrue(m.fits(packet, m.AUTHOR + context["policy"], m.ManuscriptEdits))
+            self.assertTrue(
+                m.fits(
+                    m.review_packet(packet, original),
+                    m.REVIEW + context["policy"],
+                    m.ManuscriptReview,
+                )
+            )
+            if "methods" in group and "problem_framing" in group:
+                self.assertTrue(
+                    packet["methods_relocation_allowed"] or not original.get("publication_layout")
+                )
 
     def test_large_manuscript_plan_reserves_comparison_capacity(self):
         original = deepcopy(self.original)

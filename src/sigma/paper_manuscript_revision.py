@@ -57,9 +57,11 @@ paragraph. Never invent or alter evidence, claims, citations, numerical values,
 formal expressions, quoted source text, source attribution or material limits.
 Retain the protected attachments and disclosure facts. They are context, not
 editing targets. If only part of a long document is supplied, edit that coherent
-group in its surrounding context. In a section group, keep existing headings,
-paragraph count, roles, assertions, and qualifications; do not relocate content
-or depend on a different group retaining it. Preserve shared terminology.
+group in its surrounding context. In a section group, consolidate redundant
+reasoning within the supplied sections and preserve their headings, substantive
+assertions, roles, and qualifications. Absorb redundant methods into framing
+only when both are supplied together. Do not relocate content outside the
+group or depend on another group retaining it. Preserve shared terminology.
 The candidate_max_bytes field is a hard UTF-8 serialized comparison capacity,
 including unchanged blocks; prioritize safe improvements that fit. Return no
 edits if none are worthwhile.
@@ -268,7 +270,9 @@ def author_packet(original: dict, identifiers: list[str], context: dict) -> dict
         "commission": context["commission"],
         "scope": "reading_path" if full else "section_group",
         "methods_relocation_allowed": bool(
-            full and original.get("publication_layout") and original.get("problem_framing")
+            {"problem_framing", "methods"} <= set(identifiers)
+            and original.get("publication_layout")
+            and original.get("problem_framing")
         ),
         "surrounding_outline": "" if full else outline(all_blocks),
         "original": selected(original, identifiers),
@@ -444,7 +448,7 @@ def project(
     disclosures: list[dict],
     *,
     candidate_max_bytes: int | None = None,
-    allow_structure: bool = True,
+    allow_heading_changes: bool = True,
     validate=None,
 ) -> dict:
     """Project only prose; keep evidence, anchors and exact formal tokens intact."""
@@ -457,10 +461,10 @@ def project(
     def apply(candidate, identifier, block):
         old = by_id[identifier]
         heading, paragraphs = block["heading"], block["paragraphs"]
-        if not allow_structure and (
-            heading != old["heading"] or len(paragraphs) != len(old["paragraphs"])
+        if not allow_heading_changes and heading != old["heading"] and not (
+            identifier == "methods" and not paragraphs and "problem_framing" in by_id
         ):
-            raise ValueError("Grouped revision cannot change narrative structure.")
+            raise ValueError("Grouped revision cannot rename existing headings.")
         if any(not text.strip() for text in paragraphs) or (
             heading is not None and not heading.strip()
         ):
@@ -598,8 +602,10 @@ def project_for_review(
     validate=None,
 ) -> dict:
     """Keep fitting, independently valid edits when a combined proposal fails."""
-    structural = packet["scope"] == "reading_path"
-    proposed = project(original, ids, edits, context["disclosures"], allow_structure=structural)
+    rename_headings = packet["scope"] == "reading_path"
+    proposed = project(
+        original, ids, edits, context["disclosures"], allow_heading_changes=rename_headings
+    )
     try:
         if fits(review_packet(packet, proposed), REVIEW + context["policy"], ManuscriptReview) and (
             validate is None or validate(deepcopy(proposed)) == proposed
@@ -613,7 +619,7 @@ def project_for_review(
         edits,
         context["disclosures"],
         candidate_max_bytes=packet["candidate_max_bytes"],
-        allow_structure=structural,
+        allow_heading_changes=rename_headings,
         validate=validate,
     )
 
@@ -689,7 +695,12 @@ def assess(review: ManuscriptReview, packet: dict, is_b: bool) -> dict:
         and usefulness[review.usefulness_b] >= max(1, usefulness[review.usefulness_a])
         and "worse" not in quality
         and not any(row.preference == "worse" or row.introduced for row in review.categories)
-        and any(row.preference == "better" and row.before for row in valid.values())
+        and any(
+            row.preference == "better"
+            and row.before
+            and ("better" in quality or any(quote not in after for quote in row.before))
+            for row in valid.values()
+        )
     )
     # The two observations of an unchanged path can differ. Never let a
     # missed original example certify a clean retained manuscript.
