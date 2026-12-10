@@ -459,6 +459,7 @@ async def run() -> None:
                     project_path_value=str(recipient),
                     max_output_tokens=1000,
                 )
+            assert isinstance(new_section, papers.LongSectionDraft)
             assert new_model == resumed.model and new_section.paragraphs == [continuation]
             reopened["section_drafts"]["2"] = new_section.model_dump()
             reopened["section_dispatches"]["2"] = [2]
