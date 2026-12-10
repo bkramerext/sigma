@@ -7,16 +7,18 @@ an in-process synthetic Unix server; no OAuth account or OpenAI token is used.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from sigma import cloud_auth, cloud_workspaces, personal_browser, personal_inference
+from sigma import ai_store, chatgpt_auth, cloud_auth, cloud_workspaces, personal_browser, personal_inference
 from sigma.model_catalog import DEFAULT_MODEL
 
 A = "a" * 32
@@ -26,8 +28,106 @@ BIND_B = "b" * 64
 MODEL = DEFAULT_MODEL
 
 
+async def bounded_gateway() -> None:
+    """Actual ASGI handler + real credential-store mutex + synthetic upstream."""
+    import model_gateway
+
+    account_id = "fixture-account"
+    binding = hashlib.sha256(account_id.encode()).hexdigest()
+    token = "opaque-fixture-worker-credential"
+    payload = {
+        "model": MODEL, "store": False, "stream": True, "input": "evidence",
+        "max_output_tokens": 100,
+    }
+    request = {
+        "request_id": "1" * 32,
+        "expected_binding": binding,
+        "payload": payload,
+    }
+    account = {"binding": binding, "models": [MODEL]}
+    sent = []
+    status = "completed"
+
+    async def reply(upstream):
+        sent.append(upstream)
+        assert upstream.headers["authorization"] == "Bearer " + token
+        assert upstream.headers["accept"] == "text/event-stream"
+        assert upstream.content == model_gateway._provider_body(payload)
+        response = {
+            "id": "fixture-response", "model": MODEL, "status": status,
+            "output": [
+                {"type": "message", "content": [{"type": "output_text", "text": "evidence"}]}
+            ],
+            "usage": {"input_tokens": 4, "output_tokens": 3},
+        }
+        if status == "incomplete":
+            response["incomplete_details"] = {"reason": "max_output_tokens"}
+        events = [
+            {"type": "response.created", "sequence_number": 0,
+             "response": {"id": response["id"]}},
+            {"type": "response." + status, "sequence_number": 1, "response": response},
+        ]
+        body = "".join("data: " + json.dumps(event) + "\n\n" for event in events)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=body)
+
+    with (
+        tempfile.TemporaryDirectory(prefix="sigma-worker-fence-") as temp,
+        patch.dict(os.environ, {"SIGMA_PERSONAL_SHARED_VAULT": "0"}),
+        ai_store.use_directory(Path(temp)),
+    ):
+        async with ai_store.transaction() as state:
+            state["active"] = account_id
+            state["accounts"][account_id] = {
+                "access_token": token,
+                "plan_authorized": True,
+                "scopes": sorted(chatgpt_auth.PLAN_SCOPES),
+                "expires_at": time.time() + 3600,
+            }
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=model_gateway.app),
+            base_url="http://private-worker",
+        ) as client:
+            for status in ("completed", "incomplete"):
+                upstream = httpx.AsyncClient(transport=httpx.MockTransport(reply))
+                with (
+                    patch.object(model_gateway, "_valid_rpc_key", return_value=True),
+                    patch.object(model_gateway, "_verified_account", new=AsyncMock(
+                        return_value=(account, token)
+                    )),
+                    patch.object(model_gateway.httpx, "AsyncClient", return_value=upstream),
+                ):
+                    result = await client.post("/v1/response", json=request)
+                    assert result.status_code == 200, result.text
+                    assert result.json()["response"]["status"] == status
+                    assert token not in result.text
+            assert len(sent) == 2
+
+            # Revoke/rotate after catalog verification, before the final
+            # worker authorization. The real store transaction must win.
+            async with ai_store.transaction() as state:
+                state["accounts"][account_id]["access_token"] = "rotated-fixture"
+            with (
+                patch.object(model_gateway, "_valid_rpc_key", return_value=True),
+                patch.object(model_gateway, "_verified_account", new=AsyncMock(
+                    return_value=(account, token)
+                )),
+                patch.object(model_gateway.httpx, "AsyncClient") as upstream_client,
+            ):
+                result = await client.post("/v1/response", json=request)
+                assert result.status_code == 409, result.text
+                upstream_client.assert_not_called()
+                for cap in (0, -1, True, "100"):
+                    malformed = {**request, "payload": {**payload, "max_output_tokens": cap}}
+                    result = await client.post("/v1/response", json=malformed)
+                    assert result.status_code == 422, result.text
+                upstream_client.assert_not_called()
+            assert len(sent) == 2
+
+
 async def main() -> None:
     from model_gateway import app as worker_app
+
+    await bounded_gateway()
 
     # Even direct access to the real worker's RPC endpoint cannot infer.
     async with httpx.AsyncClient(

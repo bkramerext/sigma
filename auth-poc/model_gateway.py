@@ -22,7 +22,8 @@ import synthetic_signin
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from sigma import chatgpt_auth, openai_connection, plan_stream
+from sigma import ai_store, chatgpt_auth, openai_connection, plan_stream
+from sigma.inference_adapter import _assert_credential_absent
 from sigma.model_catalog import CATALOG
 from sigma.projects import ProjectError
 
@@ -64,7 +65,14 @@ class ModelRequest(BaseModel):
             not isinstance(body.get("model"), str)
             or body.get("store") is not False
             or body.get("stream") is not True
-            or body.keys() - {"model", "store", "stream", "input", "instructions", "reasoning", "text"}
+            or body.keys() - {
+                "model", "store", "stream", "input", "instructions", "reasoning", "text",
+                "max_output_tokens",
+            }
+            or (
+                "max_output_tokens" in body
+                and (type(body["max_output_tokens"]) is not int or body["max_output_tokens"] <= 0)
+            )
             or "input" not in body
             or len(_provider_body(body)) > MAX_RPC_BYTES
         ):
@@ -133,6 +141,32 @@ async def _verified_account() -> tuple[dict[str, Any], str | None]:
         "status": "verified", "binding": binding, "models": models,
         "account_label": (account.get("email") or account.get("name") or "ChatGPT account")[:254],
     }, token
+
+
+async def _authorize_dispatch(expected_binding: str, token: str) -> None:
+    """Linearize worker authorization against the actual credential-store mutex.
+
+    Catalog discovery may refresh credentials or await the provider, so recheck
+    the exact snapshot under the same cross-process lock as revoke/rebind.
+    No provider I/O while holding this lock. A later revoke cannot retract an
+    already authorized dispatch; the backend retains its durable attempt claim.
+    """
+    async with ai_store.transaction() as state:
+        identifier = state.get("active")
+        account = state["accounts"].get(identifier)
+        if (
+            state.get("mode") != "chatgpt"
+            or not isinstance(identifier, str)
+            or hashlib.sha256(identifier.encode()).hexdigest() != expected_binding
+            or not isinstance(account, dict)
+            or account.get("plan_authorized") is not True
+            or not chatgpt_auth.PLAN_SCOPES.issubset(account.get("scopes", []))
+            or not isinstance(account.get("access_token"), str)
+            or not hmac.compare_digest(account["access_token"].encode(), token.encode())
+            or not isinstance(account.get("expires_at"), (int, float))
+            or account["expires_at"] <= time.time()
+        ):
+            raise HTTPException(409, "The selected ChatGPT account or credential changed.")
 
 
 @app.get("/v1/account")
@@ -241,6 +275,10 @@ async def response(request: Request) -> dict[str, Any]:
                 or model not in account["models"]
             ):
                 raise HTTPException(409, "The selected ChatGPT account or model changed.")
+            wire = _provider_body(body.payload)
+            _assert_credential_absent(wire, token)
+            await _authorize_dispatch(body.expected_binding, token)
+            bounded = "max_output_tokens" in body.payload
             async with (
                 httpx.AsyncClient(
                     timeout=max(1, body.timeout_seconds - 5),
@@ -255,7 +293,7 @@ async def response(request: Request) -> dict[str, Any]:
                         "Accept": "text/event-stream",
                         "Content-Type": "application/json",
                     },
-                    content=_provider_body(body.payload),
+                    content=wire,
                 ) as upstream,
             ):
                 if upstream.status_code != 200:
@@ -266,14 +304,24 @@ async def response(request: Request) -> dict[str, Any]:
                     max_event_chars=4_000_000,
                     max_events=100_000,
                     max_text_bytes=1_000_000,
+                    return_incomplete=bounded,
                 )
-            if result.get("status") != "completed" or result.get("model") != model:
+            incomplete = (
+                bounded
+                and result.get("status") == "incomplete"
+                and isinstance(result.get("incomplete_details"), dict)
+                and result["incomplete_details"].get("reason") == "max_output_tokens"
+            )
+            if (
+                result.get("model") != model
+                or (result.get("status") != "completed" and not incomplete)
+            ):
                 raise HTTPException(502, "ChatGPT did not complete the requested model response.")
             return {
                 "binding": body.expected_binding,
                 "response": {
                     key: result[key]
-                    for key in ("id", "status", "model", "output", "usage")
+                    for key in ("id", "status", "model", "output", "usage", "incomplete_details")
                     if key in result
                 },
             }

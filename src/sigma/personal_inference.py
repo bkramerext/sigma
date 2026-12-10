@@ -222,6 +222,13 @@ async def respond(
         or payload.get("store") is not False
         or payload.get("stream") is not True
         or payload.get("model") not in CATALOG
+        or (
+            "max_output_tokens" in payload
+            and (
+                type(payload["max_output_tokens"]) is not int
+                or payload["max_output_tokens"] <= 0
+            )
+        )
         or any(key in payload for key in ("url", "token", "headers", "authorization", "api_key"))
     ):
         raise PersonalInferenceUnavailable("Invalid personal model request.")
@@ -246,11 +253,20 @@ async def respond(
         },
         timeout_seconds=timeout_seconds,
     )
+    raw = result.get("response")
     if (
         result.get("binding") != expected_binding
-        or not isinstance(result.get("response"), dict)
-        or result["response"].get("model") != payload["model"]
-        or result["response"].get("status") != "completed"
+        or not isinstance(raw, dict)
+        or raw.get("model") != payload["model"]
     ):
         raise PersonalInferenceUnavailable("Personal model response did not match the request.")
-    return result["response"]
+    details = raw.get("incomplete_details")
+    incomplete = (
+        "max_output_tokens" in payload
+        and raw.get("status") == "incomplete"
+        and isinstance(details, dict)
+        and details.get("reason") == "max_output_tokens"
+    )
+    if raw.get("status") != "completed" and not incomplete:
+        raise PersonalInferenceUnavailable("Personal model response did not match the request.")
+    return raw
