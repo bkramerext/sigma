@@ -22,6 +22,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
             entered.set()
             try:
                 await asyncio.Future()
+                raise AssertionError("Cancellation fixture unexpectedly resumed")
             except asyncio.CancelledError:
                 cancelled.set()
                 await finish.wait()
@@ -46,6 +47,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         async def load():
             try:
                 await asyncio.Future()
+                raise AssertionError("Cancellation fixture unexpectedly resumed")
             except asyncio.CancelledError:
                 return ()
 
