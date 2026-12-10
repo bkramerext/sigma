@@ -6002,7 +6002,7 @@ def test_easy_paper_start_over_escapes_repeated_paid_planning() -> None:
             )
             assert after["long_form"] is False
             assert after["maximum_provider_calls"] == (
-                1 + papers.MAX_PROOFREAD_CALLS + papers.paper_editorial_revision.MAX_ATTEMPTS
+                1 + papers.MAX_PROOFREAD_CALLS
             )
             assert after["provider_calls_attempted"] == 0
             assert after["checkpoint_exists"] is False

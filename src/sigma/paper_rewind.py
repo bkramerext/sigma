@@ -62,7 +62,9 @@ def resolve_stage(
         raise ProjectError("Unknown Paper restart checkpoint.")
     generation = source["generation"]
     latest = order.index(requested)
-    if attention is not None and attention != generation.get("editorial_attention", DEFAULT_ATTENTION):
+    if attention is not None and attention != generation.get(
+        "editorial_attention", DEFAULT_ATTENTION
+    ):
         latest = min(latest, order.index("editorial_revision"))
     if (
         latest == order.index("editorial_revision")

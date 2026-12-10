@@ -2670,7 +2670,9 @@ def _exercise_diagram_compile_fallback(*, mixed: bool) -> None:
                 patch.object(papers, "_compile_pdf", new=fail_diagram_then_compile),
                 mock_pdf_inspection(),
             ):
-                return await papers.generate(str(path), credential["identity"], view.project.id)
+                return await papers.generate(
+                    str(path), credential["identity"], view.project.id, editorial_attention="document"
+                )
 
         try:
             asyncio.run(run())

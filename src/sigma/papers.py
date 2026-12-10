@@ -19201,7 +19201,8 @@ def preflight(
     view = inspect_project(path)
     fresh_editorial_limit = _editorial_limit(
         {
-            "editorial_attention": editorial_attention or paper_editorial_revision.DEFAULT_ATTENTION,
+            "editorial_attention": editorial_attention
+            or paper_editorial_revision.DEFAULT_ATTENTION,
             "editorial_two_pass": editorial_attention == "document",
         }
     )
