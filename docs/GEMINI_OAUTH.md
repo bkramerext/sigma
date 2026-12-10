@@ -125,3 +125,24 @@ Google reference contracts:
 - https://developers.google.com/identity/openid-connect/openid-connect
 - https://docs.cloud.google.com/resource-manager/reference/rest/v3/projects/search
 - https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/access-control
+
+
+### Durable connection mutations (activation prerequisite)
+
+Confirm and disconnect require a client-generated canonical UUIDv4 `operation_id`.
+Authenticated GET `/api/ai/gemini/operations/{operation_id}` returns the terminal
+receipt (`applied` or `rejected`) or `unknown`. An absent or busy receipt is not a
+rejection; clients must not automatically retry a mutation. The owner lock
+serializes writes; the encrypted vault replacement commits the receipt and
+connection change together, fsyncs the file, replaces it, then fsyncs the parent
+directory. A lost response after replacement is reconcilable by reading the
+receipt. Receipts are owner- and verified-session-epoch-scoped and bind the
+operation action and payload digest; they never include tokens or account labels.
+The 512-record owner cap fails closed rather than evicting live replay protection;
+records expire after 31 days, beyond the 30-day absolute login lifetime. A busy,
+unknown or storage failure must remain unresolved in the UI. Proof renewal does
+not change the verified session epoch; new login/window adoption does. Pre-upgrade
+pending OAuth flows may require a fresh connection attempt; confirmed connections
+and historical project artifacts remain unchanged. Disconnect affects only future
+authorization, never accepted project history. No live activation is established by
+these offline tests.

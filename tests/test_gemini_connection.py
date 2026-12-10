@@ -7,6 +7,7 @@ import os
 import tempfile
 import time
 import unittest
+from uuid import uuid4
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -191,9 +192,9 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(projects["confirmation_required"])
         self.assertEqual(self.service.connections(), [])
         with self.assertRaises(g.GeminiConnectionError):
-            await self.other.confirm(pending, self.browser, "first-project", "global")
-        public = await self.service.confirm(pending, self.browser, "first-project", "global")
-        self.assertEqual(public["validation"]["inference"], "unverified")
+            await self.other.confirm(pending, self.browser, "first-project", "global", operation_id=str(uuid4()))
+        public = await self.service.confirm(pending, self.browser, "first-project", "global", operation_id=str(uuid4()))
+        self.assertEqual(self.service.connections()[0]["validation"]["inference"], "unverified")
         self.assertNotIn("token", json.dumps(public))
         access = await self.service.access(public["connection_id"])
         self.assertEqual(access.account_subject, self.subject)
@@ -206,7 +207,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(g.GeminiConnectionError):
             await self.other.access(public["connection_id"])
         with self.assertRaises(g.GeminiConnectionError):
-            await self.service.confirm(pending, self.browser, "first-project", "global")
+            await self.service.confirm(pending, self.browser, "first-project", "global", operation_id=str(uuid4()))
 
     async def test_state_cookie_browser_replay_denial_and_account_mismatch(self):
         state = await self.start()
@@ -244,24 +245,25 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(projects["manual_allowed"])
         self.granted = []
         with self.assertRaises(g.GeminiConnectionError) as denied:
-            await self.service.confirm(pending, self.browser, "manual-project", "us")
+            await self.service.confirm(pending, self.browser, "manual-project", "us", operation_id=str(uuid4()))
         self.assertEqual(denied.exception.code, "project_denied")
         self.granted = sorted(g._PERMISSIONS)
         self.vertex_enabled = False
         with self.assertRaises(g.GeminiConnectionError):
-            await self.service.confirm(pending, self.browser, "manual-project", "us")
+            await self.service.confirm(pending, self.browser, "manual-project", "us", operation_id=str(uuid4()))
         self.vertex_enabled = True
         self.billing_enabled = False
         with self.assertRaises(g.GeminiConnectionError):
-            await self.service.confirm(pending, self.browser, "manual-project", "us")
+            await self.service.confirm(pending, self.browser, "manual-project", "us", operation_id=str(uuid4()))
         self.billing_enabled = True
         self.assertEqual(self.service.connections(), [])
-        result = await self.service.confirm(pending, self.browser, "manual-project", "us")
-        self.assertEqual(result["project_id"], "manual-project")
+        result = await self.service.confirm(pending, self.browser, "manual-project", "us", operation_id=str(uuid4()))
+        self.assertEqual(result["status"], "applied")
+        self.assertEqual(self.service.connections()[0]["project_id"], "manual-project")
 
     async def test_refresh_rotation_generation_and_disconnect(self):
         pending = await self.pending()
-        public = await self.service.confirm(pending, self.browser, "first-project", "global")
+        public = await self.service.confirm(pending, self.browser, "first-project", "global", operation_id=str(uuid4()))
         identifier = public["connection_id"]
         original = await self.service.access(identifier)
         stored = self.vault.read(self.service._owner)
@@ -276,9 +278,9 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         assert updated is not None
         self.assertEqual(updated["accounts"][self.subject]["refresh_token"], "fixture-rotated")
         with self.assertRaises(g.GeminiConnectionError):
-            await self.other.disconnect(identifier)
-        result = await self.service.disconnect(identifier)
-        self.assertFalse(result["remote_revoked"])
+            await self.other.disconnect(identifier, self.browser, operation_id=str(uuid4()))
+        result = await self.service.disconnect(identifier, self.browser, operation_id=str(uuid4()))
+        self.assertEqual(result["status"], "applied")
         self.assertEqual(self.revoke_calls, 0)
         self.assertEqual(self.service.connections(), [])
         with self.assertRaises(g.GeminiConnectionError):
@@ -305,7 +307,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         cancelled = await self.service.cancel(pending, self.browser)
         self.assertFalse(cancelled["remote_revoked"])
         pending = await self.pending()
-        public = await self.service.confirm(pending, self.browser, "first-project", "global")
+        public = await self.service.confirm(pending, self.browser, "first-project", "global", operation_id=str(uuid4()))
         stored = self.vault.read(self.service._owner)
         assert stored is not None
         stored["accounts"][self.subject]["expires_at"] = 0
@@ -317,7 +319,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_vault_wrong_owner_and_no_global_credentials(self):
         pending = await self.pending()
-        await self.service.confirm(pending, self.browser, "first-project", "global")
+        await self.service.confirm(pending, self.browser, "first-project", "global", operation_id=str(uuid4()))
         owner = self.service._owner
         other = self.other._owner
         source = self.vault.root / (owner + ".sealed")
@@ -340,7 +342,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_same_google_subject_two_owners_local_only_disconnect(self):
         pending = await self.pending()
-        first = await self.service.confirm(pending, self.browser, "first-project", "global")
+        first = await self.service.confirm(pending, self.browser, "first-project", "global", operation_id=str(uuid4()))
         other_browser = "other-session-proof" * 2
         begin = await self.other.begin(other_browser)
         self.nonce = parse_qs(urlsplit(begin["authorization_url"]).query)["nonce"][0]
@@ -355,9 +357,9 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         state = begin["state"]
         second = await self.other.finish(other_browser, state, state, code="fixture-code")
         connected = await self.other.confirm(
-            second["pending_id"], other_browser, "second-project", "us"
+            second["pending_id"], other_browser, "second-project", "us", operation_id=str(uuid4())
         )
-        await self.other.disconnect(connected["connection_id"])
+        await self.other.disconnect(connected["connection_id"], other_browser, operation_id=str(uuid4()))
         self.assertEqual(self.other.connections(), [])
         self.assertEqual(
             (await self.service.access(first["connection_id"])).project_id, "first-project"
@@ -366,7 +368,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_refresh_alias_rotation_then_cancel_pending(self):
         pending = await self.pending()
-        public = await self.service.confirm(pending, self.browser, "first-project", "global")
+        public = await self.service.confirm(pending, self.browser, "first-project", "global", operation_id=str(uuid4()))
         initial = await self.service.access(public["connection_id"])
         next_pending = await self.pending()
         stored = self.vault.read(self.service._owner)
@@ -403,13 +405,13 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         pending = await self.pending()
         self.service._revalidate = lambda: False
         with self.assertRaises(g.GeminiConnectionError) as denied:
-            await self.service.confirm(pending, self.browser, "first-project", "global")
+            await self.service.confirm(pending, self.browser, "first-project", "global", operation_id=str(uuid4()))
         self.assertEqual(denied.exception.code, "session_invalid")
         self.assertEqual(self.service.connections(), [])
 
     async def test_revocation_during_awaited_refresh_blocks_token_return(self):
         pending = await self.pending()
-        public = await self.service.confirm(pending, self.browser, "first-project", "global")
+        public = await self.service.confirm(pending, self.browser, "first-project", "global", operation_id=str(uuid4()))
         identifier = public["connection_id"]
         original = await self.service.access(identifier)
         stored = self.vault.read(self.service._owner)
@@ -483,6 +485,113 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
             await self.service.projects(pending, self.browser)
         self.assertEqual(denied.exception.code, "confirmation_expired")
         self.assertEqual(self.service.connections(), [])
+
+    async def test_durable_mutation_receipts_and_session_epoch(self):
+        self.browser = "stable-selector-fixture.proof-before-rotation"
+        pending = await self.pending()
+        renewed = "stable-selector-fixture.proof-after-rotation"
+        other_login = "different-selector-fixture.proof-after-rotation"
+        self.assertEqual(
+            cloud_auth._provider_session_generation(self.browser),
+            cloud_auth._provider_session_generation(renewed),
+        )
+        self.assertNotEqual(
+            cloud_auth._provider_session_generation(renewed),
+            cloud_auth._provider_session_generation(other_login),
+        )
+        op = str(uuid4())
+        self.assertEqual(self.service.operation(op, renewed)["status"], "unknown")
+        confirmed = await self.service.confirm(
+            pending, renewed, "first-project", "global", operation_id=op
+        )
+        calls = list(self.calls)
+        self.assertEqual(
+            await self.service.confirm(
+                pending, renewed, "first-project", "global", operation_id=op
+            ),
+            confirmed,
+        )
+        self.assertEqual(self.calls, calls)
+        self.assertEqual(self.service.operation(op, self.browser), confirmed)
+        self.assertEqual(self.service.operation(op, other_login)["status"], "unknown")
+        self.assertEqual(self.other.operation(op, renewed)["status"], "unknown")
+        with self.assertRaises(g.GeminiConnectionError) as conflict:
+            await self.service.confirm(
+                pending, renewed, "second-project", "global", operation_id=op
+            )
+        self.assertEqual(conflict.exception.code, "operation_conflict")
+        with self.assertRaises(g.GeminiConnectionError):
+            await self.service.disconnect(
+                confirmed["connection_id"], other_login, operation_id=op
+            )
+        disconnect = str(uuid4())
+        removed = await self.service.disconnect(
+            confirmed["connection_id"], renewed, operation_id=disconnect
+        )
+        self.assertEqual(
+            await self.service.disconnect(
+                confirmed["connection_id"], renewed, operation_id=disconnect
+            ),
+            removed,
+        )
+        self.assertEqual(self.service.operation(disconnect, renewed), removed)
+        self.assertEqual(self.service.connections(), [])
+        self.assertEqual(self.revoke_calls, 0)
+
+    async def test_mutation_rejected_busy_and_ambiguous_storage(self):
+        pending = await self.pending()
+        denied_id = str(uuid4())
+        self.granted = []
+        with self.assertRaises(g.GeminiConnectionError):
+            await self.service.confirm(
+                pending, self.browser, "first-project", "global", operation_id=denied_id
+            )
+        denied = self.service.operation(denied_id, self.browser)
+        self.assertEqual(denied["status"], "rejected")
+        self.assertEqual(denied["error_code"], "project_denied")
+        self.granted = sorted(g._PERMISSIONS)
+        self.assertEqual(
+            await self.service.confirm(
+                pending, self.browser, "first-project", "global", operation_id=denied_id
+            ),
+            denied,
+        )
+        operation_id = str(uuid4())
+        with self.service._locked():
+            with self.assertRaises(g.GeminiConnectionError) as busy:
+                self.service.operation(operation_id, self.browser)
+        self.assertEqual(busy.exception.code, "busy")
+        original_write = self.service._write
+
+        def fail_before_write(stored):
+            if operation_id in stored.get("operations", {}):
+                raise g.VaultError("fixture failure before replacement")
+            original_write(stored)
+
+        with (
+            patch.object(self.service, "_write", side_effect=fail_before_write),
+            self.assertRaises(g.GeminiConnectionError),
+        ):
+            await self.service.confirm(
+                pending, self.browser, "first-project", "global", operation_id=operation_id
+            )
+        self.assertEqual(self.service.operation(operation_id, self.browser)["status"], "unknown")
+        self.assertEqual(self.service.connections(), [])
+
+        def fail_after_write(stored):
+            original_write(stored)
+            if operation_id in stored.get("operations", {}):
+                raise g.VaultError("fixture failure after replacement")
+
+        with (
+            patch.object(self.service, "_write", side_effect=fail_after_write),
+            self.assertRaises(g.GeminiConnectionError),
+        ):
+            await self.service.confirm(
+                pending, self.browser, "first-project", "global", operation_id=operation_id
+            )
+        self.assertEqual(self.service.operation(operation_id, self.browser)["status"], "applied")
+        self.assertEqual(len(self.service.connections()), 1)
 
     async def test_real_router_and_cloud_middleware_window_csrf_and_callback(self):
         origin = "https://sigma.example"
@@ -615,6 +724,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertTrue(projects.json()["confirmation_required"])
                 selection = {
+                    "operation_id": str(uuid4()),
                     "pending_id": pending_id,
                     "project_id": "first-project",
                     "location": "global",
@@ -623,14 +733,23 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(confirmed.status_code, 200, confirmed.text)
                 self.assertNotIn("fixture-access", confirmed.text)
                 self.assertNotIn("fixture-refresh", confirmed.text)
+                receipt = await browser.get(
+                    prefix + "/operations/" + selection["operation_id"], headers=headers
+                )
+                self.assertEqual(receipt.json(), confirmed.json())
+                self.assertEqual(receipt.headers["cache-control"], "no-store")
+                disconnect_id = str(uuid4())
                 disconnected = await browser.post(
                     prefix + "/disconnect",
                     headers=headers,
-                    json={"connection_id": confirmed.json()["connection_id"]},
+                    json={
+                        "connection_id": confirmed.json()["connection_id"],
+                        "operation_id": disconnect_id,
+                    },
                 )
-                self.assertEqual(
-                    disconnected.json(), {"disconnected": True, "remote_revoked": False}
-                )
+                self.assertEqual(disconnected.json()["status"], "applied")
+                receipt = await browser.get(prefix + "/operations/" + disconnect_id, headers=headers)
+                self.assertEqual(receipt.json(), disconnected.json())
                 self.assertEqual(self.revoke_calls, 0)
                 self.assertEqual(sessions[binding], member)
 
