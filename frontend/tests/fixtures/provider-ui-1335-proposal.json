@@ -1,0 +1,135 @@
+{
+  "status": "proposal_only",
+  "base": "2739e394ba7300741cfe6d227a15ed6884b1489f",
+  "synthetic": true,
+  "cases": [
+    {
+      "id": "automatic-personal",
+      "available": [
+        "chatgpt",
+        "gemini",
+        "chatgpt_sponsored"
+      ],
+      "serverEffective": "chatgpt",
+      "expected": "ChatGPT"
+    },
+    {
+      "id": "automatic-gemini",
+      "available": [
+        "gemini",
+        "chatgpt_sponsored"
+      ],
+      "serverEffective": "gemini",
+      "expected": "Gemini"
+    },
+    {
+      "id": "automatic-sponsored",
+      "available": [
+        "chatgpt_sponsored"
+      ],
+      "serverEffective": "chatgpt_sponsored",
+      "expected": "ChatGPT Sponsored"
+    },
+    {
+      "id": "explicit-unavailable",
+      "requested": "gemini",
+      "available": [
+        "chatgpt"
+      ],
+      "serverEffective": null,
+      "expected": "blocked; retain choice; no dispatch"
+    },
+    {
+      "id": "single-project",
+      "account": "fixture-a",
+      "projects": [
+        "sample-project-a"
+      ],
+      "expected": "preselected modal; no commit until Connect"
+    },
+    {
+      "id": "multiple-account-projects",
+      "account": "fixture-b",
+      "projects": [
+        "sample-project-b",
+        "sample-project-c"
+      ],
+      "expected": "explicit project confirmation; no identity switch"
+    },
+    {
+      "id": "cancel",
+      "prior": "sample-project-a",
+      "pending": "sample-project-b",
+      "expected": "prior connection remains; late results ignored"
+    },
+    {
+      "id": "discovery-denied",
+      "projects": [],
+      "status": "discovery_denied",
+      "expected": "manual ID input; backend validates on Connect"
+    },
+    {
+      "id": "empty",
+      "projects": [],
+      "status": "empty",
+      "expected": "no automatic connection; clear empty state and permitted fallback"
+    },
+    {
+      "id": "error",
+      "status": "error",
+      "expected": "sanitized error; retry/cancel; no dispatch"
+    },
+    {
+      "id": "independent-disconnect",
+      "disconnect": "gemini",
+      "expected": "SIGMA identity and ChatGPT unaffected"
+    },
+    {
+      "id": "dynamic-catalog",
+      "catalog": [
+        {
+          "id": "fixture-model-a",
+          "efforts": [
+            "fixture-effort-a"
+          ]
+        },
+        {
+          "id": "fixture-model-b",
+          "efforts": [
+            "fixture-effort-b"
+          ],
+          "status": "temporarily_throttled"
+        }
+      ],
+      "expected": "backend capabilities only; no permanent exclusion on 429"
+    },
+    {
+      "id": "switch-and-restore",
+      "prior": {
+        "connection": "fixture-1",
+        "model": "fixture-model-a",
+        "thinking": "fixture-effort-a"
+      },
+      "other": {
+        "connection": "fixture-2",
+        "model": "fixture-model-c",
+        "thinking": "fixture-effort-c"
+      },
+      "expected": "independent choices; old response ignored after switch"
+    },
+    {
+      "id": "claude",
+      "expected": "visible disabled entry Not yet supported; no click/key mutation"
+    },
+    {
+      "id": "sponsored-regression",
+      "expected": "same allowance label, action and geometry; no unauthorized funding fallback"
+    },
+    {
+      "id": "active-request",
+      "admitted": "fixture-1",
+      "newDefault": "fixture-2",
+      "expected": "active attribution unchanged; next admission uses server selection"
+    }
+  ]
+}
