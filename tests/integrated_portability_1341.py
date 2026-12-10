@@ -22,7 +22,12 @@ import httpx2
 from pydantic import BaseModel
 
 from sigma import cloud_research, papers, project_transfer, research_sessions
-from sigma.inference_adapter import AttemptReceipt, CredentialLease, InferenceBinding, UsageObservation
+from sigma.inference_adapter import (
+    AttemptReceipt,
+    CredentialLease,
+    InferenceBinding,
+    UsageObservation,
+)
 from sigma.projects import ProjectError, inspect_project
 
 
