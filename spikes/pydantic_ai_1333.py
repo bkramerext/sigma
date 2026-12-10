@@ -3,23 +3,36 @@
 Run from a configured SIGMA checkout:
     uv run --with 'pydantic-ai-slim[openai,google]==2.79.0' python spikes/pydantic_ai_1333.py
 
-This is a candidate probe, not production inference or a wire-parity test.
+This is a candidate probe and baseline wire replay, not production inference.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+from contextlib import ExitStack
 from importlib.metadata import version
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
+import httpx
+import httpx2
+from google.genai.types import HttpRetryOptions
+from google.oauth2.credentials import Credentials
 from pydantic import ValidationError
 from pydantic_ai import ModelRequest, ModelResponse, TextPart
 from pydantic_ai.direct import model_request, model_request_stream
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.output import OutputObjectDefinition
+from pydantic_ai.providers.google_cloud import GoogleCloudProvider
 from pydantic_ai.usage import RequestUsage
 
+from sigma import agentic, cloud_research, cloud_workspaces, login_activity, personal_inference
 from sigma.agentic import Review
+from sigma.plan_stream import completed
+from sigma.projects import ProjectError
 
 PIN = "2.79.0"
 FIXTURE = Review(
@@ -155,5 +168,303 @@ async def main():
     print("PASS: direct mock schema, usage, concurrency, streaming and deadline probes")
 
 
+async def google_wire():
+    """Actual library/SDK serialization with two credential and project bindings."""
+    model_id = "gemini-3.5-flash"
+    calls = []
+
+    async def request(label, *, reject=False):
+        project = f"synthetic-project-{label}"
+        token = f"synthetic-token-{label}"
+
+        async def handler(req):
+            assert req.method == "POST"
+            assert f"/projects/{project}/locations/global/" in req.url.path
+            assert req.url.path.endswith(f"/models/{model_id}:generateContent")
+            assert req.headers["authorization"] == f"Bearer {token}"
+            body = json.loads(req.content)
+            config = body["generationConfig"]
+            assert config["responseMimeType"] == "application/json"
+            schema = config.get("responseJsonSchema") or config.get("responseSchema")
+            assert set(FIXTURE.model_dump()) <= set(schema["properties"])
+            assert config["thinkingConfig"]["thinkingLevel"].upper() == "HIGH"
+            assert config["maxOutputTokens"] == 8000
+            calls.append(label)
+            if reject:
+                return httpx2.Response(
+                    503,
+                    json={"error": {"code": 503, "message": "synthetic", "status": "UNAVAILABLE"}},
+                )
+            return httpx2.Response(
+                200,
+                json={
+                    "responseId": f"response-{label}",
+                    "modelVersion": model_id,
+                    "candidates": [
+                        {
+                            "content": {
+                                "role": "model",
+                                "parts": [{"text": FIXTURE.model_dump_json()}],
+                            },
+                            "finishReason": "STOP",
+                        }
+                    ],
+                    "usageMetadata": {
+                        "promptTokenCount": 100,
+                        "candidatesTokenCount": 30,
+                        "thoughtsTokenCount": 10,
+                        "cachedContentTokenCount": 20,
+                        "totalTokenCount": 140,
+                    },
+                },
+            )
+
+        async with httpx2.AsyncClient(
+            transport=httpx2.MockTransport(handler), trust_env=False
+        ) as client:
+            provider = GoogleCloudProvider(
+                project=project,
+                location="global",
+                credentials=Credentials(token=token),
+                http_client=client,
+                retry_options=HttpRetryOptions(attempts=1),
+            )
+            model = GoogleModel(model_id, provider=provider)
+            return await model_request(
+                model,
+                [ModelRequest.user_text_prompt("Review the synthetic evidence.")],
+                model_settings={
+                    "max_tokens": 8000,
+                    "google_thinking_config": {"thinking_level": "HIGH"},
+                    "max_retries": 0,
+                },
+                model_request_parameters=parameters(),
+                instrument=False,
+            )
+
+    first, second = await asyncio.gather(request("a"), request("b"))
+    assert sorted(calls) == ["a", "b"]
+    for response in (first, second):
+        assert parse(response) == FIXTURE
+        assert response.usage.input_tokens == 100
+        assert response.usage.cache_read_tokens == 20
+        assert response.usage.output_reasoning_tokens == 10
+        assert response.usage.output_tokens == 40
+    try:
+        await request("reject", reject=True)
+    except Exception as exc:
+        assert getattr(exc, "status_code", None) == 503
+    else:
+        raise AssertionError("Provider rejection became success")
+    assert calls.count("reject") == 1, "SDK made an unauthorized retry"
+    print("PASS: Vertex SDK native schema/thinking, account/project isolation and one attempt")
+
+
+def legacy_raw(*, malformed=False):
+    text = '{"revision_needed":"false"}' if malformed else FIXTURE.model_dump_json()
+    return {
+        "id": "response-legacy",
+        "model": "gpt-6.1-sol",
+        "status": "completed",
+        "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}],
+        "usage": {
+            "input_tokens": 100,
+            "input_tokens_details": {"cached_tokens": 20},
+            "output_tokens": 40,
+            "output_tokens_details": {"reasoning_tokens": 10},
+        },
+    }
+
+
+async def legacy_wire():
+    """Replay the actual pre-migration domain call and real ledger state transitions."""
+    real_client = httpx.AsyncClient
+    project = SimpleNamespace(id="synthetic-sigma-project")
+    view = SimpleNamespace(project=project, path="synthetic-path")
+    config = {"model": "gpt-6.1-sol", "reasoning_effort": "high"}
+    context = {"fixture": "synthetic evidence"}
+    personal = {
+        "identity": "synthetic-personal",
+        "mode": "chatgpt",
+        "status": "connected",
+        "transport": "personal_worker",
+        "worker_binding": "a" * 64,
+        "token": "",
+    }
+    sponsored = {
+        "identity": "synthetic-sponsored",
+        "mode": "api_key",
+        "status": "connected",
+        "token": "synthetic-sponsored-token",
+    }
+
+    def expected_payload(*, worker):
+        payload = {
+            "model": config["model"],
+            "store": False,
+            "reasoning": {"effort": "high"},
+            "instructions": agentic.CHALLENGE,
+            "input": agentic._bounded_context(context),
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": "strategy_challenge",
+                    "strict": True,
+                    "schema": Review.model_json_schema(),
+                }
+            },
+        }
+        if worker:
+            payload["stream"] = True
+            payload["input"] = [{"role": "user", "content": payload["input"]}]
+        else:
+            payload["max_output_tokens"] = agentic.MAX_OUTPUT_TOKENS
+        return payload
+
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(agentic, "inspect_project", return_value=view))
+        stack.enter_context(patch.object(cloud_workspaces, "enabled", return_value=True))
+        stack.enter_context(patch.object(login_activity, "require_execution_access"))
+        auth = stack.enter_context(patch.object(agentic, "auth_context", new_callable=AsyncMock))
+        stack.enter_context(patch.object(agentic, "cloud_credential", return_value=True))
+        rpc = stack.enter_context(
+            patch.object(personal_inference, "respond", new_callable=AsyncMock)
+        )
+        ledger = Mock()
+        for name in (
+            "begin_standalone_inference",
+            "reserve_call",
+            "settle_call",
+            "mark_call_unknown",
+            "mark_call_not_dispatched",
+            "finish_standalone_inference",
+        ):
+            stack.enter_context(patch.object(cloud_research, name, getattr(ledger, name)))
+        ledger.begin_standalone_inference.return_value = "synthetic-job"
+        stack.enter_context(patch.object(cloud_research, "billing_enabled", return_value=True))
+        http = stack.enter_context(patch.object(agentic.httpx, "AsyncClient"))
+        auth.return_value = personal
+        rpc.return_value = legacy_raw()
+        assert await agentic._invoke("challenge", context, config, personal, view) == FIXTURE
+        args, kwargs = rpc.await_args
+        assert args == (expected_payload(worker=True),)
+        assert kwargs["expected_binding"] == personal["worker_binding"]
+        assert kwargs["timeout_seconds"] == agentic.CALL_SECONDS
+        assert kwargs["request_id"]
+        http.assert_not_called()
+        assert not ledger.mock_calls
+
+        rpc.side_effect = ProjectError("synthetic worker failure")
+        try:
+            await agentic._invoke("challenge", context, config, personal, view)
+        except ProjectError:
+            pass
+        else:
+            raise AssertionError("Personal failure silently succeeded")
+        http.assert_not_called()
+        assert not ledger.mock_calls
+
+        auth.return_value = sponsored
+        wire_count = 0
+        mode = "good"
+        dispatched = asyncio.Event()
+
+        async def handler(req):
+            nonlocal wire_count
+            wire_count += 1
+            assert req.url == "https://api.openai.com/v1/responses"
+            assert req.headers["authorization"] == "Bearer synthetic-sponsored-token"
+            assert json.loads(req.content) == expected_payload(worker=False)
+            assert ledger.reserve_call.called
+            if mode == "drop":
+                raise httpx.ReadError("synthetic ambiguous loss", request=req)
+            if mode == "cancel":
+                dispatched.set()
+                await asyncio.Event().wait()
+            return httpx.Response(200, json=legacy_raw(malformed=mode == "malformed"))
+
+        http.side_effect = lambda **kwargs: real_client(
+            transport=httpx.MockTransport(handler), **kwargs
+        )
+        assert await agentic._invoke("challenge", context, config, sponsored, view) == FIXTURE
+        assert [call[0] for call in ledger.mock_calls] == [
+            "begin_standalone_inference",
+            "reserve_call",
+            "settle_call",
+            "finish_standalone_inference",
+        ]
+        assert ledger.settle_call.call_args.kwargs["input_tokens"] == 100
+        assert ledger.settle_call.call_args.kwargs["output_tokens"] == 40
+        assert ledger.settle_call.call_args.kwargs["estimated_cost_usd"] is not None
+
+        for mode in ("malformed", "drop"):
+            ledger.reset_mock()
+            before = wire_count
+            try:
+                await agentic._invoke("challenge", context, config, sponsored, view)
+            except ProjectError:
+                pass
+            else:
+                raise AssertionError("Invalid provider result became success")
+            assert wire_count == before + 1
+            assert ledger.settle_call.called == (mode == "malformed")
+            assert ledger.mark_call_unknown.called == (mode == "drop")
+            ledger.finish_standalone_inference.assert_called_once()
+
+        ledger.reset_mock()
+        mode = "cancel"
+        before = wire_count
+        task = asyncio.create_task(agentic._invoke("challenge", context, config, sponsored, view))
+        async with asyncio.timeout(5):
+            await dispatched.wait()
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        else:
+            raise AssertionError("Cancellation became success")
+        assert wire_count == before + 1
+        ledger.mark_call_unknown.assert_called_once()
+        ledger.settle_call.assert_not_called()
+        ledger.finish_standalone_inference.assert_called_once()
+
+    print("PASS: existing Personal/Sponsored wire, no fallback, accounting and cancellation")
+
+
+async def legacy_stream():
+    raw = legacy_raw()
+    events = [
+        {"type": "response.created", "response": {"id": raw["id"]}},
+        {"type": "response.output_text.delta", "delta": FIXTURE.model_dump_json()},
+        {"type": "response.completed", "response": raw},
+    ]
+
+    def response(items):
+        body = "".join(
+            f"data: {json.dumps({**event, 'sequence_number': i})}\\n\\n"
+            for i, event in enumerate(items)
+        )
+        return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+    deltas = []
+    assert await completed(response(events), on_text_delta=deltas.append) == raw
+    assert deltas == [FIXTURE.model_dump_json()]
+    try:
+        await completed(response(events[:-1]))
+    except ProjectError:
+        pass
+    else:
+        raise AssertionError("Truncated stream accepted without terminal receipt")
+    print("PASS: existing SSE terminal receipt, deltas and interrupted stream")
+
+
+async def run_all():
+    await main()
+    await google_wire()
+    await legacy_wire()
+    await legacy_stream()
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(run_all())
