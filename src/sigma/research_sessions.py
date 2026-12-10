@@ -6249,7 +6249,11 @@ def _save_unlocked(path: str, record: dict[str, Any]) -> None:
             return {member: encoded}
 
         transform_members(path, update)
-        if cloud_research.billing_enabled() and not record.get("simulated"):
+        if (
+            "inference_admission_version" not in record
+            and cloud_research.billing_enabled()
+            and not record.get("simulated")
+        ):
             try:
                 cloud_research.sync_job(record)
             except cloud_research.CloudResearchUnavailable as exc:
@@ -6290,7 +6294,11 @@ def _save_unlocked(path: str, record: dict[str, Any]) -> None:
         finally:
             staged.unlink(missing_ok=True)
         fcntl.flock(lock, fcntl.LOCK_UN)
-    if cloud_research.billing_enabled() and not record.get("simulated"):
+    if (
+        "inference_admission_version" not in record
+        and cloud_research.billing_enabled()
+        and not record.get("simulated")
+    ):
         try:
             cloud_research.sync_job(record)
         except cloud_research.CloudResearchUnavailable as exc:
@@ -6782,6 +6790,10 @@ def _public(record: dict[str, Any]) -> dict[str, Any]:
 def _recover(record: dict[str, Any]) -> dict[str, Any]:
     task = _tasks.get(record["id"])
     if record["status"] not in {"queued", "running"} or (task is not None and not task.done()):
+        return record
+    if "inference_admission_version" in record:
+        # The new authority owns all attempt reconciliation. Viewing saved
+        # history must not access the old sponsor ledger or replay its calls.
         return record
     if cloud_research.billing_enabled():
         try:

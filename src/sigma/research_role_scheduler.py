@@ -25,7 +25,7 @@ from sigma.inference_adapter import (
     InferenceObservation,
     WireAdmission,
 )
-from sigma.projects import ProjectError, inspect_project
+from sigma.projects import ProjectError, inspect_project, project_write_lock
 
 TERMINAL = {"paused", "stopped", "ended", "completed", "failed"}
 
@@ -96,9 +96,25 @@ def require_admitted_session(record: dict[str, Any], path: str) -> _Execution:
 async def run_admitted_portfolio(path: str, session_id: str, resolver: RouteResolver) -> None:
     """Explicit worker entrypoint; existing OS worker lock remains authoritative."""
     token = _execution.set(_Execution(path, session_id, resolver))
+    task = asyncio.current_task()
+    if task is None:
+        raise ProjectError("Research execution requires a worker task.")
     try:
+        async with rs._session_state_lock(session_id):
+            record = rs._read(path, session_id)
+            require_admitted_session(record, path)
+            if record["status"] not in {"queued", "running"} or any(
+                step.get("status") == "running" for step in record["steps"]
+            ):
+                raise ProjectError("Research restart requires explicit attempt reconciliation.")
+            existing = rs._tasks.get(session_id)
+            if existing is not None and not existing.done():
+                raise ProjectError("Research worker already owns this session.")
+            rs._tasks[session_id] = task
         await rs._worker(session_id, path)
     finally:
+        if rs._tasks.get(session_id) is task:
+            rs._tasks.pop(session_id, None)
         _execution.reset(token)
 
 
@@ -297,6 +313,11 @@ async def admitted_role_call(
             "context_artifact_ids": context["context_artifact_ids"],
             "context_manifest": context["context_manifest"],
             "prior_session_artifact_ids": context["prior_session_artifact_ids"],
+            "context_obligation_count": rs._context_obligation_count(context),
+            "computation_inspections": rs._context_computation_inspections(context),
+            "peer_strategy_artifact_ids": [
+                item["artifact_id"] for item in context.get("other_strategy_evidence", [])
+            ],
             "execution_tools": context.get("execution_tools", []),
             "human_intervention_ids": [item["intervention_id"] for item in guidance],
         }
@@ -305,6 +326,8 @@ async def admitted_role_call(
             step_id=identity.attempt_id, guidance=guidance,
         )
         record["steps"].append(step)
+        record["estimated_cost_usd"] = None
+        record["cost_status"] = "unavailable"
         _finish_step(record)
         rs._event(record, "call.started", record["message"], role)
         rs._save(path, record)
@@ -352,55 +375,56 @@ async def admitted_role_call(
         return False
 
     async with state_lock:
-        record = rs._read(path, session_id)
-        saved = _running_step(record, identity, checkpoint)
-        if (
-            saved is None
-            or inspect_project(path).project.id != identity.project_id
-            or len(observations) != 1
-            or observations[0] != result.observation
-            or result.observation.binding != binding
-        ):
-            # Financial settlement already belongs to the original claim.
-            # A late response cannot resurrect a stopped or replaced step.
-            return False
-        branch = _branch(record, strategy_id)
-        rs._record_guidance_acknowledgments(
-            record, strategy_id=strategy_id, role=role, step_id=identity.attempt_id,
-            guidance=guidance, output=result.output,
-        )
-        saved.update(
-            status="completed",
-            finished_at=rs._now(),
-            output=result.output,
-            provenance=result.provenance,
-            inference_observation=_observation(result.observation),
-            token_usage_status="reported" if result.usage_status == "measured" else "unavailable",
-        )
-        if result.usage_status == "measured":
-            saved["token_usage"] = {
-                "input_tokens": result.usage.input_tokens,
-                "output_tokens": result.usage.output_tokens,
-                "cached_input_tokens": result.usage.cached_input_tokens,
-                "reasoning_tokens": result.usage.reasoning_output_tokens,
-            }
-        if result.transcript_accepted_response_digest is not None:
-            saved["transcript_accepted_response_digest"] = result.transcript_accepted_response_digest
-        saved["potential_truncation_fields"] = rs._potential_truncation_fields(
-            role, result.output, context_version=record.get("research_context_version")
-        )
-        if role == "investigator":
-            branch["pending_investigation"] = result.output
-            if branch.get("pending_peer_handoffs"):
-                branch["active_peer_handoffs"] = branch.pop("pending_peer_handoffs")
-                branch.pop("peer_handoff_base_question", None)
-            branch["current_action"] = "Skeptic"
-        else:
-            branch["pending_skeptic"] = result.output
-            branch["current_action"] = "Coordinator"
-        _finish_step(record)
-        rs._event(record, "call.completed", f"{role.title()} output saved.", role)
-        rs._save(path, record)
+        with project_write_lock(path):
+            record = rs._read(path, session_id)
+            saved = _running_step(record, identity, checkpoint)
+            if (
+                saved is None
+                or inspect_project(path).project.id != identity.project_id
+                or len(observations) != 1
+                or observations[0] != result.observation
+                or result.observation.binding != binding
+            ):
+                # Financial settlement belongs to the original claim. Never
+                # resurrect a stopped/replaced step or publish late output.
+                return False
+            branch = _branch(record, strategy_id)
+            rs._record_guidance_acknowledgments(
+                record, strategy_id=strategy_id, role=role, step_id=identity.attempt_id,
+                guidance=guidance, output=result.output,
+            )
+            saved.update(
+                status="completed",
+                finished_at=rs._now(),
+                output=result.output,
+                provenance=result.provenance,
+                inference_observation=_observation(result.observation),
+                token_usage_status="reported" if result.usage_status == "measured" else "unavailable",
+            )
+            if result.usage_status == "measured":
+                saved["token_usage"] = {
+                    "input_tokens": result.usage.input_tokens,
+                    "output_tokens": result.usage.output_tokens,
+                    "cached_input_tokens": result.usage.cached_input_tokens,
+                    "reasoning_tokens": result.usage.reasoning_output_tokens,
+                }
+            if result.transcript_accepted_response_digest is not None:
+                saved["transcript_accepted_response_digest"] = result.transcript_accepted_response_digest
+            saved["potential_truncation_fields"] = rs._potential_truncation_fields(
+                role, result.output, context_version=record.get("research_context_version")
+            )
+            if role == "investigator":
+                branch["pending_investigation"] = result.output
+                if branch.get("pending_peer_handoffs"):
+                    branch["active_peer_handoffs"] = branch.pop("pending_peer_handoffs")
+                    branch.pop("peer_handoff_base_question", None)
+                branch["current_action"] = "Skeptic"
+            else:
+                branch["pending_skeptic"] = result.output
+                branch["current_action"] = "Coordinator"
+            _finish_step(record)
+            rs._event(record, "call.completed", f"{role.title()} output saved.", role)
+            rs._save(path, record)
     if role == "investigator":
         await rs._complete_pending_python(session_id, path, strategy_id, cycle, state_lock)
     return True
