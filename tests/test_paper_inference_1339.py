@@ -132,6 +132,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 side_effect=AssertionError("legacy fallback"),
             ),
         ):
+            review_usage = {}
             review, model = await papers._provider_structured(
                 {"evidence": "frozen evidence"},
                 {},
@@ -140,9 +141,11 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 schema_name="sigma_fixture_review",
                 response_model=Answer,
                 project_id="project",
+                usage_sink=review_usage,
             )
             self.assertEqual(model, OPENAI.model)
-            usage = {"estimated_cost_usd": 9, "cached_input_tokens": 88, "tag": "keep"}
+            historical = dict(review_usage["accepted_attempt"])
+            usage = dict(review_usage, estimated_cost_usd=9, cached_input_tokens=88, tag="keep")
             section, model = await papers._provider_structured(
                 {"accepted_review": review.model_dump()},
                 {},
@@ -155,6 +158,11 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(section.model_dump(), {"result": "section accepted"})
         self.assertEqual(model, VERTEX.model)
+        self.assertEqual(historical, paper_inference.PaperAttempt.from_binding(OPENAI).metadata())
+        self.assertEqual(
+            usage["accepted_attempt"], paper_inference.PaperAttempt.from_binding(VERTEX).metadata()
+        )
+        self.assertEqual(review_usage["accepted_attempt"], historical)
         self.assertEqual(usage["output_tokens"], 40)
         self.assertEqual(usage["usage_status"], "measured")
         self.assertEqual(usage["tag"], "keep")
@@ -219,7 +227,16 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                         project_id="project",
                         usage_sink=usage,
                     )
-                self.assertEqual(usage, {"usage_status": status, "tag": "keep"})
+                self.assertEqual(
+                    usage,
+                    {
+                        "usage_status": status,
+                        "tag": "keep",
+                        "accepted_attempt": paper_inference.PaperAttempt.from_binding(
+                            OPENAI
+                        ).metadata(),
+                    },
+                )
 
     async def test_restart_rejects_other_project_without_auth(self):
         view = SimpleNamespace(project=SimpleNamespace(id="project"))
@@ -240,9 +257,12 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
 
         draft = valid_draft(ref="project:project")
         route = paper_inference.PaperRoute(OPENAI, AsyncMock())
-        dispatch = AsyncMock(return_value=paper_inference.PaperResult(draft, {}))
+        attempt = paper_inference.PaperAttempt.from_binding(OPENAI)
+        dispatch = AsyncMock(return_value=paper_inference.PaperResult(draft, {}, attempt))
+        captured: dict[str, str] = {}
         with (
             paper_inference.use_route(AsyncMock(return_value=route)),
+            paper_inference.capture_attempt(captured),
             patch("sigma.papers.login_activity.require_execution_access"),
             patch("sigma.paper_inference.dispatch", dispatch),
             patch(
@@ -251,6 +271,20 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         ):
             result, model = await papers._provider({}, {}, {}, project_id="project")
         self.assertIs(result, draft)
+        self.assertEqual(captured, attempt.metadata())
+        checkpoint = {
+            "one_shot_draft": draft.model_dump(),
+            "one_shot_attempt": dict(captured),
+            "binding_fingerprint": "old",
+            "model": OPENAI.model,
+            "reasoning_effort": OPENAI.effort,
+        }
+        self.assertTrue(
+            papers._rebind_paper_checkpoint_provider(checkpoint, "new", VERTEX.model, VERTEX.effort)
+        )
+        self.assertEqual(checkpoint["one_shot_attempt"], attempt.metadata())
+        self.assertEqual(checkpoint["one_shot_draft"], draft.model_dump())
+        self.assertEqual(checkpoint["model"], VERTEX.model)
         self.assertEqual(model, OPENAI.model)
         dispatch.assert_awaited_once()
         call = dispatch.await_args

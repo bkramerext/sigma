@@ -5486,6 +5486,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "evidence_indexed",
         "evidence_strategy",
         "one_shot_draft",
+        "one_shot_attempt",
         "editorial_restart_draft",
         "editorial_stage_version",
         "editorial_revision",
@@ -5964,6 +5965,11 @@ def _load_work(path: str) -> dict[str, Any] | None:
         LongPaperPlan.model_validate(value["plan"])
     if value["one_shot_draft"] is not None:
         PaperDraft.model_validate(value["one_shot_draft"])
+    if "one_shot_attempt" in value and not paper_inference.valid_attempt_metadata(
+        value["one_shot_attempt"]
+    ):
+        # Optional historical metadata must not hide an otherwise valid paid draft.
+        value.pop("one_shot_attempt")
     proofreading = value.get("proofreading")
     if proofreading is not None:
         if (
@@ -7884,6 +7890,8 @@ async def restart_unfinished_step(
             ):
                 if field in work:
                     next_work[field] = work[field]
+            if paper_inference.valid_attempt_metadata(work.get("one_shot_attempt")):
+                next_work["one_shot_attempt"] = dict(work["one_shot_attempt"])
             next_work["validated_draft"] = work["validated_draft"]
             next_work["validated_warnings"] = list(work.get("validated_warnings", []))
             if isinstance(work.get("visual_selection"), dict):
@@ -11901,7 +11909,9 @@ async def _provider(
             MAX_RESPONSE_BYTES,
             on_output_delta=_paper_output_observer.get(),
         )
-        return PaperDraft.model_validate(result.value), route.binding.model
+        draft = PaperDraft.model_validate(result.value)
+        paper_inference.record_accepted_attempt(result.attempt)
+        return draft, route.binding.model
     if binding["mode"] == "chatgpt":
         payload.pop("max_output_tokens")
         payload["stream"] = True
@@ -12439,7 +12449,10 @@ async def _provider_structured(
                 },
             )
         if usage_sink is not None:
-            paper_inference.replace_usage(usage_sink, result.usage)
+            observation = dict(result.usage)
+            if result.attempt is not None:
+                observation["accepted_attempt"] = result.attempt.metadata()
+            paper_inference.replace_usage(usage_sink, observation)
         transport_phase("Validated structured response")
         return result.value, route.binding.model
 
@@ -16555,6 +16568,33 @@ async def _apply_publication_style(
     return tex, pdf
 
 
+def _one_shot_historical_model(work: Mapping[str, Any], default: str) -> str:
+    attempt = work.get("one_shot_attempt")
+    return (
+        attempt["model"]
+        if isinstance(attempt, dict) and paper_inference.valid_attempt_metadata(attempt)
+        else default
+    )
+
+
+async def _capture_one_shot_provider(
+    accepted_attempt: dict[str, str],
+    context: dict[str, Any],
+    binding: Mapping[str, Any],
+    config: dict[str, Any],
+    project_id: str,
+    path: str,
+    include_diagrams: bool,
+) -> tuple[PaperDraft, str]:
+    with paper_inference.capture_attempt(accepted_attempt):
+        return await _provider(context, binding, config, project_id, path, include_diagrams)
+
+
+def _save_one_shot_attempt(work: dict[str, Any], accepted_attempt: dict[str, str]) -> None:
+    if accepted_attempt:
+        work["one_shot_attempt"] = dict(accepted_attempt)
+
+
 async def _generate_impl(
     path: str,
     expected_binding: str | None = None,
@@ -17603,7 +17643,7 @@ async def _generate_impl(
         ]
 
         one_shot_validation_started = False
-        model = config["model"]
+        model = _one_shot_historical_model(work, config["model"])
         visual_selection = work.setdefault("visual_selection", {})
         if work.get("validated_draft") is not None:
             # A completed validation is a real authoring boundary. Rehydrate
@@ -17646,7 +17686,7 @@ async def _generate_impl(
                         {item["id"] for item in package["sources"]},
                     )
                 )
-                model = config["model"]
+                model = _one_shot_historical_model(checkpoint, config["model"])
                 work = checkpoint
                 provider_calls = int(work.get("provider_calls", 1))
                 # One-shot writing completes in one paid response. The number
@@ -17691,6 +17731,7 @@ async def _generate_impl(
                 await report("writing", None, None)
                 draft: PaperDraft | None = None
                 model = config["model"]
+                accepted_attempt: dict[str, str] = {}
                 for attempt_number in range(1, 4):
                     if attempt_number > 1:
                         # An in-flight request may have consumed allowance;
@@ -17708,7 +17749,8 @@ async def _generate_impl(
                         )
                     observer_token = _paper_output_observer.set(lambda: report_activity("writing"))
                     try:
-                        draft, model = await _provider(
+                        draft, model = await _capture_one_shot_provider(
+                            accepted_attempt,
                             {
                                 **package,
                                 "paper_writing_methodology": compiled_writing_methodology,
@@ -17739,6 +17781,7 @@ async def _generate_impl(
                 # TeX compilation so a recoverable defect cannot trigger
                 # another inference request.
                 work["one_shot_draft"] = draft.model_dump()
+                _save_one_shot_attempt(work, accepted_attempt)
                 work.setdefault("visual_selection", {})["authored_candidates"] = _visual_counts(
                     draft
                 )
