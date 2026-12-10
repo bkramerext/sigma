@@ -104,9 +104,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(network.stop)
         self.view = projects.initialize_project(root / "fixture.sigma", "Fixture", "Question")
         project_collaboration.register_owner(self.view)
-        self.run = str(uuid4())
+        self.run_id = str(uuid4())
         project_collaboration.reserve_execution_run(
-            self.view.path, "session", self.run, 0, model="gpt-6.1-sol", thinking="high"
+            self.view.path, "session", self.run_id, 0, model="gpt-6.1-sol", thinking="high"
         )
         locator = execution_locator(self.browser, self.view.path)
         with cloud_research._transaction() as db:
@@ -116,7 +116,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 "status,created_at,updated_at,project_relpath,process_epoch,job_kind)"
                 " VALUES(?,?,?,?,'running',?,?,?,?,'research')",
                 (
-                    self.run,
+                    self.run_id,
                     "workspace",
                     self.view.project.id,
                     "fixture",
@@ -136,18 +136,20 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             self.browser,
             self.store,
             self.snapshot,
-            lambda request, wire, principal: reviewed_policy(self.browser, request, wire, principal),
+            lambda request, wire, principal: reviewed_policy(
+                self.browser, request, wire, principal
+            ),
         )
         self.request = AttemptRequest(
             self.view.project.id,
             self.view.path,
-            self.run,
-            self.run,
+            self.run_id,
+            self.run_id,
             10,
             100000,
             Decimal("0.25"),
             "metered",
-            ExecutionIdentity("session", self.run),
+            ExecutionIdentity("session", self.run_id),
         )
 
     async def select(self):
