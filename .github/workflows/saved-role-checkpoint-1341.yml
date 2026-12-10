@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - 'src/sigma/research_role_ingress.py'
+      - 'src/sigma/research_role_scheduler.py'
+      - 'src/sigma/provider_project_fence.py'
+      - 'src/sigma/project_collaboration.py'
+      - 'tests/test_research_role_scheduler.py'
       - 'src/sigma/inference_adapter.py'
       - 'src/sigma/inference_vertex.py'
       - 'src/sigma/research_sessions.py'
@@ -22,6 +26,10 @@ on:
     branches: [main]
     paths:
       - 'src/sigma/research_role_ingress.py'
+      - 'src/sigma/research_role_scheduler.py'
+      - 'src/sigma/provider_project_fence.py'
+      - 'src/sigma/project_collaboration.py'
+      - 'tests/test_research_role_scheduler.py'
       - 'src/sigma/inference_adapter.py'
       - 'src/sigma/inference_vertex.py'
       - 'src/sigma/research_sessions.py'
