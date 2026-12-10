@@ -1,0 +1,321 @@
+"""Deterministic B4 ledger tests using a temporary SQLite database.
+
+Requires landed B1 adapter and B4 tariff helper. No live credentials or calls.
+"""
+
+import hashlib
+import json
+import sqlite3
+import tempfile
+import unittest
+from contextlib import contextmanager
+from dataclasses import asdict, replace
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from sigma import cloud_research
+from sigma.inference_adapter import (
+    AttemptReceipt,
+    InferenceBinding,
+    UsageObservation,
+    WireAdmission,
+)
+from sigma.provider_accounting import Tariff
+from sigma.provider_admission import (
+    AdmissionPolicy,
+    _binding_json,
+    _digest,
+    finish_intent,
+    historical_binding,
+    reserve_intent,
+)
+
+
+class AdmissionTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "ledger.sqlite"
+        self.workspace = SimpleNamespace(workspace_id="workspace", verified_subject="owner")
+        with self.transaction() as db:
+            db.execute(
+                "CREATE TABLE jobs (session_id TEXT PRIMARY KEY, workspace_id TEXT, "
+                "project_id TEXT,status TEXT,process_epoch TEXT)"
+            )
+            db.execute(
+                "CREATE TABLE calls (call_id TEXT PRIMARY KEY,session_id TEXT,workspace_id TEXT,"
+                "amount_usd REAL,status TEXT,token_reservation INTEGER,input_tokens INTEGER,"
+                "output_tokens INTEGER,created_at TEXT,updated_at TEXT,"
+                "maximum_liability_usd REAL,global_cap_exempt INTEGER)"
+            )
+            db.execute(
+                "CREATE TABLE allowance_windows (workspace_id TEXT PRIMARY KEY,reset_at TEXT)"
+            )
+            db.execute(
+                "INSERT INTO jobs VALUES ('job','workspace','project','running',?)",
+                (cloud_research._PROCESS_EPOCH,),
+            )
+        mocks = {
+            "_transaction": self.transaction,
+            "_ledger_workspace": lambda: self.workspace,
+            "_admin_has_unlimited_spend": lambda: False,
+            "_local_default_admin_global_exempt": lambda: False,
+            "_positive_int": lambda *_: 10000,
+            "_spend_ceiling_decimal": lambda: Decimal(10),
+            "_effective_user_spend_ceiling_decimal": lambda: Decimal(10),
+            "_global_window_start": lambda: None,
+        }
+        for key, value in mocks.items():
+            mock = patch.object(cloud_research, key, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.tariff = Tariff("fixture", Decimal(2), Decimal(10), Decimal(1), Decimal(10))
+        self.policy = AdmissionPolicy(
+            "job",
+            "workspace",
+            100,
+            50,
+            10,
+            1000,
+            Decimal(10),
+            self.tariff,
+            True,
+            session_generation="session",
+        )
+        self.binding = InferenceBinding(
+            owner="owner",
+            project="project",
+            operation_id="operation",
+            attempt_id="attempt",
+            connection_id="connection",
+            family="vertex",
+            kind="gemini",
+            funding="google_project",
+            inference_principal="account",
+            billing_project="billing",
+            location="global",
+            authorization_generation="generation",
+            model="model",
+            effort="high",
+        )
+
+    def test_legacy_binding_digest_and_explicit_sponsor_mode(self):
+        legacy = asdict(self.binding)
+        self.assertIsNone(legacy.pop("openai_mode"))
+        expected = json.dumps(legacy, sort_keys=True, separators=(",", ":"))
+        self.assertEqual(_binding_json(self.binding), expected)
+        self.assertEqual(_digest(self.binding), hashlib.sha256(expected.encode()).hexdigest())
+        self.assertEqual(InferenceBinding(**json.loads(expected)), self.binding)
+        sponsored = replace(
+            self.binding,
+            family="openai",
+            kind="chatgpt_sponsored",
+            funding="sponsored",
+            billing_project=None,
+            location=None,
+            openai_mode="chatgpt",
+        )
+        encoded = _binding_json(sponsored)
+        self.assertEqual(json.loads(encoded)["openai_mode"], "chatgpt")
+        self.assertEqual(InferenceBinding(**json.loads(encoded)), sponsored)
+        self.assertNotEqual(_digest(sponsored), _digest(replace(sponsored, openai_mode="api_key")))
+        self.assertNotEqual(_digest(sponsored), _digest(replace(sponsored, openai_mode=None)))
+
+    @contextmanager
+    def transaction(self):
+        db = sqlite3.connect(self.path, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def wire(self, binding=None):
+        body = b"fixture"
+        return WireAdmission(
+            binding or self.binding, hashlib.sha256(body).hexdigest(), len(body), 50, body
+        )
+
+    def rows(self, attempt="attempt"):
+        with self.transaction() as db:
+            detail = db.execute(
+                "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?", (attempt,)
+            ).fetchone()
+            projection = db.execute("SELECT * FROM calls WHERE call_id=?", (attempt,)).fetchone()
+            assert detail is not None and projection is not None
+            return dict(detail), dict(projection)
+
+    def test_claim_fence_and_monotonic_receipt(self):
+        reserve_intent(self.wire(), "winning", self.policy)
+        before, projection = self.rows()
+        self.assertEqual(before["state"], "intent")
+        self.assertEqual(projection["amount_usd"], 0)
+        self.assertGreater(before["held_units"], 0)
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            reserve_intent(self.wire(), "competing", self.policy)
+        receipt = AttemptReceipt("terminal", UsageObservation(40, 20, 0, 10), 200)
+        finish_intent(self.binding, receipt, "competing")
+        self.assertEqual(self.rows()[0], before)
+        for mutator in (
+            cloud_research.mark_call_not_dispatched,
+            cloud_research.mark_call_provider_rejected,
+            cloud_research.mark_call_unknown,
+        ):
+            with (
+                patch.object(cloud_research, "_workspace_id", return_value="workspace"),
+                self.assertRaises(cloud_research.CloudResearchUnavailable),
+            ):
+                mutator("job", "attempt")
+        self.assertEqual(self.rows()[0], before)
+        finish_intent(self.binding, AttemptReceipt("unknown"), "winning")
+        unknown, projected = self.rows()
+        self.assertEqual(unknown["state"], "unknown")
+        self.assertEqual(unknown["held_units"], before["held_units"])
+        self.assertEqual(projected["token_reservation"], 150)
+        finish_intent(self.binding, receipt, "winning")
+        settled, projected = self.rows()
+        self.assertEqual(settled["state"], "settled")
+        self.assertEqual(projected["token_reservation"], 60)
+        self.assertEqual(projected["amount_usd"], 0)
+        finish_intent(self.binding, AttemptReceipt("unknown"), "winning")
+        finish_intent(self.binding, receipt, "winning")
+        self.assertEqual(self.rows()[0], settled)
+
+    def test_bulk_recovery_keeps_full_liability(self):
+        reserve_intent(self.wire(), "claim", self.policy)
+        before, _ = self.rows()
+        with self.transaction() as db:
+            db.execute("UPDATE calls SET status='unknown' WHERE call_id='attempt'")
+            cloud_research._reconcile_claimed_unknown(db)
+        detail, projection = self.rows()
+        self.assertEqual(detail["state"], "unknown")
+        self.assertEqual(detail["held_units"], before["held_units"])
+        self.assertEqual(projection["token_reservation"], 150)
+
+    def test_invalid_usage_and_conflicting_terminal(self):
+        reserve_intent(self.wire(), "claim", self.policy)
+        finish_intent(
+            self.binding, AttemptReceipt("terminal", UsageObservation(40, 20, 0, 10, True)), "claim"
+        )
+        self.assertEqual(self.rows()[0]["state"], "unknown")
+        finish_intent(
+            self.binding, AttemptReceipt("terminal", UsageObservation(120, 70, 0, 10)), "claim"
+        )
+        detail, projection = self.rows()
+        self.assertEqual(detail["conflict"], 1)
+        self.assertEqual(projection["token_reservation"], 150)
+        self.assertIsNone(detail["charged_units"])
+        with self.transaction() as db:
+            observations = db.execute(
+                "SELECT state,input_tokens,reasoning_output_tokens,invalid "
+                "FROM provider_receipt_evidence_v1 ORDER BY invalid DESC"
+            ).fetchall()
+        self.assertEqual(
+            [tuple(row) for row in observations],
+            [("terminal", 40, 10, 1), ("terminal", 120, 10, 0)],
+        )
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            reserve_intent(self.wire(replace(self.binding, attempt_id="next")), "new", self.policy)
+
+    def test_actual_excess_retained_and_historical_binding_survives_switch(self):
+        reserve_intent(self.wire(), "claim", self.policy)
+        finish_intent(
+            self.binding, AttemptReceipt("terminal", UsageObservation(120, 70, 0, 10)), "claim"
+        )
+        detail, projection = self.rows()
+        self.assertEqual(detail["conflict"], 1)
+        self.assertEqual(projection["token_reservation"], 190)
+        self.assertGreater(detail["charged_units"], detail["held_units"])
+        self.assertEqual(historical_binding("attempt"), self.binding)
+        self.workspace.verified_subject = "foreign"
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            historical_binding("attempt")
+
+    def test_sponsor_and_personal_funding_separation(self):
+        sponsor = replace(
+            self.binding,
+            attempt_id="sponsor",
+            connection_id="sponsor-connection",
+            family="openai",
+            kind="chatgpt_sponsored",
+            funding="sponsored",
+            billing_project=None,
+            location=None,
+        )
+        reserve_intent(self.wire(sponsor), "s", self.policy)
+        self.assertGreater(self.rows("sponsor")[1]["amount_usd"], 0)
+        personal = replace(
+            sponsor,
+            attempt_id="personal",
+            connection_id="personal-connection",
+            kind="chatgpt",
+            funding="personal",
+        )
+        # Explicit metered scope is established at job creation; it cannot
+        # be inferred from prior all-provider history.
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            reserve_intent(self.wire(personal), "p", replace(self.policy, tariff=None))
+        with self.transaction() as db:
+            db.execute("DELETE FROM provider_job_caps_v1")
+            db.execute("DELETE FROM provider_attempts_v1")
+            db.execute("DELETE FROM provider_binding_evidence_v1")
+            db.execute("DELETE FROM calls")
+        metered = replace(self.policy, cost_scope="metered")
+        reserve_intent(self.wire(personal), "p", replace(metered, tariff=None))
+        reserve_intent(self.wire(sponsor), "s", metered)
+        self.assertGreater(self.rows("sponsor")[1]["amount_usd"], 0)
+        detail, projection = self.rows("personal")
+        self.assertIsNone(detail["held_units"])
+        self.assertEqual(projection["amount_usd"], 0)
+        finish_intent(
+            personal, AttemptReceipt("terminal", UsageObservation(40, 20, None, None)), "p"
+        )
+        detail, projection = self.rows("personal")
+        self.assertIsNone(detail["charged_units"])
+        self.assertEqual(projection["token_reservation"], 60)
+
+    def test_wrong_owner_wire_and_unknown_tariff_fail_closed(self):
+        for wire, policy in (
+            (self.wire(replace(self.binding, owner="other")), self.policy),
+            (replace(self.wire(), body_sha256="bad"), self.policy),
+            (self.wire(), replace(self.policy, tariff=None)),
+            (self.wire(), replace(self.policy, complete_billable_bounds=False)),
+        ):
+            with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                reserve_intent(wire, "claim", policy)
+        with self.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
+    def test_new_provider_after_historical_attempt_preserves_evidence(self):
+        reserve_intent(self.wire(), "vertex-claim", self.policy)
+        finish_intent(
+            self.binding,
+            AttemptReceipt("terminal", UsageObservation(40, 20, 0, 10)),
+            "vertex-claim",
+        )
+        historical = self.rows()[0]
+        next_binding = replace(
+            self.binding,
+            attempt_id="new-attempt",
+            connection_id="new-connection",
+            family="openai",
+            kind="chatgpt_sponsored",
+            funding="sponsored",
+            billing_project=None,
+            location=None,
+            model="new-model",
+        )
+        reserve_intent(self.wire(next_binding), "new-claim", self.policy)
+        self.assertEqual(self.rows()[0], historical)
+        self.assertEqual(self.rows("new-attempt")[0]["model"], "new-model")
+
+
+if __name__ == "__main__":
+    unittest.main()
