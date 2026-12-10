@@ -1304,7 +1304,8 @@ def paper_rewind_options(
     path: str,
     requested_stage: Literal[
         "started", "writing", "editorial_revision", "validation", "typesetting"
-    ] | None = None,
+    ]
+    | None = None,
     editorial_attention: Literal["none", "local", "document"] | None = None,
 ):
     from sigma import paper_rewind
