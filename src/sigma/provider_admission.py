@@ -1,0 +1,640 @@
+"""B4 durable provider attempt admission on the existing cloud ledger.
+
+Not activated by any domain caller yet. The caller must supply a trusted
+credential lifecycle fence, live project authorization, and reviewed pricing
+and billable bounds. Never use a browser DTO or imported history as authority.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
+from dataclasses import asdict, dataclass
+from decimal import ROUND_CEILING, Decimal
+from typing import Literal
+
+from sigma import cloud_research, cloud_workspaces
+from sigma.inference_adapter import AttemptReceipt, CredentialLease, InferenceBinding, WireAdmission
+from sigma.provider_accounting import Tariff, maximum_liability, usage_cost
+
+_ERROR = cloud_research.CloudResearchUnavailable
+_UNITS = Decimal(cloud_research.USD_UNITS)
+
+
+@dataclass(frozen=True)
+class AdmissionPolicy:
+    """Trusted per-attempt budget evidence, not client-supplied settings.
+
+    input_bound includes all billable input and overhead. Tariff is already
+    the conservative applicable schedule (including context tier). Unsupported
+    extra billable categories must fail closed before constructing this policy.
+    A subscription has no asserted dollar tariff or dollar cost cap.
+    """
+
+    job_id: str
+    workspace_id: str
+    input_bound: int
+    output_bound: int
+    call_limit: int
+    token_limit: int
+    cost_limit: Decimal | None
+    tariff: Tariff | None
+    complete_billable_bounds: bool
+    cost_scope: Literal["all_provider", "metered"] = "all_provider"
+    session_generation: str = ""
+
+
+def _binding_json(binding: InferenceBinding) -> str:
+    return json.dumps(asdict(binding), sort_keys=True, separators=(",", ":"))
+
+
+def _digest(binding: InferenceBinding) -> str:
+    return hashlib.sha256(_binding_json(binding).encode()).hexdigest()
+
+
+def _units(amount: Decimal) -> int:
+    if not amount.is_finite() or amount < 0:
+        raise _ERROR("Invalid provider liability.")
+    return int((amount * _UNITS).to_integral_value(rounding=ROUND_CEILING))
+
+
+def _tariff_json(tariff: Tariff | None) -> str | None:
+    if tariff is None:
+        return None
+    return json.dumps(
+        {key: str(value) if value is not None else None for key, value in asdict(tariff).items()},
+        sort_keys=True,
+    )
+
+
+def _read_tariff(raw: str | None) -> Tariff | None:
+    if raw is None:
+        return None
+    row = json.loads(raw)
+    return Tariff(
+        row["revision"],
+        Decimal(row["input_rate"]),
+        Decimal(row["output_rate"]),
+        Decimal(row["cached_input_rate"]) if row["cached_input_rate"] is not None else None,
+        Decimal(row["reasoning_output_rate"]) if row["reasoning_output_rate"] is not None else None,
+    )
+
+
+def _schema(db: sqlite3.Connection) -> None:
+    # Same transaction as existing calls reservation, no executescript implicit commit.
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS provider_attempts_v1 (
+            attempt_id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            job_id TEXT NOT NULL,
+            operation_id TEXT NOT NULL,
+            binding_digest TEXT NOT NULL,
+            claim_id TEXT NOT NULL,
+            family TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            funding TEXT NOT NULL,
+            model TEXT NOT NULL,
+            effort TEXT NOT NULL,
+            wire_sha TEXT NOT NULL,
+            wire_bytes INTEGER NOT NULL,
+            input_bound INTEGER NOT NULL,
+            output_bound INTEGER NOT NULL,
+            tariff TEXT,
+            held_units INTEGER,
+            charged_units INTEGER,
+            token_hold INTEGER NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('intent','unknown','settled')),
+            receipt_digest TEXT,
+            observed_input INTEGER,
+            observed_output INTEGER,
+            conflict INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS provider_binding_evidence_v1 (
+            attempt_id TEXT PRIMARY KEY,
+            binding_json TEXT NOT NULL,
+            session_generation TEXT NOT NULL
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS provider_receipt_evidence_v1 (
+            attempt_id TEXT NOT NULL,
+            digest TEXT NOT NULL,
+            state TEXT NOT NULL,
+            http_status INTEGER,
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            cached_input_tokens INTEGER,
+            reasoning_output_tokens INTEGER,
+            invalid INTEGER NOT NULL,
+            PRIMARY KEY(attempt_id,digest)
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS provider_job_caps_v1 (
+            workspace_id TEXT NOT NULL,
+            job_id TEXT NOT NULL,
+            cost_scope TEXT NOT NULL,
+            cost_limit_units INTEGER,
+            PRIMARY KEY(workspace_id,job_id)
+        )
+    """)
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS provider_attempts_v1_job "
+        "ON provider_attempts_v1(workspace_id,job_id)"
+    )
+
+
+@dataclass(frozen=True)
+class FencedQuota:
+    workspace: cloud_workspaces.Workspace
+    unlimited_admin: bool
+    global_cap_exempt: bool
+    global_cap_units: int | None
+    user_cap_units: int | None
+    user_token_budget: int
+    global_window_start: str | None
+    include_exempt: bool
+
+
+def reserve_intent(
+    wire: WireAdmission,
+    claim_id: str,
+    policy: AdmissionPolicy,
+    *,
+    quota: FencedQuota | None = None,
+) -> None:
+    """Called only while the authoritative credential fence is held.
+
+    Existing calls remains the legacy hosted token/sponsor quota projection.
+    Non-sponsor rows consume token quota, not sponsor dollar quota. New
+    per-attempt evidence distinguishes subscription unknown dollars from zero.
+    Both rows are committed atomically before any provider send.
+    """
+    binding = wire.binding
+    workspace = quota.workspace if quota is not None else cloud_research._ledger_workspace()
+    if (
+        workspace is None
+        or workspace.workspace_id != policy.workspace_id
+        or workspace.verified_subject != binding.owner
+        or not claim_id
+        or not policy.session_generation
+        or not policy.complete_billable_bounds
+        or any(
+            type(value) is not int or value <= 0
+            for value in (
+                policy.input_bound,
+                policy.output_bound,
+                policy.call_limit,
+                policy.token_limit,
+                wire.body_bytes,
+                wire.output_limit,
+            )
+        )
+        or wire.body_bytes != len(wire.body)
+        or hashlib.sha256(wire.body).hexdigest() != wire.body_sha256
+        or policy.input_bound < wire.body_bytes
+        or policy.output_bound != wire.output_limit
+    ):
+        raise _ERROR("Provider admission binding or billable bound is invalid.")
+    if policy.cost_scope not in ("all_provider", "metered"):
+        raise _ERROR("Unknown monetary cap scope.")
+    if policy.cost_limit is not None and (
+        not policy.cost_limit.is_finite() or policy.cost_limit < 0
+    ):
+        raise _ERROR("Invalid project dollar cap.")
+    cap_units = (
+        cloud_research._ceiling_units(policy.cost_limit) if policy.cost_limit is not None else None
+    )
+    if binding.funding == "personal":
+        if policy.tariff is not None or (cap_units is not None and policy.cost_scope != "metered"):
+            raise _ERROR("Subscription dollar liability is unknown.")
+        held_units = None
+    else:
+        if policy.cost_limit is None or policy.tariff is None:
+            raise _ERROR("Required provider cost ceiling or tariff is unavailable.")
+        held_units = _units(
+            maximum_liability(policy.tariff, policy.input_bound, policy.output_bound)
+        )
+    token_hold = policy.input_bound + policy.output_bound
+    sponsor = binding.funding == "sponsored"
+    sponsor_units = held_units if sponsor else 0
+    if sponsor_units is None:
+        raise _ERROR("Sponsored provider liability is unavailable.")
+    with cloud_research._transaction() as db:
+        _schema(db)
+        job = db.execute(
+            "SELECT workspace_id,project_id,status,process_epoch FROM jobs WHERE session_id=?",
+            (policy.job_id,),
+        ).fetchone()
+        if (
+            job is None
+            or job["workspace_id"] != policy.workspace_id
+            or job["project_id"] != binding.project
+            or job["status"] != "running"
+            or job["process_epoch"] != cloud_research._PROCESS_EPOCH
+        ):
+            raise _ERROR("Provider attempt has no active authorized job.")
+        if (
+            db.execute("SELECT 1 FROM calls WHERE call_id=?", (binding.attempt_id,)).fetchone()
+            or db.execute(
+                "SELECT 1 FROM provider_attempts_v1 WHERE attempt_id=?", (binding.attempt_id,)
+            ).fetchone()
+        ):
+            raise _ERROR("Provider attempt already claimed.")
+        # Preserve historical call/token use in this job, including legacy rows.
+        count, tokens = db.execute(
+            "SELECT COUNT(*),COALESCE(SUM(token_reservation),0) FROM calls "
+            "WHERE session_id=? AND workspace_id=?",
+            (policy.job_id, policy.workspace_id),
+        ).fetchone()
+        if count + 1 > policy.call_limit or tokens + token_hold > policy.token_limit:
+            raise _ERROR("Project call or token cap would be exceeded.")
+        if db.execute(
+            "SELECT 1 FROM provider_attempts_v1 WHERE job_id=? AND workspace_id=? AND conflict=1",
+            (policy.job_id, policy.workspace_id),
+        ).fetchone():
+            raise _ERROR("Provider attempt receipt conflict requires reconciliation.")
+        cap = db.execute(
+            "SELECT cost_scope,cost_limit_units FROM provider_job_caps_v1 "
+            "WHERE workspace_id=? AND job_id=?",
+            (policy.workspace_id, policy.job_id),
+        ).fetchone()
+        if cap is not None and tuple(cap) != (policy.cost_scope, cap_units):
+            raise _ERROR("Existing budget scope or ceiling requires explicit reconciliation.")
+        if cap is None:
+            # A new metered scope may not silently reinterpret legacy rows.
+            # Without proof of an explicitly reconciled historical budget,
+            # keep legacy jobs on the existing all-provider contract.
+            if count and policy.cost_scope == "metered":
+                raise _ERROR("Historical budget requires explicit scope reconciliation.")
+            db.execute(
+                "INSERT INTO provider_job_caps_v1 VALUES (?,?,?,?)",
+                (policy.workspace_id, policy.job_id, policy.cost_scope, cap_units),
+            )
+        if cap_units is not None:
+            # Count all metered liabilities; subscription remains unknown/not
+            # metered, excluded only under an explicitly scoped metered cap.
+            rows = db.execute(
+                "SELECT held_units,charged_units FROM provider_attempts_v1 "
+                "WHERE job_id=? AND workspace_id=?",
+                (policy.job_id, policy.workspace_id),
+            ).fetchall()
+            if policy.cost_scope == "all_provider" and any(row[0] is None for row in rows):
+                raise _ERROR("Historical subscription liability cannot satisfy a dollar cap.")
+            used = sum(
+                row[1] if row[1] is not None else row[0] for row in rows if row[0] is not None
+            )
+            # Legacy monetary rows are not reinterpreted or re-priced.
+            legacy = db.execute(
+                "SELECT amount_usd,maximum_liability_usd,status FROM calls "
+                "WHERE session_id=? AND workspace_id=? AND call_id NOT IN "
+                "(SELECT attempt_id FROM provider_attempts_v1)",
+                (policy.job_id, policy.workspace_id),
+            )
+            for amount, liability, state in legacy:
+                used += cloud_research._usd_units(
+                    max(amount, liability) if state in ("reserved", "unknown") else amount
+                )
+            if used + (held_units if held_units is not None else 0) > cap_units:
+                raise _ERROR("Project dollar cap would be exceeded.")
+        unlimited = quota.unlimited_admin if quota else cloud_research._admin_has_unlimited_spend()
+        exempt = (
+            quota.global_cap_exempt
+            if quota
+            else cloud_research._local_default_admin_global_exempt()
+        )
+        if not unlimited:
+            budget = (
+                quota.user_token_budget
+                if quota
+                else cloud_research._positive_int("SIGMA_CLOUD_USER_TOKEN_BUDGET", 2_000_000)
+            )
+            if cloud_research._user_call_tokens(db, policy.workspace_id) + token_hold > budget:
+                raise _ERROR("Per-user token cap would be exceeded.")
+        if sponsor:
+            global_cap = (
+                quota.global_cap_units
+                if quota
+                else cloud_research._ceiling_units(cloud_research._spend_ceiling_decimal())
+            )
+            user_cap = (
+                quota.user_cap_units
+                if quota
+                else cloud_research._ceiling_units(
+                    cloud_research._effective_user_spend_ceiling_decimal()
+                )
+            )
+            if global_cap is None or user_cap is None:
+                raise _ERROR("Sponsored allowance is unavailable.")
+            used_global = (
+                cloud_research._global_call_amount_units_for_window(
+                    db, quota.global_window_start, include_exempt=quota.include_exempt
+                )
+                if quota
+                else cloud_research._global_call_amount_units(db)
+            )
+            if (not exempt and used_global + sponsor_units > global_cap) or (
+                not unlimited
+                and cloud_research._user_call_amount_units(db, policy.workspace_id) + sponsor_units
+                > user_cap
+            ):
+                raise _ERROR("Sponsored provider allowance would be exceeded.")
+        now = cloud_research._now()
+        sponsor_amount = float(Decimal(sponsor_units) / _UNITS)
+        db.execute(
+            "INSERT INTO calls (call_id,session_id,workspace_id,amount_usd,status,"
+            "token_reservation,input_tokens,output_tokens,created_at,updated_at,"
+            "maximum_liability_usd,global_cap_exempt) VALUES (?,?,?,?,'reserved',?,NULL,NULL,?,?,?,?)",
+            (
+                binding.attempt_id,
+                policy.job_id,
+                policy.workspace_id,
+                sponsor_amount,
+                token_hold,
+                now,
+                now,
+                sponsor_amount,
+                int(exempt),
+            ),
+        )
+        db.execute(
+            "INSERT INTO provider_attempts_v1 (attempt_id,workspace_id,job_id,operation_id,"
+            "binding_digest,claim_id,family,kind,funding,model,effort,wire_sha,wire_bytes,"
+            "input_bound,output_bound,tariff,held_units,token_hold,state) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'intent')",
+            (
+                binding.attempt_id,
+                policy.workspace_id,
+                policy.job_id,
+                binding.operation_id,
+                _digest(binding),
+                claim_id,
+                binding.family,
+                binding.kind,
+                binding.funding,
+                binding.model,
+                binding.effort,
+                wire.body_sha256,
+                wire.body_bytes,
+                policy.input_bound,
+                policy.output_bound,
+                _tariff_json(policy.tariff),
+                held_units,
+                token_hold,
+            ),
+        )
+
+        db.execute(
+            "INSERT INTO provider_binding_evidence_v1 VALUES (?,?,?)",
+            (binding.attempt_id, _binding_json(binding), policy.session_generation),
+        )
+
+
+def historical_binding(attempt_id: str) -> InferenceBinding | None:
+    """Owner-scoped historical evidence only; never authorizes a new dispatch."""
+    workspace = cloud_research._ledger_workspace()
+    if workspace is None:
+        raise _ERROR("Provider attempt owner is unavailable.")
+    with cloud_research._transaction() as db:
+        _schema(db)
+        row = db.execute(
+            "SELECT a.binding_digest,e.binding_json FROM provider_attempts_v1 a "
+            "JOIN provider_binding_evidence_v1 e USING(attempt_id) "
+            "WHERE a.attempt_id=? AND a.workspace_id=?",
+            (attempt_id, workspace.workspace_id),
+        ).fetchone()
+        if row is None:
+            return None
+        binding = InferenceBinding(**json.loads(row["binding_json"]))
+        if binding.owner != workspace.verified_subject or _digest(binding) != row["binding_digest"]:
+            raise _ERROR("Historical provider binding evidence is inconsistent.")
+        return binding
+
+
+def _record_observation(
+    db: sqlite3.Connection, attempt_id: str, receipt: AttemptReceipt
+) -> tuple[str, bool]:
+    """Append bounded credential-free facts; conflicting terminals never reprice."""
+    digest = hashlib.sha256(
+        json.dumps(asdict(receipt), sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    prior = db.execute(
+        "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=?", (attempt_id,)
+    ).fetchall()
+    if any(row["digest"] == digest for row in prior):
+        return digest, False
+    if len(prior) >= 16:
+        return digest, True
+    usage = receipt.usage
+    fields = (
+        receipt.http_status,
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cached_input_tokens,
+        usage.reasoning_output_tokens,
+    )
+    contradiction = False
+    if receipt.state == "terminal":
+        for row in prior:
+            if row["state"] != "terminal":
+                continue
+            old = tuple(
+                row[key]
+                for key in (
+                    "http_status",
+                    "input_tokens",
+                    "output_tokens",
+                    "cached_input_tokens",
+                    "reasoning_output_tokens",
+                )
+            )
+            if (
+                row["invalid"]
+                or usage.invalid
+                or any(
+                    before is not None and after is not None and before != after
+                    for before, after in zip(old, fields, strict=True)
+                )
+            ):
+                contradiction = True
+    db.execute(
+        "INSERT INTO provider_receipt_evidence_v1 VALUES (?,?,?,?,?,?,?,?,?)",
+        (attempt_id, digest, receipt.state, *fields, int(usage.invalid)),
+    )
+    return digest, contradiction
+
+
+def finish_intent(binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str) -> None:
+    """Only the winning invocation can reconcile. Unknown retains liability."""
+    workspace = cloud_research._ledger_workspace()
+    if workspace is None or workspace.verified_subject != binding.owner:
+        raise _ERROR("Provider attempt owner is unavailable.")
+    with cloud_research._transaction() as db:
+        _schema(db)
+        row = db.execute(
+            "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?", (binding.attempt_id,)
+        ).fetchone()
+        if row is None:
+            return
+        if row["workspace_id"] != workspace.workspace_id:
+            raise _ERROR("Provider attempt identity conflicts.")
+        if row["claim_id"] != claim_id:
+            return
+        snapshot = db.execute(
+            "SELECT binding_json FROM provider_binding_evidence_v1 WHERE attempt_id=?",
+            (binding.attempt_id,),
+        ).fetchone()
+        if (
+            row["binding_digest"] != _digest(binding)
+            or snapshot is None
+            or snapshot["binding_json"] != _binding_json(binding)
+        ):
+            raise _ERROR("Provider attempt identity conflicts.")
+        projection = db.execute(
+            "SELECT workspace_id,session_id,status FROM calls WHERE call_id=?",
+            (binding.attempt_id,),
+        ).fetchone()
+        if (
+            projection is None
+            or projection["workspace_id"] != workspace.workspace_id
+            or projection["session_id"] != row["job_id"]
+            or projection["status"] == "not_dispatched"
+        ):
+            raise _ERROR("Provider attempt projection conflicts with durable intent.")
+        digest, contradiction = _record_observation(db, binding.attempt_id, receipt)
+        if row["state"] == "settled":
+            if contradiction or (receipt.state == "terminal" and row["receipt_digest"] != digest):
+                db.execute(
+                    "UPDATE provider_attempts_v1 SET conflict=1 WHERE attempt_id=?",
+                    (binding.attempt_id,),
+                )
+            return
+        if contradiction or row["conflict"]:
+            db.execute(
+                "UPDATE provider_attempts_v1 SET conflict=1,state='unknown' WHERE attempt_id=?",
+                (binding.attempt_id,),
+            )
+            db.execute(
+                "UPDATE calls SET status='unknown',updated_at=? WHERE call_id=?",
+                (cloud_research._now(), binding.attempt_id),
+            )
+            return
+        usage = receipt.usage
+        incoming, outgoing = usage.input_tokens, usage.output_tokens
+        known = (
+            receipt.state == "terminal"
+            and not usage.invalid
+            and type(incoming) is int
+            and type(outgoing) is int
+            and incoming >= 0
+            and outgoing >= 0
+            and (
+                usage.cached_input_tokens is None
+                or (
+                    type(usage.cached_input_tokens) is int
+                    and 0 <= usage.cached_input_tokens <= incoming
+                )
+            )
+            and (
+                usage.reasoning_output_tokens is None
+                or (
+                    type(usage.reasoning_output_tokens) is int
+                    and 0 <= usage.reasoning_output_tokens <= outgoing
+                )
+            )
+        )
+        charge = None
+        if known and binding.funding != "personal":
+            charge = usage_cost(
+                _read_tariff(row["tariff"]),
+                input_tokens=incoming,
+                output_tokens=outgoing,
+                cached_input_tokens=usage.cached_input_tokens,
+                reasoning_output_tokens=usage.reasoning_output_tokens,
+                invalid_usage=usage.invalid,
+            )
+            known = charge is not None
+        if not known:
+            db.execute(
+                "UPDATE provider_attempts_v1 SET state='unknown' WHERE attempt_id=?",
+                (binding.attempt_id,),
+            )
+            db.execute(
+                "UPDATE calls SET status='unknown',updated_at=? WHERE call_id=?",
+                (cloud_research._now(), binding.attempt_id),
+            )
+            return
+        assert incoming is not None and outgoing is not None
+        units = _units(charge) if charge is not None else None
+        # Actual excess is recorded, never clamped to the reservation.
+        conflict = int(
+            incoming > row["input_bound"]
+            or outgoing > row["output_bound"]
+            or (units is not None and units > row["held_units"])
+        )
+        db.execute(
+            "UPDATE provider_attempts_v1 SET state='settled',receipt_digest=?,"
+            "charged_units=?,observed_input=?,observed_output=?,token_hold=?,conflict=? "
+            "WHERE attempt_id=?",
+            (digest, units, incoming, outgoing, incoming + outgoing, conflict, binding.attempt_id),
+        )
+        sponsor_amount = (
+            float(Decimal(units) / _UNITS)
+            if binding.funding == "sponsored" and units is not None
+            else 0.0
+        )
+        db.execute(
+            "UPDATE calls SET status='usage_estimated',amount_usd=?,token_reservation=?,"
+            "input_tokens=?,output_tokens=?,updated_at=? WHERE call_id=?",
+            (
+                sponsor_amount,
+                incoming + outgoing,
+                incoming,
+                outgoing,
+                cloud_research._now(),
+                binding.attempt_id,
+            ),
+        )
+
+
+class DurableAttemptAuthority:
+    """B1 interface; actual provider-specific lifecycle fences are mandatory.
+
+    fence must hold the authoritative credential lifecycle lock while yielding
+    a freshly validated policy for the exact lease. It must not yield stale
+    authority after revoke/rebind. No production fence is wired in this increment.
+    """
+
+    def __init__(
+        self,
+        resolve_credential: Callable[[InferenceBinding], Awaitable[CredentialLease]],
+        fence: Callable[
+            [WireAdmission, CredentialLease], AbstractAsyncContextManager[AdmissionPolicy]
+        ],
+    ) -> None:
+        self._resolve_credential = resolve_credential
+        self._fence = fence
+
+    async def resolve(self, binding: InferenceBinding) -> CredentialLease:
+        lease = await self._resolve_credential(binding)
+        if lease.binding != binding:
+            raise _ERROR("Provider credential binding changed.")
+        return lease
+
+    async def before_dispatch(
+        self, wire: WireAdmission, lease: CredentialLease, claim_id: str
+    ) -> None:
+        if lease.binding != wire.binding:
+            raise _ERROR("Provider credential binding changed.")
+        async with self._fence(wire, lease) as policy:
+            reserve_intent(wire, claim_id, policy)
+
+    async def finish(
+        self, binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str
+    ) -> None:
+        finish_intent(binding, receipt, claim_id)
