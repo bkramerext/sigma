@@ -523,9 +523,115 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 await dispatch_openai(prepared, limits=LIMITS, authority=authority),
                 RAW,
             )
-            worker.assert_awaited_once_with(
-                credential, payload, timeout_seconds=5, request_id=binding.attempt_id
+            worker.assert_awaited_once()
+            args, kwargs = worker.await_args
+            self.assertEqual(args, (credential, payload))
+            self.assertGreaterEqual(kwargs["timeout_seconds"], 1)
+            self.assertLessEqual(kwargs["timeout_seconds"], LIMITS.timeout_seconds)
+            self.assertEqual(kwargs["request_id"], authority.before_dispatch.await_args.args[2])
+            self.assertRegex(kwargs["request_id"], r"^[0-9a-f]{32}$")
+
+    async def test_personal_worker_actual_rpc_validation(self):
+        from sigma import personal_inference
+
+        binding = replace(BINDING, kind="chatgpt", funding="personal")
+        payload = {**PAYLOAD, "stream": True}
+        prepared = prepare_openai(binding, payload, LIMITS, personal_worker=True)
+        authority = AsyncMock()
+        worker_binding = "a" * 64
+        credential = {
+            "mode": "chatgpt",
+            "status": "connected",
+            "transport": "personal_worker",
+            "worker_binding": worker_binding,
+            "token": "",
+        }
+        authority.resolve.return_value = CredentialLease(binding, credential)
+        principal = object()
+        with (
+            patch("sigma.login_activity.require_execution_access"),
+            patch.object(personal_inference, "_current_principal", return_value=principal),
+            patch.object(personal_inference, "account", new_callable=AsyncMock) as account,
+            patch.object(personal_inference, "_request", new_callable=AsyncMock) as rpc,
+        ):
+            account.return_value = {
+                "status": "verified",
+                "binding": worker_binding,
+                "models": [binding.model],
+            }
+            rpc.return_value = {"binding": worker_binding, "response": RAW}
+            self.assertEqual(
+                await dispatch_openai(prepared, limits=LIMITS, authority=authority), RAW
             )
+            rpc.assert_awaited_once()
+            args = rpc.await_args.args
+            self.assertEqual(args[:3], (principal, "POST", "/v1/response"))
+            self.assertEqual(args[3]["expected_binding"], worker_binding)
+            self.assertEqual(args[3]["payload"], payload)
+            self.assertEqual(args[3]["request_id"], authority.before_dispatch.await_args.args[2])
+            self.assertNotIn("token", args[3])
+            authority.finish.assert_awaited_once()
+            authority.reset_mock()
+            rpc.reset_mock()
+            account.return_value = {
+                "status": "verified",
+                "binding": "b" * 64,
+                "models": [binding.model],
+            }
+            with self.assertRaisesRegex(ProjectError, "account changed"):
+                await dispatch_openai(prepared, limits=LIMITS, authority=authority)
+            rpc.assert_not_awaited()
+            authority.finish.assert_awaited_once()
+            self.assertEqual(authority.finish.await_args.args[1].state, "unknown")
+
+        uncapped = dict(payload)
+        del uncapped["max_output_tokens"]
+        with self.assertRaisesRegex(ProjectError, "Missing provider output bound"):
+            prepare_openai(binding, uncapped, LIMITS, personal_worker=True)
+        with self.assertRaisesRegex(ProjectError, "bounded streaming"):
+            prepare_openai(binding, PAYLOAD, LIMITS, personal_worker=True)
+
+    async def test_personal_direct_exact_sse_transport(self):
+        binding = replace(BINDING, kind="chatgpt", funding="personal")
+        payload = {**PAYLOAD, "stream": True}
+        prepared = prepare_openai(binding, payload, LIMITS)
+        authority = AsyncMock()
+        credential = {"mode": "chatgpt", "status": "connected", "token": "direct-plan-fixture"}
+        authority.resolve.return_value = CredentialLease(binding, credential)
+        events = [
+            {"type": "response.created", "sequence_number": 0, "response": {"id": "r1"}},
+            {
+                "type": "response.completed",
+                "sequence_number": 1,
+                "response": {**RAW, "id": "r1"},
+            },
+        ]
+        body = "".join("data: " + json.dumps(event) + "\n\n" for event in events).encode()
+
+        async def handle(request):
+            self.assertEqual(str(request.url), "https://api.openai.com/v1/responses")
+            self.assertEqual(request.headers["authorization"], "Bearer direct-plan-fixture")
+            self.assertEqual(request.headers["accept"], "text/event-stream")
+            self.assertEqual(request.content, prepared.admission.body)
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+        self.assertEqual(
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+            ),
+            {**RAW, "id": "r1"},
+        )
+        authority.finish.assert_awaited_once_with(
+            binding, AttemptReceipt("terminal", openai_usage(RAW), 200), ANY
+        )
+        self.assertEqual(len(binding.native_scope()), 12)
+        self.assertNotEqual(
+            binding.native_scope(),
+            replace(binding, authorization_generation="rotated").native_scope(),
+        )
 
     async def test_slow_resolution_and_dispatch_share_deadline(self):
         limits = replace(LIMITS, timeout_seconds=0.3)
