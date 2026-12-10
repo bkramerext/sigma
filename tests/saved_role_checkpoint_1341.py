@@ -279,6 +279,7 @@ async def run() -> None:
                     max_output_tokens=1000,
                 )
             assert model == writer.model
+            assert isinstance(section, papers.LongSectionDraft)
             assert section.paragraphs == [paragraph]
             writer_row = ledger.rows(writer.attempt_id)
             assert writer_row[0]["state"] == "settled"
