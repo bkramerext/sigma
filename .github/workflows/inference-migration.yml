@@ -1,0 +1,99 @@
+name: Offline inference migration acceptance
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'frontend/src/**'
+      - 'auth-poc/**'
+      - 'tests/**'
+      - 'browser_checks/**'
+      - 'scripts/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/inference-migration.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'frontend/src/**'
+      - 'auth-poc/**'
+      - 'tests/**'
+      - 'browser_checks/**'
+      - 'scripts/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/inference-migration.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: inference-migration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    name: Offline strict replay and migration evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CI: "true"
+      SIGMA_CLOUD_AUTH_ENABLED: "false"
+      SIGMA_REFERENCE_COMPILATION_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install existing locked dependencies
+        run: SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
+      - name: Record synthetic wire evidence without network
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/inference-migration"
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+            PATH="$PATH" HOME="$HOME" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
+            SIGMA_REFERENCE_COMPILATION_ENABLED=false \
+            SIGMA_INFERENCE_EVIDENCE="$RUNNER_TEMP/inference-migration/openai-wire.json" \
+            "$PWD/.venv/bin/python" tests/inference_replay_evidence.py
+      - name: Verify crash recovery, strict schema and curation contracts offline
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          for fixture in tests/provider_replay_recovery.py tests/test_provider_schema_contract.py tests/test_research_curation_transport.py; do
+            sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+              PATH="$PATH" HOME="$HOME" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
+              SIGMA_REFERENCE_COMPILATION_ENABLED=false \
+              "$PWD/.venv/bin/python" "$fixture"
+          done
+      - name: Provider-neutral acceptance oracle and source sweep
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/inference-migration"
+          python tests/inference_acceptance_harness.py --self-test
+          git rev-parse HEAD > "$RUNNER_TEMP/inference-migration/checked-out-sha.txt"
+          # Matched identifiers only; never upload whole source lines or prompt bodies.
+          git grep -n -I -o -E 'api[.]openai[.]com|chatgpt[.]com|backend-api|openai_connection|model_dispatch|personal_inference|provider_endpoint|private_response_if_selected|_provider_structured|_call_provider|response[.]completed|response[.]failed|previous_response_id|json_schema|request_body_sha256|reserved_request_sha256|input_tokens_details|model_catalog|auth_context|cloud_credential|sponsored_auth_context|reserve_call|settle_call|reserve_before_dispatch|reasoning_effort|SIGMA_AI_MODEL|gpt-6[.]?[a-z0-9-]*' -- '*.py' '*.ts' '*.tsx' '*.js' '*.mjs' '*.sh' 'sigma' '*.yml' > "$RUNNER_TEMP/inference-migration/source-identifiers.txt"
+          wc -l "$RUNNER_TEMP/inference-migration/source-identifiers.txt"
+      - name: Upload sanitized inference migration evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inference-migration-${{ github.sha }}
+          path: ${{ runner.temp }}/inference-migration/
+          if-no-files-found: error
+          retention-days: 14
