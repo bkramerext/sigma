@@ -22,7 +22,7 @@ import httpx2
 from pydantic import BaseModel
 
 from sigma import cloud_research, papers, project_transfer, research_sessions
-from sigma.inference_adapter import AttemptReceipt, CredentialLease, InferenceBinding
+from sigma.inference_adapter import AttemptReceipt, CredentialLease, InferenceBinding, UsageObservation
 from sigma.projects import ProjectError, inspect_project
 
 
@@ -62,9 +62,8 @@ async def _integrated_paper(source: Path) -> None:
             original_attempts = {
                 row["attempt_id"]: row["provider_input_audit"]["request_body_sha256"]
                 for row in saved["steps"]
-                if row.get("attempt_id") and row.get("provider_input_audit", {}).get(
-                    "request_body_sha256"
-                )
+                if row.get("attempt_id")
+                and row.get("provider_input_audit", {}).get("request_body_sha256")
             }
             assert original_attempts
             with ledger.transaction() as db:
@@ -329,22 +328,17 @@ async def _integrated_paper(source: Path) -> None:
             assert imported["project_id"] == recipient_id
             assert imported["status"] == "stopped"
             assert len(imported["artifacts"]) == len(saved["artifacts"])
-            imported_accepted = [
-                row for row in imported["steps"] if row["status"] == "completed"
-            ]
+            imported_accepted = [row for row in imported["steps"] if row["status"] == "completed"]
             assert len(imported_accepted) == len(accepted_steps)
             imported_attempts = {
                 row["attempt_id"]: row["provider_input_audit"]["request_body_sha256"]
                 for row in imported["steps"]
-                if row.get("attempt_id") and row.get("provider_input_audit", {}).get(
-                    "request_body_sha256"
-                )
+                if row.get("attempt_id")
+                and row.get("provider_input_audit", {}).get("request_body_sha256")
             }
             assert imported_attempts == original_attempts
             imported_claim = next(
-                row["output"]["claim"]
-                for row in imported["steps"]
-                if row["id"] == claim_step["id"]
+                row["output"]["claim"] for row in imported["steps"] if row["id"] == claim_step["id"]
             )
             assert imported_claim == claim
             exported = project_transfer.decode_bundle(
@@ -374,12 +368,19 @@ async def _integrated_paper(source: Path) -> None:
             ledger.workspace.verified_subject = "recipient-owner"
             assert admission.historical_binding(first.attempt_id) is None
             assert admission.historical_binding(uncertain.attempt_id) is None
-            try:
-                admission.finish_intent(first, AttemptReceipt("unknown"), original[0]["claim_id"])
-            except cloud_research.CloudResearchUnavailable:
-                pass
-            else:
-                raise AssertionError("Recipient settled the sender's original claim")
+            # A foreign recipient must not release the source's unknown hold
+            # or alter an already settled claim, even with its exact claim ID.
+            forged_terminal = AttemptReceipt("terminal", UsageObservation(1, 1, 0, 0), 200)
+            for sender_binding, sender_row in ((first, original), (uncertain, held)):
+                try:
+                    admission.finish_intent(
+                        sender_binding, forged_terminal, sender_row[0]["claim_id"]
+                    )
+                except cloud_research.CloudResearchUnavailable:
+                    pass
+                else:
+                    raise AssertionError("Recipient settled the sender's original claim")
+                assert ledger.rows(sender_binding.attempt_id) == sender_row
             with ledger.transaction() as db:
                 assert db.execute("SELECT COUNT(*) FROM calls").fetchone()[0] == 3
                 job = "recipient-job"
@@ -409,18 +410,28 @@ async def _integrated_paper(source: Path) -> None:
             assert admission.historical_binding(returned.attempt_id) == returned
             assert admission.historical_binding(second.attempt_id) is None
             with ledger.transaction() as db:
-                assert db.execute(
-                    "SELECT COUNT(*) FROM calls WHERE workspace_id='recipient-workspace'"
-                ).fetchone()[0] == 1
-                assert db.execute(
-                    "SELECT COUNT(*) FROM calls WHERE workspace_id='workspace'"
-                ).fetchone()[0] == 3
+                assert (
+                    db.execute(
+                        "SELECT COUNT(*) FROM calls WHERE workspace_id='recipient-workspace'"
+                    ).fetchone()[0]
+                    == 1
+                )
+                assert (
+                    db.execute(
+                        "SELECT COUNT(*) FROM calls WHERE workspace_id='workspace'"
+                    ).fetchone()[0]
+                    == 3
+                )
             assert ledger.rows(first.attempt_id) == original
             assert ledger.rows(uncertain.attempt_id) == held
             assert ledger.rows(second.attempt_id) == vertex_rows
             assert physical == ["review", "interrupted", "write", "recipient-write"]
-            print("PASS actual saved research + paper ingress + cross-owner durable ledger transfer")
-            print("NOT COVERED: migrated persistent B2 dispatch, full paper workflow, production authority")
+            print(
+                "PASS actual saved research + paper ingress + cross-owner durable ledger transfer"
+            )
+            print(
+                "NOT COVERED: migrated persistent B2 dispatch, full paper workflow, production authority"
+            )
     finally:
         ledger.doCleanups()
 

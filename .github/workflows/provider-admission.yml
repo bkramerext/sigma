@@ -1,0 +1,38 @@
+name: Offline provider admission integration
+
+on:
+  pull_request:
+    paths:
+      - 'src/sigma/provider_admission.py'
+      - 'src/sigma/provider_router.py'
+      - 'src/sigma/provider_lifecycle.py'
+      - 'src/sigma/cloud_research.py'
+      - 'tests/test_provider_admission_1340.py'
+      - 'tests/test_provider_router_1340.py'
+      - 'tests/test_provider_lifecycle_1340.py'
+      - '.github/workflows/provider-admission.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  admission:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install pinned dependencies
+        run: SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
+      - name: Run actual ledger and HTTP tests offline
+        run: |
+          set -euo pipefail
+          for fixture in tests/test_provider_admission_1340.py tests/test_provider_router_1340.py tests/test_provider_lifecycle_1340.py; do
+            sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+              PATH="$PATH" PYTHONPATH="$PWD/src" "$PWD/.venv/bin/python" "$fixture"
+          done

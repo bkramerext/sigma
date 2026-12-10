@@ -299,8 +299,15 @@ def _global_call_amount_units(db: sqlite3.Connection) -> int:
         bool(os.environ.get("SIGMA_CLOUD_GLOBAL_SPEND_CEILING_USD", "").strip())
         or cloud_workspaces.enabled()
     )
+    return _global_call_amount_units_for_window(db, window_start, include_exempt=explicit_or_hosted)
+
+
+def _global_call_amount_units_for_window(
+    db: sqlite3.Connection, window_start: str | None, *, include_exempt: bool
+) -> int:
+    """Pure ledger query; caller already established the live spending policy."""
     query = "SELECT amount_usd, maximum_liability_usd, status FROM calls"
-    filters = ["global_cap_exempt=0"] if not explicit_or_hosted else []
+    filters = [] if include_exempt else ["global_cap_exempt=0"]
     params: tuple[Any, ...] = ()
     if window_start is not None:
         # An unsettled request remains an obligation across month boundaries.
@@ -1217,6 +1224,7 @@ def _reconcile_foreign_job(candidate: sqlite3.Row, project: Path, owner: str) ->
                     "WHERE session_id=? AND workspace_id=? AND status='reserved'",
                     (stamp, candidate["session_id"], owner),
                 )
+                _reconcile_claimed_unknown(db)
 
 
 def reconcile_orphaned_jobs(*, ledger_only_foreign: bool = False) -> list[str]:
@@ -1451,6 +1459,7 @@ def reconcile_orphaned_jobs(*, ledger_only_foreign: bool = False) -> list[str]:
                             "WHERE session_id=? AND workspace_id=? AND status='reserved'",
                             (stamp, session_id, owner),
                         )
+                        _reconcile_claimed_unknown(db)
                         continue
                     db.execute(
                         "DELETE FROM jobs WHERE session_id=? AND workspace_id=? AND status='queued' "
@@ -1583,6 +1592,7 @@ def recover_job(session_id: str, *, expected_epoch: str | None = None) -> None:
                 "WHERE session_id=? AND workspace_id=? AND status='reserved'",
                 (_now(), session_id, owner),
             )
+            _reconcile_claimed_unknown(db)
     except sqlite3.Error as exc:
         raise CloudResearchUnavailable("Cloud research ledger is unavailable.") from exc
 
@@ -1702,6 +1712,32 @@ def reserve_call(
         ) from exc
 
 
+def _reconcile_claimed_unknown(db: sqlite3.Connection) -> None:
+    """Mirror an interrupted legacy projection into the durable claim table."""
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_attempts_v1'"
+    ).fetchone():
+        db.execute(
+            "UPDATE provider_attempts_v1 SET state='unknown' WHERE state='intent' "
+            "AND EXISTS (SELECT 1 FROM calls WHERE call_id=provider_attempts_v1.attempt_id "
+            "AND workspace_id=provider_attempts_v1.workspace_id "
+            "AND session_id=provider_attempts_v1.job_id AND status='unknown')"
+        )
+
+
+def _reject_claimed_provider_call(db: sqlite3.Connection, call_id: str) -> None:
+    """Legacy mutators must never release or settle a claim-owned reservation."""
+    if (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_attempts_v1'"
+        ).fetchone()
+        and db.execute(
+            "SELECT 1 FROM provider_attempts_v1 WHERE attempt_id=?", (call_id,)
+        ).fetchone()
+    ):
+        raise CloudResearchUnavailable("Provider attempt requires its original claim.")
+
+
 def settle_call(
     session_id: str,
     call_id: str,
@@ -1717,6 +1753,7 @@ def settle_call(
     status = "usage_estimated" if estimated_cost_usd is not None else "unknown"
     try:
         with _transaction() as db:
+            _reject_claimed_provider_call(db, call_id)
             row = db.execute("SELECT * FROM calls WHERE call_id=?", (call_id,)).fetchone()
             if not row or row["session_id"] != session_id or row["workspace_id"] != owner:
                 raise CloudResearchUnavailable("Provider attempt is unavailable.")
@@ -1795,6 +1832,7 @@ def preserve_sponsored_history_on_connection_change(
                 "WHERE session_id=? AND workspace_id=? AND status='reserved'",
                 (now, session_id, owner),
             )
+            _reconcile_claimed_unknown(db)
             db.execute(
                 "UPDATE jobs SET status='interrupted',updated_at=? "
                 "WHERE session_id=? AND workspace_id=? AND status IN ('running','stopping')",
@@ -1808,6 +1846,7 @@ def mark_call_unknown(session_id: str, call_id: str) -> None:
     owner = _workspace_id()
     try:
         with _transaction() as db:
+            _reject_claimed_provider_call(db, call_id)
             row = db.execute("SELECT * FROM calls WHERE call_id=?", (call_id,)).fetchone()
             if row and row["session_id"] == session_id and row["workspace_id"] == owner:
                 db.execute(
@@ -1823,6 +1862,7 @@ def mark_call_not_dispatched(session_id: str, call_id: str) -> None:
     owner = _workspace_id()
     try:
         with _transaction() as db:
+            _reject_claimed_provider_call(db, call_id)
             row = db.execute("SELECT * FROM calls WHERE call_id=?", (call_id,)).fetchone()
             if (
                 row
@@ -1848,6 +1888,7 @@ def mark_call_provider_rejected(session_id: str, call_id: str) -> None:
     owner = _workspace_id()
     try:
         with _transaction() as db:
+            _reject_claimed_provider_call(db, call_id)
             row = db.execute("SELECT * FROM calls WHERE call_id=?", (call_id,)).fetchone()
             if not row or row["session_id"] != session_id or row["workspace_id"] != owner:
                 raise CloudResearchUnavailable("Provider attempt is unavailable.")

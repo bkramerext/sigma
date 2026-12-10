@@ -1,0 +1,352 @@
+"""Inactive generic provider HTTP API, built on a trusted snapshot fence.
+
+The router factory is deliberately not mounted. The production backend must
+supply a server-owned snapshot resolver and lock-held revalidation contract.
+Browser input cannot provide credential identity, owner, generation or price.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from sigma import cloud_auth
+from sigma.provider_catalog_cache import CatalogRows
+from sigma.provider_routing import (
+    CatalogScope,
+    ConnectionOption,
+    Kind,
+    catalog_dto,
+    inventory_dto,
+)
+from sigma.provider_settings import ProviderSettings
+
+_PREFIX = "/api/ai/providers"
+
+
+class SelectBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    operation_id: str = Field(min_length=36, max_length=36)
+    expected_revision: str = Field(min_length=1, max_length=128)
+    connection_id: str | None = Field(min_length=1, max_length=128)
+
+
+class PreferenceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    operation_id: str = Field(min_length=36, max_length=36)
+    expected_revision: str = Field(min_length=1, max_length=128)
+    model_id: str = Field(min_length=1, max_length=512)
+    thinking_id: str = Field(min_length=1, max_length=128)
+
+
+@dataclass(frozen=True)
+class VerifiedSession:
+    owner: str
+    generation: str
+
+
+@dataclass(frozen=True)
+class ProviderSnapshot:
+    """Only the server-side resolver may construct this snapshot.
+
+    Scope is derived from the CURRENT credential and reviewed catalog, not
+    a previous operation. On mutations its lifecycle fence must be held
+    through settings commit; no awaiting provider I/O inside that commit.
+    """
+
+    owner: str
+    session_generation: str
+    options: tuple[ConnectionOption, ...]
+    sponsor_eligible: bool
+    force_sponsored: bool
+    legacy_explicit_kind: Kind | None
+    scope: CatalogScope | None = None
+    models: CatalogRows = ()
+
+
+SnapshotFence = Callable[
+    [VerifiedSession, str | None], AbstractAsyncContextManager[ProviderSnapshot]
+]
+
+
+def _verified(request: Request) -> VerifiedSession:
+    cfg = cloud_auth.config()
+    if request.method != "GET" and request.headers.get("origin") != cfg.origin:
+        raise HTTPException(403, "Request origin is not authorized.")
+    raw = cloud_auth._raw_session(request, cfg)
+    generation = cloud_auth.verified_provider_session_generation(raw)
+    principal = cloud_auth.resolve_session(raw)
+    current = cloud_auth.current_principal()
+    if (
+        not generation
+        or principal is None
+        or current is None
+        or principal.subject != current.subject
+    ):
+        raise HTTPException(401, "Verified SIGMA session required.")
+    return VerifiedSession(principal.subject, generation)
+
+
+def _operation_id(value: str) -> str:
+    try:
+        parsed = UUID(value)
+        if parsed.version != 4 or str(parsed) != value:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "Invalid operation identity.") from None
+    return value
+
+
+def _check(
+    request: Request, session: VerifiedSession, snapshot: ProviderSnapshot, connection_id=None
+) -> None:
+    if (
+        _verified(request) != session
+        or snapshot.owner != session.owner
+        or snapshot.session_generation != session.generation
+        or any(option.owner != session.owner for option in snapshot.options)
+    ):
+        raise HTTPException(403, "Provider authorization changed.")
+    if connection_id is not None and (
+        snapshot.scope is None
+        or snapshot.scope.owner != session.owner
+        or snapshot.scope.connection_id != connection_id
+        or not any(option.connection_id == connection_id for option in snapshot.options)
+    ):
+        raise HTTPException(404, "Provider connection is unavailable.")
+
+
+def _authorized(snapshot: ProviderSnapshot) -> dict[str, Kind]:
+    # The same eligibility rules apply to reads and explicit selection.
+    # Validate the same owner-scoped inventory as the public projection.
+    inventory_dto(
+        owner=snapshot.owner,
+        options=snapshot.options,
+        requested=None,
+        last_selected={},
+        revision="validation",
+        sponsor_eligible=snapshot.sponsor_eligible,
+        force_sponsored=snapshot.force_sponsored,
+    )
+    return {
+        option.connection_id: option.kind
+        for option in snapshot.options
+        if option.authorized
+        and option.health == "available"
+        and (option.kind != "chatgpt_sponsored" or snapshot.sponsor_eligible)
+        and (not snapshot.force_sponsored or option.kind == "chatgpt_sponsored")
+    }
+
+
+def _inventory(store: ProviderSettings, session: VerifiedSession, snapshot: ProviderSnapshot):
+    saved = store.initialize(session.owner, legacy_explicit_kind=snapshot.legacy_explicit_kind)
+    requested = saved.requested
+    if saved.unresolved_legacy is not None:
+        # A legacy explicit choice without a proven current connection is
+        # blocked, not reinterpreted as Auto. This ID is never dispatchable.
+        requested = "unresolved-legacy:" + saved.unresolved_legacy
+        if any(option.connection_id == requested for option in snapshot.options):
+            raise HTTPException(503, "Legacy provider selection requires reconciliation.")
+    last_selected: dict[Kind, str] = {}
+    for kind, identifier in saved.last_selected:
+        if kind == "chatgpt":
+            last_selected["chatgpt"] = identifier
+        elif kind == "gemini":
+            last_selected["gemini"] = identifier
+        elif kind == "chatgpt_sponsored":
+            last_selected["chatgpt_sponsored"] = identifier
+        else:
+            raise HTTPException(503, "Saved provider selection is invalid.")
+    return inventory_dto(
+        owner=session.owner,
+        options=snapshot.options,
+        requested=requested,
+        last_selected=last_selected,
+        revision=saved.revision,
+        sponsor_eligible=snapshot.sponsor_eligible,
+        force_sponsored=snapshot.force_sponsored,
+    )
+
+
+@dataclass(frozen=True)
+class SelectedProvider:
+    connection_id: str
+    kind: Kind
+    family: str
+    model: str
+    effort: str
+
+
+async def read_selection(
+    store: ProviderSettings,
+    fence: SnapshotFence,
+    session: VerifiedSession,
+) -> SelectedProvider:
+    """Read current selection; never reserve, dispatch, or consult history."""
+    async with fence(session, None) as snapshot:
+        if snapshot.owner != session.owner or snapshot.session_generation != session.generation:
+            raise ValueError("Provider session changed.")
+        inventory = _inventory(store, session, snapshot)
+        connection_id = inventory["effective_connection_id"]
+        if connection_id is None:
+            raise ValueError("Select an authorized provider connection.")
+        if not isinstance(connection_id, str):
+            raise TypeError("Invalid effective provider connection.")
+    async with fence(session, connection_id) as snapshot:
+        if (
+            snapshot.owner != session.owner
+            or snapshot.session_generation != session.generation
+            or _inventory(store, session, snapshot)["effective_connection_id"] != connection_id
+            or snapshot.scope is None
+            or snapshot.scope.owner != session.owner
+            or snapshot.scope.connection_id != connection_id
+        ):
+            raise ValueError("Provider selection changed.")
+        kind = _authorized(snapshot).get(connection_id)
+        if kind is None:
+            raise ValueError("Provider connection is unavailable.")
+        preference = store.preference(session.owner, connection_id)
+        if preference.model_id is None or preference.thinking_id is None:
+            raise ValueError("Select a reviewed model and Thinking level.")
+        catalog = catalog_dto(
+            scope=snapshot.scope,
+            revision=preference.revision,
+            models=snapshot.models,
+            selected_model_id=preference.model_id,
+            selected_thinking_id=preference.thinking_id,
+            require_streaming=False,
+        )
+        for row in catalog["models"]:
+            if (
+                row["id"] == preference.model_id
+                and row["availability"] == "available"
+                and any(item["id"] == preference.thinking_id for item in row["efforts"])
+            ):
+                return SelectedProvider(
+                    connection_id,
+                    kind,
+                    snapshot.scope.family,
+                    preference.model_id,
+                    preference.thinking_id,
+                )
+        raise ValueError("Saved model preference is unavailable.")
+
+
+def make_provider_router(store: ProviderSettings, fence: SnapshotFence) -> APIRouter:
+    router = APIRouter(tags=["providers"])
+
+    @router.get(_PREFIX)
+    async def inventory(request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        session = _verified(request)
+        async with fence(session, None) as snapshot:
+            _check(request, session, snapshot)
+            return _inventory(store, session, snapshot)
+
+    @router.get(_PREFIX + "/operations/{operation_id}")
+    async def operation(request: Request, response: Response, operation_id: str):
+        response.headers["Cache-Control"] = "no-store"
+        session = _verified(request)
+        return store.operation_status(
+            session.owner, session.generation, _operation_id(operation_id)
+        )
+
+    @router.post(_PREFIX + "/select")
+    async def select(request: Request, response: Response, body: SelectBody):
+        response.headers["Cache-Control"] = "no-store"
+        session = _verified(request)
+        operation_id = _operation_id(body.operation_id)
+        async with fence(session, None) as snapshot:
+            _check(request, session, snapshot)
+            _inventory(store, session, snapshot)
+            try:
+                receipt = store.mutate(
+                    session.owner,
+                    session.generation,
+                    operation_id,
+                    action="select",
+                    expected_revision=body.expected_revision,
+                    connection_id=body.connection_id,
+                    verified_connections=_authorized(snapshot),
+                )
+            except ValueError:
+                raise HTTPException(400, "Conflicting operation identity.") from None
+            except RuntimeError:
+                raise HTTPException(503, "Provider operation capacity unavailable.") from None
+            if receipt.get("error_code") == "stale_revision":
+                response.status_code = 409
+            return receipt
+
+    @router.get(_PREFIX + "/{connection_id}/models")
+    async def models(request: Request, response: Response, connection_id: str):
+        response.headers["Cache-Control"] = "no-store"
+        session = _verified(request)
+        async with fence(session, connection_id) as snapshot:
+            _check(request, session, snapshot, connection_id)
+            preference = store.preference(session.owner, connection_id)
+            assert snapshot.scope is not None
+            return catalog_dto(
+                scope=snapshot.scope,
+                revision=preference.revision,
+                models=snapshot.models,
+                selected_model_id=preference.model_id,
+                selected_thinking_id=preference.thinking_id,
+                require_streaming=False,
+            )
+
+    @router.put(_PREFIX + "/{connection_id}/preferences")
+    async def preferences(
+        request: Request, response: Response, connection_id: str, body: PreferenceBody
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        session = _verified(request)
+        operation_id = _operation_id(body.operation_id)
+        async with fence(session, connection_id) as snapshot:
+            _check(request, session, snapshot, connection_id)
+            assert snapshot.scope is not None
+            # Validate the entire scoped catalog before selecting a row.
+            catalog_dto(
+                scope=snapshot.scope,
+                revision=body.expected_revision,
+                models=snapshot.models,
+                selected_model_id=None,
+                selected_thinking_id=None,
+                require_streaming=False,
+            )
+            pair = next(
+                (
+                    (capability, evidence)
+                    for capability, evidence in snapshot.models
+                    if capability.model_id == body.model_id
+                ),
+                (None, None),
+            )
+            try:
+                receipt = store.mutate(
+                    session.owner,
+                    session.generation,
+                    operation_id,
+                    action="preference",
+                    expected_revision=body.expected_revision,
+                    connection_id=connection_id,
+                    model_id=body.model_id,
+                    thinking_id=body.thinking_id,
+                    verified_connections=_authorized(snapshot),
+                    current_scope=snapshot.scope,
+                    capability=pair[0],
+                    evidence=pair[1],
+                )
+            except ValueError:
+                raise HTTPException(400, "Conflicting operation identity.") from None
+            except RuntimeError:
+                raise HTTPException(503, "Provider operation capacity unavailable.") from None
+            if receipt.get("error_code") == "stale_revision":
+                response.status_code = 409
+            return receipt
+
+    return router

@@ -22,6 +22,7 @@ from sigma.provider_routing import (
 
 _SCHEMA = 2
 _APPLICATION_ID = 0x53475052
+_MAX_OWNER_RECEIPTS = 4096
 
 
 @dataclass(frozen=True)
@@ -228,6 +229,15 @@ class ProviderSettings:
                 if previous[:2] != (session_generation, digest):
                     raise ValueError("Conflicting operation identity")
                 return self._public_receipt(operation_id, previous)
+            if (
+                db.execute(
+                    "SELECT COUNT(*) FROM provider_mutations WHERE owner=?", (owner,)
+                ).fetchone()[0]
+                >= _MAX_OWNER_RECEIPTS
+            ):
+                # Never evict an ID that a delayed client can still replay.
+                # A future cleanup must prove retirement of its session epoch.
+                raise RuntimeError("Provider operation receipt capacity reached.")
             error = None
             revision = None
             if action == "select":

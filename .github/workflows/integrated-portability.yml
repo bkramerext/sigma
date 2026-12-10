@@ -33,79 +33,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # This draft may test approved but not-yet-landed B3/B4, never on
-      # another PR or main. Prefer landed code whenever both modules exist.
-      - name: Check staged candidate requirement
-        id: staged
-        shell: bash
-        run: |
-          if [[ "${{ github.event_name }}" == "pull_request" && "${{ github.head_ref }}" == "magenta/cross-owner-portability-1341" ]] &&
-             [[ ! -f src/sigma/paper_inference.py || ! -f src/sigma/provider_admission.py ]]; then
-            echo "needed=true" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/checkout@v4
-        if: steps.staged.outputs.needed == 'true'
-        with:
-          ref: 1e4ad3730eabdcf17bee72610ec9ac578d74f03a
-          path: .candidate-b3
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        if: steps.staged.outputs.needed == 'true'
-        with:
-          ref: e9fd533a2c52d36cd9038f01eb0eccb043d2ebe5
-          path: .candidate-b4
-          persist-credentials: false
-      - name: Assemble exact staged integration candidate (not main)
-        if: steps.staged.outputs.needed == 'true'
+      - name: Require landed integration prerequisites
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C .candidate-b3 rev-parse HEAD)" = 1e4ad3730eabdcf17bee72610ec9ac578d74f03a
-          test "$(git -C .candidate-b4 rev-parse HEAD)" = e9fd533a2c52d36cd9038f01eb0eccb043d2ebe5
-          if [[ ! -f src/sigma/paper_inference.py ]]; then
-            for file in src/sigma/papers.py src/sigma/paper_inference.py; do
-              cp ".candidate-b3/$file" "$file"
-            done
-          fi
-          if [[ ! -f src/sigma/provider_admission.py ]]; then
-            for file in src/sigma/cloud_research.py src/sigma/provider_admission.py tests/test_provider_admission_1340.py; do
-              cp ".candidate-b4/$file" "$file"
-            done
-          fi
-          rm -rf .candidate-b3 .candidate-b4
-          echo "## Staged overlay for missing B3/B4 only; NOT landed integration" >> "$GITHUB_STEP_SUMMARY"
-      - name: Check integration prerequisites
-        id: prerequisite
-        shell: bash
-        run: |
-          if [[ -f src/sigma/paper_inference.py && -f src/sigma/provider_admission.py ]]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            if [[ "${{ github.event_name }}" == "pull_request" && "${{ github.head_ref }}" == "magenta/cross-owner-portability-1341" ]]; then
-              echo "::error::Staged integration candidate prerequisites are missing."
-              exit 1
-            fi
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Integrated paper/ledger evidence BLOCKED: B3/B4 ingress absent."
-            echo "## BLOCKED: B3/B4 ingress not present" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          test -f src/sigma/paper_inference.py
+          test -f src/sigma/provider_admission.py
+          test -f tests/test_provider_admission_1340.py
+          echo "## Landed-source integration prerequisites present" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-python@v5
-        if: steps.prerequisite.outputs.ready == 'true'
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v6
-        if: steps.prerequisite.outputs.ready == 'true'
         with:
           enable-cache: true
       - uses: actions/setup-node@v4
-        if: steps.prerequisite.outputs.ready == 'true'
         with:
           node-version: "22"
       - name: Install locked dependencies
-        if: steps.prerequisite.outputs.ready == 'true'
         run: SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
       - name: Execute actual paper ingress and durable ledger offline
-        if: steps.prerequisite.outputs.ready == 'true'
         shell: bash
         run: |
           set -euo pipefail
