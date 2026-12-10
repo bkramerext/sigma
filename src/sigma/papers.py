@@ -44,6 +44,7 @@ from sigma import (
     geographic_figures,
     login_activity,
     paper_editorial_revision,
+    paper_inference,
     paper_passages,
     paper_publication_template,
     paper_source_citations,
@@ -7455,10 +7456,8 @@ async def _restart_work_locked(
     # Do not relax the snapshot check on generation itself: a new provider call
     # still requires a fresh, matching preflight.
     package, snapshot_hash = _snapshot(path)
-    auth = await auth_context()
-    config = await configuration(view=view, context=auth)
-    if not config["available"]:
-        raise ProjectError(config["message"])
+    # Reset is local and does not authorize or dispatch inference. A later Play
+    # obtains fresh admission; the previous provider may no longer exist.
     state = _load_work(path)
     if state is None:
         # A retransmitted reset must be idempotent, without recreating a
@@ -11831,7 +11830,11 @@ async def _provider(
     project_path_value: str | None = None,
     include_diagrams: bool = True,
 ) -> tuple[PaperDraft, str]:
-    binding, config = await _paper_connection_at_dispatch(binding, config, project_path_value)
+    route = await paper_inference.route_for(project_id, project_path_value, "sigma_research_paper")
+    if route is None:
+        binding, config = await _paper_connection_at_dispatch(binding, config, project_path_value)
+    else:
+        config = route.configuration(config)
     project_source = next(
         (source for source in context.get("sources", []) if source.get("kind") == "project"), {}
     )
@@ -11888,6 +11891,17 @@ async def _provider(
             }
         },
     }
+    if route is not None:
+        login_activity.require_execution_access(project_path_value)
+        result = await paper_inference.dispatch(
+            route,
+            payload,
+            PaperDraft,
+            CALL_SECONDS,
+            MAX_RESPONSE_BYTES,
+            on_output_delta=_paper_output_observer.get(),
+        )
+        return PaperDraft.model_validate(result.value), route.binding.model
     if binding["mode"] == "chatgpt":
         payload.pop("max_output_tokens")
         payload["stream"] = True
@@ -12263,7 +12277,11 @@ async def _provider_structured(
         logging.getLogger("sigma.lifecycle").info(
             "paper.proofread_admission_start project_id=%s", project_id or "unknown"
         )
-    binding, config = await _paper_connection_at_dispatch(binding, config, project_path_value)
+    route = await paper_inference.route_for(project_id, project_path_value, schema_name)
+    if route is None:
+        binding, config = await _paper_connection_at_dispatch(binding, config, project_path_value)
+    else:
+        config = route.configuration(config)
     input_text = _provider_input_text(input_value, schema_name, max_input_bytes)
     if proofread_call:
         logging.getLogger("sigma.lifecycle").info(
@@ -12311,11 +12329,10 @@ async def _provider_structured(
             }
         },
     }
-    if binding["mode"] == "chatgpt":
+    if route is None and binding["mode"] == "chatgpt":
         payload.pop("max_output_tokens")
         payload["stream"] = True
         payload["input"] = [{"role": "user", "content": input_text}]
-    guard = hashlib.sha256((binding["mode"] + binding["token"]).encode()).hexdigest()
     request_started = monotonic()
     diagnostic_section = (
         input_value.get("section_number") if isinstance(input_value, dict) else None
@@ -12397,6 +12414,36 @@ async def _provider_structured(
                 now - stream_last_text_at if stream_last_text_at is not None else -1.0,
             )
 
+    if route is not None:
+        login_activity.require_execution_access(project_path_value)
+        transport_phase("Waiting for provider response")
+        if usage_sink is not None:
+            paper_inference.replace_usage(usage_sink, {"usage_status": "unavailable"})
+        result = await paper_inference.dispatch(
+            route,
+            payload,
+            response_model,
+            stage_timeout_seconds,
+            MAX_RESPONSE_BYTES,
+            on_output_delta=on_output_delta,
+            on_text_delta=observe_section_text,
+        )
+        if on_editorial_raw is not None:
+            _emit_editorial_diagnostic(
+                on_editorial_raw,
+                {
+                    "status": "completed",
+                    "model": route.binding.model,
+                    "diagnostic_kind": "validated_domain_output",
+                    "messages": [{"type": "output_text", "text": result.value.model_dump_json()}],
+                },
+            )
+        if usage_sink is not None:
+            paper_inference.replace_usage(usage_sink, result.usage)
+        transport_phase("Validated structured response")
+        return result.value, route.binding.model
+
+    guard = hashlib.sha256((binding["mode"] + binding["token"]).encode()).hexdigest()
     attempt = None
     try:
         from sigma import model_dispatch
