@@ -172,6 +172,8 @@ def exercise(ui: str, workspaces: Path) -> None:
         owner_dialog = owner.get_by_role("dialog", name="Project Settings")
         expect(owner_dialog.get_by_role("region", name="Collaborators")).to_be_visible()
         expect(owner_dialog.get_by_text(OWNER)).to_be_visible()
+        expect(owner_dialog.locator(".sigma-project-location code")).to_have_text(path)
+        expect(owner_dialog.get_by_role("button", name="Copy project location")).to_be_visible()
         assert owner_dialog.get_by_role("button", name=f"Remove {OWNER}").count() == 0
         # Project owner has real dropdowns, but neither displays hover text.
         for name in ("Research category", "Difficulty"):
@@ -303,6 +305,8 @@ def exercise(ui: str, workspaces: Path) -> None:
         member.get_by_role("button", name="Project settings", exact=True).click()
         member_dialog = member.get_by_role("dialog", name="Project Settings")
         expect(member_dialog.get_by_role("region", name="Collaborators")).to_be_visible()
+        expect(member_dialog.locator(".sigma-project-location")).to_have_count(0)
+        expect(member_dialog.get_by_role("button", name="Copy project location")).to_have_count(0)
         assert member_dialog.get_by_role("combobox", name="Research category").count() == 0
         assert member_dialog.get_by_role("combobox", name="Difficulty").count() == 0
         readonly = member_dialog.locator(
