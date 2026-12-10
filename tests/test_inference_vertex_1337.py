@@ -9,6 +9,9 @@ from unittest.mock import AsyncMock
 
 import httpx2
 from pydantic import BaseModel, ValidationError
+from pydantic_ai import ModelRequest
+from pydantic_ai.exceptions import ModelConnectionError
+from pydantic_ai.messages import SystemPromptPart
 
 from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits
 from sigma.inference_vertex import (
@@ -178,7 +181,7 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         return result, deltas
 
     @staticmethod
-    def _frames(*, reason="STOP", final_text='ok"}', delimiter=True, usage=True):
+    def _frames(*, reason: str | None = "STOP", final_text='ok"}', delimiter=True, usage=True):
         first = {
             "responseId": "stream-receipt",
             "modelVersion": BINDING.model,
@@ -243,8 +246,9 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stream_disconnect_after_terminal_frame(self):
         # A terminal frame followed by a transport error is not a clean EOF.
-        with self.assertRaises((httpx2.ReadError, ProjectError)):
+        with self.assertRaises(ModelConnectionError) as caught:
             await self._stream(self._frames(), interrupted=True)
+        self.assertIsInstance(caught.exception.__cause__, httpx2.ReadError)
         self.assertEqual(self.last_receipt.state, "unknown")
         self.assertEqual(self.last_receipt.usage.output_tokens, 40)
 
@@ -273,6 +277,18 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.result, "ok")
         self.assertIsNone(self.last_receipt.usage.input_tokens)
         self.assertIsNone(self.last_receipt.usage.output_tokens)
+
+    async def test_stream_invalid_usage_is_sticky(self):
+        frames = self._frames()
+        first, last = frames.split(b"\n\n", 1)
+        event = json.loads(first[6:])
+        event["usageMetadata"] = {"promptTokenCount": -1}
+        malformed = b"data: " + json.dumps(event).encode() + b"\n\n" + last
+        result, _ = await self._stream(malformed)
+        self.assertEqual(result.result, "ok")
+        self.assertEqual(self.last_receipt.state, "terminal")
+        self.assertTrue(self.last_receipt.usage.invalid)
+        self.assertEqual(self.last_receipt.usage.output_tokens, 40)
 
     async def test_plain_text_and_system_instruction(self):
         authority = AsyncMock()
@@ -303,18 +319,36 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
 
-        result = await dispatch_vertex(
-            BINDING,
-            capability=capability,
-            messages=semantic_messages(HISTORY),
-            schema=None,
-            limits=LIMITS,
-            authority=authority,
-            system_instruction=instruction,
-            transport=httpx2.MockTransport(handle),
-        )
-        self.assertEqual(result, "Public conclusion.")
-        authority.finish.assert_awaited_once()
+        for embedded in (False, True):
+            with self.subTest(embedded=embedded):
+                authority.reset_mock()
+                messages = semantic_messages(HISTORY)
+                if embedded:
+                    messages.insert(0, ModelRequest(parts=[SystemPromptPart(instruction)]))
+                result = await dispatch_vertex(
+                    BINDING,
+                    capability=capability,
+                    messages=messages,
+                    schema=None,
+                    limits=LIMITS,
+                    authority=authority,
+                    system_instruction=None if embedded else instruction,
+                    transport=httpx2.MockTransport(handle),
+                )
+                self.assertEqual(result, "Public conclusion.")
+                authority.finish.assert_awaited_once()
+        authority.reset_mock()
+        with self.assertRaisesRegex(ProjectError, "Ambiguous"):
+            await dispatch_vertex(
+                BINDING,
+                capability=capability,
+                messages=messages,
+                schema=None,
+                limits=LIMITS,
+                authority=authority,
+                system_instruction=instruction,
+            )
+        authority.resolve.assert_not_awaited()
 
     async def test_plain_text_capability_denied_before_resolution(self):
         authority = AsyncMock()

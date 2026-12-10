@@ -292,17 +292,21 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
                 usage_invalid = usage_invalid or usage.invalid
             if "responseId" in event:
                 observed_id = event["responseId"]
-                if not isinstance(observed_id, str) or not observed_id:
-                    invalid_terminal = True
-                elif response_id is not None and response_id != observed_id:
+                if (
+                    not isinstance(observed_id, str)
+                    or not observed_id
+                    or (response_id is not None and response_id != observed_id)
+                ):
                     invalid_terminal = True
                 else:
                     response_id = observed_id
             if "modelVersion" in event:
                 observed_model = event["modelVersion"]
-                if not isinstance(observed_model, str) or not observed_model:
-                    invalid_terminal = True
-                elif model is not None and model != observed_model:
+                if (
+                    not isinstance(observed_model, str)
+                    or not observed_model
+                    or (model is not None and model != observed_model)
+                ):
                     invalid_terminal = True
                 else:
                     model = observed_model
@@ -327,7 +331,8 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         terminal = (
             self.eof
             and self.status == 200
-            and reason in {
+            and reason
+            in {
                 "STOP",
                 "MAX_TOKENS",
                 "SAFETY",
@@ -407,7 +412,29 @@ async def dispatch_vertex(
     thinking = capability.validate(binding, stream, structured=schema is not None)
     if system_instruction is not None and not system_instruction.strip():
         raise ProjectError("Empty Vertex system instruction.")
-    request_messages = list(messages)
+    # Support the previously published messages contract as well as the
+    # explicit keyword, but never combine two representations of instructions.
+    embedded = [
+        part.content
+        for message in messages
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, SystemPromptPart)
+    ]
+    if embedded:
+        if system_instruction is not None or len(embedded) != 1 or not embedded[0].strip():
+            raise ProjectError("Ambiguous Vertex system instruction.")
+        system_instruction = embedded[0]
+        request_messages = []
+        for message in messages:
+            if isinstance(message, ModelRequest):
+                parts = [part for part in message.parts if not isinstance(part, SystemPromptPart)]
+                if parts:
+                    request_messages.append(replace(message, parts=parts))
+            else:
+                request_messages.append(message)
+    else:
+        request_messages = list(messages)
     if system_instruction is not None:
         request_messages.insert(0, ModelRequest(parts=[SystemPromptPart(system_instruction)]))
     deadline = asyncio.get_running_loop().time() + limits.timeout_seconds
