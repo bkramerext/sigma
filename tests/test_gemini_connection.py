@@ -327,9 +327,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
             # The test deliberately tries competing operations while holding
             # the lock. Production admission does not await inside the fence.
             with self.assertRaises(g.GeminiConnectionError) as busy:
-                await competitor.disconnect(
-                    connection_id, self.browser, operation_id=disconnect_id
-                )
+                await competitor.disconnect(connection_id, self.browser, operation_id=disconnect_id)
             self.assertEqual(busy.exception.code, "busy")
             with self.assertRaises(g.GeminiConnectionError) as busy:
                 await competitor.confirm(
