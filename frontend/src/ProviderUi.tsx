@@ -10,12 +10,12 @@ import './provider-ui.css';
 /** Injection boundary for mock/replay. No OAuth credentials enter this interface. */
 export type ProviderUiTransport = {
   inventory: (signal: AbortSignal) => Promise<Inventory>;
-  select: (connectionId: string, revision: string, signal: AbortSignal) => Promise<Inventory>;
+  select: (connectionId: string | null, revision: string, signal: AbortSignal) => Promise<Inventory>;
   beginGemini: (signal: AbortSignal) => Promise<{ attempt_id: string; authorization_url: string }>;
   waitGemini: (attemptId: string, signal: AbortSignal, onPending: (id: string) => void) => Promise<ProjectDiscovery>;
   confirmGemini: (pendingId: string, projectId: string, signal: AbortSignal) => Promise<string>;
   cancelGemini: (id: string, kind?: 'attempt' | 'pending') => Promise<void>;
-  disconnectGemini: (connectionId: string, revision: string, signal: AbortSignal) => Promise<{ inventory: Inventory; remoteRevoked: boolean }>;
+  disconnectGemini: (connectionId: string, revision: string, signal: AbortSignal) => Promise<Inventory>;
   catalog: (connectionId: string, signal: AbortSignal) => Promise<Catalog>;
   saveModel: (connectionId: string, revision: string, modelId: string, thinkingId: string, signal: AbortSignal) => Promise<Catalog>;
 };
@@ -29,9 +29,9 @@ function safeChooserUrl(value: string): string | null {
   return null;
 }
 
-export function GeminiProjectDialog({ transport, onClose, onConfirmed, onUncertain }: {
+export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }: {
   transport: ProviderUiTransport; onClose: () => void;
-  onConfirmed: (connectionId: string) => Promise<void>; onUncertain: () => void;
+  commit: (pendingId: string, projectId: string, signal: AbortSignal) => Promise<void>; onUncertain: () => void;
 }) {
   const heading = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -48,7 +48,7 @@ export function GeminiProjectDialog({ transport, onClose, onConfirmed, onUncerta
   const [started, setStarted] = useState(false);
   function closeChooser() { try { chooser.current?.close(); } catch { /* external tab */ } chooser.current = null; }
   async function begin() {
-    if (confirming.current) return;
+    if (confirming.current || cancelling.current) return;
     operation.current?.abort(); closeChooser();
     // Open during the user gesture to avoid popup blockers; the opener is
     // removed before navigating to Google. A blocked popup gets a safe link.
@@ -112,10 +112,9 @@ export function GeminiProjectDialog({ transport, onClose, onConfirmed, onUncerta
     const controller = new AbortController(); operation.current = controller;
     confirming.current = true; setBusy(true); setError('');
     try {
-      const id = await transport.confirmGemini(discovery.pending_id, project, controller.signal);
+      await commit(discovery.pending_id, project, controller.signal);
       attempt.current = null;
       if (controller.signal.aborted) return;
-      try { await onConfirmed(id); } catch { onUncertain(); }
       onClose();
     } catch (cause) {
       if (controller.signal.aborted) return;
@@ -158,8 +157,8 @@ export function GeminiProjectDialog({ transport, onClose, onConfirmed, onUncerta
 }
 
 type Pill = { className?: string; content: ReactNode; tooltip?: string; accessibleLabel: string; triggerRef?: (element: HTMLElement | null) => void };
-export function ProviderSelector({ inventory, transport, onInventory, onLegacyAction, refresh, stale, pill, className, disabled = false }: {
-  inventory: Inventory; transport: ProviderUiTransport; onInventory: (inventory: Inventory) => void;
+export function ProviderSelector({ inventory, transport, runMutation, onLegacyAction, refresh, stale, pill, className, disabled = false }: {
+  inventory: Inventory; transport: ProviderUiTransport; runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>;
   onLegacyAction: (kind: 'chatgpt' | 'chatgpt_sponsored', action: 'connect' | 'disconnect') => Promise<void>;
   refresh: () => Promise<void>; stale: boolean; pill: Pill; className: string; disabled?: boolean;
 }) {
@@ -187,16 +186,15 @@ export function ProviderSelector({ inventory, transport, onInventory, onLegacyAc
     const controller = new AbortController();
     mutation.current = controller; setBusy(true); setError('');
     try {
-      const next = await action(controller.signal);
-      if (!controller.signal.aborted) onInventory(next);
-    } catch { if (!controller.signal.aborted) { setError('Provider choice could not be confirmed. Refresh and retry.'); await refresh(); } }
+      await runMutation(signal => action(signal));
+    } catch { if (!controller.signal.aborted) setError('Provider choice could not be confirmed. Refresh and retry.'); }
     finally { if (mutation.current === controller) { mutation.current = null; setBusy(false); } }
   }
   async function legacy(kind: 'chatgpt' | 'chatgpt_sponsored', action: 'connect' | 'disconnect') {
     if (busy || stale) return;
     setBusy(true); setError('');
-    try { await onLegacyAction(kind, action); } catch { setError('Provider connection could not be changed.'); }
-    finally { await refresh(); setBusy(false); }
+    try { await runMutation(() => onLegacyAction(kind, action)); } catch { setError('Provider connection could not be changed.'); }
+    finally { setBusy(false); }
   }
   function choose(value: string) {
     if (value === 'claude' || stale) return;
@@ -205,8 +203,12 @@ export function ProviderSelector({ inventory, transport, onInventory, onLegacyAc
       if (match.availability !== 'available') return;
       void mutate(signal => transport.select(match.connection_id, inventory.revision, signal)); return;
     }
-    if (value === 'connect:gemini') setGemini(true);
-    else if (value === 'disconnect:gemini' && effective?.provider === 'gemini') setDisconnect(effective);
+    if (value === 'automatic') void mutate(signal => transport.select(null, inventory.revision, signal));
+    else if (value === 'connect:gemini') setGemini(true);
+    else if (value.startsWith('disconnect:gemini:')) {
+      const target = inventory.connections.find(c => c.provider === 'gemini' && 'disconnect:gemini:' + c.connection_id === value);
+      if (target) setDisconnect(target);
+    }
     else if (value === 'connect:chatgpt') void legacy('chatgpt', 'connect');
     else if (value === 'connect:chatgpt_sponsored') void legacy('chatgpt_sponsored', 'connect');
     else if (value === 'disconnect:chatgpt') void legacy('chatgpt', 'disconnect');
@@ -220,11 +222,13 @@ export function ProviderSelector({ inventory, transport, onInventory, onLegacyAc
     })) : [{ value: 'connect:' + kind, label: providerLabels[kind], disabled: false }];
   });
   if (inventory.connections.some(c => c.provider === 'gemini')) options.push({ value: 'connect:gemini', label: 'Change Gemini account / project' });
-  if (effective?.provider === 'gemini') options.push({ value: 'disconnect:gemini', label: 'Disconnect Gemini' });
+  const geminiConnections = inventory.connections.filter(c => c.provider === 'gemini');
+  for (const connection of geminiConnections) options.push({ value: 'disconnect:gemini:' + connection.connection_id, label: 'Disconnect Gemini' + (geminiConnections.length > 1 ? ' · ' + [connection.account_label, connection.project_id].filter(Boolean).join(' · ') : '') });
   if (effective?.provider === 'chatgpt') options.push({ value: 'disconnect:chatgpt', label: 'Disconnect ChatGPT' });
   for (const kind of ['chatgpt', 'chatgpt_sponsored'] as const) {
     if (inventory.connections.some(c => c.provider === kind) && !inventory.connections.some(c => c.provider === kind && c.availability === 'available')) options.push({ value: 'connect:' + kind, label: 'Connect ' + providerLabels[kind] });
   }
+  if (inventory.mode === 'explicit') options.push({ value: 'automatic', label: 'Use automatic selection' });
   return <>
     <SigmaSelect ariaLabel="Provider" value={selected ? 'connection:' + selected.connection_id : ''} options={options} onChange={choose}
       disabled={disabled || busy || gemini || !!disconnect || stale} pill={{ ...pill, triggerRef: element => { anchor.current = element; pill.triggerRef?.(element); } }} className={className}/>
@@ -232,36 +236,41 @@ export function ProviderSelector({ inventory, transport, onInventory, onLegacyAc
     {disconnect && <dialog ref={disconnectDialog} className="google-account-dialog hosted-personal-chatgpt-dialog" aria-labelledby={disconnectHeading}
       onCancel={event => { event.preventDefault(); closeDisconnect(); }}>
       <div className="privacy-notice-heading"><h2 id={disconnectHeading}>Disconnect Gemini?</h2><DialogDismissButton label="Close Gemini disconnect confirmation" onClick={closeDisconnect}/></div>
-      <p>Disconnect Gemini for {disconnect.account_label ?? 'this Google account'}? Google revokes the account’s Gemini authorization, which may disconnect other projects using the same account. Your SIGMA sign-in and ChatGPT connections are unchanged.</p>
+      <p>Disconnect Gemini for {disconnect.account_label ?? 'this Google account'} · {disconnect.project_id ?? 'this project'}? This removes only the selected SIGMA connection. Google authorization, your SIGMA sign-in and other connections are unchanged.</p>
       <div className="session-remove-confirm-actions"><button type="button" className="text-view-link" onClick={() => {
         const id = disconnect.connection_id; closeDisconnect();
-        void mutate(async signal => {
-          const result = await transport.disconnectGemini(id, inventory.revision, signal);
-          if (!result.remoteRevoked && !signal.aborted) setError('Gemini is disconnected locally; Google revocation could not be confirmed.');
-          return result.inventory;
-        });
+        void mutate(signal => transport.disconnectGemini(id, inventory.revision, signal));
       }}>Disconnect</button><button type="button" className="text-view-link" onClick={closeDisconnect}>Cancel</button></div>
     </dialog>}
-    {gemini && <GeminiProjectDialog transport={transport} onClose={closeGemini} onConfirmed={async id => {
-      const controller = new AbortController(); mutation.current = controller;
+    {gemini && <GeminiProjectDialog transport={transport} onClose={closeGemini} commit={async (pendingId, projectId, dialogSignal) => {
+      let confirmed = false;
+      let failure: unknown;
       try {
-        const next = await transport.inventory(controller.signal);
-        if (controller.signal.aborted) return;
-        onInventory(next);
-        if (next.effective_connection_id !== id || next.mode !== 'explicit') {
-          const selected = await transport.select(id, next.revision, controller.signal);
-          if (!controller.signal.aborted) onInventory(selected);
-        }
-      } finally { if (mutation.current === controller) mutation.current = null; }
-    }} onUncertain={() => { setError('Gemini confirmation may have completed. Refresh provider status before trying again.'); void refresh(); }}/>}
+        await runMutation(async signal => {
+          if (dialogSignal.aborted || signal.aborted) return;
+          try {
+            const id = await transport.confirmGemini(pendingId, projectId, signal);
+            confirmed = true;
+            if (dialogSignal.aborted || signal.aborted) return;
+            const next = await transport.inventory(signal);
+            if (dialogSignal.aborted || signal.aborted) return;
+            if (next.requested_connection_id !== id || next.mode !== 'explicit') await transport.select(id, next.revision, signal);
+          } catch (cause) { failure = cause; throw cause; }
+        });
+      } catch {
+        if (confirmed || failure instanceof GeminiConfirmationUncertain || !failure) throw new GeminiConfirmationUncertain();
+        throw failure;
+      }
+    }} onUncertain={() => { setError('Gemini confirmation may have completed. Check provider status before trying again.'); }}/>}
   </>;
 }
 
 const priceTier = (model: Model) => model.relative_cost && /^[$]{1,3}$/.test(model.relative_cost) ? model.relative_cost.length : Infinity;
 const modelLabel = (model: Model) => model.relative_cost && /^[$]{1,3}$/.test(model.relative_cost) ? model.label + ' · ' + model.relative_cost : model.label;
 /** Connection-keyed selector: only current catalog responses can update it. */
-export function ConnectionModelSelector({ connection, transport }: { connection: Connection; transport: ProviderUiTransport }) {
+export function ConnectionModelSelector({ connection, transport, blocked = false }: { connection: Connection; transport: ProviderUiTransport; blocked?: boolean }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [reload, setReload] = useState(0);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<Model | null>(null);
@@ -279,7 +288,7 @@ export function ConnectionModelSelector({ connection, transport }: { connection:
       }
     }).catch(() => { if (!controller.signal.aborted) setError('Model catalog unavailable.'); });
     return () => { controller.abort(); mutation.current?.abort(); mutation.current = null; };
-  }, [connection.connection_id, transport]);
+  }, [connection.connection_id, transport, reload]);
   const current = catalog && catalogMatches(catalog, connection) ? catalog : null;
   const model = current?.models.find(m => m.id === current.selected_model_id);
   const choices = current ? eligibleModels(current).sort((a, b) => priceTier(a) - priceTier(b) || a.label.localeCompare(b.label)) : [];
@@ -303,15 +312,25 @@ export function ConnectionModelSelector({ connection, transport }: { connection:
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); document.removeEventListener('keydown', key, true); };
   }, [pending]);
   async function save(choice: Model, effort: string | null, cycle: 'model' | 'thinking') {
-    if (!current || !effort || !choices.includes(choice) || !choice.efforts.some(e => e.id === effort) || mutation.current) return;
+    if (blocked || !current || !effort || !choices.includes(choice) || !choice.efforts.some(e => e.id === effort) || mutation.current) return;
     const controller = new AbortController(); mutation.current = controller;
     setBusy(true); setError(''); dismiss();
     try {
       const nextCatalog = await transport.saveModel(connection.connection_id, current.revision, choice.id, effort, controller.signal);
-      if (!controller.signal.aborted && catalogMatches(nextCatalog, connection)) {
+      if (!controller.signal.aborted) {
+        if (!catalogMatches(nextCatalog, connection)) throw new Error('Unexpected catalog connection');
         setCatalog(nextCatalog); setRevision(r => ({ ...r, [cycle]: r[cycle] + 1 }));
       }
-    } catch { if (!controller.signal.aborted) setError('Model preference could not be saved.'); }
+    } catch {
+      if (!controller.signal.aborted) {
+        setCatalog(null);
+        try {
+          const actual = await transport.catalog(connection.connection_id, controller.signal);
+          if (!controller.signal.aborted && catalogMatches(actual, connection)) setCatalog(actual);
+        } catch { /* unresolved: retain disabled state until explicit read retry */ }
+        if (!controller.signal.aborted) setError('Model preference could not be confirmed. Check the saved selection.');
+      }
+    }
     finally { if (mutation.current === controller) { mutation.current = null; setBusy(false); } }
   }
   const effort = model?.efforts.find(e => e.id === current?.selected_thinking_id);
@@ -322,15 +341,15 @@ export function ConnectionModelSelector({ connection, transport }: { connection:
   return <span className="global-model-pill-position provider-model-position">
     <ModelThinkingPillButton buttonRef={trigger} label={label} thinkingLabel={effort ? 'Thinking · ' + effort.label : null}
       tooltip={error || 'Applies to the next admitted request; in-flight calls are unchanged. Click the upper half to cycle models; lower half to cycle thinking.' + thinkingNotice}
-      disabled={!current || busy || !!pending || (!next && !nextEffort)}
+      disabled={blocked || !current || busy || !!pending || (!next && !nextEffort)}
       modelCycleRevision={revision.model} thinkingCycleRevision={revision.thinking}
       onCycleModel={() => { if (!next) return; if (isHigherCost(model, next)) setPending(next); else void save(next, compatibleEffort(next, current?.selected_thinking_id ?? null), 'model'); }}
       onCycleThinking={() => { if (model && nextEffort) void save(model, nextEffort.id, 'thinking'); }}/>
-    {error && <span className="global-model-error" role="alert">{error}</span>}
+    {error && <span className="global-model-error" role="alert">{error}{!current && <button type="button" className="text-view-link" onClick={() => setReload(r => r + 1)}>Retry</button>}</span>}
     {pending && createPortal(<div className="project-model-confirm-popover global-model-confirm-popover" role="group" aria-label="Confirm higher model cost" style={position}>
       <p>Switch to {pending.label} at the higher API cost tier ({pending.relative_cost} vs. {model?.relative_cost ?? 'unknown'})?</p>
       <div className="project-model-confirm-actions">
-        <button ref={confirmButton} type="button" onClick={() => void save(pending, compatibleEffort(pending, current?.selected_thinking_id ?? null), 'model')}>Confirm</button>
+        <button ref={confirmButton} type="button" disabled={blocked || busy} onClick={() => void save(pending, compatibleEffort(pending, current?.selected_thinking_id ?? null), 'model')}>Confirm</button>
         <button type="button" onClick={dismiss}>Cancel</button>
       </div></div>, document.body)}
   </span>;

@@ -2,7 +2,6 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { type ProviderUiTransport } from './ProviderUi';
 import { type Inventory, type Catalog, type ProjectDiscovery, type Connection } from './provider-ui-contract';
 
-class UnsupportedProviderUI extends Error {}
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 export class GeminiConfirmationUncertain extends Error {}
 
@@ -17,7 +16,7 @@ function validConnection(value: unknown): value is Connection {
     && (value.project_id === undefined || typeof value.project_id === 'string');
 }
 function inventoryValue(value: unknown): Inventory {
-  if (!record(value) || value.provider_ui_version !== 1) throw new UnsupportedProviderUI();
+  if (!record(value) || value.provider_ui_version !== 1) throw new ProviderRequestError();
   if (typeof value.revision !== 'string' || !['auto', 'explicit'].includes(String(value.mode))
     || !(value.requested_connection_id === null || typeof value.requested_connection_id === 'string')
     || !(value.effective_connection_id === null || typeof value.effective_connection_id === 'string')
@@ -42,7 +41,6 @@ async function request(path: string, signal?: AbortSignal, method = 'GET', body?
     headers: { 'Content-Type': 'application/json', 'X-Sigma-Error-Handled': 'true' },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  if (path === 'providers' && [404, 405, 501].includes(response.status)) throw new UnsupportedProviderUI();
   if (!response.ok) throw new ProviderRequestError(response.status);
   return response.json();
 }
@@ -56,7 +54,7 @@ function wait(signal: AbortSignal): Promise<void> {
   });
 }
 async function inventory(signal: AbortSignal) { return inventoryValue(await request('providers', signal)); }
-async function select(connectionId: string, revision: string, signal: AbortSignal) {
+async function select(connectionId: string | null, revision: string, signal: AbortSignal) {
   return inventoryValue(await post('providers/select', { connection_id: connectionId, expected_revision: revision }, signal));
 }
 export const providerTransport: ProviderUiTransport = {
@@ -108,7 +106,7 @@ export const providerTransport: ProviderUiTransport = {
   async disconnectGemini(connectionId, _revision, signal) {
     const result = await post('gemini/disconnect', { connection_id: connectionId }, signal);
     if (!record(result) || result.disconnected !== true || typeof result.remote_revoked !== 'boolean') throw new ProviderRequestError();
-    return { inventory: await inventory(signal), remoteRevoked: result.remote_revoked };
+    return inventory(signal);
   },
   async catalog(connectionId, signal) {
     return catalogValue(await request('providers/' + encodeURIComponent(connectionId) + '/models', signal), connectionId);
@@ -119,42 +117,58 @@ export const providerTransport: ProviderUiTransport = {
     }), connectionId);
   },
 };
-type State = { inventory: Inventory | null; stale: boolean; transport: ProviderUiTransport;
-  refresh: () => Promise<void>; adopt: (inventory: Inventory) => void };
+type State = { inventory: Inventory | null; stale: boolean; legacy: boolean; busy: boolean; transport: ProviderUiTransport;
+  refresh: () => Promise<void>; mutate: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void> };
 const ProviderContext = createContext<State | null>(null);
 export function useProviderUI() { return useContext(ProviderContext); }
 
-export function ProviderUiProvider({ enabled, children, legacyRevision }: {
-  enabled: boolean; children: ReactNode; legacyRevision: string;
+export function ProviderUiProvider({ enabled, capability, children, legacyRevision }: {
+  enabled: boolean; capability?: number; children: ReactNode; legacyRevision: string;
 }) {
+  // A successful cloud-auth status response from a pre-provider server has
+  // no capability marker. Do not probe unknown routes on that installation.
+  // Once advertised, every inventory failure is ambiguous, not legacy.
+  const supported = enabled && capability === 1;
+  const legacy = !enabled || capability === undefined;
   const [current, setCurrent] = useState<Inventory | null>(null);
-  const [stale, setStale] = useState(false);
+  const [stale, setStale] = useState(true);
+  const [busy, setBusy] = useState(false);
   const active = useRef<AbortController | null>(null);
-  const supported = useRef(false);
-  const adopt = useCallback((next: Inventory) => {
-    active.current?.abort(); active.current = null;
-    supported.current = true; setCurrent(next); setStale(false);
-  }, []);
+  const mutation = useRef<AbortController | null>(null);
   const refresh = useCallback(async () => {
-    if (!enabled) return;
+    if (!supported || mutation.current) return;
     active.current?.abort();
     const controller = new AbortController(); active.current = controller;
     try {
       const next = await providerTransport.inventory(controller.signal);
-      if (!controller.signal.aborted) adopt(next);
-    } catch {
-      if (!controller.signal.aborted && supported.current) setStale(true);
-      // Legacy installations have no versioned inventory endpoint. No
-      // alternate funding is selected here, and after activation no stale
-      // inventory is replaced by legacy connection state.
-    } finally { if (active.current === controller) active.current = null; }
-  }, [enabled, adopt]);
+      if (!controller.signal.aborted && active.current === controller && !mutation.current) { setCurrent(next); setStale(false); }
+    } catch { if (!controller.signal.aborted && active.current === controller) setStale(true); }
+    finally { if (active.current === controller) active.current = null; }
+  }, [supported]);
+  const mutate = useCallback(async (action: (signal: AbortSignal) => Promise<unknown>) => {
+    if (!supported || mutation.current) throw new ProviderRequestError();
+    active.current?.abort(); active.current = null;
+    const controller = new AbortController(); mutation.current = controller; setBusy(true);
+    let failed = false;
+    try { await action(controller.signal); }
+    catch { failed = true; }
+    try {
+      if (controller.signal.aborted) return;
+      // A single authoritative read after the write fence reconciles even
+      // ambiguous responses. Never retry the write automatically.
+      const next = await providerTransport.inventory(controller.signal);
+      if (!controller.signal.aborted && mutation.current === controller) { setCurrent(next); setStale(false); }
+    } catch { if (!controller.signal.aborted && mutation.current === controller) setStale(true); failed = true; }
+    finally { if (mutation.current === controller) { mutation.current = null; setBusy(false); } }
+    if (failed && !controller.signal.aborted) throw new ProviderRequestError();
+  }, [supported]);
   useEffect(() => {
-    if (!enabled) { active.current?.abort(); supported.current = false; setCurrent(null); setStale(false); return; }
-    void refresh();
+    if (!supported) { setCurrent(null); setStale(true); }
+    else void refresh();
     const onRefresh = () => { void refresh(); };
     window.addEventListener('sigma-provider-inventory-refresh', onRefresh);
     return () => { active.current?.abort(); window.removeEventListener('sigma-provider-inventory-refresh', onRefresh); };
-  }, [enabled, refresh, legacyRevision]);
-  return <ProviderContext.Provider value={{ inventory: enabled ? current : null, stale, transport: providerTransport, refresh, adopt }}>{children}</ProviderContext.Provider>;
+  }, [supported, refresh, legacyRevision]);
+  useEffect(() => () => { active.current?.abort(); mutation.current?.abort(); }, [supported]);
+  return <ProviderContext.Provider value={{ inventory: supported ? current : null, stale: !legacy && (!supported || stale), legacy, busy, transport: providerTransport, refresh, mutate }}>{children}</ProviderContext.Provider>;
 }

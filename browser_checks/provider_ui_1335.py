@@ -1,6 +1,7 @@
 """Mock-only provider header and Gemini lifecycle acceptance for #1335."""
 
 import os
+import re
 from urllib.parse import urlparse
 
 from playwright.sync_api import expect, sync_playwright
@@ -34,9 +35,13 @@ state = {
     "connections": [personal, sponsored],
     "scenario": "single",
     "attempt": 0,
+    "inventory_failure": False,
+    "preference_conflict": False,
 }
 calls = []
 preferences = {}
+catalog_revisions = {}
+late_starts = []
 
 
 def inventory():
@@ -90,7 +95,7 @@ def model_catalog(connection_id):
     selected = preferences.get(connection_id, (models[0]["id"], models[0]["efforts"][0]["id"]))
     return {
         "connection_id": connection_id,
-        "revision": str(state["revision"]),
+        "revision": str(catalog_revisions.get(connection_id, 0)),
         "models": models,
         "selected_model_id": selected[0],
         "selected_thinking_id": selected[1],
@@ -102,19 +107,29 @@ def provider_api(route):
     body = route.request.post_data_json if route.request.method != "GET" else None
     calls.append((path, body))
     if path == "providers":
+        if state["inventory_failure"]:
+            route.fulfill(status=503, json={"detail": "fixture unavailable"})
+            return
         result = inventory()
     elif path == "providers/select":
         assert body["expected_revision"] == str(state["revision"])
-        assert body["connection_id"] in {c["connection_id"] for c in state["connections"]}
-        state.update(selected=body["connection_id"], mode="explicit")
+        if body["connection_id"] is None:
+            state.update(selected=personal["connection_id"], mode="auto")
+        else:
+            assert body["connection_id"] in {c["connection_id"] for c in state["connections"]}
+            state.update(selected=body["connection_id"], mode="explicit")
         state["revision"] += 1
         result = inventory()
     elif path.startswith("providers/"):
         _, connection_id, action = path.split("/")
         if action == "preferences":
-            assert body["expected_revision"] == str(state["revision"])
+            assert body["expected_revision"] == str(catalog_revisions.get(connection_id, 0))
             preferences[connection_id] = (body["model_id"], body["thinking_id"])
-            state["revision"] += 1
+            catalog_revisions[connection_id] = catalog_revisions.get(connection_id, 0) + 1
+            if state["preference_conflict"]:
+                state["preference_conflict"] = False
+                route.fulfill(status=409, json={"detail": "fixture conflict after commit"})
+                return
         else:
             assert action == "models"
         result = model_catalog(connection_id)
@@ -124,12 +139,13 @@ def provider_api(route):
             "attempt_id": f"attempt-{state['attempt']}",
             "authorization_url": "https://accounts.google.com/o/oauth2/v2/auth?fixture=1",
         }
+        if state["scenario"] == "late_start":
+            late_starts.append((route, result))
+            return
     elif path == "gemini/status":
         assert body["attempt_id"] == f"attempt-{state['attempt']}"
         result = {
-            "status": "authorizing"
-            if state["scenario"] == "waiting"
-            else "project_selection",
+            "status": "authorizing" if state["scenario"] == "waiting" else "project_selection",
             "pending_id": f"pending-{state['attempt']}",
             "account_label": "fixture-b@example.invalid"
             if state["scenario"] == "multiple"
@@ -177,7 +193,7 @@ def provider_api(route):
         state["connections"] = [personal, sponsored]
         state.update(selected=personal["connection_id"], mode="auto")
         state["revision"] += 1
-        result = {"disconnected": True, "remote_revoked": True}
+        result = {"disconnected": True, "remote_revoked": False}
     else:
         raise AssertionError(path)
     route.fulfill(json=result)
@@ -202,7 +218,15 @@ with sync_playwright() as playwright:
     page.add_init_script("window.open = () => null;")
     page.route("https://accounts.google.com/**", lambda route: route.abort())
     page.route("**/api/**", forward_api)
-    page.route("**/api/ai/providers**", provider_api)
+
+    def cloud_status(route):
+        response = route.fetch(url=route.request.url.replace(BASE_URL, FIXTURE_URL))
+        result = response.json()
+        result["provider_ui_version"] = 1
+        route.fulfill(response=response, json=result)
+
+    page.route("**/api/cloud-auth/status", cloud_status)
+    page.route(re.compile(r"/api/ai/providers(?:/.*)?$"), provider_api)
     page.route("**/api/ai/gemini/**", provider_api)
     page.route("**/api/projects/research-presence?*", lambda route: route.fulfill(status=204))
     page.goto(BASE_URL)
@@ -235,7 +259,7 @@ with sync_playwright() as playwright:
     dialog.get_by_role("button", name="Cancel", exact=True).click()
     expect(dialog).to_have_count(0)
     expect(pill).to_be_focused()
-    assert calls[-1] == ("gemini/cancel", {"pending_id": "pending-1"})
+    assert ("gemini/cancel", {"pending_id": "pending-1"}) in calls
     assert state["selected"] == personal["connection_id"]
 
     state["scenario"] = "multiple"
@@ -252,9 +276,20 @@ with sync_playwright() as playwright:
     state["scenario"] = "waiting"
     dialog = open_gemini()
     expect(dialog.get_by_text("Waiting for Google account authorization…")).to_be_visible()
+    expect(dialog.get_by_role("link", name="Open Google account chooser")).to_be_visible()
     dialog.get_by_role("button", name="Cancel", exact=True).click()
     expect(dialog).to_have_count(0)
     assert ("gemini/cancel", {"attempt_id": "attempt-3"}) in calls
+
+    state["scenario"] = "late_start"
+    with page.expect_request("**/api/ai/gemini/start"):
+        dialog = open_gemini()
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_have_count(0)
+    late_route, late_result = late_starts.pop()
+    with page.expect_request("**/api/ai/gemini/cancel"):
+        late_route.fulfill(json=late_result)
+    assert count("gemini/confirm") == 0
 
     state["scenario"] = "manual"
     dialog = open_gemini()
@@ -272,9 +307,11 @@ with sync_playwright() as playwright:
     model = page.locator(".home-account-grid .global-model-pill")
     expect(model).to_contain_text("Fixture Gemini A")
     expect(model).to_contain_text("Dynamic A")
+    state["preference_conflict"] = True
     model.focus()
     page.keyboard.press("ArrowDown")
     expect(model).to_contain_text("Dynamic B")
+    expect(page.get_by_text("Model preference could not be confirmed. Check the saved selection.")).to_be_visible()
     model.click(position={"x": 10, "y": 5})
     confirmation = page.get_by_role("group", name="Confirm higher model cost")
     expect(confirmation).to_be_visible()
@@ -296,6 +333,12 @@ with sync_playwright() as playwright:
     expect(pill).to_be_visible()
     expect(model).to_contain_text("Personal model")
     pill.click()
+    menu.get_by_role("option", name="Disconnect Gemini", exact=True).click()
+    nonselected = page.get_by_role("dialog", name="Disconnect Gemini?")
+    expect(nonselected).to_contain_text("manual-project")
+    nonselected.get_by_role("button", name="Cancel", exact=True).click()
+    expect(nonselected).to_have_count(0)
+    pill.click()
     menu.get_by_role("option", name="Gemini · manual-project", exact=True).click()
     expect(gemini_pill).to_be_visible()
     expect(model).to_contain_text("Fixture Gemini B")
@@ -307,6 +350,26 @@ with sync_playwright() as playwright:
     expect(pill).to_be_visible()
     expect(model).to_contain_text("Personal model")
     assert count("gemini/disconnect") == 1
+    pill.click()
+    menu.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    sponsor_pill = page.get_by_role("combobox", name="Provider · ChatGPT Sponsored", exact=False)
+    expect(sponsor_pill).to_be_visible()
+    expect(sponsor_pill.locator(".sponsored-allowance-inline")).to_be_visible()
+    sponsor_pill.click()
+    menu.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(pill).to_be_visible()
+    pill.click()
+    menu.get_by_role("option", name="Use automatic selection", exact=True).click()
+    expect(pill).to_be_visible()
+    assert state["mode"] == "auto"
+    state["inventory_failure"] = True
+    page.reload()
+    expect(page.get_by_text("Provider status unavailable", exact=True)).to_be_visible()
+    expect(model).to_have_count(0)
+    assert page.get_by_role("combobox", name="Provider · ChatGPT", exact=True).count() == 0
+    state["inventory_failure"] = False
+    page.get_by_label("Provider status unavailable", exact=True).click()
+    expect(pill).to_be_visible()
     assert not errors, errors
     browser.close()
 

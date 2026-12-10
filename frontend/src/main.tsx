@@ -10978,7 +10978,7 @@ function App() {
   </main><FloatingTooltip/></>;
 }
 
-type CloudStatus = { mock_auth?: boolean; mock_identity?: boolean; sponsored_test_mode?: boolean; personal_chatgpt_notice_enabled?: boolean; personal_chatgpt_notice_preview?: boolean; personal_browser_lab_enabled?: boolean; personal_browser_ui_mode?: 'external' | 'container'; target?: 'local' | 'hosted'; enabled: boolean; ready: boolean; authenticated: boolean; user: { email: string; role: string } | null; account?: { identity: { email: string; verified: boolean }; access: { status: string; role: string }; workspace: { available: boolean; id: string | null }; model_access: { mode: string; connection: string }; sponsorship: { eligible: boolean; forced?: boolean }; invitation_welcome_pending?: boolean; invitation_status?: string | null } | null; admin_contact_email: string | null; local_setup_missing?: string[] };
+type CloudStatus = { provider_ui_version?: number; mock_auth?: boolean; mock_identity?: boolean; sponsored_test_mode?: boolean; personal_chatgpt_notice_enabled?: boolean; personal_chatgpt_notice_preview?: boolean; personal_browser_lab_enabled?: boolean; personal_browser_ui_mode?: 'external' | 'container'; target?: 'local' | 'hosted'; enabled: boolean; ready: boolean; authenticated: boolean; user: { email: string; role: string } | null; account?: { identity: { email: string; verified: boolean }; access: { status: string; role: string }; workspace: { available: boolean; id: string | null }; model_access: { mode: string; connection: string }; sponsorship: { eligible: boolean; forced?: boolean }; invitation_welcome_pending?: boolean; invitation_status?: string | null } | null; admin_contact_email: string | null; local_setup_missing?: string[] };
 type CloudGrant = { kind: string; value: string; role: string; active: number; updated_at: number; allowance_usd: number | null; effective_allowance_usd: number | null };
 type CloudAccountSession = { email: string; role: string; authorized: boolean; status: string; expires_at: number | null; allowance_usd: number | null; spending?: { estimated_usage_usd: number; held_usd: number; reserved_and_estimated_usd: number; remaining_usd: number | null; reload_eligible?: boolean } };
 type CloudFunding = { target: 'local' | 'hosted'; personalChatGPTNoticeEnabled: boolean; personalChatGPTNoticePreview: boolean; personalBrowserLabEnabled: boolean; personalBrowserUiMode: 'external' | 'container'; authenticationEnabled: boolean; googleAccount: string | null; budget: CloudResearchBudget | null; loading: boolean; error: string | null; authorized: boolean; sponsorshipEligible: boolean; sponsorshipUnlimited: boolean; provider: { provider?: SponsoredInferenceProvider; status: string; guidance: string } | null; providerLoading: boolean; providerError: string | null; retryProvider: () => Promise<void>; selectedConnection: 'personal' | 'sponsored'; forcedSponsored?: boolean; simulatedSponsored?: boolean; disconnectMockSponsored?: () => Promise<void>; selectConnection: (mode: 'personal' | 'sponsored') => Promise<void>; connectionError: string | null; selectingConnection: boolean };
@@ -11006,10 +11006,10 @@ function ConnectedModelPill({ enabled }: { enabled: boolean }) {
   const personalConnected = !ai.connecting && !ai.initialLoading && !ai.healthError
     && ai.info?.status === 'connected';
   const visible = sponsoredPillVisible || (!sponsoredSelected && personalConnected);
-  if (providerUI?.inventory) {
-    const connection = providerUI.stale ? undefined : effectiveConnection(providerUI.inventory);
+  if (providerUI && !providerUI.legacy) {
+    const connection = providerUI.stale || !providerUI.inventory ? undefined : effectiveConnection(providerUI.inventory);
     return enabled && !googleRequired && connection
-      ? <ConnectionModelSelector key={connection.connection_id} connection={connection} transport={providerUI.transport}/> : null;
+      ? <ConnectionModelSelector key={connection.connection_id + ':' + providerUI.inventory?.revision} connection={connection} transport={providerUI.transport} blocked={providerUI.busy}/> : null;
   }
   return enabled && visible && !googleRequired
     ? <GlobalModelPill enabled/>
@@ -11918,10 +11918,10 @@ function CloudAuthGate() {
     && !welcomeDismissedForPage;
   if (!status) return <main className="cloud-auth-shell"><p role="status">Checking access…</p></main>;
   if (redirectSharedInvite) return <main className="cloud-auth-shell"><p role="status">Opening SIGMA Home…</p></main>;
-  if (!status.enabled) return <CloudIdentityContext.Provider value={context}><AIProvider><App/></AIProvider></CloudIdentityContext.Provider>;
+  if (!status.enabled) return <CloudIdentityContext.Provider value={context}><AIProvider providerCapability={status.provider_ui_version}><App/></AIProvider></CloudIdentityContext.Provider>;
   if (window.location.pathname === '/demo') return <CloudDemoExperience deniedIdentityAvailable={deniedIdentityAvailable} authenticated={status.authenticated} user={status.user}/>;
   return <CloudIdentityContext.Provider value={context}>
-    <AIProvider identityKey={status.user?.email ?? 'guest'} unavailable={!status.authenticated || status.user?.role === 'guest'}><App/>
+    <AIProvider providerCapability={status.provider_ui_version} identityKey={status.user?.email ?? 'guest'} unavailable={!status.authenticated || status.user?.role === 'guest'}><App/>
     {status.authenticated && showSponsorWelcome && <InvitationWelcomeDialog
       audience={status.account?.sponsorship.eligible ? 'sponsored' : 'invited'}
       allowance={budgetEmail === status.user?.email ? budget?.remaining_usd ?? null : null}
