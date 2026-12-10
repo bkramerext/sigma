@@ -33,7 +33,14 @@ from sigma import (
 )
 from sigma import research_role_scheduler as scheduler
 from sigma import research_sessions as rs
-from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits, dispatch_openai
+from sigma.inference_adapter import (
+    AttemptReceipt,
+    CredentialLease,
+    InferenceBinding,
+    Limits,
+    UsageObservation,
+    dispatch_openai,
+)
 from sigma.inference_vertex import dispatch_vertex_raw
 from sigma.projects import ProjectError, inspect_project
 from sigma.provider_admission import AdmissionPolicy, DurableAttemptAuthority, historical_binding
@@ -45,7 +52,7 @@ from sigma.provider_project_fence import (
 )
 
 
-async def run() -> None:
+async def run(*, interrupt: bool = False) -> None:
     scheduler_fixture = AdmittedScheduler()
     ledger = AdmissionTests()
     try:
@@ -115,6 +122,8 @@ async def run() -> None:
             job = "job"
             routes: list[tuple[scheduler.RoleIdentity, InferenceBinding]] = []
             physical: list[str] = []
+            third_sent = asyncio.Event()
+            never = asyncio.Event()
 
             def credential(binding):
                 token = "private-fixture-credential-" + binding.attempt_id
@@ -227,6 +236,10 @@ async def run() -> None:
                     assert "historical-model" not in payload["input"]
                     assert "previous_response_id" not in payload
                     identity = next(item for item, route in routes if route == binding)
+                    if interrupt and identity.cycle == 2:
+                        third_sent.set()
+                        await never.wait()
+                        raise AssertionError("Cancelled provider must never return output")
                     response = provider_response(
                         investigation(identity.cycle)
                         if identity.role == "investigator"
@@ -317,26 +330,53 @@ async def run() -> None:
                 patch.object(research_role_ingress, "dispatch_vertex_raw", vertex_role_transport),
                 patch.object(rs, "configuration", side_effect=AssertionError("Legacy model")),
             ):
-                await scheduler.run_admitted_portfolio(view.path, operation, select_role)
+                if interrupt:
+                    worker = asyncio.create_task(
+                        scheduler.run_admitted_portfolio(view.path, operation, select_role)
+                    )
+                    try:
+                        await asyncio.wait_for(third_sent.wait(), 10)
+                        stopped = await rs.control_session(view.path, operation, "stop")
+                        assert stopped["status"] == "stopped"
+                        try:
+                            await worker
+                        except asyncio.CancelledError:
+                            pass
+                        else:
+                            raise AssertionError("Stopped worker did not cancel")
+                        try:
+                            await scheduler.run_admitted_portfolio(view.path, operation, select_role)
+                        except ProjectError as exc:
+                            assert "explicit attempt reconciliation" in str(exc)
+                        else:
+                            raise AssertionError("Uncertain attempt was replayed")
+                    finally:
+                        if not worker.done():
+                            worker.cancel()
+                            await asyncio.gather(worker, return_exceptions=True)
+                else:
+                    await scheduler.run_admitted_portfolio(view.path, operation, select_role)
             record = rs._read(view.path, operation)
-            assert len(record["artifacts"]) == 2, record.get("message")
-            assert [step["role"] for step in record["steps"]] == [
-                "investigator",
-                "skeptic",
-                "investigator",
-                "skeptic",
-            ]
-            assert [binding.family for _, binding in routes] == [
-                "openai",
-                "vertex",
-                "openai",
-                "openai",
-            ]
+            assert len(record["artifacts"]) == (1 if interrupt else 2), record.get("message")
+            roles = ["investigator", "skeptic", "investigator", "skeptic"]
+            families = ["openai", "vertex", "openai", "openai"]
+            expected_count = 3 if interrupt else 4
+            assert [step["role"] for step in record["steps"]] == roles[:expected_count]
+            assert [binding.family for _, binding in routes] == families[:expected_count]
             originals = {}
             for step, (_, binding) in zip(record["steps"], routes, strict=True):
                 detail, projection = ledger.rows(binding.attempt_id)
-                assert step["status"] == "completed"
-                assert detail["state"] == "settled"
+                if interrupt and binding == routes[-1][1]:
+                    assert step["status"] == "interrupted"
+                    assert "output" not in step
+                    assert step["inference_observation"]["receipt_state"] == "unknown"
+                    assert detail["state"] == "unknown"
+                    assert detail["held_units"] > 0
+                    assert detail["charged_units"] is None
+                    assert projection["token_reservation"] > 0
+                else:
+                    assert step["status"] == "completed"
+                    assert detail["state"] == "settled"
                 assert detail["claim_id"] == step["inference_observation"]["claim_id"]
                 assert detail["wire_sha"] == step["inference_observation"]["request_sha256"]
                 assert detail["wire_bytes"] == step["inference_observation"]["request_bytes"]
@@ -445,8 +485,8 @@ async def run() -> None:
             imported = rs._all(str(recipient))[0]
             assert imported["source_session_id"] == operation
             assert len(imported["artifacts"]) == len(record["artifacts"])
-            assert [step["output"] for step in imported["steps"]] == [
-                step["output"] for step in record["steps"]
+            assert [step.get("output") for step in imported["steps"]] == [
+                step.get("output") for step in record["steps"]
             ]
             assert [step["inference_observation"] for step in imported["steps"]] == [
                 step["inference_observation"] for step in record["steps"]
@@ -461,6 +501,21 @@ async def run() -> None:
             ledger.workspace.verified_subject = "recipient-owner"
             assert historical_binding(first.attempt_id) is None
             assert historical_binding(writer.attempt_id) is None
+            if interrupt:
+                uncertain = routes[-1][1]
+                assert historical_binding(uncertain.attempt_id) is None
+                unknown_row = originals[uncertain.attempt_id]
+                try:
+                    await authority.finish(
+                        uncertain,
+                        AttemptReceipt("terminal", UsageObservation(1, 1, 0, 0), 200),
+                        unknown_row[0]["claim_id"],
+                    )
+                except cloud_research.CloudResearchUnavailable:
+                    pass
+                else:
+                    raise AssertionError("Recipient released sender's unknown hold")
+                assert ledger.rows(uncertain.attempt_id) == unknown_row
             assert papers._rebind_paper_checkpoint_provider(
                 copied, "b" * 64, "recipient-model", "medium"
             )
@@ -574,7 +629,10 @@ async def run() -> None:
                 writer.attempt_id,
                 resumed.attempt_id,
             ]
-            print("PASS actual scheduler, project fence, B3 checkpoint and fresh recipient payer")
+            if interrupt:
+                print("PASS stopped scheduler unknown hold, no replay, recipient continuation")
+            else:
+                print("PASS actual scheduler, project fence, B3 checkpoint and fresh recipient payer")
             print("NOT COVERED: production registration, full paper orchestration and authority")
     finally:
         ledger.doCleanups()
@@ -591,3 +649,4 @@ async def _denied(resolve, binding) -> bool:
 
 if __name__ == "__main__":
     asyncio.run(run())
+    asyncio.run(run(interrupt=True))
