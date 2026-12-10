@@ -453,13 +453,11 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         for token in ("non-pattern-secret-942", 'escaped-"secret"-942'):
             with self.subTest(escaped='"' in token):
                 authority = AsyncMock()
-                authority.resolve.return_value = CredentialLease(
-                    BINDING, {"access_token": token}
-                )
+                authority.resolve.return_value = CredentialLease(BINDING, {"access_token": token})
                 sends = []
                 observed = []
 
-                async def handle(request):
+                async def handle(request, sends=sends):
                     sends.append(request)
                     return httpx2.Response(200, json={})
 

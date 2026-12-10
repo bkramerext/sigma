@@ -83,7 +83,9 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
         a.resolve.return_value = CredentialLease(
             first, {"mode": "api_key", "status": "connected", "token": "fixture-secret-openai-942"}
         )
-        b.resolve.return_value = CredentialLease(second, {"access_token": "fixture-secret-vertex-942"})
+        b.resolve.return_value = CredentialLease(
+            second, {"access_token": "fixture-secret-vertex-942"}
+        )
 
         async def openai_response(request):
             self.assertIn("Synthetic objective", request.content.decode())

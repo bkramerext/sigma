@@ -320,7 +320,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 sends = []
                 observed = []
 
-                async def handle(request):
+                async def handle(request, sends=sends):
                     sends.append(request)
                     return httpx.Response(200, json=RAW)
 

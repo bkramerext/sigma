@@ -270,7 +270,7 @@ def _emit_observation(
                     retry_after_seconds,
                 )
             )
-        except (Exception, asyncio.CancelledError):
+        except (Exception, asyncio.CancelledError):  # noqa: BLE001 - isolate diagnostic callback failures
             logging.getLogger(__name__).warning("Inference observation callback failed.")
 
 
