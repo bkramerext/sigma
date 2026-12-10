@@ -1,0 +1,50 @@
+name: Saved role and paper checkpoint acceptance
+
+on:
+  pull_request:
+    paths:
+      - 'src/sigma/research_role_ingress.py'
+      - 'src/sigma/paper_inference.py'
+      - 'src/sigma/provider_admission.py'
+      - 'src/sigma/project_transfer.py'
+      - 'src/sigma/project_copy.py'
+      - 'tests/saved_role_checkpoint_1341.py'
+      - '.github/workflows/saved-role-checkpoint-1341.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/sigma/research_role_ingress.py'
+      - 'src/sigma/paper_inference.py'
+      - 'src/sigma/provider_admission.py'
+      - 'src/sigma/project_transfer.py'
+      - 'src/sigma/project_copy.py'
+      - 'tests/saved_role_checkpoint_1341.py'
+      - '.github/workflows/saved-role-checkpoint-1341.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  saved-role-checkpoint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
+      - name: Run actual landed ingress and checkpoint transfer offline
+        run: |
+          set -euo pipefail
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+            PATH="$PATH" HOME="$HOME" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
+            SIGMA_REFERENCE_COMPILATION_ENABLED=false \
+            "$PWD/.venv/bin/python" tests/saved_role_checkpoint_1341.py
