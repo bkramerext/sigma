@@ -11,6 +11,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -45,6 +46,19 @@ RouteResolver = Callable[[RoleIdentity], Awaitable[ingress.ResearchRoleRoute]]
 
 
 @dataclass(frozen=True)
+class AdmittedSelection:
+    """Trusted sponsored API-key selection metadata; never dispatch authority."""
+
+    connection_id: str
+    model: str
+    effort: str
+
+    def __post_init__(self) -> None:
+        if not all((self.connection_id, self.model, self.effort)):
+            raise ValueError("Incomplete admitted research selection.")
+
+
+@dataclass(frozen=True)
 class _Execution:
     path: str
     session_id: str
@@ -63,6 +77,11 @@ def require_admitted_session(record: dict[str, Any], path: str) -> _Execution:
         or record.get("inference_admission_version") != ingress.VERSION
     ):
         raise ProjectError("Fresh admitted research execution authority is required.")
+    validate_admitted_configuration(record, path)
+    return execution
+
+
+def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
     # Unsupported auxiliary/provider paths must not silently spend using a
     # historical connection. Preserve frozen policies; fail before any I/O.
     settings = record.get("session_settings") or {}
@@ -93,7 +112,6 @@ def require_admitted_session(record: dict[str, Any], path: str) -> _Execution:
     rs._verify_active_source_material(path, record)
     if compiler.get("status") == "completed" and not record.get("research_method_sources"):
         raise ProjectError("Research reference checkpoint is unavailable.")
-    return execution
 
 
 async def run_admitted_portfolio(path: str, session_id: str, resolver: RouteResolver) -> None:
@@ -111,8 +129,7 @@ async def run_admitted_portfolio(path: str, session_id: str, resolver: RouteReso
             if existing is not None and not existing.done():
                 raise ProjectError("Research worker already owns this session.")
             if record["status"] not in {"queued", "running"} or any(
-                step.get("status") in {"running", "interrupted", "incomplete"}
-                for step in record["steps"]
+                step.get("status") != "completed" for step in record["steps"]
             ):
                 raise ProjectError("Research restart requires explicit attempt reconciliation.")
             rs._tasks[session_id] = task
@@ -121,6 +138,79 @@ async def run_admitted_portfolio(path: str, session_id: str, resolver: RouteReso
         if rs._tasks.get(session_id) is task:
             rs._tasks.pop(session_id, None)
         _execution.reset(token)
+
+
+async def prepare_admitted_resume(path: str, session_id: str) -> dict[str, Any]:
+    """Queue a clean stopped checkpoint without resolving historical credentials.
+
+    Server-only: the caller must subsequently establish a fresh trusted job and
+    resolver. Ambiguous physical attempts require separate reconciliation.
+    """
+    from sigma import project_collaboration
+    from sigma.memory_guard import require_capacity
+
+    require_capacity()
+    async with rs._session_state_lock(session_id), rs._manager_lock:
+        with (
+            rs._project_manager_lock(path),
+            rs._idle_worker_lock(path, session_id),
+            project_write_lock(path),
+        ):
+            record = rs._read(path, session_id)
+            if record.get("inference_admission_version") != ingress.VERSION:
+                raise ProjectError("Admitted research checkpoint is required.")
+            project_collaboration.require_execution_operator(
+                path, "session", session_id, "research"
+            )
+            validate_admitted_configuration(record, path)
+            if record["status"] not in {"paused", "stopped"}:
+                raise ProjectError("Only a clean stopped or paused session can be resumed.")
+            task = rs._tasks.get(session_id)
+            if task is not None and not task.done():
+                raise ProjectError("Research worker is still releasing resources.")
+            if any(step.get("status") != "completed" for step in record["steps"]):
+                raise ProjectError("Research restart requires explicit attempt reconciliation.")
+            if record["calls_used"] >= record["call_limit"]:
+                raise ProjectError("No remaining research call budget.")
+            if not any(
+                branch["status"] in {"paused", "stopped", "queued"}
+                for branch in record["strategy_runs"]
+            ):
+                raise ProjectError("No resumable research strategy remains.")
+            if record.get("browser_presence_required") and (
+                not rs.research_preferences.allow_unattended_background_execution()
+                and not rs.research_presence.has_live_viewer(path)
+            ):
+                raise ProjectError("Browser presence could not be confirmed.")
+            # Preserve the original remaining active-time window; do not grant
+            # more time or calls automatically. Missing pause time fails closed.
+            now = datetime.now(UTC)
+            if isinstance(record.get("deadline_at"), str):
+                stopped_at = record.get("stopped_at")
+                if not isinstance(stopped_at, str):
+                    raise ProjectError("Research pause time is unavailable.")
+                stopped_for = now - datetime.fromisoformat(stopped_at)
+                deadline = datetime.fromisoformat(record["deadline_at"]) + stopped_for
+                if stopped_for.total_seconds() < 0 or deadline <= now:
+                    raise ProjectError("Research time budget cannot be resumed.")
+                record["deadline_at"] = deadline.isoformat()
+                record["stopped_duration_seconds"] = (
+                    float(record.get("stopped_duration_seconds", 0)) + stopped_for.total_seconds()
+                )
+            record.pop("stopped_at", None)
+            record.pop("stop_advisory", None)
+            for branch in record["strategy_runs"]:
+                if branch["status"] in {"paused", "stopped"}:
+                    branch.update(status="queued", current_action="Resuming", reason=None)
+            record.update(
+                status="queued",
+                current_action="Resuming",
+                message="Research queued for fresh provider authorization.",
+                updated_at=rs._now(),
+            )
+            rs._event(record, "resumed", record["message"])
+            rs._save(path, record)
+            return rs._public(record)
 
 
 def _branch(record: dict[str, Any], strategy_id: str) -> dict[str, Any]:
