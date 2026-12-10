@@ -475,10 +475,7 @@ def prepare_openai(
     # The reviewed direct plan wire is SSE. Historical uncapped requests
     # remain on their legacy route; never silently insert a cap or change
     # billing to satisfy a hard-reservation attempt.
-    if (
-        binding.effective_openai_mode() == "chatgpt"
-        and payload.get("stream") is not True
-    ):
+    if binding.effective_openai_mode() == "chatgpt" and payload.get("stream") is not True:
         raise ProjectError("ChatGPT-plan inference requires bounded streaming.")
     body = httpx.Request("POST", "https://api.openai.com/v1/responses", json=payload).content
     return PreparedOpenAI(
