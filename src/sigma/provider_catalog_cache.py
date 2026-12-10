@@ -37,6 +37,7 @@ class CatalogCache:
             raise ValueError("Invalid catalog cache bounds")
         self._entries: OrderedDict[CatalogScope, tuple[float, CatalogRows]] = OrderedDict()
         self._inflight: dict[CatalogScope, asyncio.Task[CatalogRows]] = {}
+        self._active: set[asyncio.Task[CatalogRows]] = set()
         self._max_entries = max_entries
         self._max_inflight = max_inflight
         self._ttl = ttl
@@ -55,15 +56,16 @@ class CatalogCache:
             del self._entries[scope]
         task = self._inflight.get(scope)
         if task is None:
-            if len(self._inflight) >= self._max_inflight:
+            if len(self._active) >= self._max_inflight:
                 raise RuntimeError("Catalog discovery is busy")
             task = asyncio.create_task(self._load(scope, load))
             self._inflight[scope] = task
+            self._active.add(task)
             task.add_done_callback(self._consume_failure)
         return await asyncio.shield(task)
 
-    @staticmethod
-    def _consume_failure(task: asyncio.Task[CatalogRows]) -> None:
+    def _consume_failure(self, task: asyncio.Task[CatalogRows]) -> None:
+        self._active.discard(task)
         if not task.cancelled():
             task.exception()
 
@@ -71,8 +73,10 @@ class CatalogCache:
         self, scope: CatalogScope, load: Callable[[], Awaitable[CatalogRows]]
     ) -> CatalogRows:
         try:
-            async with asyncio.timeout(self._deadline):
+            async with asyncio.timeout(self._deadline) as deadline:
                 rows = await load()
+            if deadline.expired():
+                raise TimeoutError("Catalog discovery deadline exceeded")
             if (
                 not isinstance(rows, tuple)
                 or len(rows) > 512
@@ -97,7 +101,10 @@ class CatalogCache:
             # invalidated catalog or satisfy an old admission.
             if self._inflight.get(scope) is not asyncio.current_task():
                 raise RuntimeError("Catalog scope was invalidated")
-            transient = not rows or any(evidence.health != "available" for _, evidence in rows)
+            transient = not rows or any(
+                evidence.health != "available" or not evidence.access_verified
+                for _, evidence in rows
+            )
             ttl = self._transient_ttl if transient else self._ttl
             self._entries[scope] = (self._clock() + ttl, rows)
             self._entries.move_to_end(scope)

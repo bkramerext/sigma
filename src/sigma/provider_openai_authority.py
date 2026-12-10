@@ -1,0 +1,193 @@
+"""Concrete store-locked OpenAI credential authority for signed-in accounts.
+
+Only explicitly configured modes with a matching B1 transport may dispatch.
+The existing Personal remote worker requires broker-side atomic admission;
+an HTTP status check alone cannot serialize disconnect against dispatch.
+Default sponsored ChatGPT plan transport remains blocked pending B1 parity.
+No ambient API key fallback and no external requests inside lifecycle locks.
+"""
+
+from __future__ import annotations
+
+import hmac
+import time
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
+
+from sigma import (
+    ai_store,
+    chatgpt_auth,
+    cloud_auth,
+    cloud_personal,
+    cloud_sponsor,
+    cloud_workspaces,
+)
+from sigma.config_secrets import secret_value
+from sigma.inference_adapter import AttemptReceipt, CredentialLease, InferenceBinding, WireAdmission
+from sigma.openai_connection import AuthContext, sponsored_auth_context
+from sigma.projects import ProjectError
+from sigma.provider_admission import AdmissionPolicy, finish_intent, reserve_intent
+from sigma.provider_inventory import opaque_connection_id, openai_scope
+from sigma.provider_lifecycle import BrowserAuthority, locked_quota, role_fence
+from sigma.provider_routing import CatalogScope, ConnectionOption, Kind
+
+
+def _verified_workspace(browser: BrowserAuthority) -> cloud_workspaces.Workspace:
+    verified = BrowserAuthority.verify(browser.proof)
+    workspace = cloud_workspaces.current()
+    if (
+        verified.owner != browser.owner
+        or verified.generation != browser.generation
+        or workspace is None
+        or workspace.guest
+        or workspace.verified_subject != browser.owner
+    ):
+        raise ProjectError("Provider session or workspace changed.")
+    return workspace
+
+
+def _kind(binding: InferenceBinding) -> Kind:
+    if binding.kind == "chatgpt" and binding.funding == "personal":
+        return "chatgpt"
+    if binding.kind == "chatgpt_sponsored" and binding.funding == "sponsored":
+        return "chatgpt_sponsored"
+    raise ProjectError("Unsupported OpenAI funding binding.")
+
+
+def context_scope(browser: BrowserAuthority, kind: Kind, context: AuthContext) -> CatalogScope:
+    identifier = opaque_connection_id(browser.owner, kind, context["identity"])
+    option = ConnectionOption(browser.owner, identifier, kind, "available", True)
+    scope = openai_scope(browser.owner, option, context)
+    if scope is None:
+        raise ProjectError("OpenAI credential unavailable.")
+    return scope
+
+
+def _matches(binding: InferenceBinding, scope: CatalogScope) -> bool:
+    return (
+        binding.family == "openai"
+        and scope.family == "openai"
+        and binding.owner == scope.owner
+        and binding.connection_id == scope.connection_id
+        and binding.inference_principal == scope.inference_principal
+        and binding.authorization_generation == scope.authorization_generation
+    )
+
+
+def _personal_context_from_state(
+    workspace: cloud_workspaces.Workspace, state: Mapping
+) -> AuthContext:
+    selected = state.get("active")
+    account = state.get("accounts", {}).get(selected)
+    if (
+        state.get("mode") != "chatgpt"
+        or not account
+        or not account.get("access_token")
+        or account["expires_at"] <= time.time()
+        or not chatgpt_auth.PLAN_SCOPES.issubset(account["scopes"])
+    ):
+        raise ProjectError("Personal ChatGPT authorization changed.")
+    return AuthContext(
+        token=account["access_token"],
+        mode="chatgpt",
+        status="connected",
+        identity=f"cloud_personal_chatgpt:{workspace.subject_hash}:{selected}",
+        account_label=account.get("email") or account.get("name"),
+    )
+
+
+@asynccontextmanager
+async def credential_fence(
+    browser: BrowserAuthority, kind: Kind
+) -> AsyncIterator[AuthContext]:
+    """Re-read actual credential state under the same writer lock as disconnect.
+
+    API-key sponsorship is an operator-owned configuration, not a user-owned
+    vault. Restrict it to the explicitly selected deployment transport and
+    reread the configured secret; environment/secret rotation must be
+    operator-serialized with process lifecycle before activation.
+    """
+    from sigma import personal_browser
+
+    workspace = _verified_workspace(browser)
+    if kind == "chatgpt":
+        if not cloud_auth.config().local or personal_browser.enabled():
+            raise ProjectError("Personal worker atomic admission is not available.")
+        path = ai_store.personal_directory_for_subject(browser.owner)
+        async with ai_store.transaction_at(path) as state:
+            yield _personal_context_from_state(workspace, state)
+        return
+    if kind != "chatgpt_sponsored":
+        raise ProjectError("Unsupported OpenAI credential connection.")
+    if cloud_sponsor.inference_provider() != "api_key":
+        raise ProjectError("Sponsored ChatGPT plan transport awaits adapter parity.")
+    token = secret_value("SIGMA_CLOUD_OPENAI_API_KEY")
+    if not token or not cloud_auth.sponsored_access_enabled():
+        raise ProjectError("Sponsored API authorization unavailable.")
+    yield AuthContext(
+        token=token,
+        mode="api_key",
+        status="connected",
+        identity=f"cloud_service_api_key:{workspace.subject_hash}",
+    )
+
+
+class OpenAIAttemptAuthority:
+    def __init__(
+        self,
+        browser: BrowserAuthority,
+        policy: Callable[[WireAdmission, cloud_auth.Principal], AdmissionPolicy],
+    ) -> None:
+        self.browser = browser
+        self.policy = policy
+
+    async def resolve(self, binding: InferenceBinding) -> CredentialLease:
+        workspace = _verified_workspace(self.browser)
+        kind = _kind(binding)
+        if kind == "chatgpt_sponsored":
+            if cloud_sponsor.inference_provider() != "api_key":
+                raise ProjectError("Sponsored ChatGPT plan transport awaits adapter parity.")
+            context = await sponsored_auth_context(workspace.subject_hash)
+        else:
+            context = await cloud_personal.auth_context(workspace.subject_hash)
+            if context.get("transport") == "personal_worker":
+                raise ProjectError("Personal worker atomic admission is not available.")
+            # Direct legacy ChatGPT transport still requires B1 wire parity;
+            # the canonical adapter currently targets /v1/responses.
+            raise ProjectError("Direct ChatGPT plan transport awaits adapter parity.")
+        if not _matches(binding, context_scope(self.browser, kind, context)):
+            raise ProjectError("Provider credential binding changed.")
+        return CredentialLease(
+            binding,
+            {"mode": context["mode"], "status": context["status"], "token": context["token"]},
+        )
+
+    async def before_dispatch(
+        self, wire: WireAdmission, lease: CredentialLease, claim_id: str
+    ) -> None:
+        binding = wire.binding
+        if lease.binding != binding:
+            raise ProjectError("Provider credential binding changed.")
+        kind = _kind(binding)
+        if kind != "chatgpt_sponsored" or cloud_sponsor.inference_provider() != "api_key":
+            raise ProjectError("Selected plan transport awaits adapter parity.")
+        async with credential_fence(self.browser, kind) as fresh:
+            with role_fence(self.browser) as live:
+                token = lease.credential.get("token")
+                if (
+                    not isinstance(token, str)
+                    or not hmac.compare_digest(token, fresh["token"])
+                    or lease.credential.get("mode") != fresh["mode"]
+                    or lease.credential.get("status") != "connected"
+                    or not _matches(binding, context_scope(self.browser, kind, fresh))
+                ):
+                    raise ProjectError("Provider credential binding changed.")
+                policy = self.policy(wire, live.principal)
+                if policy.session_generation != self.browser.generation:
+                    raise ProjectError("Provider session generation changed.")
+                reserve_intent(wire, claim_id, policy, quota=locked_quota(live, binding))
+
+    async def finish(
+        self, binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str
+    ) -> None:
+        finish_intent(binding, receipt, claim_id)
