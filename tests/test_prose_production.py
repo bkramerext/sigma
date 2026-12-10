@@ -254,3 +254,46 @@ class ProductionProseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receipt["initial_units"], receipt["final_units"])
         self.assertIn("sigma_editorial_proserepair", self.calls)
         self.assertEqual(e.accepted_candidate(self.saved), result)
+
+    async def test_incremental_unavailable_batch_preserves_later_repair_and_resume(self):
+        self.original["sections"] = [
+            {
+                "heading": f"Section {i}",
+                "paragraphs": [f"Evidence passage {i}." for _ in range(4)],
+                "claim_ids": ["C1"],
+            }
+            for i in range(4)
+        ]
+        self.original["sections"][3]["heading"] = "Where the evidence speaks"
+        original_provider = self.provider
+        first_audit = True
+
+        async def provider(name, payload, prompt, model, usage):
+            nonlocal first_audit
+            if model is e.ProseAudit and first_audit:
+                first_audit = False
+                raise e.LocalBatchUnavailable("timeout")
+            return await original_provider(name, payload, prompt, model, usage)
+
+        self.cancel_recheck = True
+        with patch.object(self, "provider", new=provider):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.run_stage(protocol=prose_policy.ACTIVE_VERSION)
+            assert self.saved is not None
+            recovery = e.recoverable_unit(self.saved)
+            self.assertIsNotNone(recovery)
+            native_calls = self.calls.count("sigma_editorial_localproseedits")
+            result = await self.run_stage(recovery=recovery, protocol=prose_policy.ACTIVE_VERSION)
+        assert self.saved is not None
+        self.assertEqual(result["sections"][3]["heading"], "Evidence and consent")
+        self.assertEqual(self.saved["prose_audit"]["status"], "partial")
+        self.assertEqual(self.saved["prose_audit"]["remaining"], 0)
+        self.assertEqual(self.calls.count("sigma_editorial_localproseedits"), native_calls)
+        self.assertEqual(
+            self.saved["units"]["local-prose-audit-1"]["attempts"][0]["reason"], "timeout"
+        )
+        self.assertEqual(e.accepted_candidate(self.saved), result)
+        forged = deepcopy(self.saved)
+        forged["prose_audit"]["status"] = "clear"
+        with self.assertRaises(e.EditorialError):
+            e.accepted_candidate(forged)

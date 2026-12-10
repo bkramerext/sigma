@@ -54,3 +54,24 @@ and validation gates. Later rendering/proofreading cannot rewrite the accepted
 manuscript without the existing identity gate. This is a provider-free
 implementation candidate; no live provider evaluation, human gold,
 generalization, calibration or zero-defect certification has occurred.
+
+
+## v2: isolate unavailable batches
+
+The v22 existing-run receipt established that the first audit was unavailable
+(48 rows, no result/usage), despite ample remaining attempt budget. It also
+recorded two unavailable native calls. Exact historical failure classification
+is not stored in that receipt; no claim of timeout or unbilled usage follows.
+New work admits v2, with at most 12 audit rows per request, independent
+audit/repair/recheck groups and the existing attempt limit. A settled failed
+batch is not replayed; later groups can complete. A verified safe repair
+survives unrelated unavailable groups or unsafe patches. Explicit uncertain
+unit recovery resumes through existing checkpoints without repeating completed
+native calls. An accepted incomplete publication is marked partial (or
+unverified if no group was reviewed); observed counts describe reviewed
+rows only. A fresh published-paper rewind still starts a new editorial pass.
+The previous v1 prompt/request and receipt interpretation remain intact.
+The adapter records one bounded failure reason for unavailable attempts
+(timeout, transport, response_invalid, safe_retry) without claiming no charge.
+Independent group review is bounded context, not a whole-document quality
+certificate. No new UI or provider allowance.

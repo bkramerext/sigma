@@ -5259,7 +5259,7 @@ def _validate_editorial_checkpoint(
         or set(checkpoint) - allowed
         or checkpoint.get("version") != paper_editorial_revision.VERSION
         or checkpoint.get("prose_protocol")
-        not in (None, paper_editorial_revision.prose_policy.VERSION)
+        not in (None, *paper_editorial_revision.prose_policy.VERSIONS)
         or checkpoint.get("status") not in {"running", "accepted", "failed"}
         or checkpoint.get("local_review_scope")
         not in (
@@ -5342,7 +5342,15 @@ def _validate_editorial_checkpoint(
             attempts_total += 1
             if (
                 not isinstance(attempt, dict)
-                or set(attempt) != {"status", "usage"}
+                or set(attempt) - {"status", "usage", "reason"}
+                or (
+                    "reason" in attempt
+                    and (
+                        attempt.get("status") != "unavailable"
+                        or attempt["reason"]
+                        not in {"timeout", "transport", "response_invalid", "safe_retry"}
+                    )
+                )
                 or attempt.get("status") not in {"dispatched", "complete", "unavailable"}
                 or attempt.get("status") == "unavailable"
                 and not key.startswith("local-")
@@ -16103,7 +16111,16 @@ async def _revise_paper_manuscript(
                 _abort_stopping_generation(path)
                 if work.get("optional_stages", {}).get("editorial_revision") == "pending":
                     raise asyncio.CancelledError from exc
-                raise paper_editorial_revision.LocalBatchUnavailable from exc
+                reason = (
+                    "timeout"
+                    if isinstance(exc, TimeoutError)
+                    else "response_invalid"
+                    if isinstance(exc, PaperStageResponseFailure)
+                    else "safe_retry"
+                    if isinstance(exc, PaperSafeRetryFailure)
+                    else "transport"
+                )
+                raise paper_editorial_revision.LocalBatchUnavailable(reason) from exc
             raise
         emit(
             "provider_response",
@@ -16198,7 +16215,7 @@ async def _revise_paper_manuscript(
         protocol = (
             state.get("prose_protocol")
             if state
-            else paper_editorial_revision.prose_policy.VERSION
+            else paper_editorial_revision.prose_policy.ACTIVE_VERSION
             if field == "editorial_revision"
             else (work.get("editorial_revision") or {}).get("prose_protocol")
         )

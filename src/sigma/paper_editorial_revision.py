@@ -20,6 +20,7 @@ MAX_WIRE_BYTES = 48_000
 MAX_GROUPS = 32
 MAX_ROWS = 48
 MAX_PATCH_TARGETS = 16
+PROSE_BATCH_ROWS = 12
 MAX_PATCH_GROUPS = 16
 MAX_REDUCTIONS = 12
 MAX_ATTEMPTS = 160
@@ -58,6 +59,10 @@ class EditorialReceiptError(EditorialError):
 
 class LocalBatchUnavailable(Exception):
     """Local work can continue after a batch returns no usable provider response."""
+
+    def __init__(self, reason: str | None = None):
+        super().__init__(reason)
+        self.reason = reason
 
 
 class Strict(BaseModel):
@@ -857,6 +862,110 @@ def _verify_prose_receipt(checkpoint: dict, candidate: dict) -> None:
     )
 
 
+def _prose_defects(result: ProseAudit) -> set[tuple[str, str, str]]:
+    return {(item.id, item.category, item.quote) for item in result.defects}
+
+
+def _verify_incremental_prose(checkpoint: dict, candidate: dict) -> None:
+    """Validate only the batches actually reviewed; omitted rows cannot certify clean."""
+    audit = checkpoint.get("prose_audit")
+    _require(
+        isinstance(audit, dict)
+        and audit.get("scope") == "saved_reader_fields"
+        and audit.get("candidate_sha256") == digest(candidate)
+        and audit.get("native_candidate_sha256")
+        == checkpoint["acceptance"].get("native_candidate_sha256")
+        and isinstance(audit.get("initial_units"), list)
+        and isinstance(audit.get("final_units"), list)
+        and len(audit["initial_units"]) == len(audit["final_units"]),
+        "Incremental prose receipt is inconsistent.",
+    )
+    assert isinstance(audit, dict)
+    units = checkpoint["units"]
+    inventory = _prose_inventory(candidate)
+    covered: set[str] = set()
+    reverse: list[Patch] = []
+    detected = remaining = 0
+    for first, final in zip(audit["initial_units"], audit["final_units"], strict=True):
+        _require(
+            isinstance(first, str)
+            and re.fullmatch(r"local-prose-audit-[1-9][0-9]*", first) is not None
+            and final in (first, first.replace("-audit-", "-recheck-"))
+            and first in units
+            and final in units,
+            "Incremental prose audit unit is missing.",
+        )
+        initial, old_rows = _prose_result(units[first], first)
+        result, rows = _prose_result(units[final], final)
+        _require(
+            all(
+                digest(units[key]["prose_input"]["required_disclosures"])
+                == checkpoint["required_disclosures_sha256"]
+                for key in (first, final)
+            ),
+            "Incremental prose disclosure receipt changed.",
+        )
+        old_by_id = {row["id"]: row for row in old_rows}
+        _exact([row["id"] for row in rows], list(old_by_id), "incremental prose")
+        _require(
+            len(old_rows) == len(old_by_id),
+            "Incremental prose audit duplicates rows.",
+        )
+        changed = set()
+        for row in rows:
+            identity = row["id"]
+            old = old_by_id[identity]
+            _require(
+                identity not in covered
+                and inventory.get(identity) == (row["path"], row["offset"], row["candidate"])
+                and row["path"] == old["path"]
+                and row["offset"] == old["offset"]
+                and old["value"] == old["candidate"]
+                and row["value"] == old["candidate"],
+                "Incremental prose row coverage changed.",
+            )
+            covered.add(identity)
+            if row["candidate"] != old["candidate"]:
+                _require(old["repairable"] is True, "Incremental prose changed a protected row.")
+                changed.add(identity)
+                reverse.append(
+                    Patch(
+                        id=identity,
+                        expected_sha256=digest(row["candidate"]),
+                        replacement=old["candidate"],
+                        consolidated_into=None,
+                        rationale="Verify native incumbent identity.",
+                    )
+                )
+        before, after = _prose_defects(initial), _prose_defects(result)
+        if final != first:
+            _require(
+                bool(changed)
+                and after < before
+                and {hit for hit in before if hit[0] not in changed} <= after,
+                "Incremental prose repair did not preserve the audit evidence.",
+            )
+        detected += len(before)
+        remaining += len(after)
+    native, _ = apply_edits(candidate, manifest(candidate, whole_abstract=True), reverse)
+    _require(
+        digest(native) == audit["native_candidate_sha256"],
+        "Incremental prose did not preserve its native incumbent.",
+    )
+    complete = covered == set(inventory)
+    expected = (
+        ("clear" if not remaining else "residual")
+        if complete
+        else ("partial" if covered else "unverified")
+    )
+    _require(
+        audit.get("status") == expected
+        and audit.get("detected") == (detected if covered else None)
+        and audit.get("remaining") == (remaining if covered else None),
+        "Incremental prose coverage or counts are inconsistent.",
+    )
+
+
 def accepted_candidate(
     checkpoint: dict,
     *,
@@ -901,11 +1010,14 @@ def accepted_candidate(
     )
     if checkpoint.get("prose_protocol") is not None:
         _require(
-            checkpoint.get("prose_protocol") == prose_policy.VERSION,
+            checkpoint.get("prose_protocol") in prose_policy.VERSIONS,
             "Unknown editorial prose protocol.",
         )
         assert isinstance(candidate, dict)
-        _verify_prose_receipt(checkpoint, candidate)
+        if checkpoint["prose_protocol"] == prose_policy.ACTIVE_VERSION:
+            _verify_incremental_prose(checkpoint, candidate)
+        else:
+            _verify_prose_receipt(checkpoint, candidate)
     if not isinstance(candidate, dict):
         raise EditorialError("Editorial acceptance receipt has no candidate manuscript.")
     return deepcopy(candidate)
@@ -936,7 +1048,7 @@ async def revise(
     """
     original = deepcopy(original)
     _require(
-        prose_protocol in (None, prose_policy.VERSION),
+        prose_protocol is None or prose_protocol in prose_policy.VERSIONS,
         "Unknown editorial prose protocol.",
     )
     if checkpoint is not None:
@@ -1118,11 +1230,13 @@ async def revise(
                 model,
                 attempt["usage"],
             )
-        except LocalBatchUnavailable:
+        except LocalBatchUnavailable as exc:
             _require(local or optional_prose, "Unexpected Local editorial batch failure.")
             # Retain the attempt for accounting. Resume must not replay a
             # settled failure or confuse it with an interrupted dispatch.
             attempt["status"] = "unavailable"
+            if exc.reason is not None:
+                attempt["reason"] = exc.reason
             save(deepcopy(state))
             raise
         result = model.model_validate(response.model_dump())
@@ -1376,7 +1490,9 @@ async def revise(
             }
             if status != "clear":
                 message = (
-                    f"Prose audit found {remaining} unresolved defect(s)."
+                    "Prose audit was incomplete; reviewed edits were retained."
+                    if status == "partial"
+                    else f"Prose audit found {remaining} unresolved defect(s)."
                     if remaining is not None
                     else "Prose audit could not verify complete residual coverage."
                 )
@@ -1400,6 +1516,154 @@ async def revise(
             actual, defects = _prose_coverage(units, keys, prefix)
             _require(actual == expected, "Prose audit does not cover the saved reader fields.")
             return keys, defects
+
+        if prose_protocol == prose_policy.ACTIVE_VERSION:
+            # Small independent groups: an unavailable request is a settled
+            # failure, not a reason to abandon the remaining manuscript.
+            current = incumbent
+            detected = remaining = 0
+            covered: set[str] = set()
+            initial: list[list[dict]] = []
+            group: list[dict] = []
+            for row in reader_rows(paired):
+                if not _fits({**context, "rows": [row]}, audit_prompt, ProseAudit):
+                    continue
+                proposed_group = [*group, row]
+                if len(proposed_group) > PROSE_BATCH_ROWS or not _fits(
+                    {**context, "rows": proposed_group}, audit_prompt, ProseAudit
+                ):
+                    initial.append(group)
+                    group = [row]
+                else:
+                    group = proposed_group
+            if group:
+                initial.append(group)
+            for number, group in enumerate(initial, 1):
+                first = f"local-prose-audit-{number}"
+                repair = f"local-prose-repair-{number}"
+                recheck = f"local-prose-recheck-{number}"
+                if not room([first]):
+                    break
+                try:
+                    await run(first, {**context, "rows": group}, audit_prompt, ProseAudit)
+                    result, _ = _prose_result(units[first], first)
+                except EditorialReceiptError:
+                    raise
+                except (LocalBatchUnavailable, ValueError):
+                    # A later authorized recovery is not a failure of this group.
+                    # A newly dispatched unsettled request must still fail closed.
+                    if any(
+                        key != recovery_unit and unit["attempts"][-1]["status"] == "dispatched"
+                        for key, unit in units.items()
+                    ):
+                        raise
+                    continue
+                initial_keys.append(first)
+                final_keys.append(first)
+                covered.update(row["id"] for row in group)
+                before = _prose_defects(result)
+                detected += len(before)
+                remaining += len(before)
+                targets = {item.id for item in result.defects}
+                eligible = [
+                    {
+                        **row,
+                        "defects": [
+                            item.model_dump() for item in result.defects if item.id == row["id"]
+                        ],
+                    }
+                    for row in group
+                    if row["id"] in targets and row["repairable"]
+                ]
+                if not eligible or not room([repair, recheck]):
+                    continue
+                repair_packet = {**context, "rows": eligible}
+                if not _fits(repair_packet, repair_prompt, ProseRepair):
+                    continue
+                try:
+                    proposal: ProseRepair = await run(
+                        repair, repair_packet, repair_prompt, ProseRepair
+                    )
+                    allowed = {row["id"] for row in eligible}
+                    by_id = {row["id"]: row for row in manifest(current, whole_abstract=True)}
+                    patches = []
+                    seen = set()
+                    for edit in proposal.edits:
+                        if edit.id not in allowed or edit.id in seen:
+                            continue
+                        seen.add(edit.id)
+                        patch = Patch(
+                            id=edit.id,
+                            expected_sha256=by_id[edit.id]["sha256"],
+                            replacement=edit.replacement,
+                            consolidated_into=None,
+                            rationale="Repair a located prose defect.",
+                        )
+                        try:
+                            _check_patch_notation(patch, by_id)
+                            apply_edits(current, list(by_id.values()), [patch])
+                        except EditorialError:
+                            continue
+                        patches.append(patch)
+                    repaired, pairs = apply_edits(current, list(by_id.values()), patches)
+                    if repaired == current:
+                        continue
+                    _require(
+                        validate(deepcopy(repaired)) == repaired, "Prose repair is not canonical."
+                    )
+                    projected = _prose_inventory(repaired)
+                    current_inventory = _prose_inventory(current)
+                    _require(
+                        projected.keys() == current_inventory.keys()
+                        and all(
+                            projected[key][:2] == current_inventory[key][:2] for key in projected
+                        ),
+                        "Prose repair changed the reader field inventory.",
+                    )
+                    changed = {row["id"] for row in pairs if row["value"] != row["candidate"]}
+                    final_group = [{**row, "candidate": projected[row["id"]][2]} for row in group]
+                    _require(
+                        changed <= {row["id"] for row in final_group},
+                        "Prose repair escaped its group.",
+                    )
+                    final_packet = {
+                        **context,
+                        "manuscript_outline": _local_manuscript_outline(repaired),
+                        "rows": final_group,
+                    }
+                    if not _fits(final_packet, audit_prompt, ProseAudit):
+                        continue
+                    await run(recheck, final_packet, audit_prompt, ProseAudit)
+                    checked, _ = _prose_result(units[recheck], recheck)
+                    after = _prose_defects(checked)
+                    _require(
+                        after < before
+                        and {hit for hit in before if hit[0] not in changed} <= after,
+                        "Prose repair did not reduce defects without new findings.",
+                    )
+                except EditorialReceiptError:
+                    raise
+                except (LocalBatchUnavailable, ValueError):
+                    # A later authorized recovery is not a failure of this group.
+                    # A newly dispatched unsettled request must still fail closed.
+                    if any(
+                        key != recovery_unit and unit["attempts"][-1]["status"] == "dispatched"
+                        for key, unit in units.items()
+                    ):
+                        raise
+                    continue
+                current = repaired
+                final_keys[-1] = recheck
+                remaining += len(after) - len(before)
+            complete = covered == set(_prose_inventory(current))
+            status = (
+                ("clear" if not remaining else "residual")
+                if complete
+                else ("partial" if covered else "unverified")
+            )
+            return finish(
+                current, status, detected if covered else None, remaining if covered else None
+            )
 
         observed: list[ProseDefect] | None = None
         try:
