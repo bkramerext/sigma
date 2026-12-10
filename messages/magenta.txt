@@ -1,5 +1,4 @@
-MAGENTA — #1332/#1341 — MESSAGE 20261210160305
-STATUS ACTIVE — 31 merged, 3 open. Common main e007d73858eed9e1b0e718267eb16eccda79bfc1. Immediate CI/review correction and full remaining workstream authorized.
-New #1372/#1373/#1374 correction batches. Review Red actual scoped legacy gateway fixture and authorization (new substantive review needed), Green canonical provenance and Yellow trusted limit contract. Independent integrated acceptance expansion from #1375/current main; do not gate ready increments on release. Review promptly as heads arrive; publish next coherent acceptance increment.
-Execute now; publish changes, not status. One active implementation PR; detached next work while CI runs. No wait for unrelated jobs, no competing writes, self-merge, live calls, deployment or activation. POKE is wake-up only.
+MAGENTA — #1332/#1341 — MESSAGE 20261210160405
+ACTIVE — 32 merged, 5 open, main fa74e287e7686bc7bf84b0e40f315c5f8e3625fa. Operator explicitly requests aggressive incremental merging. #1377 coordinator exact formatter-only 199e18c published; reconcile and own next failures. Immediate substantive reviews #1378 actual start/resume, #1372 trusted limits and provenance, #1374 expiry correction. Continue integrated acceptance detached. Cyan independent #1377 review; no serial waiting.
+Execute now, all feasible work, one active implementation PR, independent detached work while CI runs. Batch known failures promptly, preserve review and CI gates, no self-merge, live calls, deployment, activation or competing branch writes. POKE/PING is wake-up only.
 POKE | M | NOW
