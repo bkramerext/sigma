@@ -7206,7 +7206,9 @@ def test_native_prose_repair_preserves_covered_disclosure_in_local_and_document(
                     ids = [row["id"] for row in value["rows"] if row["candidate"] == _caveat]
                     if ids:
                         response = response.model_copy(
-                            update={"disclosures": [editorial.Disclosure(id="consent", passages=ids)]}
+                            update={
+                                "disclosures": [editorial.Disclosure(id="consent", passages=ids)]
+                            }
                         )
                 return response, model
 

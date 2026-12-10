@@ -62,7 +62,9 @@ class ProductionProseTests(unittest.IsolatedAsyncioTestCase):
         findings = []
         for row in rows:
             if row["candidate"] in (
-                "Where the evidence speaks", "A breathtaking discovery", "A decorative obligation"
+                "Where the evidence speaks",
+                "A breathtaking discovery",
+                "A decorative obligation",
             ):
                 findings.append(
                     e.ProseDefect(
@@ -175,7 +177,6 @@ class ProductionProseTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(e.EditorialError, "counts are inconsistent"):
             e.accepted_candidate(tampered)
 
-
     async def test_protected_reader_fields_remain_visible_and_residual(self):
         self.original["open_obligations"] = ["A decorative obligation"]
         self.original["claims"][0]["statement"] = "A decorative obligation"
@@ -224,10 +225,10 @@ class ProductionProseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.saved["prose_audit"]["status"], "residual")
         self.assertEqual(self.saved["acceptance"]["disclosures_to_render"], ["required"])
 
-
     async def test_multibatch_recheck_budget_preserves_complete_initial_receipt(self):
         self.original["open_obligations"] = [
-            "A decorative obligation", *(f"Verify condition {n}." for n in range(55))
+            "A decorative obligation",
+            *(f"Verify condition {n}." for n in range(55)),
         ]
         groups = e._groups
 
