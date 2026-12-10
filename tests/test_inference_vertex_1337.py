@@ -7,13 +7,21 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
+import httpx
 import httpx2
 from pydantic import BaseModel, ValidationError
 from pydantic_ai import ModelRequest
 from pydantic_ai.exceptions import ModelConnectionError
 from pydantic_ai.messages import SystemPromptPart
 
-from sigma.inference_adapter import CredentialLease, IncompleteInference, InferenceBinding, Limits
+from sigma.inference_adapter import (
+    CredentialLease,
+    IncompleteInference,
+    InferenceBinding,
+    Limits,
+    dispatch_openai,
+    prepare_openai,
+)
 from sigma.inference_vertex import (
     NativeContinuation,
     SemanticTurn,
@@ -140,6 +148,146 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(binding, BINDING)
         self.assertEqual(receipt.state, "terminal")
         self.assertEqual(receipt.usage.output_tokens, 40)
+
+    async def test_actual_openai_to_vertex_and_account_replay(self):
+        old = replace(
+            BINDING,
+            family="openai",
+            kind="api_key",
+            funding="api_key",
+            connection_id="old-openai-connection",
+            inference_principal="old-openai-account",
+            billing_project=None,
+            location=None,
+            model="gpt-6.1-sol",
+            attempt_id="old-attempt",
+        )
+        old_authority = AsyncMock()
+        old_authority.resolve.return_value = CredentialLease(
+            old, {"mode": "api_key", "status": "connected", "token": "old-fixture-secret"}
+        )
+        payload = {
+            "model": old.model,
+            "reasoning": {"effort": old.effort},
+            "store": False,
+            "max_output_tokens": LIMITS.output_tokens,
+            "input": "Original evidence",
+        }
+        prepared = prepare_openai(old, payload, LIMITS)
+        accepted = "Previously accepted semantic finding."
+
+        async def openai_reply(request):
+            self.assertEqual(request.content, prepared.admission.body)
+            return httpx.Response(
+                200,
+                json={
+                    "model": old.model,
+                    "status": "completed",
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [{"type": "output_text", "text": accepted}],
+                        }
+                    ],
+                    "usage": {"input_tokens": 17, "output_tokens": 9},
+                },
+            )
+
+        raw = await dispatch_openai(
+            prepared,
+            limits=LIMITS,
+            authority=old_authority,
+            transport=httpx.MockTransport(openai_reply),
+        )
+        public_text = raw["output"][0]["content"][0]["text"]
+        self.assertEqual(public_text, accepted)
+        old_receipt = old_authority.finish.await_args.args[1]
+        self.assertEqual(old_receipt.state, "terminal")
+        old_authority.resolve.side_effect = ProjectError("Old account disconnected")
+        turns = [
+            SemanticTurn("user", payload["input"]),
+            SemanticTurn("model", public_text),
+            SemanticTurn("user", "Investigate the accepted result."),
+        ]
+        native = NativeContinuation(old.native_scope(), tuple(semantic_messages(turns)))
+
+        async def replay(binding, capability, token):
+            self.assertIsNone(native.for_attempt(binding))
+            authority = AsyncMock()
+            authority.resolve.return_value = CredentialLease(binding, {"access_token": token})
+
+            async def reply(request):
+                self.assertEqual(request.headers["authorization"], "Bearer " + token)
+                self.assertIn(str(binding.billing_project), request.url.path)
+                self.assertIn(accepted, request.content.decode())
+                self.assertNotIn("old-fixture-secret", request.content.decode())
+                self.assertNotIn("old-openai-account", request.content.decode())
+                self.assertEqual(
+                    request.content, authority.before_dispatch.await_args.args[0].body
+                )
+                return httpx2.Response(
+                    200,
+                    json={
+                        "responseId": binding.attempt_id,
+                        "modelVersion": binding.model,
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": '{"result":"ok"}'}],
+                                },
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 19,
+                            "candidatesTokenCount": 5,
+                            "thoughtsTokenCount": 0,
+                            "totalTokenCount": 24,
+                        },
+                    },
+                )
+
+            result = await dispatch_vertex(
+                binding,
+                capability=capability,
+                messages=semantic_messages(turns),
+                schema=Answer,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx2.MockTransport(reply),
+            )
+            self.assertEqual(result.result, "ok")
+            authority.resolve.assert_awaited_once_with(binding)
+            authority.finish.assert_awaited_once()
+            self.assertEqual(authority.finish.await_args.args[0], binding)
+            self.assertEqual(authority.finish.await_args.args[1].state, "terminal")
+            return authority.finish.await_args.args[1]
+
+        first = await replay(BINDING, CAPABILITY, "first-vertex-fixture-secret")
+        second_binding = replace(
+            BINDING,
+            connection_id="another-connection",
+            inference_principal="another-account",
+            billing_project="another-billing-project",
+            authorization_generation="new-generation",
+            attempt_id="another-attempt",
+        )
+        vertex_native = NativeContinuation(BINDING.native_scope(), tuple(semantic_messages(turns)))
+        self.assertIsNone(vertex_native.for_attempt(second_binding))
+        self.assertIsNotNone(
+            vertex_native.for_attempt(replace(BINDING, attempt_id="next-attempt"))
+        )
+        second = await replay(
+            second_binding,
+            replace(CAPABILITY, connection_id=second_binding.connection_id),
+            "second-vertex-fixture-secret",
+        )
+        self.assertEqual(first.usage.output_tokens, 5)
+        self.assertEqual(second.usage.output_tokens, 5)
+        self.assertEqual(old_receipt.usage.output_tokens, 9)
+        old_authority.resolve.assert_awaited_once_with(old)
+        old_authority.finish.assert_awaited_once()
 
     async def _stream(self, frames, *, interrupted=False, limits=LIMITS):
         authority = AsyncMock()
@@ -292,6 +440,21 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.last_receipt.state, "terminal")
         self.assertTrue(self.last_receipt.usage.invalid)
         self.assertEqual(self.last_receipt.usage.output_tokens, 40)
+
+    async def test_stream_decreasing_usage_is_invalid(self):
+        first, last = self._frames().split(b"\n\n", 1)
+        event = json.loads(first[6:])
+        event["usageMetadata"] = {
+            "promptTokenCount": 100,
+            "candidatesTokenCount": 50,
+            "thoughtsTokenCount": 10,
+            "totalTokenCount": 160,
+        }
+        body = b"data: " + json.dumps(event).encode() + b"\n\n" + last
+        result, _ = await self._stream(body)
+        self.assertEqual(result.result, "ok")
+        self.assertEqual(self.last_receipt.state, "terminal")
+        self.assertTrue(self.last_receipt.usage.invalid)
 
     async def test_plain_text_and_system_instruction(self):
         authority = AsyncMock()
