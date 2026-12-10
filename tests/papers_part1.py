@@ -3711,7 +3711,9 @@ def test_editorial_revision_dispatches_for_all_generation_modes() -> None:
                     patch.object(papers, "_provider", new=author),
                     patch.object(papers, "_generate_long_draft", new=long_author),
                     patch.object(
-                        papers, "_save_work", new=_legacy_document_checkpoint_save(papers._save_work)
+                        papers,
+                        "_save_work",
+                        new=_legacy_document_checkpoint_save(papers._save_work),
                     ),
                     patch.object(papers, "_provider_structured", new=structured),
                     patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
