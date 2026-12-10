@@ -383,7 +383,8 @@ async def run() -> None:
             with ledger.transaction() as db:
                 job = "recipient-job"
                 db.execute(
-                    "INSERT INTO jobs VALUES (?,?,?,?,?)",
+                    "INSERT INTO jobs(session_id,workspace_id,project_id,status,process_epoch) "
+                    "VALUES (?,?,?,?,?)",
                     (
                         job,
                         ledger.workspace.workspace_id,

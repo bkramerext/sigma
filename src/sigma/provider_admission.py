@@ -13,7 +13,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass
-from decimal import ROUND_CEILING, Decimal
+from decimal import Decimal
 from typing import Literal
 
 from sigma import cloud_research, cloud_workspaces
@@ -21,7 +21,6 @@ from sigma.inference_adapter import AttemptReceipt, CredentialLease, InferenceBi
 from sigma.provider_accounting import Tariff, maximum_liability, usage_cost
 
 _ERROR = cloud_research.CloudResearchUnavailable
-_UNITS = Decimal(cloud_research.USD_UNITS)
 
 
 @dataclass(frozen=True)
@@ -45,6 +44,8 @@ class AdmissionPolicy:
     complete_billable_bounds: bool
     cost_scope: Literal["all_provider", "metered"] = "all_provider"
     session_generation: str = ""
+    project_relpath: str | None = None
+    job_kind: Literal["research", "auxiliary"] | None = None
 
 
 def _binding_json(binding: InferenceBinding) -> str:
@@ -62,7 +63,7 @@ def _digest(binding: InferenceBinding) -> str:
 def _units(amount: Decimal) -> int:
     if not amount.is_finite() or amount < 0:
         raise _ERROR("Invalid provider liability.")
-    return int((amount * _UNITS).to_integral_value(rounding=ROUND_CEILING))
+    return cloud_research._money_units(amount, upward=True)
 
 
 def _tariff_json(tariff: Tariff | None) -> str | None:
@@ -232,7 +233,8 @@ def reserve_intent(
     with cloud_research._transaction() as db:
         _schema(db)
         job = db.execute(
-            "SELECT workspace_id,project_id,status,process_epoch FROM jobs WHERE session_id=?",
+            "SELECT workspace_id,project_id,status,process_epoch,project_relpath,job_kind "
+            "FROM jobs WHERE session_id=?",
             (policy.job_id,),
         ).fetchone()
         if (
@@ -241,6 +243,11 @@ def reserve_intent(
             or job["project_id"] != binding.project
             or job["status"] != "running"
             or job["process_epoch"] != cloud_research._PROCESS_EPOCH
+            or (
+                policy.project_relpath is not None
+                and (not policy.project_relpath or job["project_relpath"] != policy.project_relpath)
+            )
+            or (policy.job_kind is not None and job["job_kind"] != policy.job_kind)
         ):
             raise _ERROR("Provider attempt has no active authorized job.")
         if (
@@ -349,7 +356,7 @@ def reserve_intent(
             ):
                 raise _ERROR("Sponsored provider allowance would be exceeded.")
         now = cloud_research._now()
-        sponsor_amount = float(Decimal(sponsor_units) / _UNITS)
+        sponsor_amount = sponsor_units / cloud_research.USD_UNITS
         db.execute(
             "INSERT INTO calls (call_id,session_id,workspace_id,amount_usd,status,"
             "token_reservation,input_tokens,output_tokens,created_at,updated_at,"
@@ -588,7 +595,7 @@ def finish_intent(binding: InferenceBinding, receipt: AttemptReceipt, claim_id: 
             (digest, units, incoming, outgoing, incoming + outgoing, conflict, binding.attempt_id),
         )
         sponsor_amount = (
-            float(Decimal(units) / _UNITS)
+            units / cloud_research.USD_UNITS
             if binding.funding == "sponsored" and units is not None
             else 0.0
         )

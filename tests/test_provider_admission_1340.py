@@ -42,7 +42,8 @@ class AdmissionTests(unittest.TestCase):
         with self.transaction() as db:
             db.execute(
                 "CREATE TABLE jobs (session_id TEXT PRIMARY KEY, workspace_id TEXT, "
-                "project_id TEXT,status TEXT,process_epoch TEXT)"
+                "project_id TEXT,status TEXT,process_epoch TEXT,"
+                "project_relpath TEXT NOT NULL DEFAULT '',job_kind TEXT NOT NULL DEFAULT 'research')"
             )
             db.execute(
                 "CREATE TABLE calls (call_id TEXT PRIMARY KEY,session_id TEXT,workspace_id TEXT,"
@@ -54,7 +55,8 @@ class AdmissionTests(unittest.TestCase):
                 "CREATE TABLE allowance_windows (workspace_id TEXT PRIMARY KEY,reset_at TEXT)"
             )
             db.execute(
-                "INSERT INTO jobs VALUES ('job','workspace','project','running',?)",
+                "INSERT INTO jobs(session_id,workspace_id,project_id,status,process_epoch) "
+                "VALUES ('job','workspace','project','running',?)",
                 (cloud_research._PROCESS_EPOCH,),
             )
         mocks = {

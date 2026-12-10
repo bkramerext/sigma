@@ -390,7 +390,8 @@ async def _integrated_paper(source: Path) -> None:
                 assert db.execute("SELECT COUNT(*) FROM calls").fetchone()[0] == 3
                 job = "recipient-job"
                 db.execute(
-                    "INSERT INTO jobs VALUES (?,?,?,?,?)",
+                    "INSERT INTO jobs(session_id,workspace_id,project_id,status,process_epoch) "
+                    "VALUES (?,?,?,?,?)",
                     (
                         job,
                         ledger.workspace.workspace_id,

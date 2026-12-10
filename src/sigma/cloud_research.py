@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -244,11 +244,29 @@ def _usd_units(value: Any) -> int:
         raise CloudResearchUnavailable("Cloud inference cost is invalid.") from exc
     if not amount.is_finite() or amount < 0:
         raise CloudResearchUnavailable("Cloud inference cost is invalid.")
-    return int((amount * USD_UNITS).to_integral_value(rounding=ROUND_CEILING))
+    return _money_units(amount, upward=True)
+
+
+def _money_units(value: Decimal, *, upward: bool) -> int:
+    """Exact integer nano-dollar conversion independent of Decimal context."""
+    if not isinstance(value, Decimal) or not value.is_finite() or value < 0:
+        raise CloudResearchUnavailable("Cloud inference cost is invalid.")
+    if value.is_zero():
+        return 0
+    if value.adjusted() > 10 or len(value.as_tuple().digits) > 128:
+        raise CloudResearchUnavailable("Cloud inference cost exceeds ledger bounds.")
+    if value.adjusted() < -9:
+        return int(upward)
+    numerator, denominator = value.as_integer_ratio()
+    whole, remainder = divmod(numerator * USD_UNITS, denominator)
+    units = whole + int(upward and remainder != 0)
+    if units > 2**63 - 1:
+        raise CloudResearchUnavailable("Cloud inference cost exceeds ledger bounds.")
+    return units
 
 
 def _ceiling_units(value: Decimal) -> int:
-    return int((value * USD_UNITS).to_integral_value(rounding=ROUND_FLOOR))
+    return _money_units(value, upward=False)
 
 
 def _call_amount_units(db: sqlite3.Connection, where: str, parameters: tuple[Any, ...] = ()) -> int:

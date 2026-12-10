@@ -8,7 +8,7 @@ held through intent commit. No selection from archived project history.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Literal
 from uuid import uuid4
@@ -19,6 +19,11 @@ from sigma.provider_admission import AdmissionPolicy
 from sigma.provider_lifecycle import BrowserAuthority, GeminiAttemptAuthority
 from sigma.provider_openai_authority import OpenAIAttemptAuthority
 from sigma.provider_pricing import reviewed_openai_bounds
+from sigma.provider_project_fence import (
+    ExecutionIdentity,
+    execution_locator,
+    project_admission_fence,
+)
 from sigma.provider_router import (
     SelectedProvider,
     SnapshotFence,
@@ -38,6 +43,8 @@ class AttemptRequest:
     token_limit: int
     cost_limit: Decimal | None
     cost_scope: Literal["all_provider", "metered"]
+    execution: ExecutionIdentity | None = None
+    attempt_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -57,7 +64,7 @@ def binding_for(
             browser.owner,
             request.project_id,
             request.operation_id,
-            uuid4().hex,
+            request.attempt_id or uuid4().hex,
             scope.connection_id,
             "vertex",
             "gemini",
@@ -74,7 +81,7 @@ def binding_for(
             browser.owner,
             request.project_id,
             request.operation_id,
-            uuid4().hex,
+            request.attempt_id or uuid4().hex,
             scope.connection_id,
             "openai",
             "chatgpt",
@@ -90,7 +97,7 @@ def binding_for(
         browser.owner,
         request.project_id,
         request.operation_id,
-        uuid4().hex,
+        request.attempt_id or uuid4().hex,
         scope.connection_id,
         "openai",
         "chatgpt_sponsored",
@@ -101,6 +108,7 @@ def binding_for(
         scope.authorization_generation,
         selected.model,
         selected.effort,
+        openai_mode="api_key",
     )
 
 
@@ -138,8 +146,23 @@ class RouteResolver:
         )
 
     async def route(self, request: AttemptRequest) -> AdmittedRoute:
+        if request.execution is None:
+            raise projects.ProjectError("Verified project execution identity is required.")
         selection = await self.selection(request.project_id, request.project_path)
         binding = binding_for(self.browser, selection, request)
+        execution = request.execution
+        if execution.kind == "session" and (
+            execution.run_id != request.operation_id or execution.run_id != request.job_id
+        ):
+            raise projects.ProjectError("Research operation and job identity changed.")
+        # Capture the canonical project locator before the provider/role fence.
+        # Revalidate it under the actual project lock at intent time.
+        locator = execution_locator(self.browser, request.project_path)
+
+        def project_fence():
+            return project_admission_fence(
+                self.browser, request.project_id, request.project_path, execution, locator
+            )
 
         def policy(wire: WireAdmission, principal: cloud_auth.Principal) -> AdmissionPolicy:
             if wire.binding != binding:
@@ -153,13 +176,17 @@ class RouteResolver:
                 or result.cost_scope != request.cost_scope
             ):
                 raise projects.ProjectError("Provider budget policy changed.")
-            return result
+            return replace(
+                result,
+                project_relpath=locator,
+                job_kind="research" if execution.kind == "session" else "auxiliary",
+            )
 
         authority: AttemptAuthority
         if binding.family == "vertex":
-            authority = GeminiAttemptAuthority(self.browser, policy)
+            authority = GeminiAttemptAuthority(self.browser, policy, project_fence=project_fence)
         else:
-            authority = OpenAIAttemptAuthority(self.browser, policy)
+            authority = OpenAIAttemptAuthority(self.browser, policy, project_fence=project_fence)
         return AdmittedRoute(binding, authority)
 
 

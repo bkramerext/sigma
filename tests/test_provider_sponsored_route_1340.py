@@ -1,0 +1,254 @@
+"""Offline actual signed-in sponsored selection, route and claim regressions."""
+
+import hashlib
+import os
+import tempfile
+import time
+import unittest
+from dataclasses import replace
+from decimal import Decimal, localcontext
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+from sigma import (
+    cloud_auth,
+    cloud_research,
+    cloud_workspaces,
+    login_sessions,
+    openai_connection,
+    project_collaboration,
+    projects,
+)
+from sigma.inference_adapter import AttemptReceipt, CredentialLease, UsageObservation, WireAdmission
+from sigma.provider_admission import _binding_json, _units, historical_binding
+from sigma.provider_catalog_cache import CatalogCache
+from sigma.provider_inventory import make_snapshot_fence, opaque_connection_id
+from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_project_fence import ExecutionIdentity, execution_locator
+from sigma.provider_resolver import AttemptRequest, RouteResolver, reviewed_policy
+from sigma.provider_router import VerifiedSession, _authorized, _inventory
+from sigma.provider_settings import ProviderSettings
+
+
+class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        env = patch.dict(
+            os.environ,
+            {
+                "SIGMA_CLOUD_AUTH_ENABLED": "1",
+                "SIGMA_CLOUD_AUTH_LOCAL": "1",
+                "SIGMA_CLOUD_AUTH_HOME": str(root / "auth"),
+                "SIGMA_CLOUD_PUBLIC_ORIGIN": "http://localhost:9999",
+                "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL": "admin@example.invalid",
+                "SIGMA_CLOUD_SPONSORED_ENABLED": "1",
+                "SIGMA_CLOUD_INFERENCE_PROVIDER": "api_key",
+                "SIGMA_CLOUD_OPENAI_API_KEY": "fixture-provider-key-123456789",
+                "SIGMA_CLOUD_GLOBAL_SPEND_CEILING_USD": "10",
+                "SIGMA_CLOUD_USER_SPEND_CEILING_USD": "5",
+                "SIGMA_CLOUD_USER_TOKEN_BUDGET": "1000000",
+                "SIGMA_MOCK_AUTH": "0",
+                "SIGMA_AUTH_HOME": str(root / "credential-store"),
+            },
+            clear=True,
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        self.raw = uuid4().hex
+        self.owner = "signed-in-owner"
+        self.email = "member@example.invalid"
+        cfg = cloud_auth.config()
+        assert cfg.database is not None and not cfg.error
+        with cloud_auth._db(cfg) as db:
+            db.execute(
+                "INSERT INTO grants(kind,value,role,active,updated_at) VALUES ('email',?,'member',1,?)",
+                (self.email, cloud_auth._now()),
+            )
+            login_sessions.issue(
+                db, self.raw, self.owner, self.email, cloud_auth._now(), persistent=True
+            )
+        self.browser = BrowserAuthority.verify(self.raw)
+        self.principal = cloud_auth.resolve_session(self.raw)
+        assert self.principal is not None
+        workspace = cloud_workspaces.Workspace(
+            "workspace", "owner-hash", root, self.email, self.owner
+        )
+        token = cloud_workspaces.bind_workspace(workspace)
+        self.addCleanup(cloud_workspaces.reset, token)
+        for target, name, value in (
+            (cloud_auth, "current_principal", self.principal),
+            (cloud_workspaces, "storage_root", root),
+        ):
+            fixture = patch.object(target, name, return_value=value)
+            fixture.start()
+            self.addCleanup(fixture.stop)
+        key = hashlib.sha256(
+            ("api_key" + os.environ["SIGMA_CLOUD_OPENAI_API_KEY"]).encode()
+        ).hexdigest()
+        state = openai_connection._CredentialState(
+            result={"status": "connected", "checked_at": "fixture", "ttl_seconds": 300},
+            checked_at=time.monotonic(),
+            known={"gpt-6.1-sol"},
+            last_verified_at=time.monotonic(),
+        )
+        cache = patch.dict(openai_connection._credential_states, {key: state}, clear=True)
+        cache.start()
+        self.addCleanup(cache.stop)
+        network = patch.object(
+            openai_connection, "_check", side_effect=AssertionError("No provider network call")
+        )
+        network.start()
+        self.addCleanup(network.stop)
+        self.view = projects.initialize_project(root / "fixture.sigma", "Fixture", "Question")
+        project_collaboration.register_owner(self.view)
+        self.run_id = str(uuid4())
+        project_collaboration.reserve_execution_run(
+            self.view.path, "session", self.run_id, 0, model="gpt-6.1-sol", thinking="high"
+        )
+        project_collaboration.note_execution_artifact_author(
+            self.view.path, "session", self.run_id, self.run_id
+        )
+        locator = execution_locator(self.browser, self.view.path)
+        with cloud_research._transaction() as db:
+            now = cloud_research._now()
+            db.execute(
+                "INSERT INTO jobs(session_id,workspace_id,project_id,idempotency_key,"
+                "status,created_at,updated_at,project_relpath,process_epoch,job_kind)"
+                " VALUES(?,?,?,?,'running',?,?,?,?,'research')",
+                (
+                    self.run_id,
+                    "workspace",
+                    self.view.project.id,
+                    "fixture",
+                    now,
+                    now,
+                    locator,
+                    cloud_research._PROCESS_EPOCH,
+                ),
+            )
+        self.store = ProviderSettings(root / "settings.sqlite")
+        self.snapshot = make_snapshot_fence(self.browser, CatalogCache())
+        self.session = VerifiedSession(self.owner, self.browser.generation)
+        self.connection = opaque_connection_id(
+            self.owner, "chatgpt_sponsored", "cloud_service_api_key:owner-hash"
+        )
+        self.resolver = RouteResolver(
+            self.browser,
+            self.store,
+            self.snapshot,
+            lambda request, wire, principal: reviewed_policy(
+                self.browser, request, wire, principal
+            ),
+        )
+        self.request = AttemptRequest(
+            self.view.project.id,
+            self.view.path,
+            self.run_id,
+            self.run_id,
+            10,
+            100000,
+            Decimal("0.25"),
+            "metered",
+            ExecutionIdentity("session", self.run_id),
+        )
+
+    async def select(self):
+        async with self.snapshot(self.session, self.connection) as snapshot:
+            inventory = _inventory(self.store, self.session, snapshot)
+            self.assertEqual(inventory["effective_connection_id"], self.connection)
+            assert snapshot.scope is not None
+            capability, evidence = next(
+                pair for pair in snapshot.models if pair[0].model_id == "gpt-6.1-sol"
+            )
+            result = self.store.mutate(
+                self.owner,
+                self.browser.generation,
+                str(uuid4()),
+                action="preference",
+                expected_revision="0",
+                connection_id=self.connection,
+                model_id="gpt-6.1-sol",
+                thinking_id="high",
+                verified_connections=_authorized(snapshot),
+                current_scope=snapshot.scope,
+                capability=capability,
+                evidence=evidence,
+            )
+            self.assertEqual(result["status"], "applied")
+        return await self.resolver.route(self.request)
+
+    def wire(self, binding):
+        body = b'{"model":"gpt-6.1-sol","max_output_tokens":50}'
+        return WireAdmission(binding, hashlib.sha256(body).hexdigest(), len(body), 50, body)
+
+    async def test_wrong_token_mode_owner_and_revoke_before_claim(self):
+        route = await self.select()
+        lease = await route.authority.resolve(route.binding)
+        for credentials in (
+            {**lease.credential, "token": "different-token"},
+            {**lease.credential, "mode": "chatgpt"},
+        ):
+            with self.assertRaises(projects.ProjectError):
+                await route.authority.before_dispatch(
+                    self.wire(route.binding), CredentialLease(route.binding, credentials), "claim"
+                )
+        with self.assertRaises(projects.ProjectError):
+            await route.authority.resolve(replace(route.binding, owner="different-owner"))
+        with (
+            patch.dict(os.environ, {"SIGMA_CLOUD_INFERENCE_PROVIDER": "chatgpt"}),
+            self.assertRaises(projects.ProjectError),
+        ):
+            await route.authority.before_dispatch(self.wire(route.binding), lease, "claim")
+        with cloud_auth._db(cloud_auth.config()) as db:
+            db.execute("DELETE FROM sessions WHERE subject=?", (self.owner,))
+        with self.assertRaises(projects.ProjectError):
+            await route.authority.before_dispatch(self.wire(route.binding), lease, "claim")
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
+    async def test_claim_then_logout_settlement_exact_under_low_decimal_precision(self):
+        route = await self.select()
+        lease = await route.authority.resolve(route.binding)
+        with localcontext() as context:
+            context.prec = 2
+            await route.authority.before_dispatch(self.wire(route.binding), lease, "claim")
+        with cloud_research._transaction() as db:
+            row = db.execute("SELECT held_units FROM provider_attempts_v1").fetchone()
+            assert row is not None
+            expected = (self.wire(route.binding).body_bytes + 8192) * 2500 + 50 * 10000
+            self.assertEqual(row["held_units"], expected)
+        with cloud_auth._db(cloud_auth.config()) as db:
+            db.execute("DELETE FROM sessions WHERE subject=?", (self.owner,))
+        with localcontext() as context:
+            context.prec = 2
+            await route.authority.finish(
+                route.binding,
+                AttemptReceipt("terminal", UsageObservation(123, 17, 2, 0), 200),
+                "claim",
+            )
+        with cloud_research._transaction() as db:
+            row = db.execute("SELECT state,charged_units FROM provider_attempts_v1").fetchone()
+            assert row is not None
+            self.assertEqual(row["state"], "settled")
+            self.assertEqual(row["charged_units"], 121 * 2500 + 2 * 100 + 17 * 10000)
+        self.assertEqual(historical_binding(route.binding.attempt_id), route.binding)
+        self.assertIn('"openai_mode":"api_key"', _binding_json(route.binding))
+        self.assertNotIn("openai_mode", _binding_json(replace(route.binding, openai_mode=None)))
+
+
+class MoneyUnitsTests(unittest.TestCase):
+    def test_exact_rounding_both_directions(self):
+        with localcontext() as context:
+            context.prec = 2
+            self.assertEqual(_units(Decimal("0.1234567891")), 123456790)
+            self.assertEqual(cloud_research._ceiling_units(Decimal("0.1234567891")), 123456789)
+            self.assertEqual(cloud_research._usd_units(Decimal("0.1234567891")), 123456790)
+            self.assertEqual(_units(Decimal("1e-99999")), 1)
+            self.assertEqual(cloud_research._ceiling_units(Decimal("1e-99999")), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
