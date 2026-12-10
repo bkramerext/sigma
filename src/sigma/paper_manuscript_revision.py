@@ -461,8 +461,10 @@ def project(
     def apply(candidate, identifier, block):
         old = by_id[identifier]
         heading, paragraphs = block["heading"], block["paragraphs"]
-        if not allow_heading_changes and heading != old["heading"] and not (
-            identifier == "methods" and not paragraphs and "problem_framing" in by_id
+        if (
+            not allow_heading_changes
+            and heading != old["heading"]
+            and not (identifier == "methods" and not paragraphs and "problem_framing" in by_id)
         ):
             raise ValueError("Grouped revision cannot rename existing headings.")
         if any(not text.strip() for text in paragraphs) or (

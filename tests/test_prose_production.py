@@ -708,7 +708,16 @@ class ManuscriptProtocolTests(unittest.IsolatedAsyncioTestCase):
                 }
                 is_b = True
 
-                async def provider(name, packet, prompt, model, usage):
+                async def provider(
+                    name,
+                    packet,
+                    prompt,
+                    model,
+                    usage,
+                    *,
+                    edits=edits,
+                    original_defects=original_defects,
+                ):
                     nonlocal is_b
                     self.calls.append(name)
                     if model is m.ManuscriptEdits:
