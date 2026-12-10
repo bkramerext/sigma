@@ -1,0 +1,68 @@
+name: Mixed provider portability acceptance
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/mixed-provider-acceptance.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/mixed-provider-acceptance.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mixed-provider-acceptance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portability:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install locked dependencies
+        run: SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
+      - name: Execute existing domain portability baselines offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+            PATH="$PATH" HOME="$HOME" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
+            SIGMA_REFERENCE_COMPILATION_ENABLED=false \
+            "$PWD/.venv/bin/python" tests/mixed_provider_acceptance_1341.py baseline
+      - name: Execute actual mixed adapter sequence offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f src/sigma/inference_adapter.py || ! -f src/sigma/inference_vertex.py || ! -f src/sigma/provider_routing.py ]]; then
+            echo "::warning::Mixed adapter evidence BLOCKED: B1/B4 not in this checkout. No mixed-provider acceptance claimed."
+            echo "## Mixed adapter tier: BLOCKED (missing B1/B4)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+            PATH="$PATH" HOME="$HOME" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
+            SIGMA_REFERENCE_COMPILATION_ENABLED=false \
+            "$PWD/.venv/bin/python" tests/mixed_provider_acceptance_1341.py adapter
+          echo "## Mixed adapter tier: executed; not domain integration acceptance" >> "$GITHUB_STEP_SUMMARY"
