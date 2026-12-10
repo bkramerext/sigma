@@ -4216,7 +4216,7 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
                         progress=_notice,
                         editorial_attention="local"
                         if _editorial_failure == "local provider"
-                        else None,
+                        else "document",
                     )
                 )
                 proof_wait = asyncio.create_task(_started.wait())
@@ -4270,7 +4270,11 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
 
                     with patch.object(papers, "_revise_paper_manuscript", new=stop_before_fallback):
                         try:
-                            asyncio.run(papers.generate(path, identity, view.project.id))
+                            asyncio.run(
+                                papers.generate(
+                                    path, identity, view.project.id, editorial_attention="document"
+                                )
+                            )
                         except asyncio.CancelledError:
                             pass
                         else:
@@ -4284,9 +4288,7 @@ def test_optional_paper_stages_publish_after_editorial_failure_and_active_skip()
             assert cancelled.is_set()
             assert "validation" in seen and "compile" in seen
             assert record["generation"]["optional_stages"] == {
-                "editorial_revision": "failed"
-                if editorial_failure == "local provider"
-                else "skipped",
+                "editorial_revision": "failed",
                 "proofreading": "skipped",
                 "scoring": "skipped",
             }
@@ -4368,6 +4370,7 @@ def test_failed_diagnosis_checkpoint_resumes_without_rewriting() -> None:
                             credential["identity"],
                             view.project.id,
                             automatically_score_paper=False,
+                            editorial_attention="document",
                         )
                     )
                 except asyncio.CancelledError:

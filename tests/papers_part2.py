@@ -6222,7 +6222,14 @@ def _assert_optional_visual_tex_failure(figure_mode: str) -> None:
             mock_pdf_inspection(),
         ):
             try:
-                asyncio.run(papers.generate(str(path), credential["identity"], view.project.id))
+                asyncio.run(
+                    papers.generate(
+                        str(path),
+                        credential["identity"],
+                        view.project.id,
+                        editorial_attention="document",
+                    )
+                )
             except ProjectError as exc:
                 assert "PDF compilation failed after editorial acceptance" in str(exc)
             else:
