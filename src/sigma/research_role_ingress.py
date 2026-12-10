@@ -303,17 +303,13 @@ async def dispatch_saved_role(
     except ModelConnectionError as exc:
         if isinstance(exc.__cause__, (TimeoutError, httpx2.TimeoutException)):
             raise ProjectError("Research provider timed out; no role was accepted.") from None
-        raise ProjectError(
-            "Research provider connection failed; no role was accepted."
-        ) from None
+        raise ProjectError("Research provider connection failed; no role was accepted.") from None
     except ModelHTTPError:
         raise ProjectError(
             "Research provider rejected the request; no role was accepted."
         ) from None
     except (httpx.HTTPError, httpx2.HTTPError):
-        raise ProjectError(
-            "Research provider connection failed; no role was accepted."
-        ) from None
+        raise ProjectError("Research provider connection failed; no role was accepted.") from None
     except UnexpectedModelBehavior:
         raise ProjectError(
             "Research provider returned invalid output; no role was accepted."

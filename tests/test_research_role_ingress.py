@@ -126,7 +126,9 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
                 payload = json.loads(request.content)
                 self.assertNotIn(first.connection_id, request.content.decode())
                 self.assertIn(investigation(1)["claim"], request.content.decode())
-                self.assertEqual(payload["generationConfig"]["responseMimeType"], "application/json")
+                self.assertEqual(
+                    payload["generationConfig"]["responseMimeType"], "application/json"
+                )
                 self.assertIn("systemInstruction", payload)
                 wires.append(payload)
                 return httpx2.Response(
@@ -153,9 +155,7 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
                     },
                 )
 
-            self.assertEqual(
-                kwargs["json_schema"], rs._role_wire_schema("skeptic", review_context)
-            )
+            self.assertEqual(kwargs["json_schema"], rs._role_wire_schema("skeptic", review_context))
             return await dispatch_vertex_raw(
                 binding, **kwargs, transport=httpx2.MockTransport(handler)
             )
@@ -210,7 +210,9 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(reviewed.usage.invalid)
             self.assertEqual(reviewed.usage, authorities[1].finish.await_args.args[1].usage)
             self.assertIsNone(reviewed.transcript_accepted_response_digest)
-            self.assertEqual(reviewed.observation.claim_id, authorities[1].finish.await_args.args[2])
+            self.assertEqual(
+                reviewed.observation.claim_id, authorities[1].finish.await_args.args[2]
+            )
             with self.assertRaisesRegex(ProjectError, "checkpoint changed"):
                 await ingress.dispatch_saved_role(
                     view.path,
