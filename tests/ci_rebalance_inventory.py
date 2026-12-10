@@ -30,6 +30,24 @@ def _read(path: str) -> str:
     return (ROOT / path).read_text(encoding="utf-8")
 
 
+def _restore_mailbox_push_filter(text: str) -> str:
+    # #1366: reverse only the approved six-mailbox push filter, leaving
+    # pull_request, manual dispatch and all job definitions byte-identical.
+    return _replace_once(
+        text,
+        "    branches: [main]\n"
+        "    # Mailbox-only direct pushes contain no implementation changes. PRs still run every check.\n"
+        "    paths-ignore:\n"
+        "      - 'messages/blue.txt'\n"
+        "      - 'messages/cyan.txt'\n"
+        "      - 'messages/green.txt'\n"
+        "      - 'messages/magenta.txt'\n"
+        "      - 'messages/red.txt'\n"
+        "      - 'messages/yellow.txt'\n",
+        "    branches: [main]\n",
+    )
+
+
 def _restore_workflow(text: str, kind: str, inventory: dict) -> str:
     seen_owners = set()
     seen_timing = set()
@@ -140,7 +158,7 @@ def check_ci_rebalance_inventory() -> None:
     ):
         # #1108: pin the reviewed production dispatch and independently
         # reverse the complete preserved serial recipe to the original baseline.
-        production = _read(path)
+        production = _restore_mailbox_push_filter(_read(path))
         if kind == "core":
             # #752: reverse exactly the authorized additional mandatory step,
             # preserving the reviewed parallel activation digest and baseline.
@@ -165,7 +183,8 @@ def check_ci_rebalance_inventory() -> None:
         serial_path = f"tests/ci_{kind}_serial_workflow.yml"
         original = _restore_workflow(_read(serial_path), kind, inventory)
         assert _blob_digest(original) == inventory["baseline"][kind], kind
-    assert _blob_digest(_read(".github/workflows/ruff.yml")) == inventory["baseline"]["ruff"]
+    ruff = _restore_mailbox_push_filter(_read(".github/workflows/ruff.yml"))
+    assert _blob_digest(ruff) == inventory["baseline"]["ruff"]
     # #1100: reverse the two normal owner changes before earlier rounds.
     tooling = _read("src/sigma/tooling.py")
     # #1246: reverse exactly the new audit test and its shard-1 ownership.
