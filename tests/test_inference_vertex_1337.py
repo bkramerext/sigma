@@ -274,6 +274,62 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.last_receipt.usage.input_tokens)
         self.assertIsNone(self.last_receipt.usage.output_tokens)
 
+    async def test_plain_text_and_system_instruction(self):
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, {"access_token": "synthetic"})
+        capability = replace(CAPABILITY, supports_text=True)
+        instruction = "Return only the public conclusion."
+
+        async def handle(request):
+            body = json.loads(request.content)
+            config = body["generationConfig"]
+            self.assertNotIn("responseSchema", config)
+            self.assertNotIn("responseJsonSchema", config)
+            self.assertIn(config.get("responseMimeType"), (None, "text/plain"))
+            self.assertEqual(body["systemInstruction"]["parts"], [{"text": instruction}])
+            self.assertNotIn(instruction, json.dumps(body["contents"]))
+            self.assertEqual(authority.before_dispatch.await_args.args[0].body, request.content)
+            return httpx2.Response(
+                200,
+                json={
+                    "responseId": "plain-receipt",
+                    "modelVersion": BINDING.model,
+                    "candidates": [
+                        {
+                            "content": {"role": "model", "parts": [{"text": "Public conclusion."}]},
+                            "finishReason": "STOP",
+                        }
+                    ],
+                },
+            )
+
+        result = await dispatch_vertex(
+            BINDING,
+            capability=capability,
+            messages=semantic_messages(HISTORY),
+            schema=None,
+            limits=LIMITS,
+            authority=authority,
+            system_instruction=instruction,
+            transport=httpx2.MockTransport(handle),
+        )
+        self.assertEqual(result, "Public conclusion.")
+        authority.finish.assert_awaited_once()
+
+    async def test_plain_text_capability_denied_before_resolution(self):
+        authority = AsyncMock()
+        with self.assertRaises(ProjectError):
+            await dispatch_vertex(
+                BINDING,
+                capability=CAPABILITY,
+                messages=semantic_messages(HISTORY),
+                schema=None,
+                limits=LIMITS,
+                authority=authority,
+            )
+        authority.resolve.assert_not_awaited()
+        authority.before_dispatch.assert_not_awaited()
+
     async def test_vertex_single_deadline(self):
         authority = AsyncMock()
         limits = replace(LIMITS, timeout_seconds=1.5)

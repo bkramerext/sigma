@@ -12,7 +12,7 @@ import json
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, replace
-from typing import TypeVar
+from typing import TypeVar, overload
 from uuid import uuid4
 
 import httpx2
@@ -21,7 +21,7 @@ from google.oauth2.credentials import Credentials
 from pydantic import BaseModel
 from pydantic_ai import ModelRequest, ModelResponse, TextPart
 from pydantic_ai.direct import model_request, model_request_stream
-from pydantic_ai.messages import ModelMessage, ThinkingPart
+from pydantic_ai.messages import ModelMessage, SystemPromptPart, ThinkingPart
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.google import GoogleModel, GoogleModelSettings
 from pydantic_ai.output import OutputObjectDefinition
@@ -59,8 +59,12 @@ class VertexCapability:
     thinking_level: str
     response_models: tuple[str, ...]
     supports_stream: bool
+    supports_text: bool = False
+    supports_structured: bool = True
 
-    def validate(self, binding: InferenceBinding, stream: bool) -> ThinkingLevel:
+    def validate(
+        self, binding: InferenceBinding, stream: bool, *, structured: bool = True
+    ) -> ThinkingLevel:
         if (
             binding.family != "vertex"
             or self.connection_id != binding.connection_id
@@ -69,6 +73,8 @@ class VertexCapability:
             or self.effort != binding.effort
             or not self.response_models
             or (stream and not self.supports_stream)
+            or (structured and not self.supports_structured)
+            or (not structured and not self.supports_text)
         ):
             raise ProjectError("Unsupported Vertex model or thinking selection.")
         if self.thinking_level not in {"MINIMAL", "LOW", "MEDIUM", "HIGH"}:
@@ -141,6 +147,8 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         token: str,
         inner: httpx2.AsyncBaseTransport,
         claim_id: str,
+        structured: bool,
+        system_instruction: str | None,
     ) -> None:
         self.binding = binding
         self.lease = lease
@@ -151,6 +159,8 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         self.token = token
         self.inner = inner
         self.claim_id = claim_id
+        self.structured = structured
+        self.system_instruction = system_instruction
         self.admission_started = False
         self.status: int | None = None
         self.body = bytearray()
@@ -186,12 +196,22 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         config = body.get("generationConfig", {})
         thinking = config.get("thinkingConfig", {})
         levels = [thinking[k] for k in ("thinkingLevel", "thinking_level") if k in thinking]
+        wire_schema = config.get("responseJsonSchema") or config.get("responseSchema")
+        mime = config.get("responseMimeType")
+        system = body.get("systemInstruction")
+        if self.system_instruction is not None:
+            if not isinstance(system, dict) or system.get("parts") != [
+                {"text": self.system_instruction}
+            ]:
+                raise ProjectError("Vertex system instruction wire changed.")
+        elif system:
+            raise ProjectError("Unexpected Vertex system instruction.")
         if (
             levels != [self.capability.thinking_level]
             or {"thinkingBudget", "thinking_budget"} & thinking.keys()
             or config.get("maxOutputTokens") != self.limits.output_tokens
-            or config.get("responseMimeType") != "application/json"
-            or not (config.get("responseJsonSchema") or config.get("responseSchema"))
+            or (self.structured and (mime != "application/json" or not wire_schema))
+            or (not self.structured and (mime not in (None, "text/plain") or wire_schema))
             or body.get("tools")
         ):
             raise ProjectError("Vertex SDK wire policy changed.")
@@ -338,6 +358,7 @@ def _text(response: ModelResponse) -> str:
     return "".join(part.content for part in response.parts if isinstance(part, TextPart))
 
 
+@overload
 async def dispatch_vertex(
     binding: InferenceBinding,
     *,
@@ -349,9 +370,46 @@ async def dispatch_vertex(
     stream: bool = False,
     on_text_delta: Callable[[str], None] | None = None,
     transport: httpx2.AsyncBaseTransport | None = None,
-) -> T:
+    system_instruction: str | None = None,
+) -> T: ...
+
+
+@overload
+async def dispatch_vertex(
+    binding: InferenceBinding,
+    *,
+    capability: VertexCapability,
+    messages: Sequence[ModelMessage],
+    schema: None,
+    limits: Limits,
+    authority: AttemptAuthority,
+    stream: bool = False,
+    on_text_delta: Callable[[str], None] | None = None,
+    transport: httpx2.AsyncBaseTransport | None = None,
+    system_instruction: str | None = None,
+) -> str: ...
+
+
+async def dispatch_vertex(
+    binding: InferenceBinding,
+    *,
+    capability: VertexCapability,
+    messages: Sequence[ModelMessage],
+    schema: type[T] | None,
+    limits: Limits,
+    authority: AttemptAuthority,
+    stream: bool = False,
+    on_text_delta: Callable[[str], None] | None = None,
+    transport: httpx2.AsyncBaseTransport | None = None,
+    system_instruction: str | None = None,
+) -> T | str:
     """One physical Vertex attempt, settling independent wire usage before validation."""
-    thinking = capability.validate(binding, stream)
+    thinking = capability.validate(binding, stream, structured=schema is not None)
+    if system_instruction is not None and not system_instruction.strip():
+        raise ProjectError("Empty Vertex system instruction.")
+    request_messages = list(messages)
+    if system_instruction is not None:
+        request_messages.insert(0, ModelRequest(parts=[SystemPromptPart(system_instruction)]))
     deadline = asyncio.get_running_loop().time() + limits.timeout_seconds
     claim_id = uuid4().hex
     async with asyncio.timeout_at(deadline):
@@ -361,7 +419,17 @@ async def dispatch_vertex(
         raise ProjectError("Vertex credential unavailable.")
     inner = transport or httpx2.AsyncHTTPTransport(retries=0, trust_env=False)
     capture = _GuardedTransport(
-        binding, lease, authority, limits, capability, stream, token, inner, claim_id
+        binding,
+        lease,
+        authority,
+        limits,
+        capability,
+        stream,
+        token,
+        inner,
+        claim_id,
+        schema is not None,
+        system_instruction,
     )
     response: ModelResponse
     try:
@@ -387,16 +455,20 @@ async def dispatch_vertex(
                 google_thinking_config={"thinking_level": thinking},
                 max_retries=0,
             )
-            parameters = ModelRequestParameters(
-                output_mode="native",
-                output_object=OutputObjectDefinition(
-                    json_schema=schema.model_json_schema(), name=schema.__name__
-                ),
+            parameters = (
+                ModelRequestParameters(
+                    output_mode="native",
+                    output_object=OutputObjectDefinition(
+                        json_schema=schema.model_json_schema(), name=schema.__name__
+                    ),
+                )
+                if schema is not None
+                else ModelRequestParameters()
             )
             if stream:
                 async with model_request_stream(
                     model,
-                    messages,
+                    request_messages,
                     model_settings=settings,
                     model_request_parameters=parameters,
                     instrument=False,
@@ -413,7 +485,7 @@ async def dispatch_vertex(
             else:
                 response = await model_request(
                     model,
-                    messages,
+                    request_messages,
                     model_settings=settings,
                     model_request_parameters=parameters,
                     instrument=False,
@@ -430,4 +502,7 @@ async def dispatch_vertex(
         or response.finish_reason != "stop"
     ):
         raise ProjectError("Vertex response did not complete for the selected model.")
-    return schema.model_validate_json(_text(response))
+    text = _text(response)
+    if not text.strip():
+        raise ProjectError("Vertex response is empty.")
+    return schema.model_validate_json(text) if schema is not None else text
