@@ -82,7 +82,8 @@ def inventory_dto(
     *,
     owner: str,
     options: tuple[ConnectionOption, ...],
-    selection: Selection,
+    requested: str | None,
+    last_selected: dict[Kind, str],
     revision: str,
     sponsor_eligible: bool,
     force_sponsored: bool = False,
@@ -90,29 +91,14 @@ def inventory_dto(
     """Version-one shape, deliberately without the production activation marker."""
     if not revision:
         raise ValueError("Invalid inventory projection")
-    checked = resolve_selection(
+    selection = resolve_selection(
         owner=owner,
         options=options,
-        requested=selection.requested,
-        last_selected={},
+        requested=requested,
+        last_selected=last_selected,
         sponsor_eligible=sponsor_eligible,
         force_sponsored=force_sponsored,
     )
-    if selection.requested is not None and selection != checked:
-        raise ValueError("Invalid explicit selection projection")
-    if selection.requested is None and selection.effective is not None:
-        actual = next((o for o in options if o.connection_id == selection.effective), None)
-        preferred = next((o for o in options if o.connection_id == checked.effective), None)
-        if (
-            actual is None
-            or preferred is None
-            or actual.kind != preferred.kind
-            or not actual.authorized
-            or actual.health != "available"
-        ):
-            raise ValueError("Invalid automatic selection projection")
-    elif selection.requested is None and selection != checked:
-        raise ValueError("Invalid disconnected selection projection")
     connections = []
     for option in options:
         available = (
@@ -153,7 +139,49 @@ class ReviewedCapability:
 
 
 @dataclass(frozen=True)
+class CatalogScope:
+    """Credential-free identity of a reviewed catalog, not a dispatch binding."""
+
+    owner: str
+    connection_id: str
+    family: str
+    inference_principal: str
+    billing_project: str | None
+    location: str | None
+    authorization_generation: str
+    capability_revision: str
+
+    def __post_init__(self) -> None:
+        if (
+            not all(
+                isinstance(value, str) and 0 < len(value) <= 512
+                for value in (
+                    self.owner,
+                    self.connection_id,
+                    self.inference_principal,
+                    self.authorization_generation,
+                    self.capability_revision,
+                )
+            )
+            or self.family not in ("openai", "vertex")
+            or (
+                self.family == "vertex"
+                and not all(
+                    isinstance(value, str) and 0 < len(value) <= 512
+                    for value in (self.billing_project, self.location)
+                )
+            )
+            or (
+                self.family == "openai"
+                and (self.billing_project is not None or self.location is not None)
+            )
+        ):
+            raise ValueError("Invalid catalog scope")
+
+
+@dataclass(frozen=True)
 class ModelEvidence:
+    scope: CatalogScope
     model_id: str
     advertised: bool
     access_verified: bool
@@ -161,11 +189,21 @@ class ModelEvidence:
 
 
 def model_availability(
-    capability: ReviewedCapability, evidence: ModelEvidence, *, require_streaming: bool
+    capability: ReviewedCapability,
+    evidence: ModelEvidence,
+    *,
+    scope: CatalogScope,
+    require_streaming: bool,
 ) -> Availability:
     """Discovery is not an inference probe or a grant of dispatch authority."""
+    effort_ids = [key for key, _ in capability.efforts]
     if (
-        capability.model_id != evidence.model_id
+        evidence.scope != scope
+        or not capability.model_id
+        or capability.model_id != evidence.model_id
+        or evidence.health not in ("available", "unavailable", "temporarily_throttled")
+        or len(effort_ids) != len(set(effort_ids))
+        or any(not key or not label for key, label in capability.efforts)
         or not capability.structured_output
         or (require_streaming and not capability.streaming)
         or not capability.efforts
@@ -186,12 +224,13 @@ def validate_choice(
     model_id: str,
     effort: str,
     *,
+    scope: CatalogScope,
     require_streaming: bool,
 ) -> None:
     if (
         model_id != capability.model_id
         or effort not in {identifier for identifier, _ in capability.efforts}
-        or model_availability(capability, evidence, require_streaming=require_streaming)
+        or model_availability(capability, evidence, scope=scope, require_streaming=require_streaming)
         != "available"
     ):
         raise ValueError("Selected model or Thinking level is not verified available")
@@ -199,7 +238,7 @@ def validate_choice(
 
 def catalog_dto(
     *,
-    connection_id: str,
+    scope: CatalogScope,
     revision: str,
     models: tuple[tuple[ReviewedCapability, ModelEvidence], ...],
     selected_model_id: str | None,
@@ -208,8 +247,7 @@ def catalog_dto(
 ) -> dict:
     """Project reviewed metadata, preserving unavailable historical preferences."""
     if (
-        not connection_id
-        or not revision
+        not revision
         or len(models) > 512
         or (selected_model_id is None) != (selected_thinking_id is None)
     ):
@@ -222,6 +260,7 @@ def catalog_dto(
             not capability.model_id
             or capability.model_id in seen
             or capability.model_id != evidence.model_id
+            or evidence.scope != scope
             or len(ids) != len(set(ids))
             or any(not key or not label for key, label in capability.efforts)
             or evidence.health not in ("available", "unavailable", "temporarily_throttled")
@@ -233,14 +272,14 @@ def catalog_dto(
             "label": capability.label,
             "efforts": [{"id": key, "label": label} for key, label in capability.efforts],
             "availability": model_availability(
-                capability, evidence, require_streaming=require_streaming
+                capability, evidence, scope=scope, require_streaming=require_streaming
             ),
         }
         if capability.relative_cost in ("$", "$$", "$$$"):
             row["relative_cost"] = capability.relative_cost
         rows.append(row)
     return {
-        "connection_id": connection_id,
+        "connection_id": scope.connection_id,
         "revision": revision,
         "models": rows,
         "selected_model_id": selected_model_id,

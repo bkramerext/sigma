@@ -59,3 +59,30 @@ does not publish invalidated results. No network loader is implemented.
 Unknown child tariffs now reject maximum liability; malformed usage flagged
 by B1 must be passed as invalid_usage (pending Red's receipt contract).
 Tests use only synthetic metadata and a temporary isolated database.
+
+
+## Third isolated increment
+
+Inventory DTO derives its effective selection directly from the exact
+owner-scoped snapshot and remembered selection, not a supplied Selection.
+Every ModelEvidence carries an explicit CatalogScope; cache publication,
+DTO and choice validation require exact equality, including account,
+billing project, location, authorization generation and capability revision.
+Mutation receipts use schema v2 (additive v1 migration), owner+operation ID,
+opaque verified session generation and request digest. Applied or rejected
+receipt and settings update commit in the same transaction. Missing receipt
+is unknown, not definitive rejection; a conflicting operation ID cannot
+write again. Existing internal select/save_preference helpers are fixture
+and migration conveniences only; future HTTP mutations must use mutate.
+No production auth/session-generation source or API is mounted yet.
+
+Portability requirement: project/session/paper historical model and provider
+are attribution, never a future routing constraint. New operations use
+current authorized selection even if historical provider is unavailable.
+Dispatched or ambiguous individual attempts keep the exact immutable binding
+and reservation; no duplicate call or re-routing. Compatible native context
+requires B1 exact scope, otherwise reconstruct from transferable semantic
+history; bundle transfer must not grant dispatch authority or import tokens.
+Actual domain restart/import integration and real bundle regressions require
+B1/B2/B3; the current helper tests demonstrate fresh selection across
+unavailable historical provider only, not migrated production callers.

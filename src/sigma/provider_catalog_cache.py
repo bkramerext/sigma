@@ -4,50 +4,8 @@ import asyncio
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 
-from sigma.provider_routing import ModelEvidence, ReviewedCapability
-
-
-@dataclass(frozen=True)
-class CatalogScope:
-    """Credential-free identity of a reviewed catalog, not a dispatch binding."""
-
-    owner: str
-    connection_id: str
-    family: str
-    inference_principal: str
-    billing_project: str | None
-    location: str | None
-    authorization_generation: str
-    capability_revision: str
-
-    def __post_init__(self) -> None:
-        if (
-            not all(
-                isinstance(value, str) and 0 < len(value) <= 512
-                for value in (
-                    self.owner,
-                    self.connection_id,
-                    self.inference_principal,
-                    self.authorization_generation,
-                    self.capability_revision,
-                )
-            )
-            or self.family not in ("openai", "vertex")
-            or (
-                self.family == "vertex"
-                and not all(
-                    isinstance(value, str) and 0 < len(value) <= 512
-                    for value in (self.billing_project, self.location)
-                )
-            )
-            or (
-                self.family == "openai"
-                and (self.billing_project is not None or self.location is not None)
-            )
-        ):
-            raise ValueError("Invalid catalog scope")
+from sigma.provider_routing import CatalogScope, ModelEvidence, ReviewedCapability, catalog_dto
 
 
 CatalogRows = tuple[tuple[ReviewedCapability, ModelEvidence], ...]
@@ -128,13 +86,19 @@ class CatalogCache:
                 )
             ):
                 raise ValueError("Invalid cached model metadata")
+            catalog_dto(
+                scope=scope,
+                revision="cache-validation",
+                models=rows,
+                selected_model_id=None,
+                selected_thinking_id=None,
+                require_streaming=False,
+            )
             # A loader that suppresses cancellation still cannot republish an
             # invalidated catalog or satisfy an old admission.
             if self._inflight.get(scope) is not asyncio.current_task():
                 raise RuntimeError("Catalog scope was invalidated")
-            transient = not rows or any(
-                evidence.health != "available" for _, evidence in rows
-            )
+            transient = not rows or any(evidence.health != "available" for _, evidence in rows)
             ttl = self._transient_ttl if transient else self._ttl
             self._entries[scope] = (self._clock() + ttl, rows)
             self._entries.move_to_end(scope)

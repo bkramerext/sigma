@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from sigma.provider_accounting import Tariff, maximum_liability, usage_cost
 from sigma.provider_routing import (
+    CatalogScope,
     ConnectionOption,
     ModelEvidence,
     ReviewedCapability,
@@ -78,6 +79,15 @@ class RoutingTests(unittest.TestCase):
             ).effective
         )
 
+    def test_fresh_route_ignores_unavailable_historical_provider(self):
+        # Simulates accepted imported/restarted work attributed to the old
+        # Personal model. Historical metadata is not an admission input.
+        historical = {"provider": "chatgpt", "model": "old", "accepted": ["semantic evidence"]}
+        result = self.resolve([self.gemini], requested="g")
+        self.assertEqual(result.effective, "g")
+        self.assertEqual(historical["accepted"], ["semantic evidence"])
+        self.assertEqual(historical["model"], "old")
+
     def test_foreign_and_duplicate_rejected(self):
         with self.assertRaises(ValueError):
             self.resolve([replace(self.gemini, owner="foreign")])
@@ -86,11 +96,11 @@ class RoutingTests(unittest.TestCase):
 
     def test_dto_omits_authority_and_activation(self):
         options = (self.personal, replace(self.gemini, project_id="cloud-project"), self.sponsor)
-        selection = self.resolve(options, sponsor_eligible=False)
         dto = inventory_dto(
             owner="owner",
             options=options,
-            selection=selection,
+            requested=None,
+            last_selected={},
             revision="fixture",
             sponsor_eligible=False,
         )
@@ -105,27 +115,45 @@ class RoutingTests(unittest.TestCase):
 class CatalogTests(unittest.TestCase):
     def test_reviewed_compatibility_and_access_separate(self):
         model = ReviewedCapability("m", "M", (("high", "High"),), True, True)
-        evidence = ModelEvidence("m", True, False, "available")
-        self.assertEqual(model_availability(model, evidence, require_streaming=True), "advertised")
+        scope = CatalogScope("o", "c", "openai", "a", None, None, "g", "v")
+        evidence = ModelEvidence(scope, "m", True, False, "available")
+        self.assertEqual(model_availability(model, evidence, scope=scope, require_streaming=True), "advertised")
         with self.assertRaises(ValueError):
-            validate_choice(model, evidence, "m", "high", require_streaming=True)
+            validate_choice(model, evidence, "m", "high", scope=scope, require_streaming=True)
         verified = replace(evidence, access_verified=True)
-        validate_choice(model, verified, "m", "high", require_streaming=True)
+        validate_choice(model, verified, "m", "high", scope=scope, require_streaming=True)
         with self.assertRaises(ValueError):
-            validate_choice(model, verified, "m", "other", require_streaming=True)
+            validate_choice(model, verified, "m", "other", scope=scope, require_streaming=True)
         self.assertEqual(
             model_availability(
-                replace(model, structured_output=False), verified, require_streaming=True
+                replace(model, structured_output=False), verified, scope=scope, require_streaming=True
             ),
             "unavailable",
         )
         self.assertEqual(
             model_availability(
-                model, replace(verified, health="temporarily_throttled"), require_streaming=True
+                model, replace(verified, health="temporarily_throttled"), scope=scope, require_streaming=True
             ),
             "temporarily_throttled",
         )
-        self.assertEqual(model_availability(model, verified, require_streaming=True), "available")
+        self.assertEqual(model_availability(model, verified, scope=scope, require_streaming=True), "available")
+
+
+    def test_stale_scope_and_duplicate_efforts(self):
+        scope = CatalogScope("o", "c", "vertex", "a", "p", "global", "g", "v")
+        model = ReviewedCapability("m", "M", (("high", "High"),), True, True)
+        evidence = ModelEvidence(scope, "m", True, True, "available")
+        for wrong in (
+            replace(scope, owner="other"),
+            replace(scope, billing_project="other"),
+            replace(scope, authorization_generation="other"),
+            replace(scope, location="us"),
+        ):
+            with self.assertRaises(ValueError):
+                validate_choice(model, evidence, "m", "high", scope=wrong, require_streaming=True)
+        duplicate = replace(model, efforts=(("high", "High"), ("high", "Duplicate")))
+        with self.assertRaises(ValueError):
+            validate_choice(duplicate, evidence, "m", "high", scope=scope, require_streaming=True)
 
 
 class AccountingTests(unittest.TestCase):
@@ -147,6 +175,9 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(self.cost(reasoning_output_tokens=None), Decimal("2.5"))
         self.assertEqual(self.cost(cached_input_tokens=0), Decimal(3))
         self.assertEqual(maximum_liability(self.tariff, 1_000_000, 100_000), Decimal(3))
+        free_cache = replace(self.tariff, cached_input_rate=Decimal(0))
+        self.assertEqual(maximum_liability(free_cache, 1_000_000, 100_000), Decimal(3))
+        self.assertGreater(self.cost(output_tokens=200_000), Decimal(3))
 
     def test_unknown_invalid_and_zero(self):
         for changes in (
