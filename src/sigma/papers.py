@@ -16570,7 +16570,11 @@ async def _apply_publication_style(
 
 def _one_shot_historical_model(work: Mapping[str, Any], default: str) -> str:
     attempt = work.get("one_shot_attempt")
-    return attempt["model"] if paper_inference.valid_attempt_metadata(attempt) else default
+    return (
+        attempt["model"]
+        if isinstance(attempt, dict) and paper_inference.valid_attempt_metadata(attempt)
+        else default
+    )
 
 
 async def _capture_one_shot_provider(
@@ -17727,6 +17731,7 @@ async def _generate_impl(
                 await report("writing", None, None)
                 draft: PaperDraft | None = None
                 model = config["model"]
+                accepted_attempt: dict[str, str] = {}
                 for attempt_number in range(1, 4):
                     if attempt_number > 1:
                         # An in-flight request may have consumed allowance;
@@ -17743,7 +17748,6 @@ async def _generate_impl(
                             detail=f"Retrying paper writing (attempt {attempt_number} of 3).",
                         )
                     observer_token = _paper_output_observer.set(lambda: report_activity("writing"))
-                    accepted_attempt: dict[str, str] = {}
                     try:
                         draft, model = await _capture_one_shot_provider(
                             accepted_attempt,
