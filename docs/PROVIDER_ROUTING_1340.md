@@ -43,3 +43,19 @@ Do not construct a second competing dispatch identity.
 
 Run `PYTHONPATH=src python tests/test_provider_routing_1340.py` with standard
 library only. These tests verify helper behavior, not production dispatch.
+
+
+## Second isolated increment
+
+The standalone ProviderSettings store creates only its own version-one tables,
+with independent owner/connection preferences and selection revisions. It is
+not mounted or connected to existing cloud authentication. Initialization
+preserves unresolved explicit legacy intent as a blocking field, never Auto.
+The future admission adapter must resolve or reject that field; no production
+caller yet. The verified connection/pair inputs must come from trusted
+server-side checks, never an HTTP request. The cache coalesces scoped tasks,
+has bounded entries/in-flight discovery, timeout and transient expiry, and
+does not publish invalidated results. No network loader is implemented.
+Unknown child tariffs now reject maximum liability; malformed usage flagged
+by B1 must be passed as invalid_usage (pending Red's receipt contract).
+Tests use only synthetic metadata and a temporary isolated database.

@@ -5,7 +5,10 @@ on:
     paths:
       - 'src/sigma/provider_routing.py'
       - 'src/sigma/provider_accounting.py'
+      - 'src/sigma/provider_catalog_cache.py'
+      - 'src/sigma/provider_settings.py'
       - 'tests/test_provider_routing_1340.py'
+      - 'tests/test_provider_settings_1340.py'
       - '.github/workflows/provider-routing.yml'
 
 permissions:
@@ -24,5 +27,8 @@ jobs:
           python-version: "3.12"
       - name: Run pure routing and pricing contracts without network
         run: |
-          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
-            PATH="$PATH" PYTHONPATH="$PWD/src" python tests/test_provider_routing_1340.py
+          set -euo pipefail
+          for fixture in tests/test_provider_routing_1340.py tests/test_provider_settings_1340.py; do
+            sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+              PATH="$PATH" PYTHONPATH="$PWD/src" python "$fixture"
+          done

@@ -70,9 +70,7 @@ def resolve_selection(
         return Selection(requested, None, "explicit_connection_unavailable")
     for kind in _ORDER:
         ids = sorted(
-            option.connection_id
-            for option in options
-            if option.kind == kind and eligible(option)
+            option.connection_id for option in options if option.kind == kind and eligible(option)
         )
         if ids:
             preferred = last_selected.get(kind)
@@ -90,8 +88,31 @@ def inventory_dto(
     force_sponsored: bool = False,
 ) -> dict:
     """Version-one shape, deliberately without the production activation marker."""
-    if not revision or any(option.owner != owner for option in options):
+    if not revision:
         raise ValueError("Invalid inventory projection")
+    checked = resolve_selection(
+        owner=owner,
+        options=options,
+        requested=selection.requested,
+        last_selected={},
+        sponsor_eligible=sponsor_eligible,
+        force_sponsored=force_sponsored,
+    )
+    if selection.requested is not None and selection != checked:
+        raise ValueError("Invalid explicit selection projection")
+    if selection.requested is None and selection.effective is not None:
+        actual = next((o for o in options if o.connection_id == selection.effective), None)
+        preferred = next((o for o in options if o.connection_id == checked.effective), None)
+        if (
+            actual is None
+            or preferred is None
+            or actual.kind != preferred.kind
+            or not actual.authorized
+            or actual.health != "available"
+        ):
+            raise ValueError("Invalid automatic selection projection")
+    elif selection.requested is None and selection != checked:
+        raise ValueError("Invalid disconnected selection projection")
     connections = []
     for option in options:
         available = (
@@ -174,3 +195,54 @@ def validate_choice(
         != "available"
     ):
         raise ValueError("Selected model or Thinking level is not verified available")
+
+
+def catalog_dto(
+    *,
+    connection_id: str,
+    revision: str,
+    models: tuple[tuple[ReviewedCapability, ModelEvidence], ...],
+    selected_model_id: str | None,
+    selected_thinking_id: str | None,
+    require_streaming: bool,
+) -> dict:
+    """Project reviewed metadata, preserving unavailable historical preferences."""
+    if (
+        not connection_id
+        or not revision
+        or len(models) > 512
+        or (selected_model_id is None) != (selected_thinking_id is None)
+    ):
+        raise ValueError("Invalid catalog projection")
+    rows = []
+    seen = set()
+    for capability, evidence in models:
+        ids = [key for key, _ in capability.efforts]
+        if (
+            not capability.model_id
+            or capability.model_id in seen
+            or capability.model_id != evidence.model_id
+            or len(ids) != len(set(ids))
+            or any(not key or not label for key, label in capability.efforts)
+            or evidence.health not in ("available", "unavailable", "temporarily_throttled")
+        ):
+            raise ValueError("Invalid reviewed model metadata")
+        seen.add(capability.model_id)
+        row = {
+            "id": capability.model_id,
+            "label": capability.label,
+            "efforts": [{"id": key, "label": label} for key, label in capability.efforts],
+            "availability": model_availability(
+                capability, evidence, require_streaming=require_streaming
+            ),
+        }
+        if capability.relative_cost in ("$", "$$", "$$$"):
+            row["relative_cost"] = capability.relative_cost
+        rows.append(row)
+    return {
+        "connection_id": connection_id,
+        "revision": revision,
+        "models": rows,
+        "selected_model_id": selected_model_id,
+        "selected_thinking_id": selected_thinking_id,
+    }

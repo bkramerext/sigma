@@ -68,7 +68,9 @@ class RoutingTests(unittest.TestCase):
             self.resolve([self.personal, self.sponsor], force_sponsored=True).effective, "s"
         )
         self.assertIsNone(
-            self.resolve([self.personal, self.sponsor], force_sponsored=True, requested="p").effective
+            self.resolve(
+                [self.personal, self.sponsor], force_sponsored=True, requested="p"
+            ).effective
         )
         self.assertIsNone(
             self.resolve(
@@ -149,6 +151,7 @@ class AccountingTests(unittest.TestCase):
     def test_unknown_invalid_and_zero(self):
         for changes in (
             {"input_tokens": None},
+            {"invalid_usage": True},
             {"cached_input_tokens": None},
             {"cached_input_tokens": 1_000_001},
             {"reasoning_output_tokens": -1},
@@ -168,6 +171,8 @@ class AccountingTests(unittest.TestCase):
             maximum_liability(self.tariff, 1, 0)
         with self.assertRaises(ValueError):
             Tariff("bad", Decimal("NaN"), Decimal(1))
+        with self.assertRaises(ValueError):
+            maximum_liability(Tariff("unknown", Decimal(2), Decimal(10)), 1, 1)
 
     def test_maximum_includes_more_expensive_child_rate(self):
         tariff = Tariff("v2", Decimal(2), Decimal(10), Decimal(3), Decimal(12))

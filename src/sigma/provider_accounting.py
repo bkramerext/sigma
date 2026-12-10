@@ -51,10 +51,10 @@ def maximum_liability(
         raise ValueError("Unknown required liability")
     if output_bound == 0:
         raise ValueError("Missing output bound")
-    input_rate = max(tariff.input_rate, tariff.cached_input_rate or tariff.input_rate)
-    output_rate = max(
-        tariff.output_rate, tariff.reasoning_output_rate or tariff.output_rate
-    )
+    if tariff.cached_input_rate is None or tariff.reasoning_output_rate is None:
+        raise ValueError("Unknown required child tariff")
+    input_rate = max(tariff.input_rate, tariff.cached_input_rate)
+    output_rate = max(tariff.output_rate, tariff.reasoning_output_rate)
     return (input_rate * input_bound + output_rate * output_bound) / _MILLION
 
 
@@ -65,13 +65,14 @@ def usage_cost(
     output_tokens: int | None,
     cached_input_tokens: int | None,
     reasoning_output_tokens: int | None,
+    invalid_usage: bool = False,
 ) -> Decimal | None:
     """Return known cost, or None for missing/invalid usage or unknown rate.
 
     A missing child count is acceptable only when the child's price is exactly
     the same as its parent. A missing total is never treated as zero.
     """
-    if tariff is None or not _tokens(input_tokens) or not _tokens(output_tokens):
+    if invalid_usage or tariff is None or not _tokens(input_tokens) or not _tokens(output_tokens):
         return None
     assert input_tokens is not None and output_tokens is not None
 
