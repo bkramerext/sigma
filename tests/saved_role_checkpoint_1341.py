@@ -1,16 +1,16 @@
 """Offline B2 saved-role ingress to B3 paper checkpoint and B4 payer transfer.
 
-The fixture commits the returned domain output; production scheduler registration
-and full paper orchestration remain separate gates.
+Actual portfolio scheduler commits research; paper checkpoint publication and
+production credential authority remain separate integration gates.
 """
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from typing import Literal
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -19,21 +19,39 @@ import httpx2
 from research_sessions_part1 import investigation, provider_response, skeptic
 from test_inference_vertex_1337 import CAPABILITY
 from test_provider_admission_1340 import AdmissionTests
+from test_research_role_scheduler import AdmittedScheduler
 
-from sigma import cloud_research, paper_inference, papers, project_transfer, research_role_ingress
+from sigma import (
+    cloud_auth,
+    cloud_research,
+    cloud_workspaces,
+    paper_inference,
+    papers,
+    project_collaboration,
+    project_transfer,
+    research_role_ingress,
+)
+from sigma import research_role_scheduler as scheduler
 from sigma import research_sessions as rs
 from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex_raw
-from sigma.projects import ProjectError, initialize_project, inspect_project
+from sigma.projects import ProjectError, inspect_project
 from sigma.provider_admission import AdmissionPolicy, DurableAttemptAuthority, historical_binding
+from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_project_fence import (
+    ExecutionIdentity,
+    execution_locator,
+    project_admission_fence,
+)
 
 
 async def run() -> None:
+    scheduler_fixture = AdmittedScheduler()
     ledger = AdmissionTests()
-    ledger.setUp()
     try:
+        source_path, operation = await scheduler_fixture._start_fixture()
+        ledger.setUp()
         with (
-            TemporaryDirectory(prefix="sigma-saved-role-") as directory,
             patch.object(cloud_research, "_positive_int", return_value=1_000_000),
             patch.object(rs, "auth_context", side_effect=AssertionError("Legacy research auth")),
             patch.object(papers.login_activity, "require_execution_access"),
@@ -43,23 +61,8 @@ async def run() -> None:
                 side_effect=AssertionError("Legacy paper auth"),
             ),
         ):
-            source = Path(directory) / "source.sigma"
-            view = initialize_project(source, "Portable roles", "A bounded question")
-            package, snapshot_sha = papers._snapshot(view.path)
-            operation = str(uuid4())
-            record = {
-                "id": operation,
-                "project_id": view.project.id,
-                "project_path": view.path,
-                "session_number": 1,
-                "status": "running",
-                "inference_admission_version": 1,
-                "model": "historical-model",
-                "reasoning_effort": "low",
-                "mode": "chatgpt",
-                "steps": [],
-                "artifacts": [],
-            }
+            source = Path(source_path)
+            view = inspect_project(source)
             with ledger.transaction() as db:
                 db.execute(
                     "UPDATE jobs SET project_id=? WHERE session_id='job'", (view.project.id,)
@@ -110,6 +113,7 @@ async def run() -> None:
             )
             selected = first
             job = "job"
+            routes: list[tuple[scheduler.RoleIdentity, InferenceBinding]] = []
             physical: list[str] = []
 
             def credential(binding):
@@ -123,22 +127,85 @@ async def run() -> None:
                     raise ProjectError("Former provider unavailable")
                 return CredentialLease(binding, credential(binding))
 
+            registered: set[tuple[str, str]] = set()
+            paper_runs = {
+                "paper-operation": str(uuid4()),
+                "recipient-paper-operation": str(uuid4()),
+            }
+            recipient = source.parent / "recipient.sigma"
+
+            @contextmanager
+            def execution_scope(binding):
+                # Synthetic principals; real project file and collaboration
+                # database fence, separate from the fixture credential lookup.
+                owner = binding.owner
+                email = f"{owner}@example.invalid"
+                workspace = cloud_workspaces.Workspace(
+                    ledger.workspace.workspace_id, owner + "-hash", source.parent, email, owner
+                )
+                principal = cloud_auth.Principal(owner, email, "member")
+                token = cloud_workspaces.bind_workspace(workspace)
+                try:
+                    with (
+                        patch.object(cloud_auth, "current_principal", return_value=principal),
+                        patch.object(cloud_workspaces, "storage_root", return_value=source.parent),
+                    ):
+                        yield BrowserAuthority(owner, "fixture-epoch", "fixture-proof")
+                finally:
+                    cloud_workspaces.reset(token)
+
             @asynccontextmanager
             async def fence(wire, lease):
                 assert wire.binding == lease.binding == selected
                 assert dict(lease.credential) == credential(selected)
-                yield AdmissionPolicy(
-                    job,
-                    ledger.workspace.workspace_id,
-                    wire.body_bytes + 8192,
-                    wire.output_limit,
-                    20,
-                    200_000,
-                    Decimal(10),
-                    ledger.tariff,
-                    True,
-                    session_generation="fixture-epoch-" + ledger.workspace.verified_subject,
+                binding = wire.binding
+                path = view.path if binding.project == view.project.id else str(recipient)
+                kind: Literal["session", "paper"] = (
+                    "session" if binding.operation_id == operation else "paper"
                 )
+                # Reserve stable per-run identities, as domain start does.
+                # Paper run IDs are independent of the fixture operation names.
+                run_id = operation if kind == "session" else paper_runs[binding.operation_id]
+                execution = ExecutionIdentity(kind, run_id)
+                with execution_scope(binding) as browser:
+                    key = (binding.project, run_id)
+                    if key not in registered:
+                        if not any(project == binding.project for project, _ in registered):
+                            project_collaboration.register_owner(inspect_project(path))
+                        project_collaboration.reserve_execution_run(
+                            path, kind, run_id, 0, model=binding.model, thinking=binding.effort
+                        )
+                        if kind == "session":
+                            project_collaboration.note_execution_artifact_author(
+                                path, kind, run_id, run_id
+                            )
+                        registered.add(key)
+                    locator = execution_locator(browser, path)
+                    job_kind: Literal["research", "auxiliary"] = (
+                        "research" if kind == "session" else "auxiliary"
+                    )
+                    with ledger.transaction() as db:
+                        db.execute(
+                            "UPDATE jobs SET project_relpath=?,job_kind=? WHERE session_id=?",
+                            (locator, job_kind, job),
+                        )
+                    with project_admission_fence(
+                        browser, binding.project, path, execution, locator
+                    ):
+                        yield AdmissionPolicy(
+                            job,
+                            ledger.workspace.workspace_id,
+                            wire.body_bytes + 8192,
+                            wire.output_limit,
+                            20,
+                            200_000,
+                            Decimal(10),
+                            ledger.tariff,
+                            True,
+                            session_generation="fixture-epoch-" + ledger.workspace.verified_subject,
+                            project_relpath=locator,
+                            job_kind=job_kind,
+                        )
 
             authority = DurableAttemptAuthority(resolve, fence)
 
@@ -159,8 +226,12 @@ async def run() -> None:
                     assert payload["model"] == binding.model
                     assert "historical-model" not in payload["input"]
                     assert "previous_response_id" not in payload
-                    assert binding == first
-                    response = provider_response(investigation(1))
+                    identity = next(item for item, route in routes if route == binding)
+                    response = provider_response(
+                        investigation(identity.cycle)
+                        if identity.role == "investigator"
+                        else skeptic(identity.cycle)
+                    )
                     response["model"] = binding.model
                     response["usage"] = {
                         "input_tokens": 100,
@@ -179,7 +250,7 @@ async def run() -> None:
                 )
 
             async def vertex_role_transport(binding, **kwargs):
-                assert binding == second
+                assert binding.family == "vertex"
 
                 async def handler(request):
                     verify_wire(binding, request)
@@ -217,65 +288,81 @@ async def run() -> None:
                     binding, **kwargs, transport=httpx2.MockTransport(handler)
                 )
 
-            async def role(binding, name, context):
+            async def select_role(identity):
                 nonlocal selected
-                selected = binding
-                step = {
-                    "id": binding.attempt_id,
-                    "role": name,
-                    "status": "running",
-                    "inference_admission_version": 1,
-                    "semantic_checkpoint": research_role_ingress.semantic_checkpoint(
-                        record, name, context
-                    ),
-                }
-                record["steps"].append(step)
-                rs._save(view.path, record)
-                route = research_role_ingress.ResearchRoleRoute(
-                    binding,
+                template = second if len(routes) == 1 else first
+                selected = replace(
+                    template,
+                    attempt_id=identity.attempt_id,
+                    operation_id=identity.session_id,
+                    connection_id=f"role-connection-{len(routes)}",
+                    inference_principal=f"role-account-{len(routes)}",
+                    authorization_generation=f"role-generation-{len(routes)}",
+                )
+                routes.append((identity, selected))
+                capability = (
+                    replace(role_capability, connection_id=selected.connection_id)
+                    if selected.family == "vertex"
+                    else None
+                )
+                return research_role_ingress.ResearchRoleRoute(
+                    selected,
                     authority,
-                    Limits(20, 500_000, 1_000_000, 1000),
-                    vertex_capability=role_capability if binding.family == "vertex" else None,
+                    Limits(20, 500_000, 1_000_000, 4000),
+                    vertex_capability=capability,
                 )
-                with (
-                    patch.object(research_role_ingress, "dispatch_openai", role_transport),
-                    patch.object(
-                        research_role_ingress, "dispatch_vertex_raw", vertex_role_transport
-                    ),
-                ):
-                    result = await research_role_ingress.dispatch_saved_role(
-                        view.path, name, context, route
-                    )
-                detail, _ = ledger.rows(binding.attempt_id)
-                assert detail["wire_sha"] == result.wire_sha256
-                assert detail["claim_id"] == result.observation.claim_id
-                assert result.observation.binding == binding
-                assert detail["state"] == "settled"
-                assert result.usage_status == "measured"
-                # Fixture commits the returned domain result, not the scheduler.
-                step.update(
-                    status="completed",
-                    output=result.output,
-                    provenance=result.provenance,
-                    wire_sha256=result.wire_sha256,
-                )
-                rs._save(view.path, record)
-                return result.output
 
-            claim = await role(first, "investigator", {"objective": "A bounded question"})
-            original = ledger.rows(first.attempt_id)
-            review = await role(
-                second,
+            with (
+                patch.object(research_role_ingress, "dispatch_openai", role_transport),
+                patch.object(research_role_ingress, "dispatch_vertex_raw", vertex_role_transport),
+                patch.object(rs, "configuration", side_effect=AssertionError("Legacy model")),
+            ):
+                await scheduler.run_admitted_portfolio(view.path, operation, select_role)
+            record = rs._read(view.path, operation)
+            assert len(record["artifacts"]) == 2, record.get("message")
+            assert [step["role"] for step in record["steps"]] == [
+                "investigator",
                 "skeptic",
-                {"objective": "A bounded question", "investigator_output": claim},
-            )
-            review_row = ledger.rows(second.attempt_id)
-            assert review_row[0]["funding"] == "google_project"
-            assert review_row[0]["charged_units"] > 0 and review_row[1]["amount_usd"] == 0
+                "investigator",
+                "skeptic",
+            ]
+            assert [binding.family for _, binding in routes] == [
+                "openai",
+                "vertex",
+                "openai",
+                "openai",
+            ]
+            originals = {}
+            for step, (_, binding) in zip(record["steps"], routes, strict=True):
+                detail, projection = ledger.rows(binding.attempt_id)
+                assert step["status"] == "completed"
+                assert detail["state"] == "settled"
+                assert detail["claim_id"] == step["inference_observation"]["claim_id"]
+                assert detail["wire_sha"] == step["inference_observation"]["request_sha256"]
+                assert detail["wire_bytes"] == step["inference_observation"]["request_bytes"]
+                assert detail["funding"] == binding.funding
+                assert (projection["amount_usd"] > 0) == (binding.funding == "sponsored")
+                originals[binding.attempt_id] = ledger.rows(binding.attempt_id)
+            first, second = routes[0][1], routes[1][1]
             assert await _denied(resolve, first)
-            record["status"] = "stopped"
-            rs._save(view.path, record)
+            assert await _denied(resolve, second)
+            claim = record["steps"][0]["output"]
+            review = record["steps"][1]["output"]
+            package, snapshot_sha = papers._snapshot(view.path)
             selected = writer
+            with ledger.transaction() as db:
+                job = "source-paper-job"
+                db.execute(
+                    "INSERT INTO jobs(session_id,workspace_id,project_id,status,process_epoch) "
+                    "VALUES (?,?,?,?,?)",
+                    (
+                        job,
+                        ledger.workspace.workspace_id,
+                        view.project.id,
+                        "running",
+                        cloud_research._PROCESS_EPOCH,
+                    ),
+                )
             paragraph = claim["claim"] + " " + review["response"]
 
             async def vertex_handler(request):
@@ -352,13 +439,18 @@ async def run() -> None:
             payload = json.loads(project_transfer.export_project(source))
             decoded = project_transfer.decode_bundle(payload)
             assert all(b"private-fixture-credential-" not in value for value in decoded.values())
-            recipient = Path(directory) / "recipient.sigma"
             project_transfer.import_project(payload, recipient)
             recipient_id = inspect_project(recipient).project.id
             assert recipient_id != writer.project
             imported = rs._all(str(recipient))[0]
             assert imported["source_session_id"] == operation
-            assert imported["steps"] == record["steps"]
+            assert len(imported["artifacts"]) == len(record["artifacts"])
+            assert [step["output"] for step in imported["steps"]] == [
+                step["output"] for step in record["steps"]
+            ]
+            assert [step["inference_observation"] for step in imported["steps"]] == [
+                step["inference_observation"] for step in record["steps"]
+            ]
             copied = papers._load_work(str(recipient))
             assert copied is not None
             assert copied["project_id"] == recipient_id
@@ -475,19 +567,18 @@ async def run() -> None:
             assert historical_binding(resumed.attempt_id) == resumed
             recipient_row = ledger.rows(resumed.attempt_id)
             assert recipient_row[0]["state"] == "settled" and recipient_row[1]["amount_usd"] > 0
-            assert ledger.rows(first.attempt_id) == original
-            assert ledger.rows(second.attempt_id) == review_row
+            for attempt_id, original in originals.items():
+                assert ledger.rows(attempt_id) == original
             assert ledger.rows(writer.attempt_id) == writer_row
-            assert physical == [
-                first.attempt_id,
-                second.attempt_id,
+            assert physical == [binding.attempt_id for _, binding in routes] + [
                 writer.attempt_id,
                 resumed.attempt_id,
             ]
-            print("PASS mixed-family B2 roles, B3 checkpoint and fresh recipient payer")
-            print("NOT COVERED: production scheduler, full paper orchestration and authority")
+            print("PASS actual scheduler, project fence, B3 checkpoint and fresh recipient payer")
+            print("NOT COVERED: production registration, full paper orchestration and authority")
     finally:
         ledger.doCleanups()
+        scheduler_fixture.doCleanups()
 
 
 async def _denied(resolve, binding) -> bool:

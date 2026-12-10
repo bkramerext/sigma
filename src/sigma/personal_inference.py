@@ -224,10 +224,7 @@ async def respond(
         or payload.get("model") not in CATALOG
         or (
             "max_output_tokens" in payload
-            and (
-                type(payload["max_output_tokens"]) is not int
-                or payload["max_output_tokens"] <= 0
-            )
+            and (type(payload["max_output_tokens"]) is not int or payload["max_output_tokens"] <= 0)
         )
         or any(key in payload for key in ("url", "token", "headers", "authorization", "api_key"))
     ):

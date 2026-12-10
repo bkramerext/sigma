@@ -390,7 +390,19 @@ async def test_mixed_queue_stop_and_resume(root):
     limits["research_rounds"] = 1
     research_sessions.save_limits(str(path), limits)
     entered, release = asyncio.Event(), asyncio.Event()
+    queued = asyncio.Event()
+    loop = asyncio.get_running_loop()
     dispatched = []
+    original_save = research_sessions._save
+
+    def observe_save(project_path, record):
+        original_save(project_path, record)
+        if record.get("project_id") == view.project.id and any(
+            branch["strategy_id"] == peer.id
+            and branch.get("current_action") == "Waiting for Python execution"
+            for branch in record.get("strategy_runs", [])
+        ):
+            loop.call_soon_threadsafe(queued.set)
 
     async def execute(source, runtime="python"):
         dispatched.append(runtime)
@@ -402,6 +414,10 @@ async def test_mixed_queue_stop_and_resume(root):
         payload = json.loads(request.content)
         context = json.loads(payload["input"])
         if payload["text"]["format"]["name"] == "research_investigator":
+            # Model responses are concurrent; establish the fixture ordering
+            # rather than assuming the Sage branch always arrives first.
+            if context["strategy"]["id"] == peer.id:
+                await entered.wait()
             output = (
                 {**investigation(1), "sage_code": SAGE_CODE}
                 if context["strategy"]["id"] == strategy_a.id
@@ -420,6 +436,8 @@ async def test_mixed_queue_stop_and_resume(root):
     with (
         provider_stack(credential, config, handler, capabilities()),
         patch.object(python_sandbox, "execute", new=AsyncMock(side_effect=execute)),
+        patch.object(research_sessions, "_portfolio_global_limit", return_value=2),
+        patch.object(research_sessions, "_save", new=observe_save),
     ):
         started = await research_sessions.start_session(
             str(path),
@@ -429,38 +447,50 @@ async def test_mixed_queue_stop_and_resume(root):
             credential["identity"],
             strategy_ids=[strategy_a.id, peer.id],
         )
-        await asyncio.wait_for(entered.wait(), 2)
-        # The project limit is scoped per project, so another project can reserve
-        # its own session while this session is waiting on a sandbox execution.
-        second_session = await research_sessions.start_session(
-            str(root / "second-session.sigma"),
-            strategy_b.id,
-            str(uuid4()),
-            view_b.project.id,
-            credential["identity"],
-        )
-        assert second_session["status"] == "queued"
-        await research_sessions.control_session(
-            str(root / "second-session.sigma"), second_session["id"], "stop"
-        )
-        for _ in range(200):
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            # The project limit is scoped per project, so another project can reserve
+            # its own session while this session is waiting on a sandbox execution.
+            second_session = await research_sessions.start_session(
+                str(root / "second-session.sigma"),
+                strategy_b.id,
+                str(uuid4()),
+                view_b.project.id,
+                credential["identity"],
+            )
+            assert second_session["status"] == "queued"
+            await research_sessions.control_session(
+                str(root / "second-session.sigma"), second_session["id"], "stop"
+            )
+            await asyncio.wait_for(queued.wait(), 2)
             current = research_sessions.get_session(str(path), started["id"])
-            if "Waiting for Python execution" in current["strategy_runs"][1]["current_action"]:
-                break
-            await asyncio.sleep(0.01)
-        else:
-            raise AssertionError("Mixed runtime proposal did not queue")
-        stop_task = asyncio.create_task(
-            research_sessions.control_session(str(path), started["id"], "stop")
-        )
-        await asyncio.sleep(0)
-        release.set()
-        await asyncio.wait_for(stop_task, 2)
-        stopped = await wait_for(path, started["id"])
-        assert dispatched == ["sagemath"] and stopped["calls_used"] == 2
-        assert stopped["artifacts"] == []
-        saved = stopped["strategy_runs"][0]["pending_investigation"]["sage_execution"]
-        assert saved["status"] == "completed" and saved["agent"]["role"] == "investigator"
+            waiting = next(
+                branch for branch in current["strategy_runs"] if branch["strategy_id"] == peer.id
+            )
+            assert waiting["current_action"] == "Waiting for Python execution"
+            assert dispatched == ["sagemath"]
+            # Stop persists its checkpoint and cancels the worker before returning
+            # the fast acknowledgement. Release the running computation only then.
+            task = research_sessions._tasks.get(started["id"])
+            assert task is not None
+            stopped = await research_sessions.control_session(
+                str(path), started["id"], "stop", acknowledge_only=True
+            )
+            assert stopped["status"] == "stopped"
+            release.set()
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 2)
+            stopped = await wait_for(path, started["id"])
+            assert dispatched == ["sagemath"] and stopped["calls_used"] == 2
+            assert stopped["artifacts"] == []
+            sage_branch = next(
+                branch
+                for branch in stopped["strategy_runs"]
+                if branch["strategy_id"] == strategy_a.id
+            )
+            saved = sage_branch["pending_investigation"]["sage_execution"]
+            assert saved["status"] == "completed" and saved["agent"]["role"] == "investigator"
+        finally:
+            release.set()
         await research_sessions.control_session(str(path), started["id"], "resume")
         finished = await wait_for(path, started["id"])
     assert dispatched == ["sagemath", "python"] and finished["calls_used"] == 4, (
