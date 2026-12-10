@@ -195,7 +195,7 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
                     binding, {"access_token": "synthetic"}
                 )
 
-                async def negative_response(request):
+                async def negative_response(request, scenario=scenario, binding=binding):
                     if scenario == "lost":
                         raise httpx2.ReadError("private-provider-detail", request=request)
                     if scenario == "timeout":

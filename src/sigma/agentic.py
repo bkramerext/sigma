@@ -401,13 +401,17 @@ async def _invoke_admitted(
         # provider exception text, and never retry against another connection.
         if isinstance(exc.__cause__, (TimeoutError, httpx2.TimeoutException)):
             raise ProjectError("A research step timed out. No strategy was saved.") from None
-        raise ProjectError("Could not reach the selected provider. No strategy was saved.") from None
+        raise ProjectError(
+            "Could not reach the selected provider. No strategy was saved."
+        ) from None
     except ModelHTTPError:
         raise ProjectError(
             "The selected provider rejected the request. No strategy was saved."
         ) from None
     except (httpx.HTTPError, httpx2.HTTPError):
-        raise ProjectError("Could not reach the selected provider. No strategy was saved.") from None
+        raise ProjectError(
+            "Could not reach the selected provider. No strategy was saved."
+        ) from None
     except UnexpectedModelBehavior:
         raise ProjectError(
             "Provider returned malformed research output; no strategy was saved."
