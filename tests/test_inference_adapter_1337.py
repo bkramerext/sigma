@@ -307,6 +307,37 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(observed), 1)
         self.assertEqual(observed[0].claim_id, authority.before_dispatch.await_args.args[2])
 
+    async def test_selected_credential_excluded_from_exact_wire(self):
+        for token in ("non-pattern-secret-942", 'escaped-"secret"-942'):
+            with self.subTest(escaped='"' in token):
+                authority = AsyncMock()
+                authority.resolve.return_value = CredentialLease(
+                    BINDING, {**CREDENTIAL, "token": token}
+                )
+                prepared = prepare_openai(
+                    BINDING, {**PAYLOAD, "input": [{"content": f"Evidence {token}"}]}, LIMITS
+                )
+                sends = []
+                observed = []
+
+                async def handle(request):
+                    sends.append(request)
+                    return httpx.Response(200, json=RAW)
+
+                with self.assertRaisesRegex(ProjectError, "credential is present") as caught:
+                    await dispatch_openai(
+                        prepared,
+                        limits=LIMITS,
+                        authority=authority,
+                        transport=httpx.MockTransport(handle),
+                        on_observation=observed.append,
+                    )
+                self.assertNotIn(token, str(caught.exception))
+                authority.before_dispatch.assert_not_awaited()
+                authority.finish.assert_not_awaited()
+                self.assertEqual(sends, [])
+                self.assertEqual(observed, [])
+
     async def test_observer_failure_preserves_provider_error(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
         authority = AsyncMock()

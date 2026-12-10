@@ -284,6 +284,26 @@ def _safe_retry_after(value: object) -> float | None:
     return seconds if math.isfinite(seconds) and 0 <= seconds <= 3600 else None
 
 
+def _assert_credential_absent(body: bytes, secret: str) -> None:
+    """Exclude the actual selected credential from exact JSON wire and decoded strings."""
+    if not secret:
+        return
+    message = "Selected inference credential is present in request content."
+    if secret.encode() in body:
+        raise ProjectError(message)
+    pending: list[Any] = [json.loads(body)]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, str):
+            if secret in value:
+                raise ProjectError(message)
+        elif isinstance(value, dict):
+            pending.extend(value.keys())
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+
+
 def _partial_openai_text(raw: Mapping[str, Any], limit: int) -> str:
     output = raw.get("output")
     if not isinstance(output, list):
@@ -489,6 +509,11 @@ async def dispatch_openai(
     token = credential.get("token")
     if not prepared.personal_worker and (not isinstance(token, str) or not token):
         raise ProjectError("Inference credential unavailable.")
+    if isinstance(token, str):
+        _assert_credential_absent(wire.body, token)
+    worker_binding = credential.get("worker_binding")
+    if isinstance(worker_binding, str):
+        _assert_credential_absent(wire.body, worker_binding)
     receipt = AttemptReceipt("unknown")
     terminal_reason = None
     provider_request_id = None

@@ -449,6 +449,37 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
             authority.finish.await_args.args[2], authority.before_dispatch.await_args.args[2]
         )
 
+    async def test_vertex_selected_credential_excluded_before_claim(self):
+        for token in ("non-pattern-secret-942", 'escaped-"secret"-942'):
+            with self.subTest(escaped='"' in token):
+                authority = AsyncMock()
+                authority.resolve.return_value = CredentialLease(
+                    BINDING, {"access_token": token}
+                )
+                sends = []
+                observed = []
+
+                async def handle(request):
+                    sends.append(request)
+                    return httpx2.Response(200, json={})
+
+                with self.assertRaisesRegex(ProjectError, "credential is present") as caught:
+                    await dispatch_vertex(
+                        BINDING,
+                        capability=CAPABILITY,
+                        messages=semantic_messages([SemanticTurn("user", f"Evidence {token}")]),
+                        schema=Answer,
+                        limits=LIMITS,
+                        authority=authority,
+                        transport=httpx2.MockTransport(handle),
+                        on_observation=observed.append,
+                    )
+                self.assertNotIn(token, str(caught.exception))
+                authority.before_dispatch.assert_not_awaited()
+                authority.finish.assert_not_awaited()
+                self.assertEqual(sends, [])
+                self.assertEqual(observed, [])
+
     async def test_vertex_single_deadline(self):
         authority = AsyncMock()
         limits = replace(LIMITS, timeout_seconds=1.5)

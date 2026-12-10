@@ -38,6 +38,7 @@ from sigma.inference_adapter import (
     InferenceObservation,
     Limits,
     WireAdmission,
+    _assert_credential_absent,
     _emit_observation,
     _finish,
     _lease,
@@ -239,6 +240,7 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
                 content=wire,
                 extensions=request.extensions,
             )
+        _assert_credential_absent(wire, self.token)
         admission = admit_wire(binding, wire, self.limits)
         self.admission = admission
         self.admission_started = True
