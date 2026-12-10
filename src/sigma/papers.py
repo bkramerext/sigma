@@ -5489,6 +5489,8 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "one_shot_attempt",
         "plan_attempt",
         "section_attempts",
+        "evidence_attempts",
+        "reduction_attempts",
         "editorial_restart_draft",
         "editorial_stage_version",
         "editorial_revision",
@@ -5991,6 +5993,23 @@ def _load_work(path: str) -> dict[str, Any] | None:
             if isinstance(attempts, dict)
             else {}
         )
+    for phase in ("evidence_attempts", "reduction_attempts"):
+        if phase in value:
+            attempts = value[phase]
+            value[phase] = (
+                {
+                    key: attempt
+                    for key, attempt in attempts.items()
+                    if isinstance(key, str)
+                    and key.isascii()
+                    and key.isdecimal()
+                    and len(key) <= 20
+                    and 1 <= int(key) <= value["provider_calls_total"]
+                    and paper_inference.valid_attempt_metadata(attempt)
+                }
+                if isinstance(attempts, dict) and len(attempts) <= MAX_LONG_PAPER_CALLS
+                else {}
+            )
     proofreading = value.get("proofreading")
     if proofreading is not None:
         if (
@@ -7875,6 +7894,8 @@ async def restart_unfinished_step(
                 "reduction_source_refs_omitted",
                 "conflict_notes",
                 "conflict_note_count",
+                "evidence_attempts",
+                "reduction_attempts",
             ):
                 if field in work:
                     next_work[field] = work[field]
@@ -12997,6 +13018,16 @@ def _provider_input_text(input_value: Any, schema_name: str, max_input_bytes: in
     return input_text
 
 
+def _retain_evidence_attempt(
+    state: dict[str, Any], field: str, usage: Mapping[str, Any]
+) -> None:
+    attempt = usage.get("accepted_attempt")
+    if paper_inference.valid_attempt_metadata(attempt):
+        # Extraction and reduction are sequential; the lifetime call index is
+        # already durably reserved and survives explicit rewind.
+        state.setdefault(field, {})[str(state["provider_calls_total"])] = dict(attempt)
+
+
 async def _generate_long_draft(
     package: dict[str, Any],
     binding: Mapping[str, Any],
@@ -13396,6 +13427,7 @@ process metadata is not a substitute for findings."""
                 schema_name="sigma_paper_evidence_batch",
                 max_input_bytes=evidence_input_limit,
             )
+            evidence_usage: dict[str, Any] = {}
             result, _ = await _provider_structured(
                 batch,
                 binding,
@@ -13406,6 +13438,7 @@ process metadata is not a substitute for findings."""
                 max_input_bytes=evidence_input_limit,
                 project_id=project_id,
                 project_path_value=project_path_value,
+                usage_sink=evidence_usage,
             )
             parsed = EvidenceBatchResult.model_validate(result)
             batch_refs = {field["source_ref"] for field in batch["fields"]}
@@ -13465,6 +13498,7 @@ process metadata is not a substitute for findings."""
                     "provider_calls": calls,
                 }
             )
+            _retain_evidence_attempt(state, "evidence_attempts", evidence_usage)
             save_state(state)
             if progress:
                 await progress("evidence", batch_index + 1, len(batches), "milestone")
@@ -13513,6 +13547,7 @@ commissioned questions, deliverables, material reasoning, and qualifications whe
                 input_value=reduction_input,
                 schema_name="sigma_paper_evidence_reduction",
             )
+            reduction_usage: dict[str, Any] = {}
             reduced, _ = await _provider_structured(
                 reduction_input,
                 binding,
@@ -13522,6 +13557,7 @@ commissioned questions, deliverables, material reasoning, and qualifications whe
                 response_model=EvidenceBatchResult,
                 project_id=project_id,
                 project_path_value=project_path_value,
+                usage_sink=reduction_usage,
             )
             reduced_result = EvidenceBatchResult.model_validate(reduced)
             allowed_refs = {ref for item in group for ref in item.evidence_refs}
@@ -13547,6 +13583,7 @@ commissioned questions, deliverables, material reasoning, and qualifications whe
                     "reduction_source_refs_omitted": recorded_omissions,
                 }
             )
+            _retain_evidence_attempt(state, "reduction_attempts", reduction_usage)
             save_state(state)
             if progress:
                 await progress("consolidation", None, None, "milestone")
@@ -18142,7 +18179,13 @@ async def _generate_impl(
                 **_planning_provenance(work),
                 **{
                     key: work[key]
-                    for key in ("one_shot_attempt", "plan_attempt", "section_attempts")
+                    for key in (
+                        "one_shot_attempt",
+                        "plan_attempt",
+                        "section_attempts",
+                        "evidence_attempts",
+                        "reduction_attempts",
+                    )
                     if work.get(key)
                 },
                 "generation_elapsed_seconds": whole_elapsed(),
