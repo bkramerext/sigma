@@ -114,3 +114,48 @@ writers, revoke-before-admission, stale generation/expiry and settlement
 of the original claim after session revocation. No provider calls. The
 read-only inventory exploration from detached 1eba8be is not included in
 this focused correction batch; production policy and mount remain separate.
+
+
+## Detached follow-up (not part of #1352)
+
+Real read-only independent provider inventory resolves owner-bound contexts,
+Gemini's existing vault metadata under the actual owner lock, and exact scoped
+OpenAI model catalog using the current verified context. Vertex has no
+approved complete reviewed model/effort and tariff evidence, so no selectable
+Vertex model is fabricated. Catalog fingerprints are read-only cache identity,
+not credential lifecycle authorization. The source cannot be used as a write
+or dispatch fence. The cache tracks cancelled-but-still-running tasks against
+capacity, rejects cancellation-suppressed timeouts, and gives advertised-only
+rows short TTL. Reviewed OpenAI bounds retain existing conservative
+byte+8192, long-context multipliers and cache-write upper rate; Personal has
+no tariff. Sponsored allowance remains API-rate-equivalent, not invoice
+dollars. Exact pricing, scoped Vertex review, local unauthenticated and
+remote Personal worker admission, mutation and project fences, and domain
+registration remain activation gates. No live provider I/O performed.
+
+
+Detached resolver continuation: exact scope travels with fresh read-only
+selection; binding_for assigns a new attempt ID and freezes the current
+payer. OpenAIAttemptAuthority supports ONLY explicitly configured sponsored
+API-key transport, checks exact token fingerprint and mode again under live
+auth fence, and never substitutes the sponsor's default plan. Personal
+credential_fence re-reads local user-owned ai_store under the same lock as
+disconnect, but direct plan transport and remote worker remain blocked until
+B1 parity/broker atomic admission. Router no longer re-enters auth resolution
+under its future lock-held snapshot fence, and explicit select supplies its
+requested connection ID to the fence. A concrete project/lease and settings
+mutation fence still needs implementation, tests, and cross-DB lock-order
+approval; RouteResolver remains inactive. Operator secret rotation must be
+serialized with process lifecycle, no arbitrary dynamic file rewrite during
+admission. No activation or live I/O.
+
+# Next bounded increment
+
+This PR does not mount the generic API, select a provider in production, or
+change legacy dispatch. Only explicit configured sponsored API-key paths are
+currently supported by the new snapshot/authority pair. Default sponsored
+ChatGPT plan, local direct plan and broker worker remain legacy pending Red's
+transport parity and atomic worker admission; Gemini connection metadata is
+scoped under the vault lock, but no selectable model is fabricated without
+reviewed Vertex capability and pricing. The project execution/lease fence
+and operator secret rotation contract remain activation gates.

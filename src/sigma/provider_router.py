@@ -103,11 +103,13 @@ def _operation_id(value: str) -> str:
 
 
 def _check(
-    request: Request, session: VerifiedSession, snapshot: ProviderSnapshot, connection_id=None
+    session: VerifiedSession, snapshot: ProviderSnapshot, connection_id: str | None = None
 ) -> None:
+    # Session proof was verified at ingress. The production snapshot fence
+    # holds the auth transaction through mutation; resolving auth again here
+    # can write the same DB through a separate connection and self-deadlock.
     if (
-        _verified(request) != session
-        or snapshot.owner != session.owner
+        snapshot.owner != session.owner
         or snapshot.session_generation != session.generation
         or any(option.owner != session.owner for option in snapshot.options)
     ):
@@ -180,6 +182,7 @@ class SelectedProvider:
     family: str
     model: str
     effort: str
+    scope: CatalogScope
 
 
 async def read_selection(
@@ -233,6 +236,7 @@ async def read_selection(
                     snapshot.scope.family,
                     preference.model_id,
                     preference.thinking_id,
+                    snapshot.scope,
                 )
         raise ValueError("Saved model preference is unavailable.")
 
@@ -245,7 +249,7 @@ def make_provider_router(store: ProviderSettings, fence: SnapshotFence) -> APIRo
         response.headers["Cache-Control"] = "no-store"
         session = _verified(request)
         async with fence(session, None) as snapshot:
-            _check(request, session, snapshot)
+            _check(session, snapshot)
             return _inventory(store, session, snapshot)
 
     @router.get(_PREFIX + "/operations/{operation_id}")
@@ -261,8 +265,8 @@ def make_provider_router(store: ProviderSettings, fence: SnapshotFence) -> APIRo
         response.headers["Cache-Control"] = "no-store"
         session = _verified(request)
         operation_id = _operation_id(body.operation_id)
-        async with fence(session, None) as snapshot:
-            _check(request, session, snapshot)
+        async with fence(session, body.connection_id) as snapshot:
+            _check(session, snapshot)
             _inventory(store, session, snapshot)
             try:
                 receipt = store.mutate(
@@ -287,7 +291,7 @@ def make_provider_router(store: ProviderSettings, fence: SnapshotFence) -> APIRo
         response.headers["Cache-Control"] = "no-store"
         session = _verified(request)
         async with fence(session, connection_id) as snapshot:
-            _check(request, session, snapshot, connection_id)
+            _check(session, snapshot, connection_id)
             preference = store.preference(session.owner, connection_id)
             assert snapshot.scope is not None
             return catalog_dto(
@@ -307,7 +311,7 @@ def make_provider_router(store: ProviderSettings, fence: SnapshotFence) -> APIRo
         session = _verified(request)
         operation_id = _operation_id(body.operation_id)
         async with fence(session, connection_id) as snapshot:
-            _check(request, session, snapshot, connection_id)
+            _check(session, snapshot, connection_id)
             assert snapshot.scope is not None
             # Validate the entire scoped catalog before selecting a row.
             catalog_dto(

@@ -434,6 +434,73 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(observed), 1)
         self.assertEqual(observed[0].receipt.state, "unknown")
 
+    async def test_sponsored_plan_exact_transport_and_no_billing_substitution(self):
+        binding = replace(BINDING, openai_mode="chatgpt")
+        payload = {**PAYLOAD, "stream": True}
+        prepared = prepare_openai(binding, payload, LIMITS)
+        authority = AsyncMock()
+        token = "fixture-sponsor-plan-opaque"
+        authority.resolve.return_value = CredentialLease(
+            binding, {"mode": "chatgpt", "status": "connected", "token": token}
+        )
+        events = [
+            {"type": "response.created", "sequence_number": 0, "response": {"id": "r1"}},
+            {
+                "type": "response.completed",
+                "sequence_number": 1,
+                "response": {**RAW, "id": "r1"},
+            },
+        ]
+        body = "".join("data: " + json.dumps(event) + "\n\n" for event in events).encode()
+        sent = []
+
+        async def handle(request):
+            sent.append(request)
+            self.assertEqual(str(request.url), "https://api.openai.com/v1/responses")
+            self.assertEqual(request.headers["authorization"], "Bearer " + token)
+            self.assertEqual(request.headers["accept"], "text/event-stream")
+            self.assertEqual(request.content, prepared.admission.body)
+            self.assertEqual(json.loads(request.content), payload)
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+        self.assertEqual(
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+            ),
+            {**RAW, "id": "r1"},
+        )
+        authority.before_dispatch.assert_awaited_once()
+        authority.finish.assert_awaited_once_with(
+            binding, AttemptReceipt("terminal", openai_usage(RAW), 200), ANY
+        )
+        self.assertEqual(len(sent), 1)
+        authority.reset_mock()
+        authority.resolve.return_value = CredentialLease(binding, CREDENTIAL)
+        with self.assertRaisesRegex(ProjectError, "credential mode changed"):
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+            )
+        authority.before_dispatch.assert_not_awaited()
+        authority.finish.assert_not_awaited()
+        self.assertEqual(len(sent), 1)
+
+        # Legacy plan payloads lack a cap. Do not mutate them to admit.
+        uncapped = dict(payload)
+        del uncapped["max_output_tokens"]
+        with self.assertRaisesRegex(ProjectError, "Missing provider output bound"):
+            prepare_openai(binding, uncapped, LIMITS)
+        with self.assertRaisesRegex(ProjectError, "bounded streaming"):
+            prepare_openai(binding, PAYLOAD, LIMITS)
+        with self.assertRaises(ValueError):
+            replace(BINDING, kind="api_key", funding="api_key", openai_mode="chatgpt")
+        self.assertNotEqual(binding.native_scope(), BINDING.native_scope())
+
     async def test_personal_worker_no_fallback(self):
         binding = replace(BINDING, kind="chatgpt", funding="personal")
         payload = {**PAYLOAD, "stream": True}

@@ -1,13 +1,13 @@
 """Pure B4 rate/usage arithmetic; no funding ledger or dispatch side effects."""
 
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 _MILLION = Decimal(1_000_000)
 
 
 def _tokens(value: int | None) -> bool:
-    return type(value) is int and value >= 0
+    return type(value) is int and 0 <= value <= 2**53 - 1
 
 
 @dataclass(frozen=True)
@@ -33,8 +33,15 @@ class Tariff:
             self.cached_input_rate,
             self.reasoning_output_rate,
         ):
+            exponent = rate.as_tuple().exponent if isinstance(rate, Decimal) else None
             if rate is not None and (
-                not isinstance(rate, Decimal) or not rate.is_finite() or rate < 0
+                not isinstance(rate, Decimal)
+                or not rate.is_finite()
+                or rate < 0
+                or rate > Decimal(1000000)
+                or len(rate.as_tuple().digits) > 24
+                or not isinstance(exponent, int)
+                or exponent < -18
             ):
                 raise ValueError("Invalid tariff")
         if self.input_rate is None or self.output_rate is None:
@@ -55,7 +62,11 @@ def maximum_liability(
         raise ValueError("Unknown required child tariff")
     input_rate = max(tariff.input_rate, tariff.cached_input_rate)
     output_rate = max(tariff.output_rate, tariff.reasoning_output_rate)
-    return (input_rate * input_bound + output_rate * output_bound) / _MILLION
+    # Bounded coefficients and token counts make precision 80 exact, even
+    # when a caller has changed the ambient Decimal context.
+    with localcontext() as context:
+        context.prec = 80
+        return (input_rate * input_bound + output_rate * output_bound) / _MILLION
 
 
 def usage_cost(
@@ -85,12 +96,14 @@ def usage_cost(
             return None
         return (total - child) * rate + child * (child_rate or Decimal(0))
 
-    input_cost = subtotal(
-        input_tokens, cached_input_tokens, tariff.input_rate, tariff.cached_input_rate
-    )
-    output_cost = subtotal(
-        output_tokens, reasoning_output_tokens, tariff.output_rate, tariff.reasoning_output_rate
-    )
-    if input_cost is None or output_cost is None:
-        return None
-    return (input_cost + output_cost) / _MILLION
+    with localcontext() as context:
+        context.prec = 80
+        input_cost = subtotal(
+            input_tokens, cached_input_tokens, tariff.input_rate, tariff.cached_input_rate
+        )
+        output_cost = subtotal(
+            output_tokens, reasoning_output_tokens, tariff.output_rate, tariff.reasoning_output_rate
+        )
+        if input_cost is None or output_cost is None:
+            return None
+        return (input_cost + output_cost) / _MILLION
