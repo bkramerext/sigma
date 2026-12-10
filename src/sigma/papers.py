@@ -5251,11 +5251,15 @@ def _validate_editorial_checkpoint(
         "synthesis_recovery",
         "patch_diagnostics",
         "local_review_scope",
+        "prose_protocol",
+        "prose_audit",
     }
     if (
         not isinstance(checkpoint, dict)
         or set(checkpoint) - allowed
         or checkpoint.get("version") != paper_editorial_revision.VERSION
+        or checkpoint.get("prose_protocol")
+        not in (None, paper_editorial_revision.prose_policy.VERSION)
         or checkpoint.get("status") not in {"running", "accepted", "failed"}
         or checkpoint.get("local_review_scope")
         not in (
@@ -16178,6 +16182,13 @@ async def _revise_paper_manuscript(
             state.get("status", "new"),
             recorded_attempts(state),
         )
+        protocol = (
+            state.get("prose_protocol")
+            if state
+            else paper_editorial_revision.prose_policy.VERSION
+            if field == "editorial_revision"
+            else (work.get("editorial_revision") or {}).get("prose_protocol")
+        )
         try:
             candidate = await paper_editorial_revision.revise(
                 original.model_dump(mode="json"),
@@ -16194,6 +16205,7 @@ async def _revise_paper_manuscript(
                 local=local,
                 max_attempts=max_attempts,
                 render_missing_local_disclosures=local,
+                prose_protocol=protocol,
             )
         except Exception as exc:
             state = work.get(field) or {}

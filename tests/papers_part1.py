@@ -3748,6 +3748,8 @@ def test_local_review_timeout_publishes_the_previously_verified_edits() -> None:
             if schema_name == "sigma_tex_proofread_patches":
                 return response_model.model_validate({"corrections": []}), settings["model"]
             rows = value["rows"]
+            if response_model is editorial.ProseAudit:
+                return EditorialFixture().respond_packet(schema_name, value, response_model)
             if response_model is editorial.LocalProseEdits:
                 return response_model(
                     edits=[
@@ -3802,7 +3804,7 @@ def test_local_review_timeout_publishes_the_previously_verified_edits() -> None:
         ]
         assert record["draft"]["sections"][1]["paragraphs"] == authored.sections[1].paragraphs
         assert record["generation"]["optional_stages"]["editorial_revision"] == "complete"
-        assert record["generation"]["editorial_provider_calls"] == 3
+        assert record["generation"]["editorial_provider_calls"] == 4
         assert len(record["editorial_disclosures"]) == 32
         assert all(len(row["source_refs"]) == 64 for row in record["editorial_disclosures"])
         assert any(
@@ -7001,3 +7003,132 @@ def test_pdf_compilation_recovers_from_unrecorded_proofreader_tex_change() -> No
     # Previously a missing correction receipt skipped the original authored
     # TeX fallback, stranding a good draft at Generate PDF.
     _run_pdf_recovery_for_bad_proofreader_tex([])
+
+
+def test_native_prose_suppression_and_explicit_editorial_restart() -> None:
+    """New generation and restart use the same rubric, repair and independent recheck."""
+    from sigma import paper_editorial_revision as editorial
+    from sigma import paper_rewind, prose_policy
+
+    with TemporaryDirectory() as temporary:
+        path = str(Path(temporary) / "prose-production.sigma")
+        view = initialize_project(Path(path), "Prose production", "Inspect saved evidence")
+        account = {"identity": "fixture", "mode": "api_key", "token": "unused"}
+        config = {"available": True, "model": "fixture-model", "reasoning_effort": "low"}
+        authored = draft(f"project:{view.project.id}")
+        heading = "Where the evidence speaks"
+        body = "The snapshot was retained. It does not establish a formal proof."
+        authored.sections[0].heading = heading
+        authored.sections[0].paragraphs = [body]
+        fixture = EditorialFixture()
+        calls = []
+        audit_paths = []
+
+        async def structured(value, binding, settings, *, schema_name, response_model, **kwargs):
+            calls.append(schema_name)
+            if response_model is editorial.ProseAudit:
+                assert all(key in kwargs["instructions"] for key in prose_policy.ANTIPATTERNS)
+                rows = value["rows"]
+                audit_paths.extend(tuple(row["path"]) for row in rows)
+                return response_model(
+                    reviewed=[row["id"] for row in rows],
+                    categories=list(prose_policy.ANTIPATTERNS),
+                    fidelity=True,
+                    defects=[
+                        editorial.ProseDefect(
+                            id=row["id"],
+                            category="clever_heading",
+                            quote=heading,
+                            reason="The heading does not describe the evidence.",
+                        )
+                        for row in rows
+                        if row["candidate"] == heading
+                    ],
+                    reason="Retain the qualification and inspect the heading.",
+                ), settings["model"]
+            if response_model is editorial.ProseRepair:
+                return response_model(
+                    edits=[
+                        editorial.LocalProseEdit(id=row["id"], replacement="Evidence retained")
+                        for row in value["rows"]
+                        if row["candidate"] == heading
+                    ]
+                ), settings["model"]
+            return await fixture.structured_provider(
+                value,
+                binding,
+                settings,
+                schema_name=schema_name,
+                response_model=response_model,
+                **kwargs,
+            )
+
+        with (
+            patch.object(papers, "auth_context", new=lambda: asyncio.sleep(0, result=account)),
+            patch.object(
+                papers, "configuration", new=lambda **_kw: asyncio.sleep(0, result=config)
+            ),
+            patch.object(
+                papers,
+                "_provider",
+                new=lambda *_a, **_kw: asyncio.sleep(0, result=(authored, config["model"])),
+            ),
+            patch.object(papers, "_provider_structured", new=structured),
+            patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+            mock_pdf_inspection(),
+        ):
+            def generate(attention):
+                return asyncio.run(
+                    papers.generate(
+                        path,
+                        account["identity"],
+                        view.project.id,
+                        automatically_score_paper=False,
+                        editorial_attention=attention,
+                    )
+                )
+
+            fresh = generate("local")
+            first = papers.get_paper(path, fresh["paper_id"])
+            assert first["draft"]["sections"][0]["heading"] == "Evidence retained"
+            assert first["draft"]["sections"][0]["paragraphs"] == [body]
+            assert first["draft"]["claims"] == authored.model_dump()["claims"]
+            assert first["editorial_revision"]["prose_protocol"] == prose_policy.VERSION
+            assert first["editorial_revision"]["prose_audit"]["status"] == "clear"
+            assert calls.count("sigma_editorial_proseaudit") == 2
+            assert calls.count("sigma_editorial_proserepair") == 1
+            assert ("limitations", 0) in audit_paths
+            assert first["draft"] == first["editorial_revision"]["candidate"]
+
+            calls.clear()
+            baseline = generate("none")
+            archived = papers.get_paper(path, baseline["paper_id"])
+            assert archived["draft"]["sections"][0]["heading"] == heading
+            assert not any(name.startswith("sigma_editorial_") for name in calls)
+            asyncio.run(
+                paper_rewind.create(
+                    path,
+                    baseline["paper_id"],
+                    view.project.id,
+                    archived["pdf_sha256"],
+                    "editorial_revision",
+                    auth=account,
+                    config=config,
+                    editorial_attention="local",
+                )
+            )
+            work = papers._load_work(path)
+            assert work is not None
+            assert work["editorial_restart_draft"] == archived["draft"]
+            regenerated = generate("local")
+            record = papers.get_paper(path, regenerated["paper_id"])
+            assert record["draft"]["sections"][0]["heading"] == "Evidence retained"
+            assert record["draft"]["sections"][0]["paragraphs"] == [body]
+            assert record["draft"]["claims"] == archived["draft"]["claims"]
+            assert record["editorial_revision"]["prose_protocol"] == prose_policy.VERSION
+            assert record["editorial_revision"]["prose_audit"]["status"] == "clear"
+            assert calls.count("sigma_editorial_proseaudit") == 2
+            assert calls.count("sigma_editorial_proserepair") == 1
+            assert papers.get_paper(path, baseline["paper_id"]) == archived
+            assert papers.get_pdf(path, baseline["paper_id"]) == b"%PDF-fixture"
+            assert record["draft"] == record["editorial_revision"]["candidate"]
