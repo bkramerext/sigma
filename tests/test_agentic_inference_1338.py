@@ -81,9 +81,9 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
         }
         a, b = AsyncMock(), AsyncMock()
         a.resolve.return_value = CredentialLease(
-            first, {"mode": "api_key", "status": "connected", "token": "synthetic"}
+            first, {"mode": "api_key", "status": "connected", "token": "fixture-secret-openai-942"}
         )
-        b.resolve.return_value = CredentialLease(second, {"access_token": "synthetic"})
+        b.resolve.return_value = CredentialLease(second, {"access_token": "fixture-secret-vertex-942"})
 
         async def openai_response(request):
             self.assertIn("Synthetic objective", request.content.decode())
@@ -197,7 +197,7 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
                 binding = replace(second, attempt_id=f"negative-{scenario}")
                 authority = AsyncMock()
                 authority.resolve.return_value = CredentialLease(
-                    binding, {"access_token": "synthetic"}
+                    binding, {"access_token": "fixture-secret-vertex-942"}
                 )
 
                 async def negative_response(request, scenario=scenario, binding=binding):
