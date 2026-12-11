@@ -3,6 +3,7 @@
 import json
 import os
 import unittest
+from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -17,11 +18,12 @@ from sigma import (
     cloud_auth,
     cloud_research,
     cloud_workspaces,
-    paper_inference,
     paper_scores,
     papers,
     project_collaboration,
 )
+from sigma.projects import ProjectError
+from sigma.provider_release_policy import VerifiedVertexGrantSource
 
 
 class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
@@ -39,12 +41,15 @@ class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
         principal = cloud_auth.current_principal
         try:
             await fixture.asyncSetUp()
+            if race == "expiry":
+                os.environ["SIGMA_CLOUD_SPONSORED_ENABLED"] = "0"
+                self.assertFalse(cloud_auth.sponsored_access_enabled())
             await fixture.select_gemini()
             registration = fixture.registration
             workspace = cloud_workspaces.current()
             assert workspace is not None
             source = registration._vertex_source
-            assert source is not None
+            assert isinstance(source, VerifiedVertexGrantSource)
             path, project_id = fixture.view.path, fixture.view.project.id
             run_id = uuid4().hex
             _, digest = papers._snapshot(path)
@@ -62,6 +67,9 @@ class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
             sends = []
             policy_calls = []
             armed = "paper"
+            selected_budget = budget
+            interrupted = False
+            real_generate = papers.generate
             prefix = "/api/ai/providers"
             payload = {
                 "path": path,
@@ -110,6 +118,18 @@ class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
                     return project_judgment().model_dump_json()
                 raise AssertionError(stage)
 
+            async def generate(*args, **kwargs):
+                original_progress = kwargs["progress"]
+
+                async def progress(event):
+                    nonlocal interrupted
+                    await original_progress(event)
+                    if not interrupted and event["stage"] == "validation":
+                        interrupted = True
+                        raise ProjectError("Fixture interruption after accepted authoring")
+
+                return await real_generate(*args, **{**kwargs, "progress": progress})
+
             def read_as_owner(fn, *args, **kwargs):
                 token = cloud_auth._CURRENT_PRINCIPAL.set(fixture.principal)
                 try:
@@ -137,6 +157,7 @@ class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
                 ),
                 patch.object(papers, "require_publication_fonts"),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+                patch.object(papers, "generate", side_effect=generate),
                 patch.object(paper_scores, "_context", return_value={"pdf": "fixture"}),
                 patch.object(
                     papers.paper_writing_sources,
@@ -184,7 +205,7 @@ class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
                                     and row["availability"] == "available"
                                 )
                                 await select(alternate)
-                        return budget
+                        return selected_budget
 
                     application.state.registered_execution_budget_policy = policy
                     url = "/api/projects/papers"
@@ -208,8 +229,50 @@ class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
                     armed = None
                     clock.return_value = fixture.observation_time
                     await select(fixture.connection)
+                    paused = await client.post(url, json=generation)
+                    self.assertEqual(paused.status_code, 200, paused.text)
+                    self.assertEqual(events(paused)[-1]["type"], "error")
+                    self.assertTrue(interrupted)
+                    self.assertEqual(sends, ["sigma_research_paper"])
+                    before = ledger()
+                    before_sends = list(sends)
+                    before_entitlements = list(fixture.entitlements)
+                    before_run = read_as_owner(
+                        project_collaboration.execution_run, path, "paper", run_id
+                    )
+                    with papers.paper_run_scope(run_id):
+                        before_progress = read_as_owner(papers.progress_status, path)
+                        before_work = read_as_owner(papers._load_work, path)
+
+                    def assert_resume_unchanged():
+                        self.assertEqual(ledger(), before)
+                        self.assertEqual(sends, before_sends)
+                        self.assertEqual(fixture.entitlements, before_entitlements)
+                        self.assertEqual(
+                            read_as_owner(project_collaboration.execution_run, path, "paper", run_id),
+                            before_run,
+                        )
+                        with papers.paper_run_scope(run_id):
+                            self.assertEqual(
+                                read_as_owner(papers.progress_status, path), before_progress
+                            )
+                            self.assertEqual(read_as_owner(papers._load_work, path), before_work)
+
+                    armed = "paper"
+                    denied_resume = await client.post(url, json=generation)
+                    self.assertIn(denied_resume.status_code, (400, 409, 503), denied_resume.text)
+                    assert_resume_unchanged()
+                    armed = None
+                    clock.return_value = fixture.observation_time
+                    await select(fixture.connection)
+                    selected_budget = replace(budget, call_limit=budget.call_limit + 1)
+                    changed_cap = await client.post(url, json=generation)
+                    self.assertIn(changed_cap.status_code, (400, 409), changed_cap.text)
+                    assert_resume_unchanged()
+                    selected_budget = budget
                     published = await client.post(url, json=generation)
                     self.assertEqual(published.status_code, 200, published.text)
+                    self.assertEqual(sends.count("sigma_research_paper"), 1)
                     complete = events(published)[-1]
                     self.assertEqual(complete["type"], "complete", complete)
                     paper_id = complete["result"]["paper_id"]
