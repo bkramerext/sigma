@@ -11,7 +11,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from sigma import cloud_auth, cloud_workspaces, projects
@@ -33,6 +33,9 @@ from sigma.provider_router import (
     read_selection,
 )
 from sigma.provider_settings import ProviderSettings
+
+if TYPE_CHECKING:
+    from sigma.provider_auxiliary_jobs import AuxiliaryJob
 
 
 @dataclass(frozen=True)
@@ -152,6 +155,7 @@ class RouteResolver:
         request: AttemptRequest,
         *,
         require_intent: Callable[[InferenceBinding], None] | None = None,
+        auxiliary_job: AuxiliaryJob | None = None,
     ) -> AdmittedRoute:
         if request.execution is None:
             raise projects.ProjectError("Verified project execution identity is required.")
@@ -162,6 +166,17 @@ class RouteResolver:
             execution.run_id != request.operation_id or execution.run_id != request.job_id
         ):
             raise projects.ProjectError("Research operation and job identity changed.")
+        if execution.kind == "proposal" and auxiliary_job is None:
+            raise projects.ProjectError("Proposal requires registered auxiliary authority.")
+        if auxiliary_job is not None and (
+            execution.kind != auxiliary_job.kind
+            or execution.run_id != auxiliary_job.operation_id
+            or request.operation_id != auxiliary_job.operation_id
+            or request.job_id != auxiliary_job.job_id
+            or request.project_id != auxiliary_job.project_id
+            or self.browser.owner != auxiliary_job.owner
+        ):
+            raise projects.ProjectError("Auxiliary operation and job identity changed.")
         # Capture the canonical project locator before the provider/role fence.
         # Revalidate it under the actual project lock at intent time.
         locator = execution_locator(self.browser, request.project_path)
@@ -191,6 +206,7 @@ class RouteResolver:
                 result,
                 project_relpath=locator,
                 job_kind="research" if execution.kind == "session" else "auxiliary",
+                auxiliary_job=auxiliary_job,
             )
 
         @contextmanager
