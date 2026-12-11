@@ -600,8 +600,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 {
                                     step["role"]: step["id"]
                                     for step in final["steps"]
-                                    if step["strategy_id"] == slot[0]
-                                    and step["cycle"] == slot[1]
+                                    if step["strategy_id"] == slot[0] and step["cycle"] == slot[1]
                                 },
                             )
                         self.assertEqual(
