@@ -3366,10 +3366,13 @@ async def proposal_view(body: ProposalRequest, request: Request):
 
 
 @app.post("/api/projects/proposals/cancel")
-async def cancel_proposal(body: ProposalCancelRequest):
-    await require_cloud_inference_binding(
-        body.expected_binding, body.expected_project_id, body.path
-    )
+async def cancel_proposal(body: ProposalCancelRequest, request: Request):
+    # Cancellation is a control operation, not a new paid inference. The
+    # verified registered context and domain project/write fence are sufficient.
+    if _provider_execution_context(request) is None:
+        await require_cloud_inference_binding(
+            body.expected_binding, body.expected_project_id, body.path
+        )
     return await proposals.cancel_inference(
         body.path, body.expected_project_id, str(body.request_id)
     )
@@ -3377,9 +3380,11 @@ async def cancel_proposal(body: ProposalCancelRequest):
 
 @app.get("/api/projects/strategy-inference/status")
 async def strategy_inference_status(
-    path: str, expected_project_id: str, expected_binding: str, request_id: UUID
+    path: str, expected_project_id: str, expected_binding: str, request_id: UUID, request: Request
 ):
-    await require_cloud_inference_binding(expected_binding, expected_project_id, path)
+    # A settled or uncertain request remains observable after provider changes.
+    if _provider_execution_context(request) is None:
+        await require_cloud_inference_binding(expected_binding, expected_project_id, path)
     return proposals.inference_status(path, expected_project_id, str(request_id))
 
 

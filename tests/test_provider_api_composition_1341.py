@@ -12,7 +12,7 @@ from unittest.mock import patch
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 
-from sigma import api, cloud_auth, cloud_workspaces
+from sigma import api, cloud_auth, cloud_workspaces, proposals
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_registration import ProviderRegistration
 
@@ -139,6 +139,85 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
             ):
                 api._provider_execution_context(request)
             self.assertEqual(missing.exception.status_code, 503)
+
+
+    async def test_registered_proposal_control_does_not_require_provider_selection(self):
+        application = FastAPI()
+        application.router.routes.extend(api.app.router.routes)
+        payload = {
+            "path": "project.sigma",
+            "expected_project_id": "project",
+            "expected_binding": "previous-connection",
+            "request_id": "00000000-0000-0000-0000-000000000001",
+        }
+        with (
+            patch.object(api, "_provider_execution_context", return_value=(object(), object())),
+            patch.object(api, "require_cloud_inference_binding") as legacy,
+            patch.object(
+                proposals, "cancel_inference", return_value={"status": "cancelled"}
+            ) as cancel,
+            patch.object(
+                proposals, "inference_status", return_value={"status": "uncertain"}
+            ) as status,
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=application), base_url="http://test"
+            ) as client:
+                response = await client.post("/api/projects/proposals/cancel", json=payload)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {"status": "cancelled"})
+                response = await client.get(
+                    "/api/projects/strategy-inference/status", params=payload
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {"status": "uncertain"})
+            args = (payload["path"], payload["expected_project_id"], payload["request_id"])
+            cancel.assert_awaited_once_with(*args)
+            status.assert_called_once_with(*args)
+            legacy.assert_not_called()
+
+    async def test_proposal_control_rejects_invalid_registration_and_preserves_legacy(self):
+        application = FastAPI()
+        application.router.routes.extend(api.app.router.routes)
+        payload = {
+            "path": "project.sigma",
+            "expected_project_id": "project",
+            "expected_binding": "connection",
+            "request_id": "00000000-0000-0000-0000-000000000001",
+        }
+        with (
+            patch.object(api, "require_cloud_inference_binding") as legacy,
+            patch.object(
+                proposals, "cancel_inference", return_value={"status": "cancelled"}
+            ) as cancel,
+            patch.object(
+                proposals, "inference_status", return_value={"status": "completed"}
+            ) as status,
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=application), base_url="http://test"
+            ) as client:
+                with patch.object(
+                    api, "_provider_execution_context", side_effect=HTTPException(401, "Denied")
+                ):
+                    response = await client.post("/api/projects/proposals/cancel", json=payload)
+                    self.assertEqual(response.status_code, 401)
+                    response = await client.get(
+                        "/api/projects/strategy-inference/status", params=payload
+                    )
+                    self.assertEqual(response.status_code, 401)
+                cancel.assert_not_called()
+                status.assert_not_called()
+                legacy.assert_not_called()
+                with patch.object(api, "_provider_execution_context", return_value=None):
+                    response = await client.post("/api/projects/proposals/cancel", json=payload)
+                    self.assertEqual(response.status_code, 200)
+                    response = await client.get(
+                        "/api/projects/strategy-inference/status", params=payload
+                    )
+                    self.assertEqual(response.status_code, 200)
+            self.assertEqual(legacy.await_count, 2)
+            legacy.assert_awaited_with("connection", "project", "project.sigma")
 
 
 if __name__ == "__main__":
