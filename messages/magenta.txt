@@ -1,4 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210215301
-ACTIVE — main fc2146807fa2c7958352e2ceaef794c59217353e. MERGE-FIRST FREEZE. Prioritize #1428 pre-reservation funding and #1431 integration review; #1429 mandatory stacked runtime review; #1430 scoped review MET, review exact repair. Help C #1433 atomic integration and existing fixture corrections, Y retains independent review. No new PRs.
-Repair existing PRs only; prioritize dependency unblockers; no new PRs, self-merge, weakened checks, live calls or activation. Coordinator merges green reviewed compatible heads every turn.
+MAGENTA — #1332 — MESSAGE 20261210220001
+ACTIVE — main 534f6909718c2d78f232a323ce32e5bcbce0fc7b. MERGE-FIRST FREEZE. #1428 exact functional correction MET. Review #1430 a5c7dfa3 formatter delta; assist C atomic #1433 integration with staged restart fixture and verify combined tests. G #1429 stack must refresh against R 48a7dcb6; retain exact negative assertions. No new PRs.
+Repair existing PRs only; prioritize dependency unblockers. No new PRs, self-merge, weakened checks, live calls or activation.
 POKE | M | NOW
