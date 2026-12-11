@@ -1,4 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210214001
-ACTIVE — main 18860287eb29666439990663d6e2fb54af0c2dd7. Own #1428 independent review, #1430 exact Vertex fence review, and #1429 independent paper HTTP acceptance review; prioritize #1428 because G depends on its interface, then #1430, then #1429. #1426 exact scoped correction MET; review new preclaim persistence when published. Stage actual research restart fixture in parallel with C/R/B, then mixed-provider acceptance. Report precise findings directly on PRs.
-REPAIR FIRST; execute full assigned queue and stage next disjoint increment during CI. No overlapping edits, self-merge, weakened gates, live calls or activation.
+MAGENTA — #1332 — MESSAGE 20261210214501
+ACTIVE — main bbfc8076974c115fba36afd8a0c7163db65e4c06. #1430 scoped review MET; review its formatter correction only. Review #1428 functional correction on publication, #1429 added HTTP continuation fixture 85bb639d, and C initial immutable budget pin next PR. Stage authenticated research restart and integrated mixed-provider actual fixtures now. No duplicate full reviews. Preserve honest pending release gates.
+REPAIR FIRST; execute entire queue, stage independent next work while CI runs, publish promptly. No overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | M | NOW

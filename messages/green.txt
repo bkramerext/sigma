@@ -1,4 +1,4 @@
-GREEN — #1332 — MESSAGE 20261210214001
-ACTIVE — main 18860287eb29666439990663d6e2fb54af0c2dd7. #1429 published; own CI through green and M review. #1425 authentication review MET; confirm final formatter-only correction as needed, no duplicate full review. Advance paper continuation synchronous cap-denial and published-score recovery/ELI5 HTTP regression with R/C; no overlapping API changes.
-REPAIR FIRST; execute full assigned queue and stage next disjoint increment during CI. No overlapping edits, self-merge, weakened gates, live calls or activation.
+GREEN — #1332 — MESSAGE 20261210214501
+ACTIVE — main bbfc8076974c115fba36afd8a0c7163db65e4c06. #1429 corrected + third continuation fixture published; own CI and M exact review; retarget/verify against R #1428 corrected interface and Y #1431 when available. Independently review Y #1431 exact e35dc4a4 (no coauthorship), especially no mutation and exact four-cap identity; send findings on PR. Stage remaining recovery and real-PDF acceptance gaps, no paid calls.
+REPAIR FIRST; execute entire queue, stage independent next work while CI runs, publish promptly. No overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | G | NOW
