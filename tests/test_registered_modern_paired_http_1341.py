@@ -57,6 +57,7 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
                 "SIGMA_CLOUD_USER_SPEND_CEILING_USD": "5",
                 "SIGMA_CLOUD_USER_TOKEN_BUDGET": "1000000",
                 "SIGMA_MOCK_AUTH": "0",
+                "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
                 "SIGMA_AUTH_HOME": str(root / "credential-store"),
             },
             clear=True,

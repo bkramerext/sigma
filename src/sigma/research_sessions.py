@@ -6181,6 +6181,27 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
         raise ProjectError("Research session creation build cannot change")
     if previous.get("iteration_contract_version") != updated.get("iteration_contract_version"):
         raise ProjectError("Research iteration contract version cannot change")
+    # Admitted paired role input is immutable once its running checkpoint
+    # exists. Other fields (status, response, receipt, local tool results) may
+    # advance; historical legacy steps are intentionally not rewritten.
+    if (
+        "inference_admission_version" in previous
+        and previous.get("iteration_contract_version") == CONTRACT_VERSION
+    ):
+        current_steps = {step["id"]: step for step in updated.get("steps", [])}
+        for step in previous.get("steps", []):
+            if step.get("role") not in {"investigator", "skeptic"}:
+                continue
+            current = current_steps.get(step["id"])
+            if current is None or any(
+                current.get(field) != step.get(field)
+                for field in (
+                    "semantic_checkpoint",
+                    "iteration_dispatch",
+                    "iteration_question_sha256",
+                )
+            ):
+                raise ProjectError("Admitted paired dispatch checkpoint cannot change")
     for field in (
         "iteration_policy_version",
         "iteration_policy_config",

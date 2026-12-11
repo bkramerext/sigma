@@ -611,6 +611,9 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             "strategy_id": strategy_id,
             "cycle": 1,
             "context_artifact_ids": [],
+            "iteration_question_sha256": scheduler._iteration_question_digest(
+                record["strategy_runs"][0]["current_question"]
+            ),
             "iteration_dispatch": {
                 "contract_version": rs.CONTRACT_VERSION,
                 "policy_version": rs.LEGACY_VERSION,
@@ -805,6 +808,21 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                         row for row in record["steps"] if row["id"] == checkpoint[f"{role}_step_id"]
                     )
                     self.assertEqual(step["iteration_dispatch"]["action_cycle"], step["cycle"])
+            scheduler.validate_admitted_configuration(record, path)
+            first = record["steps"][0]
+            first["iteration_dispatch"]["question"] += " changed"
+            with self.assertRaisesRegex(ProjectError, "dispatch checkpoint changed"):
+                scheduler.validate_admitted_configuration(record, path)
+            with self.assertRaisesRegex(ProjectError, "dispatch checkpoint cannot change"):
+                rs._save(path, record)
+            # Neither a stale caller nor a rewritten digest can mutate the
+            # original durable intent through the domain persistence path.
+            first["iteration_question_sha256"] = scheduler._iteration_question_digest(
+                first["iteration_dispatch"]["question"]
+            )
+            with self.assertRaisesRegex(ProjectError, "dispatch checkpoint cannot change"):
+                rs._save(path, record)
+            record = rs._read(path, session_id)
         reviews = record["supervisor_reviews"]
         self.assertEqual([review["status"] for review in reviews], ["completed", "failed"])
         for review in reviews:
