@@ -132,7 +132,7 @@ def use_route(resolver: Resolver) -> Iterator[None]:
 class PaperAuxiliaryIdentity:
     """An immutable PDF operation, never a generation run or a payer identity."""
 
-    kind: Literal["score", "eli5"]
+    kind: Literal["score", "eli5", "preview"]
     project_id: str
     path: str
     paper_id: str
@@ -142,7 +142,7 @@ class PaperAuxiliaryIdentity:
 
 def require_auxiliary_intent(identity: PaperAuxiliaryIdentity) -> None:
     """Recheck the domain's durable operation marker under the caller's project fence."""
-    from sigma import paper_eli5, paper_scores, papers
+    from sigma import paper_eli5, paper_preview_markdown, paper_scores, papers
 
     record = papers._read_one(identity.path, identity.paper_id)
     if (
@@ -166,8 +166,18 @@ def require_auxiliary_intent(identity: PaperAuxiliaryIdentity) -> None:
             or attempt.get("rubric_version") != paper_scores.RUBRIC_VERSION
         ):
             raise ProjectError("Paper scoring intent changed.")
+    elif identity.kind == "preview":
+        paper_preview_markdown.require_auxiliary_intent(identity)
     else:
         raise ProjectError("Paper auxiliary operation unavailable.")
+
+
+def auxiliary_schema(identity: PaperAuxiliaryIdentity) -> str:
+    return {
+        "score": "sigma_paper_score_v4",
+        "eli5": "sigma_paper_eli5_v2",
+        "preview": "sigma_paper_preview_markdown",
+    }[identity.kind]
 
 
 AuxiliaryLifecycle = Callable[[PaperAuxiliaryIdentity], AbstractAsyncContextManager[Resolver]]
@@ -205,9 +215,7 @@ class PaperAuxiliaryAdmission:
             async def exact_route(
                 project_id: str | None, path: str | None, schema: str
             ) -> PaperRoute:
-                expected_schema = (
-                    "sigma_paper_score_v4" if identity.kind == "score" else "sigma_paper_eli5_v2"
-                )
+                expected_schema = auxiliary_schema(identity)
                 if (project_id, path, schema) != (
                     identity.project_id,
                     identity.path,
