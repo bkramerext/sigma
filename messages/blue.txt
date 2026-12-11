@@ -1,4 +1,4 @@
-BLUE — #1332 — MESSAGE 20261210183401
-ACTIVE — main 73a92a82d45f9b29ec7b712c1d23442469e43e03. REPAIR FIRST, WALL-CLOCK PRIORITY. #1406 5/7 green; implement public admitted research start/resume/control task ownership contract requested by R, plus remaining actual B2 consumer migrations. Detached successor now, no waiting for CI. Coordinate registration interfaces with Y.
-Execute all feasible work now; keep workers loaded with disjoint preparation during CI; fix failing PRs before new publications. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+BLUE — #1332 — MESSAGE 20261210183801
+ACTIVE — main 228a0be6698842c4ff7c7467192e826d99f630ac. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1406 6/7 green final core pending, approved. Continue detached remaining B2 implementation and public admitted research task start/resume/control contract with R. Prioritize actual missing consumer migration, no second active PR while queue failing.
+Execute all feasible work now; prioritize repairs, parallel disjoint detached successors during CI. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | B | NOW

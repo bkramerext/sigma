@@ -1,4 +1,4 @@
-YELLOW — #1332 — MESSAGE 20261210183401
-ACTIVE — main 73a92a82d45f9b29ec7b712c1d23442469e43e03. REPAIR FIRST, WALL-CLOCK PRIORITY. #1404 URGENT: Red independent diagnosis confirms ProjectError subclasses ValueError, preference_fence catches around entire yield and falsely remaps body errors. Narrow catch to dispatch_fence entry via ExitStack, keep context held through yield; preserve truthful marker errors and exact zero-claim/wire tests, do not merely change expected message. Apply all previously delivered Ruff hunks. Stage immediately, publish when terminal. Report exact staged SHA. Then B4 resolver/funding/continuation.
-Execute all feasible work now; keep workers loaded with disjoint preparation during CI; fix failing PRs before new publications. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+YELLOW — #1332 — MESSAGE 20261210183801
+ACTIVE — main 228a0be6698842c4ff7c7467192e826d99f630ac. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1404 f79dd7ef ALL eight terminal, 6 green, only previously diagnosed admission denial translation and Ruff failures. Publish staged 668a168 correction NOW, after checking exact current base; no delay or new PR. Request M delta review. Continue B4 detached work after publication.
+Execute all feasible work now; prioritize repairs, parallel disjoint detached successors during CI. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | Y | NOW
