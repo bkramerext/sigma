@@ -644,6 +644,7 @@ class ScoreRecoveryError(ProjectError):
 class _ScoreFlight:
     binding: str
     manual_requested: bool
+    funded_scope: str = "legacy"
     task: asyncio.Task[dict[str, Any]] | None = None
     phase: str = "Waiting for scoring lock"
     waiters: int = 0
@@ -800,12 +801,15 @@ async def score_paper(
     force: bool = False,
     origin: str = "manual",
     on_phase: Callable[[str], Awaitable[None]] | None = None,
+    auxiliary: paper_inference.PaperAuxiliaryAdmission | None = None,
 ) -> dict[str, Any]:
     from sigma import papers
     from sigma.openai_connection import auth_context
     from sigma.proposals import configuration
 
-    if origin not in {"manual", "automatic"} or (origin == "automatic" and force):
+    if origin not in {"manual", "automatic"} or (
+        origin == "automatic" and (force or auxiliary is not None)
+    ):
         raise ProjectError("Invalid scoring request origin")
     record = papers.get_paper(path, paper_id, include_tex=False)
     if inspect_project(path).project.id != expected_project_id:
@@ -825,6 +829,13 @@ async def score_paper(
         sha,
         RUBRIC_VERSION,
     )
+    funded_scope = (
+        "auxiliary"
+        if auxiliary is not None
+        else f"admitted-{origin}"
+        if paper_inference.has_admitted_route()
+        else "legacy"
+    )
     log = logging.getLogger("sigma.lifecycle")
     async with _lock:
         # Recheck the durable score after any single-flight admission delay.
@@ -837,7 +848,7 @@ async def score_paper(
                 return current
         flight = _tasks.get(key)
         if flight is None or flight.task is None or flight.task.done():
-            flight = _ScoreFlight(expected_binding, origin == "manual")
+            flight = _ScoreFlight(expected_binding, origin == "manual", funded_scope)
             owner = flight
             flight_started = monotonic()
 
@@ -904,8 +915,14 @@ async def score_paper(
                     set_phase("Checking AI connection")
                     try:
                         async with asyncio.timeout(SCORE_PREFLIGHT_SECONDS):
-                            admitted = await paper_inference.selected_preflight(
-                                expected_project_id, path
+                            admitted = (
+                                await auxiliary.preflight(
+                                    expected_project_id, path, expected_binding
+                                )
+                                if auxiliary is not None
+                                else await paper_inference.selected_preflight(
+                                    expected_project_id, path
+                                )
                             )
                             auth: Mapping[str, Any]
                             if admitted is None:
@@ -961,6 +978,13 @@ async def score_paper(
                         "status": "started",
                     }
                     _write_attempt(path, paper_id, attempt)
+                    if auxiliary is not None:
+                        identity = paper_inference.PaperAuxiliaryIdentity(
+                            "score", expected_project_id, path, paper_id, sha, attempt["attempt_id"]
+                        )
+                        await activity.enter_async_context(
+                            auxiliary.scope(identity, expected_binding)
+                        )
                     set_phase("Preparing scoring transport")
                     log.info(
                         "paper.score_evaluation_started paper_id=%s origin=%s", paper_id, origin
@@ -1054,6 +1078,10 @@ async def score_paper(
                 )
 
             task.add_done_callback(clear)
+        elif flight.funded_scope != funded_scope:
+            raise ScoreRecoveryError(
+                "Scoring is active under another execution. Reopen the saved paper later."
+            )
         elif flight.binding != expected_binding:
             raise ScoreRecoveryError(
                 "Scoring is active under another connection. Reopen the saved paper later."

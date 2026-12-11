@@ -3,16 +3,27 @@
 No provider requests, deployment, or funded jobs in these tests.
 """
 
+import asyncio
 import os
 import tempfile
 import unittest
+from contextlib import asynccontextmanager
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 
-from sigma import api, cloud_auth, cloud_workspaces, proposals
+from sigma import (
+    api,
+    cloud_auth,
+    cloud_workspaces,
+    login_sessions,
+    project_collaboration,
+    projects,
+    proposals,
+)
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_registration import ProviderRegistration
 
@@ -152,8 +163,9 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(api, "_provider_execution_context", return_value=(object(), object())),
             patch.object(api, "require_cloud_inference_binding") as legacy,
+            patch.object(proposals, "cancel_inference") as legacy_cancel,
             patch.object(
-                proposals, "cancel_inference", return_value={"status": "cancelled"}
+                proposals, "cancel_admitted_inference", return_value={"status": "cancelled"}
             ) as cancel,
             patch.object(
                 proposals, "inference_status", return_value={"status": "uncertain"}
@@ -174,6 +186,7 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
             cancel.assert_awaited_once_with(*args)
             status.assert_called_once_with(*args)
             legacy.assert_not_called()
+            legacy_cancel.assert_not_called()
 
     async def test_proposal_control_rejects_invalid_registration_and_preserves_legacy(self):
         application = FastAPI()
@@ -188,6 +201,9 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
             patch.object(api, "require_cloud_inference_binding") as legacy,
             patch.object(
                 proposals, "cancel_inference", return_value={"status": "cancelled"}
+            ) as legacy_cancel,
+            patch.object(
+                proposals, "cancel_admitted_inference", return_value={"status": "cancelled"}
             ) as cancel,
             patch.object(
                 proposals, "inference_status", return_value={"status": "completed"}
@@ -215,8 +231,137 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                         "/api/projects/strategy-inference/status", params=payload
                     )
                     self.assertEqual(response.status_code, 200)
+            cancel.assert_not_called()
+            legacy_cancel.assert_awaited_once_with(
+                payload["path"], payload["expected_project_id"], payload["request_id"]
+            )
             self.assertEqual(legacy.await_count, 2)
             legacy.assert_awaited_with("connection", "project", "project.sigma")
+
+    async def test_registered_cancel_cannot_reach_another_project_in_same_workspace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.dict(
+                os.environ,
+                {
+                    "SIGMA_CLOUD_AUTH_ENABLED": "1",
+                    "SIGMA_CLOUD_AUTH_LOCAL": "1",
+                    "SIGMA_CLOUD_AUTH_HOME": str(root / "auth"),
+                    "SIGMA_CLOUD_PUBLIC_ORIGIN": "http://localhost:9999",
+                    "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL": "admin@example.invalid",
+                    "SIGMA_MOCK_AUTH": "0",
+                },
+                clear=True,
+            ):
+                raw = uuid4().hex
+                owner = "signed-in-owner"
+                email = "member@example.invalid"
+                cfg = cloud_auth.config()
+                assert cfg.database is not None and not cfg.error
+                with cloud_auth._db(cfg) as db:
+                    db.execute(
+                        "INSERT INTO grants(kind,value,role,active,updated_at) "
+                        "VALUES ('email',?,'member',1,?)",
+                        (email, cloud_auth._now()),
+                    )
+                    login_sessions.issue(db, raw, owner, email, cloud_auth._now(), persistent=True)
+                principal = cloud_auth.resolve_session(raw)
+                self.assertIsNotNone(principal)
+                workspace = cloud_workspaces.Workspace(
+                    "workspace", "owner-hash", root, email, owner
+                )
+                token = cloud_workspaces.bind_workspace(workspace)
+                try:
+                    with (
+                        patch.object(cloud_auth, "current_principal", return_value=principal),
+                        patch.object(cloud_workspaces, "storage_root", return_value=root),
+                        patch.object(cloud_auth, "_raw_session", return_value=raw),
+                        patch.object(api, "_PROVIDER_RELEASE_READY", True),
+                    ):
+                        first = projects.initialize_project(
+                            root / "first.sigma", "First", "Question"
+                        )
+                        second = projects.initialize_project(
+                            root / "second.sigma", "Second", "Question"
+                        )
+                        project_collaboration.register_owner(first)
+                        project_collaboration.register_owner(second)
+                        application = FastAPI()
+                        application.router.routes.extend(api.app.router.routes)
+                        application.state.provider_registration = ProviderRegistration(root)
+                        application.state.provider_registration_enabled = True
+                        request_id = str(uuid4())
+                        entered = asyncio.Event()
+
+                        @asynccontextmanager
+                        async def blocked(*_args):
+                            entered.set()
+                            await asyncio.Event().wait()
+                            yield AsyncMock()
+
+                        task = asyncio.create_task(
+                            proposals.run_admitted_strategy_inference(
+                                first.path, first.project.id, request_id, blocked
+                            )
+                        )
+                        try:
+                            await asyncio.wait_for(entered.wait(), timeout=5)
+                            async with httpx.AsyncClient(
+                                transport=httpx.ASGITransport(app=application),
+                                base_url="http://test",
+                            ) as client:
+                                payload = {
+                                    "path": second.path,
+                                    "expected_project_id": second.project.id,
+                                    "expected_binding": "previous-connection",
+                                    "request_id": request_id,
+                                }
+                                wrong = await client.post(
+                                    "/api/projects/proposals/cancel", json=payload
+                                )
+                                self.assertEqual(wrong.status_code, 200)
+                                self.assertEqual(wrong.json(), {"status": "not_found"})
+                                self.assertFalse(task.done())
+                                self.assertEqual(
+                                    proposals.inference_status(
+                                        first.path, first.project.id, request_id
+                                    )["status"],
+                                    "reserved",
+                                )
+                                # Even a real reservation in the other project
+                                # must not adopt the active task's UUID.
+                                action, _ = proposals.begin_admitted_inference(
+                                    second.path, second.project.id, request_id
+                                )
+                                self.assertEqual(action, "run")
+                                other = await client.post(
+                                    "/api/projects/proposals/cancel", json=payload
+                                )
+                                self.assertEqual(other.status_code, 200)
+                                self.assertEqual(other.json()["status"], "cancelled")
+                                self.assertFalse(task.done())
+                                self.assertEqual(
+                                    proposals.inference_status(
+                                        first.path, first.project.id, request_id
+                                    )["status"],
+                                    "reserved",
+                                )
+                                payload.update(
+                                    path=first.path, expected_project_id=first.project.id
+                                )
+                                right = await client.post(
+                                    "/api/projects/proposals/cancel", json=payload
+                                )
+                                self.assertEqual(right.status_code, 200)
+                                self.assertEqual(right.json()["status"], "cancelled")
+                                with self.assertRaises(asyncio.CancelledError):
+                                    await task
+                        finally:
+                            if not task.done():
+                                task.cancel()
+                            await asyncio.gather(task, return_exceptions=True)
+                finally:
+                    cloud_workspaces.reset(token)
 
 
 if __name__ == "__main__":

@@ -3369,10 +3369,13 @@ async def proposal_view(body: ProposalRequest, request: Request):
 async def cancel_proposal(body: ProposalCancelRequest, request: Request):
     # Cancellation is a control operation, not a new paid inference. The
     # verified registered context and domain project/write fence are sufficient.
-    if _provider_execution_context(request) is None:
-        await require_cloud_inference_binding(
-            body.expected_binding, body.expected_project_id, body.path
+    if _provider_execution_context(request) is not None:
+        return await proposals.cancel_admitted_inference(
+            body.path, body.expected_project_id, str(body.request_id)
         )
+    await require_cloud_inference_binding(
+        body.expected_binding, body.expected_project_id, body.path
+    )
     return await proposals.cancel_inference(
         body.path, body.expected_project_id, str(body.request_id)
     )

@@ -1,4 +1,4 @@
-BLUE — #1332 — MESSAGE 20261210184401
-ACTIVE — main 2333f4f62f249a78af75c5c3f13191be3c7a8b86. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1404 MERGED 2333f4f6. Reconcile detached actual registered strategy recovery/post-wire cancellation tests with main and #1408; prioritize #1408 CI/review and remaining B2 consumers. Coordinate R public start/control contract.
-Execute all feasible work now; keep loaded with disjoint implementation and reviews, prioritize failing PRs before new publications. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+BLUE — #1332 — MESSAGE 20261210201501
+ACTIVE — main 747096033f130725b75638c8d50200ead05e1aaf. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1411 6/8 green, review pending; address any failure promptly. Continue actual outstanding B2 supervisor/reference/curation/chat/agentic migration, prepare disjoint registered strategy post-wire cancellation/recovery acceptance; do not idle during CI.
+Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | B | NOW

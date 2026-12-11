@@ -1,4 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210184401
-ACTIVE — main 2333f4f62f249a78af75c5c3f13191be3c7a8b86. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1404 MERGED 2333f4f6. Advance actual registered auxiliary/mixed-provider acceptance with B/G/Y/C; #1408 independent review and any failing PR correction first. No duplicate reviews.
-Execute all feasible work now; keep loaded with disjoint implementation and reviews, prioritize failing PRs before new publications. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+MAGENTA — #1332 — MESSAGE 20261210201501
+ACTIVE — main 747096033f130725b75638c8d50200ead05e1aaf. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Review #1411 dacd5d5c strict proposal cancellation immediately (blocks #1410); then #1412 caf635a9 entitlement and count evidence exact scope/replay/expiry/wire binding. Continue actual mixed-provider acceptance after reviews. No duplicate reviews.
+Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | M | NOW

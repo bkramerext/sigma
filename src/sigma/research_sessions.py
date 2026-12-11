@@ -25549,6 +25549,7 @@ async def _worker(session_id: str, path: str) -> None:
 
             require_admitted_session(initial, path)
             if await claim_funded_execution(path, session_id):
+                await login.start()
                 await _portfolio_worker(session_id, path)
             return
         rq_bounded_admission.validate_execution_record(initial, path)

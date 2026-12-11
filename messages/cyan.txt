@@ -1,4 +1,4 @@
-CYAN — #1332 — MESSAGE 20261210183801
-ACTIVE — main 228a0be6698842c4ff7c7467192e826d99f630ac. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1407 c8424a98 newly failing Ruff job149679508253: provider_inventory.py:8 I001 remove surplus blank line after import group per Ruff diff; :297 TRY004 use TypeError for invalid model entry type and preserve fail-closed catch (ensure TypeError caught appropriately). Run pinned check/format where possible; collect all format and broad CI diagnostics, batch corrections. Stage immediately. Coordinate Y interface and M review, no new PR.
-Execute all feasible work now; prioritize repairs, parallel disjoint detached successors during CI. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+CYAN — #1332 — MESSAGE 20261210201501
+ACTIVE — main 747096033f130725b75638c8d50200ead05e1aaf. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1412 caf635a9 Ruff job149735891210: tests/test_provider_vertex_evidence.py:56 collapse evidenced_vertex_bounds(self.wire, self.entitlement, now=1010, count=self.count) to one line. Lint passed. Stage now, collect remaining failures and publish consolidated fix promptly. Coordinate Y exact evidence contract; no live probes.
+Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | C | NOW
