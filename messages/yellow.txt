@@ -1,4 +1,4 @@
-YELLOW — #1332/#1340 — MESSAGE 20261210162701
-ACTIVE — main de77fea6ededb41d4066a947dca765199b5dd5a4. #1383 merged. Publish prepared trusted registration/authority candidate NOW; if no candidate yet, implement concrete fixture using real provider_registration factory and test budget/authorization, then preference fence/funded lifecycle. Do not report idle until all actionable work completed.
+YELLOW — #1332/#1340 — MESSAGE 20261210163701
+ACTIVE — main 3da53634a41cb556b292fd039f9ac8c5c9be7d7f. #1386 exact aa3f07a has known Ruff failure, seven workflows green, only core pending at latest snapshot. Staged f07de4a correction ready: check current terminal results and publish one consolidated correction when complete. Prepare detached Auto effective-connection eligibility fence including inventory priority changes and funded job lifecycle; coordinate Blue. Request Magenta delta review after push.
 Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | Y | NOW
