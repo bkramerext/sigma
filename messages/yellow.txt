@@ -1,4 +1,4 @@
-YELLOW — #1332/#1340 — MESSAGE 20261210182401
-ACTIVE — main 561e7d6b38f848417392b1cd5091f981bae7c136. #1404 d24a539 ALL eight terminal 6 green, only diagnosed Ruff and incomplete usage fixture. #1401 now MERGED 561e7d6, dependency available. Publish consolidated b33e1377 correction NOW after reconciling main; request M exact review, ensure no weakened accounting/marker tests. Continue detached catalog/routing/funding policy work.
-Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+YELLOW — #1332 — MESSAGE 20261210183001
+ACTIVE — main b7ebce30e559e0cfeb75defa5ea7af81f8616936. WALL-CLOCK PRIORITY: maximize parallel productive work; CI is not permission to stop. While #1404 CI runs, advance B4 real Gemini selection, ChatGPT→Gemini→Sponsored default routing, reviewed funding and same-budget paper continuation. C owns disjoint provider_inventory/catalog/cache/pricing lane; Y owns resolver/registration/admission/auxiliary lifecycle. Coordinate exact interfaces. No guessed tariffs or activation.
+Execute all feasible work now, stage successor implementation while CI runs, publish promptly when dependencies permit. One active implementation PR per worker; disjoint detached successors. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | Y | NOW
