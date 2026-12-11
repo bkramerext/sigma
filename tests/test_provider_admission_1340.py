@@ -326,9 +326,7 @@ class AdmissionTests(unittest.TestCase):
             billing_project=None,
             location=None,
         )
-        with self.assertRaisesRegex(
-            cloud_research.CloudResearchUnavailable, "Project dollar cap"
-        ):
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "Project dollar cap"):
             reserve_intent(self.wire(sponsor), "sponsor-claim", policy)
         self.assertEqual(self.rows(), (historical, projection))
         with self.transaction() as db:
@@ -350,7 +348,9 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(detail["held_units"], 700000)
         self.assertEqual(projected["amount_usd"], 0.0007)
         with self.transaction() as db:
-            self.assertEqual(tuple(db.execute("SELECT * FROM provider_job_caps_v1").fetchone()), cap)
+            self.assertEqual(
+                tuple(db.execute("SELECT * FROM provider_job_caps_v1").fetchone()), cap
+            )
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 2)
 
     def test_unknown_vertex_tokens_block_personal_even_under_metered_scope(self):
