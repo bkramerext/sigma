@@ -9,9 +9,9 @@ from uuid import uuid4
 import httpx
 from fastapi import FastAPI
 
+import test_provider_sponsored_route_1340 as sponsored_fixture
 from paper_scores import project_judgment
 from papers_part1 import draft, mock_pdf_inspection
-import test_provider_sponsored_route_1340 as sponsored_fixture
 
 from sigma import (
     api,
@@ -242,7 +242,12 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(cached_eli5.json(), explained.json())
                     self.assertEqual((sends, policy_calls), before)
                     final = papers.get_paper(path, paper_id)
+                    saved = papers._read_one(path, paper_id)
                     self.assertEqual(final["pdf_sha256"], pdf_sha)
+                    expected_attempts = {
+                        "score": manual.json()["score"]["provider_attempt"]["attempt_id"],
+                        "eli5": saved["eli5"]["provider_attempt"]["attempt_id"],
+                    }
                     self.assertEqual(sends.count("sigma_research_paper"), 1)
                     self.assertEqual(len(papers.list_papers(path)), 1)
 
@@ -261,6 +266,9 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual({(r[0], r[1]) for r in rows}, set(policy_calls))
                 self.assertEqual(len({r[2] for r in rows}), 3)
                 self.assertEqual(len({r[3] for r in rows}), len(rows))
+                self.assertEqual(
+                    {r[0]: r[3] for r in rows if r[0] in {"score", "eli5"}}, expected_attempts
+                )
                 for row in rows:
                     self.assertEqual(
                         tuple(row)[4:], ("settled", "sponsored", 100, 50, "terminal", 100, 50)
