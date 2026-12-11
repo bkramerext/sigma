@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import unittest
+from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
@@ -27,12 +28,21 @@ from sigma import (
 from sigma.context_optimization import OptimizationConfig
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex, dispatch_vertex_raw
+from sigma.provider_accounting import maximum_liability
+from sigma.provider_admission import _read_tariff, _units
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_registration import ExecutionBudget
+from sigma.provider_settlement_proof import read_research_settlement
 
 
 class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
     async def test_registered_switch_and_resume(self):
+        await self._exercise_mixed_recovery(unknown_vertex=False)
+
+    async def test_registered_switch_and_resume_retains_unknown_vertex_liability(self):
+        await self._exercise_mixed_recovery(unknown_vertex=True)
+
+    async def _exercise_mixed_recovery(self, *, unknown_vertex):
         fixture = make_gemini_fixture()
         await fixture.asyncSetUp()
         self.addCleanup(fixture.doCleanups)
@@ -72,6 +82,7 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
             return budget
 
         application.state.registered_execution_budget_policy = policy
+        original_budget = budget
         routes = {}
         sends = []
         ready = asyncio.Event()
@@ -147,6 +158,17 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                 self.assertNotIn("previous_response_id", request.content.decode())
                 value = record(binding, request)
+                usage = {
+                    "promptTokenCount": 120,
+                    "candidatesTokenCount": 80,
+                    "totalTokenCount": 200,
+                    "thoughtsTokenCount": 0,
+                    "cachedContentTokenCount": 0,
+                }
+                if unknown_vertex and routes[binding.attempt_id].role == "skeptic":
+                    # Terminal scientific delivery, incomplete billable categories.
+                    # Keep the original conservative liability, not a zero charge.
+                    del usage["cachedContentTokenCount"]
                 return httpx2.Response(
                     200,
                     json={
@@ -161,13 +183,7 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 "finishReason": "STOP",
                             }
                         ],
-                        "usageMetadata": {
-                            "promptTokenCount": 120,
-                            "candidatesTokenCount": 80,
-                            "totalTokenCount": 200,
-                            "thoughtsTokenCount": 0,
-                            "cachedContentTokenCount": 0,
-                        },
+                        "usageMetadata": usage,
                     },
                 )
 
@@ -250,7 +266,69 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(stopped.status_code, 200, stopped.text)
                     await asyncio.gather(task, return_exceptions=True)
                     self.assertEqual(len(sends), 3)
+
+                    def ledger_snapshot():
+                        with cloud_research._transaction() as db:
+                            caps = db.execute(
+                                "SELECT cost_scope,cost_limit_units,call_limit,token_limit "
+                                "FROM provider_job_caps_v1 WHERE job_id=?",
+                                (run_id,),
+                            ).fetchone()
+                            rows = db.execute(
+                                "SELECT p.*,c.status AS call_status,c.amount_usd,"
+                                "c.maximum_liability_usd,c.token_reservation "
+                                "FROM provider_attempts_v1 p JOIN calls c "
+                                "ON c.call_id=p.attempt_id WHERE p.job_id=? ORDER BY p.rowid",
+                                (run_id,),
+                            ).fetchall()
+                            assert caps is not None
+                            return tuple(caps), [dict(row) for row in rows]
+
+                    original_cap, before = ledger_snapshot()
+                    self.assertEqual(len(before), 3)
+                    self.assertEqual(
+                        original_cap,
+                        (
+                            "all_provider",
+                            cloud_research._ceiling_units(Decimal(100)),
+                            6,
+                            20000000,
+                        ),
+                    )
+                    self.assertEqual(
+                        [row["state"] for row in before],
+                        ["settled", "unknown" if unknown_vertex else "settled", "settled"],
+                    )
+                    if unknown_vertex:
+                        hold = before[1]
+                        self.assertEqual(hold["funding"], "google_project")
+                        self.assertEqual(hold["call_status"], "unknown")
+                        self.assertIsNone(hold["charged_units"])
+                        self.assertIsNone(hold["receipt_digest"])
+                        self.assertEqual(hold["conflict"], 0)
+                        self.assertEqual(hold["amount_usd"], 0)
+                        self.assertEqual(hold["maximum_liability_usd"], 0)
+                        self.assertEqual(
+                            hold["held_units"],
+                            _units(
+                                maximum_liability(
+                                    _read_tariff(hold["tariff"]),
+                                    hold["input_bound"],
+                                    hold["output_bound"],
+                                )
+                            ),
+                        )
+                        self.assertEqual(
+                            hold["token_reservation"], hold["input_bound"] + hold["output_bound"]
+                        )
                     await select(client, sponsored, "gpt-6.1-sol")
+                    if unknown_vertex:
+                        budget = replace(original_budget, call_limit=7)
+                        denied = await client.post(control, json={"path": path, "action": "resume"})
+                        self.assertIn(denied.status_code, (400, 409, 503), denied.text)
+                        self.assertEqual(ledger_snapshot(), (original_cap, before))
+                        self.assertEqual(len(sends), 3)
+                        budget = original_budget
                     resumed = True
                     response = await client.post(control, json={"path": path, "action": "resume"})
                     self.assertEqual(response.status_code, 200, response.text)
@@ -269,7 +347,48 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         ).fetchall()
                     self.assertEqual(
                         [tuple(row) for row in rows],
-                        [(funding, "settled") for _, funding, _ in sends],
+                        [
+                            (funding, "unknown" if unknown_vertex and index == 1 else "settled")
+                            for index, (_, funding, _) in enumerate(sends)
+                        ],
+                    )
+                    final_cap, after = ledger_snapshot()
+                    self.assertEqual(final_cap, original_cap)
+                    self.assertEqual(after[:3], before)
+                    self.assertEqual(len(after), original_budget.call_limit)
+                    for row in after:
+                        proof = read_research_settlement(
+                            path=path,
+                            project_id=project_id,
+                            session_id=run_id,
+                            attempt_id=row["attempt_id"],
+                            claim_id=row["claim_id"],
+                            wire_sha256=row["wire_sha"],
+                            family=row["family"],
+                            model=row["model"],
+                            effort=row["effort"],
+                            budget=original_budget.auxiliary_budget(),
+                        )
+                        if row["state"] == "unknown":
+                            self.assertIsNone(proof)
+                        else:
+                            assert proof is not None
+                            self.assertEqual(proof.funding, row["funding"])
+                            self.assertEqual(proof.charged_units, row["charged_units"])
+                            self.assertEqual(proof.usage.input_tokens, row["observed_input"])
+                            self.assertEqual(proof.usage.output_tokens, row["observed_output"])
+                    self.assertLessEqual(
+                        sum(row["token_reservation"] for row in after),
+                        original_budget.token_limit,
+                    )
+                    self.assertLessEqual(
+                        sum(
+                            row["held_units"]
+                            if row["charged_units"] is None
+                            else row["charged_units"]
+                            for row in after
+                        ),
+                        original_cap[1],
                     )
                 finally:
                     if task is not None and not task.done():
