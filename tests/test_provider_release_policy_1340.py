@@ -9,10 +9,11 @@ import unittest
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from sigma import projects
 from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits, WireAdmission
+from sigma.provider_inventory import DiscoveredConnection, auto_dispatch_authorized
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_release_policy import (
@@ -24,7 +25,7 @@ from sigma.provider_release_policy import (
     prepare_release_components,
     require_explicit_quota_configuration,
 )
-from sigma.provider_routing import CatalogScope
+from sigma.provider_routing import CatalogScope, ConnectionOption
 from sigma.provider_vertex_preflight import prepare_vertex_evidence
 
 
@@ -166,6 +167,70 @@ class ReleasePolicyTests(unittest.IsolatedAsyncioTestCase):
         self.now = 1100
         self.assertFalse(source.verifies_scope(scope))
         self.assertFalse(source.verifies_scope(scope, "project"))
+
+    def test_auto_rechecks_locked_priority_without_redirecting_attempt(self):
+        scope = CatalogScope(
+            "owner",
+            "connection",
+            "vertex",
+            "account",
+            "billing-project",
+            "global",
+            "generation",
+            "vertex-3.5-flash-global-high-2026-12-10",
+        )
+        source = self.source(self.signed(self.observation))
+        row = DiscoveredConnection(
+            ConnectionOption("owner", "connection", "gemini", "available", True), scope
+        )
+        sponsor = InferenceBinding(
+            "owner",
+            "project",
+            "operation",
+            "attempt",
+            "sponsor",
+            "openai",
+            "chatgpt_sponsored",
+            "sponsored",
+            "sponsor-account",
+            None,
+            None,
+            "generation",
+            "gpt-5.4",
+            "high",
+            openai_mode="api_key",
+        )
+        with (
+            patch("sigma.provider_inventory._live_policy", return_value=(True, False)) as role,
+            patch("sigma.provider_inventory._gemini_rows_locked", return_value=()) as rows,
+        ):
+
+            def authorized(binding, preferences=()):
+                return auto_dispatch_authorized(
+                    self.browser, Mock(), Mock(), binding, preferences, source.verifies_scope
+                )
+
+            self.assertTrue(authorized(sponsor))
+            rows.return_value = (row,)
+            self.assertFalse(authorized(sponsor))
+            self.assertTrue(authorized(self.binding))
+            # Stale or revoked higher-priority credential must not authorize
+            # the captured Vertex attempt.
+            rows.return_value = (
+                replace(row, scope=replace(scope, authorization_generation="changed")),
+            )
+            self.assertFalse(authorized(self.binding))
+            self.assertTrue(authorized(sponsor))
+            rows.return_value = (row,)
+            role.return_value = (True, True)
+            rows.return_value = (replace(row, option=replace(row.option, authorized=False)),)
+            self.assertFalse(authorized(self.binding))
+            self.assertTrue(authorized(sponsor))
+            role.return_value = (True, False)
+            rows.return_value = (row,)
+            self.now = 1100
+            self.assertFalse(authorized(self.binding))
+            self.assertTrue(authorized(sponsor))
 
     async def test_explicit_grant_exact_project_actor_operation(self):
         policy = ExplicitBudgetPolicy((self.grant,))

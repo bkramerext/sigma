@@ -197,11 +197,15 @@ def require_settled_preview(identity: PaperAuxiliaryIdentity, usage: Mapping[str
             "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
             "AND r.digest=p.receipt_digest "
             "JOIN admitted_auxiliary_jobs_v1 a ON a.job_id=p.job_id "
-            "AND a.workspace_id=p.workspace_id "
-            "WHERE p.attempt_id=? AND a.workspace_id=? AND a.owner=? "
+            "AND a.workspace_id=p.workspace_id AND a.operation_id=p.operation_id "
+            "WHERE p.attempt_id=? AND p.family=? AND p.model=? AND p.effort=? "
+            "AND a.workspace_id=? AND a.owner=? "
             "AND a.project_id=? AND a.kind='preview' AND a.operation_id=?",
             (
                 attempt["attempt_id"],
+                attempt["provider"],
+                attempt["model"],
+                attempt["effort"],
                 workspace.workspace_id,
                 workspace.verified_subject,
                 identity.project_id,
@@ -213,6 +217,7 @@ def require_settled_preview(identity: PaperAuxiliaryIdentity, usage: Mapping[str
             or tuple(row)[:2] != ("settled", 0)
             or row[2] is None
             or row[3] is None
+            or row[3] < 0
             or tuple(row)[4:7] != ("usage_estimated", "terminal", 0)
             or row[7] is None
             or row[8] is None

@@ -175,6 +175,11 @@ def _matches(binding: InferenceBinding, access: gemini_connection.GeminiAccess) 
     )
 
 
+SelectionFence = Callable[
+    [gemini_connection.GeminiService | None, FencedRole], AbstractContextManager[None]
+]
+
+
 class GeminiAttemptAuthority:
     """Concrete B1 Gemini lease resolver and dispatch fence.
 
@@ -193,12 +198,14 @@ class GeminiAttemptAuthority:
         entitlement_source: EntitlementSource | None,
         project_fence: ProjectFence = nullcontext,
         preference_fence: ProjectFence = nullcontext,
+        selection_fence: SelectionFence | None = None,
     ) -> None:
         self._browser = browser
         self._policy = policy
         self._entitlement_source = entitlement_source
         self._project_fence = project_fence
         self._preference_fence = preference_fence
+        self._selection_fence = selection_fence
 
     def _principal(self, binding: InferenceBinding) -> cloud_auth.Principal:
         verified = BrowserAuthority.verify(self._browser.proof)
@@ -268,7 +275,11 @@ class GeminiAttemptAuthority:
                 service.dispatch_fence(expected) as fresh,
                 self._project_fence(),
                 role_fence(self._browser) as live,
-                self._preference_fence(),
+                (
+                    self._selection_fence(service, live)
+                    if self._selection_fence is not None
+                    else self._preference_fence()
+                ),
             ):
                 if not _matches(binding, fresh):
                     raise ProjectError("Gemini credential binding changed.")

@@ -1770,14 +1770,27 @@ async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Reque
 @app.post("/api/projects/papers/{paper_id}/markdown-preview")
 async def paper_markdown_preview_view(paper_id: str, body: PaperScoreRequest, request: Request):
     """AI formatting is a non-destructive view of the immutable saved paper."""
-    if _provider_execution_context(request) is not None:
-        raise HTTPException(503, "Registered paper Markdown preview is unavailable.")
-    await require_cloud_inference_binding(
-        body.expected_binding, body.expected_project_id, body.path
-    )
     from sigma.paper_preview_markdown import format_paper_preview
 
-    return {"markdown": await format_paper_preview(body.path, paper_id, body.expected_project_id)}
+    registered = _provider_execution_context(request)
+    if registered is None:
+        await require_cloud_inference_binding(
+            body.expected_binding, body.expected_project_id, body.path
+        )
+        return {
+            "markdown": await format_paper_preview(body.path, paper_id, body.expected_project_id)
+        }
+    memory_guard.require_capacity()
+    auxiliary = _registered_paper_auxiliary(request, *registered)
+    return {
+        "markdown": await format_paper_preview(
+            body.path,
+            paper_id,
+            body.expected_project_id,
+            expected_binding=body.expected_binding,
+            auxiliary=auxiliary,
+        )
+    }
 
 
 @app.get("/api/projects/papers/{paper_id}/pdf")
@@ -1925,6 +1938,8 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             registration, browser, body.expected_project_id, body.path, registered_selection
         )
     resume_stopped = False
+    continue_funded_paper = False
+    fresh_rewind = False
     if shared:
         assert run_id is not None
         admission_view = (
@@ -1960,6 +1975,7 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
         resume_stopped = bool(
             previous and previous.get("status") in {"cancelled", "failed", "interrupted", "stopped"}
         )
+        continue_funded_paper = resume_stopped
         if registered is not None and existing is not None and resume_stopped:
             from sigma.provider_auxiliary_jobs import validate_paper_continuation_budget
             from sigma.provider_project_fence import execution_locator
@@ -1967,14 +1983,29 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             _, browser = registered
             assert registered_budget is not None and registered_funding is not None
             try:
-                validate_paper_continuation_budget(
+                with papers.paper_run_scope(run_id):
+                    work = await run_in_threadpool(papers._load_work, body.path)
+                    queued = await run_in_threadpool(papers._read_queue_status, body.path)
+                # Display progress maps a saved paused rewind seed to interrupted.
+                # Only a pristine server-created seed may lack a funded job.
+                seed = bool(
+                    work is not None
+                    and work.get("rewind_origin")
+                    and work.get("provider_calls") == 0
+                    and work.get("progress", {}).get("status") == "paused"
+                    and work.get("progress", {}).get("run_id") == run_id
+                    and queued is None
+                )
+                continue_funded_paper = validate_paper_continuation_budget(
                     browser,
                     body.expected_project_id,
                     execution_locator(browser, body.path),
                     run_id,
                     budget=registered_budget.auxiliary_budget(),
                     funding=registered_funding,
+                    allow_unfunded_rewind=seed,
                 )
+                fresh_rewind = not continue_funded_paper
             except ProjectError as exc:
                 raise HTTPException(409, "Paper continuation requires reconciliation.") from exc
         reservation = await run_in_threadpool(
@@ -2020,7 +2051,8 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             project_path=body.path,
             run_id=run_id,
             budget=registered_budget,
-            continue_paper=resume_stopped,
+            continue_paper=continue_funded_paper,
+            require_new_paper=fresh_rewind,
         ) as resolver:
             with (
                 paper_inference.use_selection(registration.paper_selection(browser)),

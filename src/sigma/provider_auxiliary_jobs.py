@@ -143,12 +143,14 @@ def validate_paper_continuation_budget(
     *,
     budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
     funding: AuxiliaryFunding = "sponsored",
-) -> None:
+    allow_unfunded_rewind: bool = False,
+) -> bool:
     """Read-only cap and history precheck before reopening the domain reservation.
 
     Caller verifies the canonical project locator and continuation intent.
     This is not dispatch authority: start_auxiliary rechecks all ownership,
-    history and immutable caps atomically when claiming the funded job.
+    history and immutable caps atomically when claiming the funded job. A pristine
+    rewind seed may be unfunded; return False only for that verified absence.
     """
     if not all((project_id, locator, run_id)):
         raise projects.ProjectError("Auxiliary execution identity unavailable.")
@@ -162,6 +164,8 @@ def validate_paper_continuation_budget(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN "
                 "('admitted_auxiliary_jobs_v1','admitted_auxiliary_budget_v1')"
             ).fetchone()[0]
+            if tables == 0 and allow_unfunded_rewind:
+                return False
             if tables != 2:
                 raise projects.ProjectError("Paper continuation requires an existing funded job.")
             previous = db.execute(
@@ -173,6 +177,8 @@ def validate_paper_continuation_budget(
                 "WHERE a.workspace_id=? AND a.project_id=? AND a.kind='paper' AND a.operation_id=?",
                 (workspace_id, project_id, run_id),
             ).fetchone()
+            if previous is None and allow_unfunded_rewind:
+                return False
             if previous is None:
                 raise projects.ProjectError("Paper continuation requires an existing funded job.")
             if (
@@ -193,6 +199,7 @@ def validate_paper_continuation_budget(
             ):
                 raise projects.ProjectError("Paper continuation requires reconciliation.")
             _precheck_paper_history(db, previous["job_id"])
+            return True
 
 
 def start_auxiliary(
@@ -206,13 +213,18 @@ def start_auxiliary(
     budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
     continue_paper: bool = False,
     funding: AuxiliaryFunding = "sponsored",
+    require_new_paper: bool = False,
 ) -> AuxiliaryJob:
     """Caller holds canonical project authorization and logical reservation fence."""
-    if kind not in ("proposal", "paper", "score", "eli5", "agentic") or not all(
+    if kind not in ("proposal", "paper", "score", "eli5", "preview", "agentic") or not all(
         (project_id, locator, operation_id, reservation_owner)
     ):
         raise projects.ProjectError("Auxiliary execution identity unavailable.")
-    if continue_paper and kind != "paper":
+    if (
+        (continue_paper or require_new_paper)
+        and kind != "paper"
+        or (continue_paper and require_new_paper)
+    ):
         raise projects.ProjectError("Auxiliary budget unavailable.")
     budget_row = _budget_values(budget)
     with role_fence(browser) as live:
@@ -254,6 +266,8 @@ def start_auxiliary(
                 (workspace_id, project_id, kind, operation_id),
             ).fetchone()
             resume = False
+            if require_new_paper and previous is not None:
+                raise projects.ProjectError("Paper rewind was already funded; reopen and retry.")
             if continue_paper and previous is None:
                 raise projects.ProjectError("Paper continuation requires an existing funded job.")
             if previous is not None:

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from decimal import Decimal
 from typing import Any, Literal
 
-from sigma import cloud_research, cloud_sponsor, projects, research_role_ingress
+from sigma import cloud_research, cloud_sponsor, cloud_workspaces, projects, research_role_ingress
 from sigma.provider_admission import _schema as _admission_schema
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
 from sigma.provider_project_fence import execution_locator
@@ -38,6 +40,7 @@ class FundedResearchJobs:
         ):
             raise projects.ProjectError("Funded research budget unavailable.")
         self._cap = (scope, cloud_research._ceiling_units(dollars), calls, tokens)
+        self._original_budget = budget
 
     def _check_budget(self, db, workspace_id, run_id, *, creating=False):
         _admission_schema(db)
@@ -64,6 +67,40 @@ class FundedResearchJobs:
             raise projects.ProjectError(
                 "Existing research budget changed or requires reconciliation."
             )
+
+    def verified_budget(
+        self, path: str, record: dict[str, Any]
+    ) -> tuple[int, int, Literal["all_provider", "metered"], Decimal | None]:
+        """Return the trusted original cap only for the exact durable job.
+
+        Historical evidence reads do not require current provider eligibility.
+        No schema creation or ledger mutation, and no permission to send.
+        """
+        identity = self._identity(path, record)
+        with role_fence(self.browser) as live:
+            workspace = cloud_workspaces.current()
+            if workspace is None or workspace.verified_subject != live.principal.subject:
+                raise projects.ProjectError("Research budget workspace changed.")
+            uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
+            try:
+                with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+                    db.row_factory = sqlite3.Row
+                    db.execute("BEGIN")
+                    if (
+                        self._check_job(db, identity, self.browser.owner, workspace.workspace_id)
+                        is None
+                    ):
+                        raise projects.ProjectError("Research budget is not durably registered.")
+                    cap = db.execute(
+                        "SELECT cost_scope,cost_limit_units,call_limit,token_limit "
+                        "FROM provider_job_caps_v1 WHERE workspace_id=? AND job_id=?",
+                        (workspace.workspace_id, identity[0]),
+                    ).fetchone()
+                    if cap is None or tuple(cap) != self._cap:
+                        raise projects.ProjectError("Existing research budget changed.")
+                    return self._original_budget
+            except (sqlite3.Error, OSError):
+                raise projects.ProjectError("Research budget is not durably registered.") from None
 
     def validate_resume_budget(self, path: str, record: dict[str, Any]) -> None:
         """Synchronous preflight; rechecked atomically when the worker claims."""

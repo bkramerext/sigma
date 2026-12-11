@@ -25,7 +25,7 @@ from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_routing import CatalogScope
 from sigma.provider_vertex_evidence import VertexEntitlement
 
-_OPERATIONS = frozenset({"research", "paper", "proposal", "score", "eli5", "agentic"})
+_OPERATIONS = frozenset({"research", "paper", "proposal", "score", "eli5", "preview", "agentic"})
 
 
 @dataclass(frozen=True)

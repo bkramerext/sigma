@@ -13,6 +13,7 @@ import os
 import stat
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
@@ -59,17 +60,27 @@ def _source(path: str, paper_id: str, project_id: str) -> tuple[dict[str, Any], 
     return record, text
 
 
-def _intent_path(identity: paper_inference.PaperAuxiliaryIdentity):
+def _intent_path(identity: paper_inference.PaperAuxiliaryIdentity) -> Path:
     return papers._paper_dir(identity.path) / f".{papers._paper_id(identity.paper_id)}.preview-attempt"
 
 
-def _intent_value(identity: paper_inference.PaperAuxiliaryIdentity, text: str) -> dict[str, Any]:
+def _intent_value(
+    identity: paper_inference.PaperAuxiliaryIdentity, record: Mapping[str, Any]
+) -> dict[str, Any]:
+    # These are exactly the immutable inputs to papers.paper_text. Hash
+    # without reentering project authorization while the claim fence is held.
+    content = json.dumps(
+        [record["draft"], record.get("generation", {}).get("writing_sources", [])],
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode()
     return {
         "version": 1,
         "project_id": identity.project_id,
         "paper_id": identity.paper_id,
         "pdf_sha256": identity.pdf_sha256,
-        "body_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "source_sha256": hashlib.sha256(content).hexdigest(),
         "operation_id": identity.operation_id,
         "status": "started",
     }
@@ -98,8 +109,12 @@ def _lease(path: str, paper_id: str) -> Iterator[None]:
 def require_auxiliary_intent(identity: paper_inference.PaperAuxiliaryIdentity) -> None:
     if identity.kind != "preview":
         raise ProjectError("Paper preview operation changed.")
-    record, text = _source(identity.path, identity.paper_id, identity.project_id)
-    if record["pdf_sha256"] != identity.pdf_sha256:
+    record = papers._read_one(identity.path, identity.paper_id)
+    if (
+        record.get("project_id") != identity.project_id
+        or record.get("pdf_sha256") != identity.pdf_sha256
+        or not papers._valid_pdf_file(identity.path, record)
+    ):
         raise ProjectError("Paper preview source changed.")
     file = _intent_path(identity)
     try:
@@ -118,11 +133,11 @@ def require_auxiliary_intent(identity: paper_inference.PaperAuxiliaryIdentity) -
             os.close(descriptor)
     except (OSError, ValueError) as exc:
         raise ProjectError("Paper preview intent is unavailable.") from exc
-    if value != _intent_value(identity, text):
+    if value != _intent_value(identity, record):
         raise ProjectError("Paper preview intent changed.")
 
 
-def _sync_directory(directory) -> None:
+def _sync_directory(directory: Path) -> None:
     descriptor = os.open(directory, os.O_RDONLY)
     try:
         os.fsync(descriptor)
@@ -130,11 +145,13 @@ def _sync_directory(directory) -> None:
         os.close(descriptor)
 
 
-def _write_intent(identity: paper_inference.PaperAuxiliaryIdentity, text: str) -> None:
+def _write_intent(
+    identity: paper_inference.PaperAuxiliaryIdentity, record: Mapping[str, Any]
+) -> None:
     file = _intent_path(identity)
     if file.exists() or file.is_symlink():
         raise ProjectError("A previous preview may have been billed; retry is not automatic.")
-    staged = _stage(file.parent, json.dumps(_intent_value(identity, text)).encode())
+    staged = _stage(file.parent, json.dumps(_intent_value(identity, record)).encode())
     try:
         os.link(staged, file, follow_symlinks=False)
         _sync_directory(file.parent)
@@ -189,6 +206,8 @@ async def format_paper_preview(
 ) -> str:
     record, text = _source(path, paper_id, expected_project_id)
     if auxiliary is None:
+        if paper_inference.has_admitted_route():
+            raise ProjectError("Paper preview requires its own funded auxiliary authority.")
         auth = await auth_context()
         config = await configuration(view=inspect_project(path), context=auth)
         markdown, _ = await _format(path, expected_project_id, text, auth, config)
@@ -206,7 +225,7 @@ async def format_paper_preview(
         identity = paper_inference.PaperAuxiliaryIdentity(
             "preview", expected_project_id, path, paper_id, sha, uuid4().hex
         )
-        _write_intent(identity, text)
+        _write_intent(identity, latest)
         with paper_inference.observe_dispatch_boundary() as boundary:
             try:
                 async with auxiliary.scope(identity, expected_binding):
