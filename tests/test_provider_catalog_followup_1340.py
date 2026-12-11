@@ -1,12 +1,27 @@
 """Offline regressions for the detached catalog and pricing follow-up."""
 
 import asyncio
+import hashlib
+import json
 import unittest
+from dataclasses import replace
 from decimal import Decimal, localcontext
+from unittest.mock import Mock
 
+import httpx
+
+from sigma.gemini_connection import GeminiAccess, GeminiService, OAuthConfig
+from sigma.inference_adapter import InferenceBinding, WireAdmission
+from sigma.personal_vault import Vault
 from sigma.provider_accounting import Tariff, maximum_liability, usage_cost
 from sigma.provider_catalog_cache import CatalogCache
-from sigma.provider_routing import CatalogScope
+from sigma.provider_inventory import (
+    _VERTEX_REVISION,
+    _vertex_catalog_rows,
+    reviewed_vertex_capability,
+)
+from sigma.provider_pricing import reviewed_vertex_bounds
+from sigma.provider_routing import CatalogScope, model_availability
 
 
 class CatalogTests(unittest.IsolatedAsyncioTestCase):
@@ -78,6 +93,172 @@ class AccountingTests(unittest.TestCase):
                 ),
                 expected,
             )
+
+
+VERTEX_SCOPE = CatalogScope(
+    "owner",
+    "connection",
+    "vertex",
+    "account",
+    "billing-project",
+    "global",
+    "generation",
+    _VERTEX_REVISION,
+)
+VERTEX_ACCESS = GeminiAccess(
+    "connection", "generation", "account", "billing-project", "global", "fixture-token", 2**40
+)
+VERTEX_BINDING = InferenceBinding(
+    "owner",
+    "project",
+    "operation",
+    "attempt",
+    "connection",
+    "vertex",
+    "gemini",
+    "google_project",
+    "account",
+    "billing-project",
+    "global",
+    "generation",
+    "gemini-3.5-flash",
+    "high",
+)
+
+
+class VertexCatalogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_metadata_transport_is_scoped_and_advertised_only(self):
+        requests = []
+
+        async def handler(request):
+            requests.append(request)
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.host, "aiplatform.googleapis.com")
+            self.assertEqual(request.url.path, "/v1beta1/publishers/google/models")
+            self.assertEqual(request.headers["authorization"], "Bearer fixture-token")
+            if len(requests) == 1:
+                return httpx.Response(
+                    200,
+                    json={
+                        "publisherModels": [{"name": "publishers/google/models/unreviewed"}],
+                        "nextPageToken": "next",
+                    },
+                )
+            self.assertEqual(request.url.params["pageToken"], "next")
+            return httpx.Response(
+                200, json={"publisherModels": [{"name": "publishers/google/models/gemini-3.5-flash"}]}
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            service = GeminiService(
+                "owner",
+                "owner@example.invalid",
+                OAuthConfig("id", "secret", "https://invalid"),
+                Mock(spec=Vault),
+                client,
+            )
+            rows = await _vertex_catalog_rows(VERTEX_SCOPE, service, VERTEX_ACCESS)
+            with self.assertRaisesRegex(ValueError, "generation changed"):
+                await _vertex_catalog_rows(
+                    replace(VERTEX_SCOPE, billing_project="other"), service, VERTEX_ACCESS
+                )
+        self.assertEqual(len(requests), 2)
+        capability, evidence = rows[0]
+        self.assertEqual(capability.model_id, "gemini-3.5-flash")
+        self.assertFalse(evidence.access_verified)
+        self.assertEqual(
+            model_availability(capability, evidence, scope=VERTEX_SCOPE, require_streaming=True),
+            "advertised",
+        )
+
+    async def test_scoped_denial_and_transient_status_never_verify_access(self):
+        for status, expected in ((404, "unavailable"), (429, "temporarily_throttled")):
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda _, code=status: httpx.Response(code))
+            ) as client:
+                service = GeminiService(
+                    "owner",
+                    "owner@example.invalid",
+                    OAuthConfig("id", "secret", "https://invalid"),
+                    Mock(spec=Vault),
+                    client,
+                )
+                ((capability, evidence),) = await _vertex_catalog_rows(
+                    VERTEX_SCOPE, service, VERTEX_ACCESS
+                )
+            self.assertFalse(evidence.access_verified)
+            self.assertEqual(
+                model_availability(capability, evidence, scope=VERTEX_SCOPE, require_streaming=True),
+                expected,
+            )
+
+
+class VertexPricingTests(unittest.TestCase):
+    def wire(self, **extra):
+        body = json.dumps(
+            {
+                "contents": [{"role": "user", "parts": [{"text": "fixture"}]}],
+                "generationConfig": {
+                    "maxOutputTokens": 1000,
+                    "thinkingConfig": {"thinkingLevel": "HIGH"},
+                },
+                **extra,
+            }
+        ).encode()
+        return WireAdmission(VERTEX_BINDING, hashlib.sha256(body).hexdigest(), len(body), 1000, body)
+
+    def test_documented_inclusive_tariff_and_conservative_bound(self):
+        bounds = reviewed_vertex_bounds(self.wire())
+        self.assertEqual((bounds.input_tokens, bounds.output_tokens), (1_048_576, 1000))
+        self.assertEqual(
+            maximum_liability(bounds.tariff, bounds.input_tokens, bounds.output_tokens),
+            Decimal("1.581864"),
+        )
+        self.assertEqual(
+            usage_cost(
+                bounds.tariff,
+                input_tokens=120,
+                output_tokens=80,
+                cached_input_tokens=20,
+                reasoning_output_tokens=40,
+            ),
+            Decimal("0.000873"),
+        )
+        self.assertIsNone(
+            usage_cost(
+                bounds.tariff,
+                input_tokens=120,
+                output_tokens=80,
+                cached_input_tokens=None,
+                reasoning_output_tokens=40,
+            )
+        )
+        capability = reviewed_vertex_capability(VERTEX_BINDING)
+        self.assertEqual(capability.thinking_level, "HIGH")
+        self.assertTrue(capability.supports_stream)
+
+    def test_unreviewed_billable_categories_and_capability_fail_closed(self):
+        for extra in (
+            {"cachedContent": "cache"},
+            {"tools": [{"googleSearch": {}}]},
+            {"contents": [{"role": "user", "parts": [{"fileData": {"fileUri": "gs://x"}}]}]},
+            {"generationConfig": {"maxOutputTokens": 1000, "candidateCount": 2}},
+            {"serviceTier": "priority"},
+        ):
+            with self.assertRaises(ValueError):
+                reviewed_vertex_bounds(self.wire(**extra))
+        wire = self.wire()
+        with self.assertRaises(ValueError):
+            reviewed_vertex_bounds(replace(wire, body_sha256="invalid"))
+        for binding in (
+            replace(VERTEX_BINDING, model="unreviewed"),
+            replace(VERTEX_BINDING, location="us"),
+            replace(VERTEX_BINDING, effort="low"),
+        ):
+            with self.assertRaises(ValueError):
+                reviewed_vertex_capability(binding)
+            with self.assertRaises(ValueError):
+                reviewed_vertex_bounds(replace(wire, binding=binding))
 
 
 if __name__ == "__main__":

@@ -1,12 +1,15 @@
 """Conservative reviewed tariff selection, not a new provider price claim.
 
 Existing OpenAI rates originate in the repository's reviewed October table.
-Vertex has no approved complete tariff/capability schedule yet. Never infer
-prices from a display name or use a previous attempt's tariff for a new one.
+The detached Vertex candidate covers one exact documented standard text route.
+It is not a release gate or proof of account access. Never infer prices from
+a display name or use a previous attempt's tariff for a new one.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 
@@ -70,3 +73,125 @@ def reviewed_openai_bounds(wire: WireAdmission) -> ReviewedBounds:
         output,
     )
     return ReviewedBounds(input_bound, wire.output_limit, tariff, estimate_kind)
+
+
+# Sources reviewed 2026-12-10:
+# https://cloud.google.com/model-garden/pricing (Gemini 3 / Standard / 3.5 Flash)
+# https://docs.cloud.google.com/gemini/platform/models/gemini/3-5-flash
+# https://docs.cloud.google.com/gemini/platform/models/capabilities/content-generation-parameters
+# Global standard text rates are identical above/below the 200K tier.
+# Cached input is a subset; output includes response and thinking.
+_VERTEX_TARIFF = Tariff(
+    "vertex-standard-3.5-flash-global-2026-12-10",
+    Decimal("1.50"),
+    Decimal("9.00"),
+    Decimal("0.15"),
+    Decimal("9.00"),
+)
+_VERTEX_INPUT_MAX = 1_048_576
+_VERTEX_OUTPUT_MAX = 65_536
+
+
+def _unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate Vertex wire field.")
+        result[key] = value
+    return result
+
+
+def _text_parts(content: object) -> bool:
+    if not isinstance(content, dict) or set(content) - {"role", "parts"}:
+        return False
+    parts = content.get("parts")
+    return (
+        isinstance(parts, list)
+        and bool(parts)
+        and all(
+            isinstance(part, dict)
+            and set(part) == {"text"}
+            and isinstance(part["text"], str)
+            for part in parts
+        )
+    )
+
+
+def reviewed_vertex_bounds(wire: WireAdmission) -> ReviewedBounds:
+    """Detached conservative bound for one ordinary global text request.
+
+    Use the whole documented input capacity until a reviewed exact scoped
+    token-count contract exists; bytes/4 is not a hard bound. The documented
+    maxOutputTokens includes reasoning and visible output. Explicit caches,
+    tools, multimodal input, extra candidates and alternate service tiers
+    require separate billable-category review. Never make this a fallback.
+    """
+    binding = wire.binding
+    if (
+        binding.family != "vertex"
+        or binding.kind != "gemini"
+        or binding.funding != "google_project"
+        or binding.model != "gemini-3.5-flash"
+        or binding.location != "global"
+        or binding.effort != "high"
+        or type(wire.output_limit) is not int
+        or not 0 < wire.output_limit <= _VERTEX_OUTPUT_MAX
+        or not 0 < wire.body_bytes <= 4_000_000
+        or wire.body_bytes != len(wire.body)
+        or wire.body_sha256 != hashlib.sha256(wire.body).hexdigest()
+    ):
+        raise ValueError("Unreviewed Vertex model or wire bounds.")
+    try:
+        body = json.loads(wire.body, object_pairs_hook=_unique_json_object)
+    except (ValueError, UnicodeError):
+        raise ValueError("Invalid Vertex wire.") from None
+    if not isinstance(body, dict) or set(body) - {
+        "contents",
+        "systemInstruction",
+        "generationConfig",
+        "safetySettings",
+    }:
+        raise ValueError("Unreviewed Vertex billable category.")
+    contents = body.get("contents")
+    if (
+        not isinstance(contents, list)
+        or not contents
+        or not all(
+            _text_parts(content) and content.get("role") in {"user", "model"}
+            for content in contents
+        )
+        or ("systemInstruction" in body and not _text_parts(body["systemInstruction"]))
+    ):
+        raise ValueError("Unreviewed Vertex content.")
+    config = body.get("generationConfig")
+    if not isinstance(config, dict) or set(config) - {
+        "maxOutputTokens",
+        "thinkingConfig",
+        "responseMimeType",
+        "responseSchema",
+        "responseJsonSchema",
+        "responseModalities",
+        "candidateCount",
+        "temperature",
+        "topP",
+        "topK",
+        "stopSequences",
+        "seed",
+    }:
+        raise ValueError("Unreviewed Vertex generation configuration.")
+    if (
+        type(config.get("maxOutputTokens")) is not int
+        or config["maxOutputTokens"] != wire.output_limit
+        or config.get("thinkingConfig") != {"thinkingLevel": "HIGH"}
+        or type(config.get("candidateCount", 1)) is not int
+        or config.get("candidateCount", 1) != 1
+        or config.get("responseModalities", ["TEXT"]) != ["TEXT"]
+        or config.get("responseMimeType") not in (None, "text/plain", "application/json")
+    ):
+        raise ValueError("Unreviewed Vertex generation bounds.")
+    return ReviewedBounds(
+        _VERTEX_INPUT_MAX,
+        wire.output_limit,
+        _VERTEX_TARIFF,
+        "google_project_standard_text_upper_estimate",
+    )
