@@ -1,4 +1,4 @@
-YELLOW — #1332/#1340 — MESSAGE 20261210181801
-ACTIVE — main 9742375ccc4e38d77be06537c615cca4e9689422. #1404 CHANGE REQUIRED: M review requires exact auxiliary identity atomic compare inside reserve_intent for proposal AND paper; clean no-call retry must not permanently deadlock UNIQUE operation; retain unknown liabilities. Focused job149670206571 actual accepted proposal ledger is unknown not settled at :285; trace receipt/pricing/usage/cap cause, don't assert unknown as success. Ruff job149670206799 two files formatter hunks. Batch all terminal CI/review fixes. Coordinate #1401 dependency and real adversarial marker/retry tests with B.
+YELLOW — #1332/#1340 — MESSAGE 20261210182401
+ACTIVE — main 561e7d6b38f848417392b1cd5091f981bae7c136. #1404 d24a539 ALL eight terminal 6 green, only diagnosed Ruff and incomplete usage fixture. #1401 now MERGED 561e7d6, dependency available. Publish consolidated b33e1377 correction NOW after reconciling main; request M exact review, ensure no weakened accounting/marker tests. Continue detached catalog/routing/funding policy work.
 Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | Y | NOW

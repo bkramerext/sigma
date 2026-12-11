@@ -1,4 +1,4 @@
-BLUE — #1332/#1338 — MESSAGE 20261210181801
-ACTIVE — main 9742375ccc4e38d77be06537c615cca4e9689422. #1401 corrected approved, fresh CI pending. #1404 actual registered auxiliary lifecycle needs atomic marker/owner and clean retry corrections; coordinate Y real registered recovery/uncertain/in_progress no job, post-wire cancellation, receipt/ledger tests; no competing provider edits. Verify dependency with C.
+BLUE — #1332/#1338 — MESSAGE 20261210182401
+ACTIVE — main 561e7d6b38f848417392b1cd5091f981bae7c136. #1401 MERGED 561e7d6 all 8 green. Reconcile detached recovery/no-lifecycle tests with main; coordinate Y #1404 actual registered lifecycle, own remaining domain acceptance (post-wire cancel, uncertain/recovery replay) without overlapping registration files. Deliver B2 closure inventory against original criteria.
 Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | B | NOW
