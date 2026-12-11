@@ -998,9 +998,7 @@ class AdmittedProposalRoute:
     personal_worker: bool = False
 
 
-async def _admitted_proposal_text(
-    route: AdmittedProposalRoute, payload: dict[str, Any]
-) -> str:
+async def _admitted_proposal_text(route: AdmittedProposalRoute, payload: dict[str, Any]) -> str:
     binding = route.binding
     limits = Limits(
         min(route.limits.timeout_seconds, TIMEOUT_SECONDS),
@@ -1178,6 +1176,7 @@ async def generate_proposal(
                 }
             },
         }
+        output_text = ""
         if admitted_route is not None:
             output_text = await _admitted_proposal_text(admitted_route, payload)
             returned_model = admitted_route.binding.model
@@ -1280,7 +1279,6 @@ async def generate_proposal(
                             )
                         raw = json.loads(data)
             cloud_research.settle_provider_attempt(cloud_attempt, raw)
-            output_text = _proposal_text(raw)
             returned_model = raw.get("model", config["model"])
             provider = "openai"
         current_view = inspect_project(path)
@@ -1297,6 +1295,8 @@ async def generate_proposal(
             raise ProjectError(
                 "Project research or strategy history changed during generation. The draft was discarded; review the current source and retry."
             )
+        if raw is not None:
+            output_text = _proposal_text(raw)
         if infer_strategy:
             assert raw is not None
             return _capture_inference_response(
