@@ -104,6 +104,7 @@ async def ensure_admitted_compilation(
     """
     lock = rs._session_state_lock(session_id)
     async with lock:
+        replay_observation = None
         with project_write_lock(path):
             record = rs._read(path, session_id)
             if record.get("inference_admission_version") != VERSION:
@@ -161,33 +162,48 @@ async def ensure_admitted_compilation(
                     or not isinstance(observation, dict)
                     or observation.get("attempt_id") != intent.attempt_id
                     or observation.get("receipt_state") != "terminal"
-                    or not settled(intent, observation)
                 ):
                     raise ProjectError("Saved reference compilation proof changed.")
-                return True
-            if state in {"running", "interrupted"} or stage.get("admitted_attempt_id"):
-                raise ProjectError("Reference compilation attempt requires reconciliation.")
-            if state != "pending" or stage.get("attempts"):
-                raise ProjectError("Reference compilation state is not a fresh pending task.")
-            if rs._stop_advisory_requested(record, path) or rs._call_timeout_seconds(record) <= 0:
-                return False
-            intent = ResearchAuxiliaryIntent(
-                path,
-                record["project_id"],
-                session_id,
-                "reference-compiler-1",
-                uuid4().hex,
-                "reference_compiler",
-                digest,
-            )
-            stage.update(
-                status="running",
-                admitted_attempt_id=intent.attempt_id,
-                admitted_task_id=intent.task_id,
-                admitted_context_sha256=digest,
-                attempt_started_at=rs._now(),
-            )
-            rs._save(path, record)
+                replay_observation = observation
+            else:
+                if state in {"running", "interrupted"} or stage.get("admitted_attempt_id"):
+                    raise ProjectError("Reference compilation attempt requires reconciliation.")
+                if state != "pending" or stage.get("attempts"):
+                    raise ProjectError("Reference compilation state is not a fresh pending task.")
+                if rs._stop_advisory_requested(record, path) or rs._call_timeout_seconds(record) <= 0:
+                    return False
+                intent = ResearchAuxiliaryIntent(
+                    path,
+                    record["project_id"],
+                    session_id,
+                    "reference-compiler-1",
+                    uuid4().hex,
+                    "reference_compiler",
+                    digest,
+                )
+                stage.update(
+                    status="running",
+                    admitted_attempt_id=intent.attempt_id,
+                    admitted_task_id=intent.task_id,
+                    admitted_context_sha256=digest,
+                    attempt_started_at=rs._now(),
+                )
+                rs._save(path, record)
+        if replay_observation is not None:
+            # Historical settlement enters the authorization fence. Never read
+            # it inside the collaboration write transaction (auth -> project).
+            if not settled(intent, replay_observation):
+                raise ProjectError("Saved reference compilation proof changed.")
+            with project_write_lock(path):
+                latest = rs._read(path, session_id)
+                if (
+                    latest["status"] != record["status"]
+                    or latest.get("reference_compilation") != stage
+                    or not _checkpoint(latest, intent)
+                    or rs._stop_advisory_requested(latest, path)
+                ):
+                    raise ProjectError("Saved reference compilation proof changed.")
+            return True
 
     def verify_checkpoint() -> None:
         # Registration and each durable claim invoke this inside the project fence.
