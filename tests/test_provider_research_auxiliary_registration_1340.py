@@ -4,13 +4,21 @@ import unittest
 from contextlib import contextmanager
 from dataclasses import replace
 from decimal import Decimal
+from pathlib import Path
 from typing import Literal, TypedDict
 from unittest.mock import patch
 from uuid import uuid4
 
 import test_provider_sponsored_route_1340 as sponsored_fixture
 
-from sigma import cloud_auth, cloud_research, projects, research_role_ingress
+from sigma import (
+    cloud_auth,
+    cloud_research,
+    cloud_workspaces,
+    project_collaboration,
+    projects,
+    research_role_ingress,
+)
 from sigma import provider_settlement_proof as settlement
 from sigma.inference_adapter import AttemptReceipt, Limits, UsageObservation
 from sigma.provider_lifecycle import BrowserAuthority
@@ -315,6 +323,110 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
             db.execute("DELETE FROM sessions WHERE subject=?", (self.owner,))
         self.assertIsNone(read(jobs, intent))
         self.assertEqual(self._ledger_snapshot(), before)
+
+    async def test_shared_historical_reader_orders_cold_acl_before_auth(self):
+        _, jobs, record = await self._prepare()
+        intent = self._intent("shared-order")
+        async with jobs.auxiliary_route(intent, verify_checkpoint=lambda: None) as route:
+            binding = route.binding
+            wire = self.wire(binding)
+            lease = await route.authority.resolve(binding)
+            await route.authority.before_dispatch(wire, lease, "shared-order")
+            await route.authority.finish(
+                binding,
+                AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0), 200),
+                "shared-order",
+            )
+        jobs.finish(self.view.path, record)
+
+        # Move the isolated fixture to a sibling workspace and update only
+        # its durable locator/ACL metadata, modelling historical shared access.
+        workspace = cloud_workspaces.current()
+        assert workspace is not None
+        owner_path = workspace.path / ("a" * 32)
+        actor_path = workspace.path / ("b" * 32)
+        owner_path.mkdir()
+        actor_path.mkdir()
+        old_path = Path(intent.path)
+        new_path = owner_path / old_path.name
+        old_path.rename(new_path)
+        shared = replace(intent, path=str(new_path))
+        locator = "@shared/" + new_path.relative_to(workspace.path).as_posix()
+        with project_collaboration._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "INSERT INTO shared_projects "
+                "(path,project_id,owner_hash,owner_email,model,thinking,last_writer,updated_at) "
+                "SELECT ?,project_id,'other-owner','other@example.invalid',model,thinking,"
+                "last_writer,updated_at FROM shared_projects WHERE path=?",
+                (str(new_path), intent.path),
+            )
+            db.execute(
+                "INSERT INTO shared_collaborators(path,email,added_by) VALUES(?,?,?)",
+                (str(new_path), workspace.email, "other@example.invalid"),
+            )
+            db.commit()
+        with cloud_research._transaction() as db:
+            db.execute("UPDATE jobs SET project_relpath=? WHERE session_id=?", (locator, self.run_id))
+            db.execute(
+                "UPDATE admitted_research_jobs_v1 SET project_relpath=? WHERE session_id=?",
+                (locator, self.run_id),
+            )
+            db.execute(
+                "UPDATE admitted_research_auxiliary_intents_v1 SET locator=? WHERE attempt_id=?",
+                (locator, intent.attempt_id),
+            )
+        token = cloud_workspaces.bind_workspace(replace(workspace, path=actor_path))
+        try:
+            before = self._ledger_snapshot()
+            role_active = False
+            original_fence = settlement.role_fence
+            original_db = project_collaboration._db
+            acl_checks = 0
+
+            @contextmanager
+            def fenced(browser):
+                nonlocal role_active
+                with original_fence(browser) as live:
+                    role_active = True
+                    try:
+                        yield live
+                    finally:
+                        role_active = False
+
+            @contextmanager
+            def acl():
+                nonlocal acl_checks
+                self.assertFalse(role_active)
+                acl_checks += 1
+                with original_db() as db:
+                    yield db
+
+            def read():
+                return jobs.auxiliary_settlement(
+                    shared,
+                    claim_id="shared-order",
+                    wire_sha256=wire.body_sha256,
+                    family=binding.family,
+                    model=binding.model,
+                    effort=binding.effort,
+                )
+
+            with (
+                patch.object(settlement, "role_fence", fenced),
+                patch.object(project_collaboration, "_db", acl),
+                patch.object(project_collaboration, "_SCHEMA_READY", set()),
+            ):
+                proof = read()
+                assert proof is not None
+                self.assertGreater(acl_checks, 1)
+                with original_db() as db:
+                    db.execute("DELETE FROM shared_collaborators WHERE path=?", (str(new_path),))
+                    db.commit()
+                self.assertIsNone(read())
+            self.assertEqual(self._ledger_snapshot(), before)
+        finally:
+            cloud_workspaces.reset(token)
 
     async def test_worker_exit_closes_orphan_and_preserves_unknown(self):
         budget, jobs, record = await self._prepare()
