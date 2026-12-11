@@ -782,6 +782,23 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                     closed.append(identity.operation_id)
 
             selected = explain_binding
+
+            @asynccontextmanager
+            async def clean_failure(identity):
+                paper_inference.require_auxiliary_intent(identity)
+                raise ProjectError("fixture pre-wire denial")
+                yield explain_route
+
+            unavailable = paper_inference.PaperAuxiliaryAdmission(selection, clean_failure)
+            with self.assertRaisesRegex(ProjectError, "fixture pre-wire denial"):
+                await paper_eli5.explain(
+                    path,
+                    result["paper_id"],
+                    explain_binding.connection_id,
+                    project_id,
+                    auxiliary=unavailable,
+                )
+            self.assertEqual(len(operations), 1)
             auxiliary = paper_inference.PaperAuxiliaryAdmission(selection, explain_lifecycle)
             with (
                 patch("sigma.openai_connection.auth_context", side_effect=AssertionError),
@@ -815,6 +832,39 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(explanation_record["source_sha256"], record["pdf_sha256"])
             self.assertNotIn(explain_binding.attempt_id, ids)
+
+            # If the accepted cache is unavailable, a surviving durable marker
+            # is not permission to repeat an already dispatched explanation.
+            with (
+                patch.object(paper_eli5, "cached", return_value=None),
+                self.assertRaisesRegex(ProjectError, "previous explanation may have been billed"),
+            ):
+                await paper_eli5.explain(
+                    path,
+                    result["paper_id"],
+                    explain_binding.connection_id,
+                    project_id,
+                    auxiliary=auxiliary,
+                )
+            self.assertEqual(len(operations), 2)
+            explain_authority.before_dispatch.assert_awaited_once()
+
+    async def test_uncertain_authority_entry_marks_dispatch_boundary(self):
+        from sigma.inference_adapter import WireAdmission
+
+        authority = AsyncMock()
+        authority.before_dispatch.side_effect = ProjectError("uncertain reservation")
+        observed = paper_inference._ObserveReceipt(authority)
+        wire = WireAdmission(OPENAI, "a" * 64, 2, 50, b"{}")
+        lease = CredentialLease(
+            OPENAI, {"mode": "api_key", "status": "connected", "token": "synthetic"}
+        )
+        with paper_inference.observe_dispatch_boundary() as boundary:
+            self.assertFalse(boundary.entered)
+            with self.assertRaisesRegex(ProjectError, "uncertain reservation"):
+                await observed.before_dispatch(wire, lease, "fixture-claim")
+            self.assertTrue(boundary.entered)
+        authority.before_dispatch.assert_awaited_once()
 
     async def test_long_form_native_plan_sections_and_resume(self):
         from papers_part1 import fast_package
