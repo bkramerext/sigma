@@ -8,6 +8,8 @@ history nor a browser parameter can manufacture an execution authority.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
@@ -15,6 +17,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 from uuid import uuid4
 
+from sigma import chat, session_supervisor
 from sigma import research_role_ingress as ingress
 from sigma import research_sessions as rs
 from sigma.inference_adapter import (
@@ -94,6 +97,10 @@ def require_admitted_session(record: dict[str, Any], path: str) -> _Execution:
     return execution
 
 
+def _unreconciled_supervisor(record: dict[str, Any]) -> bool:
+    return any(review.get("status") == "running" for review in record.get("supervisor_reviews", []))
+
+
 def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
     # Unsupported auxiliary/provider paths must not silently spend using a
     # historical connection. Preserve frozen policies; fail before any I/O.
@@ -110,7 +117,6 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
         or record.get("maximum_estimated_cost_usd") is not None
         or record.get("maximum_input_tokens_per_session") is not None
         or record.get("pending_source_material")
-        or record.get("supervisor_ceiling_calls", 0)
         or settings.get("unlimited_turns")
         or attention.get("model_curation_enabled")
         or compiler.get("status") not in {None, "disabled", "not_needed", "completed"}
@@ -152,8 +158,10 @@ async def run_admitted_portfolio(
             if existing is task and record["status"] in TERMINAL:
                 # Stop may win between public task registration and execution.
                 return
-            if record["status"] not in {"queued", "running"} or any(
-                step.get("status") != "completed" for step in record["steps"]
+            if (
+                record["status"] not in {"queued", "running"}
+                or _unreconciled_supervisor(record)
+                or any(step.get("status") != "completed" for step in record["steps"])
             ):
                 raise ProjectError("Research restart requires explicit attempt reconciliation.")
             rs._tasks[session_id] = task
@@ -183,8 +191,10 @@ async def _launch_owned_worker(
             return rs._public(record)
         if record["status"] in TERMINAL:
             return rs._public(record)
-        if record["status"] != "queued" or any(
-            step.get("status") != "completed" for step in record["steps"]
+        if (
+            record["status"] != "queued"
+            or _unreconciled_supervisor(record)
+            or any(step.get("status") != "completed" for step in record["steps"])
         ):
             raise ProjectError("Research restart requires explicit attempt reconciliation.")
         validate_admitted_configuration(record, path)
@@ -408,7 +418,9 @@ async def prepare_admitted_resume(
             task = rs._tasks.get(session_id)
             if task is not None and not task.done():
                 raise ProjectError("Research worker is still releasing resources.")
-            if any(step.get("status") != "completed" for step in record["steps"]):
+            if _unreconciled_supervisor(record) or any(
+                step.get("status") != "completed" for step in record["steps"]
+            ):
                 raise ProjectError("Research restart requires explicit attempt reconciliation.")
             if record["calls_used"] >= record["call_limit"]:
                 raise ProjectError("No remaining research call budget.")
@@ -510,6 +522,93 @@ def _slot_ready(record: dict[str, Any], branch: dict[str, Any], role: str, cycle
     )
 
 
+@dataclass(frozen=True)
+class _SupervisorInput:
+    messages: list[dict[str, str]]
+    observation: dict[str, Any]
+    objective: str
+    repeated_text: str
+    mode: str
+    safe_policy: bool
+    checkpoint: dict[str, Any]
+
+
+def _supervisor_input(
+    record: dict[str, Any], strategy_id: str, cycle: int
+) -> _SupervisorInput | None:
+    observation: dict[str, Any] = {}
+    messages = rs._supervisor_pair_input(record, strategy_id, cycle, observation=observation)
+    if messages is None:
+        return None
+    mode = record["session_settings"]["supervisor_mode"]
+    versioned = rs._effective_steering_v2(record)
+    safe_policy = record.get("agent_role_policy_version") == 2 or versioned
+    objective = session_supervisor.research_objective(record)
+    repeated = session_supervisor.steering_prompt(mode, versioned)
+    identities = {
+        step["role"]: step["id"]
+        for step in record["steps"]
+        if step.get("strategy_id") == strategy_id
+        and step.get("cycle") == cycle
+        and step.get("role") in {"investigator", "skeptic"}
+        and step.get("status") == "completed"
+    }
+    semantic = {
+        "messages": messages,
+        "objective": objective,
+        "repeated": repeated,
+        "mode": mode,
+        "safe_policy": safe_policy,
+        "accepted_steps": identities,
+    }
+    checkpoint = {
+        "version": ingress.VERSION,
+        "role": "supervisor",
+        "sha256": hashlib.sha256(
+            json.dumps(semantic, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest(),
+        "accepted_steps": identities,
+    }
+    return _SupervisorInput(
+        messages, observation, objective, repeated, mode, safe_policy, checkpoint
+    )
+
+
+def _matching_supervisor(
+    record: dict[str, Any], identity: RoleIdentity, checkpoint: dict[str, Any]
+) -> dict[str, Any] | None:
+    if record.get("project_id") != identity.project_id or record.get("id") != identity.session_id:
+        return None
+    matches = [
+        review
+        for review in record.get("supervisor_reviews", [])
+        if review.get("id") == identity.attempt_id
+        and review.get("pair_key") == f"{identity.strategy_id}:{identity.cycle}"
+        and review.get("strategy_id") == identity.strategy_id
+        and review.get("cycle") == identity.cycle
+        and review.get("semantic_checkpoint") == checkpoint
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _running_supervisor(
+    record: dict[str, Any], identity: RoleIdentity, checkpoint: dict[str, Any]
+) -> dict[str, Any] | None:
+    review = _matching_supervisor(record, identity, checkpoint)
+    if (
+        review is None
+        or review.get("status") != "running"
+        or review.get("inference_admission_version") != ingress.VERSION
+        or record["status"] != "running"
+    ):
+        return None
+    try:
+        frozen = _supervisor_input(record, identity.strategy_id, identity.cycle)
+    except ProjectError:
+        return None
+    return review if frozen is not None and frozen.checkpoint == checkpoint else None
+
+
 def _running_step(
     record: dict[str, Any], identity: RoleIdentity, checkpoint: dict[str, Any]
 ) -> dict[str, Any] | None:
@@ -562,6 +661,17 @@ def require_saved_role_intent(identity: RoleIdentity, binding: InferenceBinding)
         or record.get("status") != "running"
     ):
         raise ProjectError("Research attempt changed before durable intent.")
+    if identity.role == "supervisor":
+        review = _running_supervisor(record, identity, expected[1])
+        if (
+            review is None
+            or review.get("model") != binding.model
+            or review.get("reasoning_effort") != binding.effort
+            or rs._stop_advisory_requested(record, identity.path)
+            or rs._call_timeout_seconds(record) <= 0
+        ):
+            raise ProjectError("Supervisor attempt changed before durable intent.")
+        return
     matches = [step for step in record.get("steps", []) if step.get("id") == identity.attempt_id]
     if len(matches) != 1:
         raise ProjectError("Research attempt checkpoint missing or ambiguous.")
@@ -606,8 +716,13 @@ class _SchedulerAuthority:
         async with self.state_lock:
             record = rs._read(self.identity.path, self.identity.session_id)
             require_admitted_session(record, self.identity.path)
+            running = (
+                _running_supervisor(record, self.identity, self.checkpoint)
+                if self.identity.role == "supervisor"
+                else _running_step(record, self.identity, self.checkpoint)
+            )
             if (
-                _running_step(record, self.identity, self.checkpoint) is None
+                running is None
                 or rs._stop_advisory_requested(record, self.identity.path)
                 or rs._call_timeout_seconds(record) <= 0
                 or inspect_project(self.identity.path).project.id != self.identity.project_id
@@ -677,6 +792,231 @@ def _finish_step(record: dict[str, Any]) -> None:
     record["current_step"] = record["current_steps"][-1] if record["current_steps"] else None
     record["updated_at"] = rs._now()
     rs._refresh_token_accounting(record)
+
+
+def _supervisor_slot_ready(record: dict[str, Any], strategy_id: str, cycle: int) -> bool:
+    settings = record.get("session_settings") or {}
+    reviews = record.get("supervisor_reviews", [])
+    return (
+        record["status"] == "running"
+        and settings.get("supervisor_mode") in {"none", "light", "medium", "heavy"}
+        and record.get("supervisor_ceiling_calls", 0) > len(reviews)
+        and record["calls_used"] < record["call_limit"]
+        and rs._call_timeout_seconds(record) > 0
+        and not any(row.get("pair_key") == f"{strategy_id}:{cycle}" for row in reviews)
+    )
+
+
+async def admitted_supervisor_call(
+    session_id: str, path: str, strategy_id: str, cycle: int, state_lock: asyncio.Lock
+) -> None:
+    """Reserve one optional review in the same job, never replay an uncertain attempt."""
+    async with rs._portfolio_global_gate(session_id):
+        async with state_lock:
+            with project_write_lock(path):
+                record = rs._read(path, session_id)
+                execution = require_admitted_session(record, path)
+                if not _supervisor_slot_ready(record, strategy_id, cycle):
+                    return
+                if rs._stop_advisory_requested(record, path):
+                    return
+                if _supervisor_input(record, strategy_id, cycle) is None:
+                    return
+                identity = RoleIdentity(
+                    path,
+                    record["project_id"],
+                    session_id,
+                    strategy_id,
+                    "supervisor",
+                    cycle,
+                    str(uuid4()),
+                )
+        route = await execution.resolver(identity)
+        binding = route.binding
+        if (
+            binding.project != identity.project_id
+            or binding.operation_id != session_id
+            or binding.attempt_id != identity.attempt_id
+        ):
+            raise ProjectError("Supervisor route does not match its execution identity.")
+        async with state_lock:
+            with project_write_lock(path):
+                record = rs._read(path, session_id)
+                require_admitted_session(record, path)
+                if (
+                    not _supervisor_slot_ready(record, strategy_id, cycle)
+                    or rs._stop_advisory_requested(record, path)
+                    or inspect_project(path).project.id != identity.project_id
+                ):
+                    return
+                frozen = _supervisor_input(record, strategy_id, cycle)
+                if frozen is None:
+                    return
+                review = {
+                    "id": identity.attempt_id,
+                    "pair_key": f"{strategy_id}:{cycle}",
+                    "strategy_id": strategy_id,
+                    "cycle": cycle,
+                    "inference_admission_version": ingress.VERSION,
+                    "semantic_checkpoint": frozen.checkpoint,
+                    "status": "running",
+                    "attempt_status": "preparing",
+                    "started_at": rs._now(),
+                    "model": binding.model,
+                    "reasoning_effort": binding.effort,
+                    "backend_build_commit": rs.build_commit(),
+                    "execution_settings": rs._steering_execution_settings(record),
+                    "input_observation": frozen.observation,
+                }
+                record.setdefault("supervisor_reviews", []).append(review)
+                record["calls_used"] += 1
+                rs._event(
+                    record,
+                    "supervisor.started",
+                    "Independent process review reserved.",
+                    "supervisor",
+                )
+                rs._save(path, record)
+                timeout = rs._call_timeout_seconds(record)
+
+        observations: list[InferenceObservation] = []
+        result: chat.AdmittedSupervisorResult | None = None
+        cancelled = False
+        try:
+            async with asyncio.timeout(timeout):
+                result = await chat.respond_admitted_supervisor(
+                    route=chat.AdmittedChatRoute(
+                        binding,
+                        _SchedulerAuthority(
+                            route.authority, identity, frozen.checkpoint, state_lock
+                        ),
+                        route.limits,
+                        capability=route.vertex_capability,
+                        personal_worker=route.personal_worker,
+                    ),
+                    project_id=identity.project_id,
+                    session_id=session_id,
+                    attempt_id=identity.attempt_id,
+                    messages=[dict(message) for message in frozen.messages],
+                    research_objective=frozen.objective,
+                    repeated_text=frozen.repeated_text,
+                    process_guidance_codes=frozen.safe_policy,
+                    on_observation=observations.append,
+                )
+        except asyncio.CancelledError:
+            cancelled = True
+        except Exception as exc:  # noqa: BLE001 — optional review cannot fail accepted research
+            rs.logging.getLogger("sigma.lifecycle").warning(
+                "session.admitted_supervisor_failed session_id=%s error_type=%s",
+                session_id,
+                type(exc).__name__,
+            )
+        async with state_lock:
+            with project_write_lock(path):
+                record = rs._read(path, session_id)
+                review = _matching_supervisor(record, identity, frozen.checkpoint)
+                if review is not None and "inference_observation" not in review:
+                    observation = (
+                        observations[0]
+                        if len(observations) == 1 and observations[0].binding == binding
+                        else None
+                    )
+                    usage_known = False
+                    if observation is not None:
+                        review["inference_observation"] = _observation(observation)
+                        usage = observation.receipt.usage
+                        usage_known = (
+                            observation.receipt.state == "terminal"
+                            and not usage.invalid
+                            and usage.input_tokens is not None
+                            and usage.output_tokens is not None
+                        )
+                        if usage_known:
+                            review["token_usage"] = {
+                                "input_tokens": usage.input_tokens,
+                                "output_tokens": usage.output_tokens,
+                                "cached_input_tokens": usage.cached_input_tokens,
+                                "reasoning_tokens": usage.reasoning_output_tokens,
+                            }
+                    review["attempt_status"] = "settled" if usage_known else "unknown"
+                    review["token_usage_status"] = "reported" if usage_known else "unavailable"
+                    accepted = (
+                        not cancelled
+                        and result is not None
+                        and observation is not None
+                        and observation == result.observation
+                        and usage_known
+                        and _running_supervisor(record, identity, frozen.checkpoint) is not None
+                        and not rs._stop_advisory_requested(record, path)
+                        and rs._call_timeout_seconds(record) > 0
+                        and inspect_project(path).project.id == identity.project_id
+                    )
+                    if accepted and result is not None:
+                        assessment = result.assessment
+                        original = (
+                            session_supervisor.constrain_guidance(assessment)
+                            if frozen.safe_policy
+                            else None
+                        )
+                        if frozen.mode == "none":
+                            assessment.update(action="continue", recipient=None, guidance="")
+                        previous = next(
+                            (
+                                row
+                                for row in record["supervisor_reviews"]
+                                if row.get("strategy_id") == strategy_id
+                                and row.get("cycle") == cycle - 1
+                                and row.get("status") == "completed"
+                            ),
+                            None,
+                        )
+                        suppressed = (
+                            session_supervisor.suppress_recent_recurrence(
+                                assessment,
+                                record["supervisor_reviews"],
+                                strategy_id,
+                                cycle,
+                                frozen.observation,
+                            )
+                            if frozen.safe_policy
+                            else session_supervisor.suppress_repeated_guidance(
+                                assessment,
+                                previous,
+                                frozen.observation.get("participant_access", {}),
+                                observation=frozen.observation,
+                            )
+                        )
+                        if original is not None:
+                            review["original_process_proposal"] = original
+                        if suppressed is not None:
+                            review["suppressed_intervention"] = suppressed
+                        if frozen.safe_policy and assessment["action"] in {"nudge", "redirect"}:
+                            review["recurrence_status"] = (
+                                "comparison_unavailable_or_changed"
+                                if previous is not None
+                                else "no_adjacent_completed_review"
+                            )
+                        elif suppressed is not None:
+                            review["recurrence_status"] = "exact_observed_recurrence_suppressed"
+                        review.update(status="completed", assessment=assessment)
+                    elif review["status"] == "running":
+                        review.update(
+                            status="interrupted" if cancelled else "failed",
+                            reason="Independent process review unavailable; research is retained.",
+                        )
+                    review["finished_at"] = rs._now()
+                    rs._refresh_token_accounting(record)
+                    rs._event(
+                        record,
+                        "supervisor.completed" if accepted else "supervisor.failed",
+                        "Independent process review saved."
+                        if accepted
+                        else "Independent process review unavailable; research is retained.",
+                        "supervisor",
+                    )
+                    rs._save(path, record)
+        if cancelled:
+            raise asyncio.CancelledError
 
 
 async def admitted_role_call(
