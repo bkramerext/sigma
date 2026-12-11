@@ -1174,6 +1174,7 @@ async def generate_proposal(
             "A proposal request is already running. Wait for it to finish or cancel it."
         )
     cloud_attempt = None
+    admitted_dispatched = False
     try:
         schema = (
             InferredStrategy
@@ -1244,6 +1245,7 @@ async def generate_proposal(
                         path, request_id, inference_owner, "reserved"
                     )
                     mark_inference_dispatched(path, request_id, inference_owner)
+                    admitted_dispatched = True
             output_text = await _admitted_proposal_text(admitted_route, payload)
             returned_model = admitted_route.binding.model
             provider = admitted_route.binding.family
@@ -1464,7 +1466,7 @@ async def generate_proposal(
     except cloud_research.CloudResearchUnavailable as exc:
         raise ProjectError(str(exc)) from exc
     finally:
-        if admitted_route is not None and infer_strategy and request_id and inference_owner:
+        if admitted_dispatched and request_id and inference_owner:
             # Any still-dispatched record is conservatively uncertain. An
             # accepted candidate or completed commit is never replayed.
             fail_inference(path, request_id, inference_owner, uncertain=True)
