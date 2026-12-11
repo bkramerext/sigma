@@ -96,20 +96,14 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         tokens, dollars = research_headroom_upper_bound(limits, vertex_enabled=False)
         self.assertEqual(tokens, 4096 + 8192 + 50)
         self.assertEqual(dollars, Decimal("0.1561"))
-        vertex_tokens, vertex_dollars = research_headroom_upper_bound(
-            limits, vertex_enabled=True
-        )
+        vertex_tokens, vertex_dollars = research_headroom_upper_bound(limits, vertex_enabled=True)
         self.assertGreater(vertex_tokens, tokens)
         self.assertGreater(vertex_dollars, dollars)
-        budget = ExecutionBudget(
-            5, 5 * tokens, 3 * dollars + Decimal("0.001"), "metered", limits
-        )
+        budget = ExecutionBudget(5, 5 * tokens, 3 * dollars + Decimal("0.001"), "metered", limits)
         _, jobs, record = await self._prepare(budget)
 
         def headroom(required_calls=3):
-            return jobs.auxiliary_headroom(
-                self.view.path, record, required_calls=required_calls
-            )
+            return jobs.auxiliary_headroom(self.view.path, record, required_calls=required_calls)
 
         before = self._ledger_snapshot()
         self.assertTrue(headroom())
