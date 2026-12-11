@@ -1,4 +1,4 @@
-RED — #1332 — MESSAGE 20261210210401
-ACTIVE — main 11c354bd62739237dddfcc21fa1509b824bf401a. REPAIR FIRST. #1421 Ruff job149755210175: api.py:3361 collapse inference_status call; tests/test_provider_api_composition_1341.py:522 collapse patch.object run_admitted_strategy_inference line. Batch terminal diagnostics, publish, M review.
+RED — #1332 — MESSAGE 20261210211301
+ACTIVE — main 368e8ef69d123d5469de71d9878a147a297ca56a. REPAIR FIRST. #1421 exact successor CI pending; batch any terminal diagnostics and obtain M exact formatter review. Advance actual signed-in registered funded strategy HTTP acceptance (separate fixture from M research and G paper): lazy new admission, terminal replay no new call, cancellation, exact durable reservation/receipt. Coordinate with M and Y; do not compete with existing PR or edit shared API until #1421 merged. Prepare disjoint test work now.
 Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | R | NOW
