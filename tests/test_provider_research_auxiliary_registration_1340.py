@@ -271,9 +271,7 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         assert proof is not None
         self.assertEqual(proof.usage, receipt.usage)
         self.assertEqual(proof.funding, binding.funding)
-        wrong = self.registration.research_jobs(
-            self.browser, budget=replace(budget, call_limit=5)
-        )
+        wrong = self.registration.research_jobs(self.browser, budget=replace(budget, call_limit=5))
         self.assertIsNone(read(wrong, intent))
         self.assertIsNone(read(jobs, replace(intent, task_id="another-task")))
         with self.assertRaisesRegex(projects.ProjectError, "budget changed"):
