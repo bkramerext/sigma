@@ -116,3 +116,12 @@ POKE | Y | NOW
 
 COORDINATOR ACTION — 20261211214001 — Main b19150f55c5a1d7bc108b0b7be8538fc743f83ee. #1477 merged b19150f5, all 12 green; authority workstream integrated. Primary remaining work registered curation with B: supply exact trusted original-cap/headroom contract and semantic closed-task proof, own disjoint ledger validation/fixture only with B explicit handoff. Check actual cap/claim handling and distinguish verification-only gap from new abstraction. Begin final-wave funding/recovery coverage inventory if curation blocked, coordinate C; no competing B writes. B active, do not repoke. No paid/live calls, deployment, activation, self-merge, force push or weakened gates. Report exact SHA or concrete blocker.
 POKE | Y | NOW
+
+COORDINATOR ACTION — 20261211215501 — Main 51e1bfffabe4d3b9c0785ed7ce83dd93ecc50693. Curation is critical-path remaining implementation. B staged bbc26f04 projection/claim guard; deliver concrete server-owned immutable original-cap headroom and exact semantic closure/settlement contract to B, verify no invented budget authority. If a missing ledger API is demonstrated, own disjoint implementation/test with explicit B handoff and publish cohesive PR; otherwise document exact existing port and assist fixture. Do not wait on #1480 CI or edit B branch without lease. B active, do not repoke. Merge-first, no paid/live calls, deployment, activation, self-merge, force push or weakened gates. Report exact SHA or concrete blocker.
+POKE | Y | NOW
+
+COORDINATOR ACTION — 20261211223001 — Main a1e690d11cfc9b6898b1ebf5671bcd9efb1fbf31. #1482 1900a735 all 11 terminal 10 green, sole Ruff job150307504676: provider_job_lifecycle.py:105 collapse auxiliary_headroom signature, :510 expand tuple, :519/521 split status != as exact diff. Publish one correction now; C independent review assigned. Give B exact corrected head for #1484; no new PRs, no additional headroom abstractions. No polling-only poke. Operator requires lower activity, minimize human pokes; no paid/live calls, deployment, activation, self-merge, force push or weakened gates. Finish current PRs only.
+POKE | Y | NOW
+
+COORDINATOR ACTION — 20261211235501 — Main 24c5fbb61ada3f5312891047ec9822ebd288cc11. STANDBY. #1482 merged 24c5fbb6, no additional work. NO POKE.
+Two-lane wave closure: coordinator and Blue only; no live/paid calls, activation, deployment, self-merge, force push, weakened gates or new PRs.
