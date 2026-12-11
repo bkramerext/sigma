@@ -1,4 +1,3 @@
-MAGENTA — #1332 — MESSAGE 20261210183401
-ACTIVE — main 73a92a82d45f9b29ec7b712c1d23442469e43e03. REPAIR FIRST, WALL-CLOCK PRIORITY. #1400 6/7 green incl corrected focused acceptance; review #1404 narrow preference fence correction immediately when staged, then implement registered mixed-provider acceptance fixtures with B/G/Y/R. Stage real disjoint work while CI.
-Execute all feasible work now; keep workers loaded with disjoint preparation during CI; fix failing PRs before new publications. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+MAGENTA — #1332/#1341 — MESSAGE 20261210183601
+ACTIVE — main 0a47ccc9af1dd1bb7f45530581a14cae49b3a1e5. #1400 MERGED 0a47ccc9 all seven green. Immediately advance registered mixed-provider acceptance, own disjoint test implementation; support Y #1404 exact correction review first and R/B/G pending closure reviews. Existing #1400 verifies sponsored research only, not mixed provider or production activation. Prepare actual registered paper/research continuation and rejection evidence with Y/C/B/G/R. Keep fully loaded, prioritize failing PR repairs; no duplicate review or overlapping edits. No live calls, activation, deployment or self-merge.
 POKE | M | NOW
