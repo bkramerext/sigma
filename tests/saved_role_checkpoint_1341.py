@@ -5,6 +5,7 @@ production credential authority remain separate integration gates.
 """
 
 import asyncio
+import hashlib
 import json
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
@@ -16,6 +17,7 @@ from uuid import uuid4
 
 import httpx
 import httpx2
+from papers_part1 import fast_package
 from research_sessions_part1 import investigation, provider_response, skeptic
 from test_inference_vertex_1337 import CAPABILITY
 from test_provider_admission_1340 import AdmissionTests
@@ -52,8 +54,10 @@ from sigma.provider_project_fence import (
 )
 
 
-async def run(*, interrupt: bool = False, clean_resume: bool = False) -> None:
-    assert not (interrupt and clean_resume)
+async def run(
+    *, interrupt: bool = False, clean_resume: bool = False, orchestrate: bool = False
+) -> None:
+    assert sum((interrupt, clean_resume, orchestrate)) <= 1
     scheduler_fixture = AdmittedScheduler()
     ledger = AdmissionTests()
     try:
@@ -225,6 +229,7 @@ async def run(*, interrupt: bool = False, clean_resume: bool = False) -> None:
                 row, projection = ledger.rows(binding.attempt_id)
                 assert row["state"] == "intent" and projection["status"] == "reserved"
                 assert row["wire_bytes"] == len(request.content)
+                assert row["wire_sha"] == hashlib.sha256(request.content).hexdigest()
                 assert row["workspace_id"] == ledger.workspace.workspace_id
                 assert "private-fixture-credential-" not in request.content.decode()
                 physical.append(binding.attempt_id)
@@ -445,6 +450,322 @@ async def run(*, interrupt: bool = False, clean_resume: bool = False) -> None:
                         cloud_research._PROCESS_EPOCH,
                     ),
                 )
+            if orchestrate:
+                # Real long-writer state machine, real native adapters and
+                # project-fenced ledger. Constrain fixture concurrency only
+                # so the interruption wins before the second section's dispatch.
+                _, template = fast_package(section_count=2)
+                evidence_refs = [
+                    item["id"]
+                    for item in package["sources"]
+                    if item["kind"] in {"project", "session", "artifact"}
+                ]
+                assert evidence_refs and any(ref.startswith("session:") for ref in evidence_refs)
+                plan = template.model_dump()
+                plan["claims"][0]["evidence_refs"] = evidence_refs
+                plan["claims"][0]["statement"] = claim["claim"]
+                for section_plan in plan["sections"]:
+                    section_plan["evidence_refs"] = evidence_refs
+                first_text = claim["claim"] + " " + review["response"]
+                second_text = "Recipient completes the remaining evidence-bound section."
+                paper_bindings: list[InferenceBinding] = []
+
+                def metadata(binding):
+                    return {
+                        "provider": binding.family,
+                        "model": binding.model,
+                        "effort": binding.effort,
+                        "attempt_id": binding.attempt_id,
+                    }
+
+                staged = papers._new_work(
+                    snapshot_sha, writer.project, "a" * 64, writer.model, writer.effort
+                )
+                staged["frozen_package"] = package
+
+                async def select_source(project_id, project_path, schema_name):
+                    nonlocal selected
+                    assert project_id == writer.project and project_path == view.path
+                    selected = replace(writer, attempt_id=str(uuid4()))
+                    binding = selected
+                    paper_bindings.append(binding)
+
+                    async def handle(request):
+                        verify_wire(binding, request)
+                        if schema_name == "sigma_long_paper_plan":
+                            value = plan
+                            assert claim["claim"] in request.content.decode()
+                        else:
+                            assert schema_name == "sigma_long_paper_section"
+                            assert len(paper_bindings) == 2
+                            value = {"paragraphs": [first_text], "examples": []}
+                        return httpx2.Response(
+                            200,
+                            json={
+                                "responseId": "fixture-orchestrated-paper",
+                                "modelVersion": binding.model,
+                                "candidates": [
+                                    {
+                                        "content": {
+                                            "role": "model",
+                                            "parts": [{"text": json.dumps(value)}],
+                                        },
+                                        "finishReason": "STOP",
+                                    }
+                                ],
+                                "usageMetadata": {
+                                    "promptTokenCount": 100,
+                                    "candidatesTokenCount": 30,
+                                    "thoughtsTokenCount": 10,
+                                    "cachedContentTokenCount": 0,
+                                    "totalTokenCount": 140,
+                                },
+                            },
+                        )
+
+                    return paper_inference.PaperRoute(
+                        binding,
+                        authority,
+                        CAPABILITY,
+                        vertex_transport=httpx2.MockTransport(handle),
+                    )
+
+                async def stop_after_section(
+                    stage: papers.PaperProgressStage,
+                    current: int | None,
+                    total: int | None,
+                    state: Literal["active", "milestone", "complete"] = "active",
+                    *,
+                    detail: str | None = None,
+                ) -> None:
+                    if stage == "sections" and current == 1 and state == "milestone":
+                        # Exception is caught by the real bounded section worker,
+                        # preventing queued siblings from reaching dispatch.
+                        raise ProjectError("Fixture stop after durable section one")
+
+                config = {"model": writer.model, "reasoning_effort": writer.effort}
+                with (
+                    paper_inference.use_route(select_source),
+                    patch.object(papers, "FAST_SECTION_CONCURRENCY", 1),
+                ):
+                    try:
+                        await papers._generate_long_draft(
+                            package,
+                            {},
+                            config,
+                            staged,
+                            lambda value: papers._save_work(view.path, value),
+                            progress=stop_after_section,
+                            project_id=writer.project,
+                            project_path_value=view.path,
+                            structured_fast_path=True,
+                        )
+                    except ProjectError as exc:
+                        assert "Fixture stop after durable section one" in str(exc)
+                    else:
+                        raise AssertionError("Expected interruption after accepted section")
+                checkpoint = papers._load_work(view.path)
+                assert checkpoint is not None
+                assert set(checkpoint["section_drafts"]) == {"1"}
+                assert set(checkpoint["section_dispatches"]) == {"1"}
+                assert checkpoint["provider_calls_total"] == len(paper_bindings) == 2
+                assert checkpoint["plan_attempt"] == metadata(paper_bindings[0])
+                assert checkpoint["section_attempts"]["1"] == metadata(paper_bindings[1])
+                paper_rows = {
+                    binding.attempt_id: ledger.rows(binding.attempt_id)
+                    for binding in paper_bindings
+                }
+                for binding in paper_bindings:
+                    detail, projection = paper_rows[binding.attempt_id]
+                    assert detail["state"] == "settled"
+                    assert detail["funding"] == "google_project"
+                    assert detail["workspace_id"] == ledger.workspace.workspace_id
+                    assert detail["charged_units"] > 0
+                    assert projection["amount_usd"] == 0
+                    assert historical_binding(binding.attempt_id) == binding
+                payload = json.loads(project_transfer.export_project(source))
+                decoded = project_transfer.decode_bundle(payload)
+                assert all(
+                    b"private-fixture-credential-" not in value for value in decoded.values()
+                )
+                project_transfer.import_project(payload, recipient)
+                recipient_id = inspect_project(recipient).project.id
+                assert recipient_id != writer.project
+                copied = papers._load_work(str(recipient))
+                assert copied is not None
+                assert copied["section_drafts"] == checkpoint["section_drafts"]
+                assert copied["section_attempts"] == checkpoint["section_attempts"]
+                assert copied["plan_attempt"] == checkpoint["plan_attempt"]
+                assert copied["provider_calls_total"] == 2
+                ledger.workspace.workspace_id = "recipient-workspace"
+                ledger.workspace.verified_subject = "recipient-owner"
+                for binding in paper_bindings:
+                    assert historical_binding(binding.attempt_id) is None
+                with ledger.transaction() as db:
+                    job = "recipient-job"
+                    db.execute(
+                        "INSERT INTO jobs(session_id,workspace_id,project_id,status,process_epoch) "
+                        "VALUES (?,?,?,?,?)",
+                        (
+                            job,
+                            ledger.workspace.workspace_id,
+                            recipient_id,
+                            "running",
+                            cloud_research._PROCESS_EPOCH,
+                        ),
+                    )
+                resumed = replace(
+                    first,
+                    owner="recipient-owner",
+                    project=recipient_id,
+                    operation_id="recipient-paper-operation",
+                    attempt_id=str(uuid4()),
+                    connection_id="recipient-openai",
+                    inference_principal="recipient-account",
+                    authorization_generation="recipient-generation",
+                )
+                selected = resumed
+                assert papers._rebind_paper_checkpoint_provider(
+                    copied, "b" * 64, resumed.model, resumed.effort
+                )
+                papers._save_work(str(recipient), copied)
+                # Use the actual copied frozen package, including rebased
+                # source lineage, not the sender's in-memory package.
+                copied_package = papers._load_frozen_snapshot(
+                    str(recipient), copied["snapshot_sha256"], recipient_id
+                )
+
+                assert copied_package["project_id"] == recipient_id
+                imported = rs._all(str(recipient))[0]
+                assert imported["source_session_id"] == operation
+                # A copy deliberately changes the owning project/session IDs,
+                # including nested evidence links. Artifact IDs and scientific
+                # content themselves must survive intact.
+                substitutions = {
+                    view.project.id: recipient_id,
+                    operation: imported["id"],
+                }
+
+                def rebase_expected(value):
+                    if isinstance(value, str):
+                        for before, after in substitutions.items():
+                            value = value.replace(before, after)
+                    elif isinstance(value, list):
+                        return [rebase_expected(item) for item in value]
+                    elif isinstance(value, dict):
+                        return {
+                            rebase_expected(key): rebase_expected(item)
+                            for key, item in value.items()
+                        }
+                    return value
+
+                assert imported["id"] != operation
+                assert imported["artifacts"] == rebase_expected(record["artifacts"])
+                for original, received in zip(
+                    record["artifacts"], imported["artifacts"], strict=True
+                ):
+                    assert received["id"] == original["id"]
+                    assert received["project_id"] == recipient_id
+                    assert received["session_id"] == imported["id"]
+                    for field in ("claim_or_question", "method", "skeptic_response"):
+                        assert received[field] == original[field]
+                copied_sessions = [
+                    item for item in copied_package["sources"] if item["kind"] == "session"
+                ]
+                assert any(item["id"] == f"session:{imported['id']}" for item in copied_sessions)
+                archived_artifacts = {
+                    item["id"]: item["data"]
+                    for item in copied_package["sources"]
+                    if item["kind"] == "artifact"
+                }
+                for artifact in imported["artifacts"]:
+                    archived = archived_artifacts[f"artifact:{imported['id']}:{artifact['id']}"]
+                    assert archived["claim_or_question"] == artifact["claim_or_question"]
+                    assert archived["skeptic_response"] == artifact["skeptic_response"]
+
+                async def handle_recipient(request):
+                    verify_wire(resumed, request)
+                    wire = json.loads(request.content)
+                    semantic = json.loads(wire["input"])
+                    assert semantic["section_number"] == 2
+                    assert claim["claim"] in wire["input"]
+                    assert review["response"] in wire["input"]
+                    assert writer.inference_principal not in request.content.decode()
+                    assert "previous_response_id" not in wire
+                    return httpx.Response(
+                        200,
+                        json={
+                            "model": resumed.model,
+                            "status": "completed",
+                            "output": [
+                                {
+                                    "type": "message",
+                                    "content": [
+                                        {
+                                            "type": "output_text",
+                                            "text": json.dumps(
+                                                {
+                                                    "paragraphs": [second_text],
+                                                    "examples": [],
+                                                }
+                                            ),
+                                        }
+                                    ],
+                                }
+                            ],
+                            "usage": {
+                                "input_tokens": 100,
+                                "output_tokens": 50,
+                                "input_tokens_details": {"cached_tokens": 0},
+                                "output_tokens_details": {"reasoning_tokens": 0},
+                            },
+                        },
+                    )
+
+                async def select_recipient(project_id, project_path, schema_name):
+                    assert project_id == recipient_id and project_path == str(recipient)
+                    assert schema_name == "sigma_long_paper_section"
+                    return paper_inference.PaperRoute(
+                        resumed, authority, openai_transport=httpx.MockTransport(handle_recipient)
+                    )
+
+                with paper_inference.use_route(select_recipient):
+                    draft, count, _ = await papers._generate_long_draft(
+                        copied_package,
+                        {},
+                        {"model": resumed.model, "reasoning_effort": resumed.effort},
+                        copied,
+                        lambda value: papers._save_work(str(recipient), value),
+                        project_id=recipient_id,
+                        project_path_value=str(recipient),
+                        structured_fast_path=True,
+                    )
+                assert count == 3
+                assert [section.paragraphs[0] for section in draft.sections] == [
+                    first_text,
+                    second_text,
+                ]
+                final = papers._load_work(str(recipient))
+                assert final is not None
+                assert final["section_attempts"]["1"] == checkpoint["section_attempts"]["1"]
+                assert final["section_attempts"]["2"] == metadata(resumed)
+                assert final["plan_attempt"] == checkpoint["plan_attempt"]
+                assert final["provider_calls_total"] == 3
+                for attempt_id, rows in {**originals, **paper_rows}.items():
+                    assert ledger.rows(attempt_id) == rows
+                detail, projection = ledger.rows(resumed.attempt_id)
+                assert detail["state"] == "settled"
+                assert detail["funding"] == "sponsored"
+                assert detail["workspace_id"] == "recipient-workspace"
+                assert projection["amount_usd"] > 0
+                assert historical_binding(resumed.attempt_id) == resumed
+                assert physical == [binding.attempt_id for _, binding in routes] + [
+                    binding.attempt_id for binding in paper_bindings
+                ] + [resumed.attempt_id]
+                print(
+                    "PASS actual long writer plan/section checkpoint and independent recipient resume"
+                )
+                return
             paragraph = claim["claim"] + " " + review["response"]
 
             async def vertex_handler(request):
@@ -697,3 +1018,4 @@ if __name__ == "__main__":
     asyncio.run(run())
     asyncio.run(run(interrupt=True))
     asyncio.run(run(clean_resume=True))
+    asyncio.run(run(orchestrate=True))
