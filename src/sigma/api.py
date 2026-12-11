@@ -3498,7 +3498,10 @@ async def strategy_inference_view(body: ProposalRequest, request: Request):
                 registration, browser, project_id, path
             )
             expected_mode = _registered_expected_mode(selection)
-            if selection.connection_id != body.expected_binding or body.expected_mode != expected_mode:
+            if (
+                selection.connection_id != body.expected_binding
+                or body.expected_mode != expected_mode
+            ):
                 raise ProjectError("AI account or billing mode changed before admission.")
             budget = await _registered_research_budget(
                 request, browser, project_id, path, "proposal", operation
@@ -3772,7 +3775,7 @@ async def agentic_proposal_view(body: ProposalRequest, request: Request):
 
         async def require_selection():
             selected = await _registered_research_selection(
-                registration, browser, body.expected_project_id, body.path
+                registration, browser, view.project.id, body.path
             )
             if selected.connection_id != body.expected_binding:
                 raise ProjectError("AI connection changed. Reopen the project and retry.")
