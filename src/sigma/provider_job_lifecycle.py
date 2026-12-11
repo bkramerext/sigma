@@ -110,7 +110,8 @@ class FundedResearchJobs:
                         not quota.unlimited_admin
                         and (
                             cloud_research._user_call_amount_units(db, owner) >= quota.user_cap_units
-                            or cloud_research._user_call_tokens(db, owner) >= quota.user_token_budget
+                            or cloud_research._user_call_tokens(db, owner)
+                            >= quota.user_token_budget
                         )
                     )
                 ):
@@ -123,7 +124,13 @@ class FundedResearchJobs:
                         "status,created_at,updated_at,project_relpath,process_epoch,session_slot,"
                         "job_kind) VALUES(?,?,?,?,'queued',?,?,?,?,1,'research')",
                         (
-                            run_id, owner, project_id, key, now, now, locator,
+                            run_id,
+                            owner,
+                            project_id,
+                            key,
+                            now,
+                            now,
+                            locator,
                             cloud_research._PROCESS_EPOCH,
                         ),
                     )
