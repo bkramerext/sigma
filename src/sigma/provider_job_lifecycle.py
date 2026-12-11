@@ -102,16 +102,22 @@ class FundedResearchJobs:
                         "INSERT INTO jobs(session_id,workspace_id,project_id,idempotency_key,"
                         "status,created_at,updated_at,project_relpath,process_epoch,session_slot,"
                         "job_kind) VALUES(?,?,?,?,'queued',?,?,?,?,1,'research')",
-                        (run_id, owner, project_id, key, now, now, locator, cloud_research._PROCESS_EPOCH),
+                        (
+                            run_id, owner, project_id, key, now, now, locator,
+                            cloud_research._PROCESS_EPOCH,
+                        ),
                     )
                     db.execute(
                         "INSERT INTO admitted_research_jobs_v1 VALUES (?,?,?,?,?,?)",
                         (run_id, self.browser.owner, owner, project_id, locator, key),
                     )
-                elif job["status"] != "queued":
+                else:
+                    # The domain holds the exclusive worker lock. Transfer a clean
+                    # deferred slot to this process before returning a capacity wait.
                     db.execute(
-                        "UPDATE jobs SET status='queued',updated_at=? WHERE session_id=?",
-                        (now, run_id),
+                        "UPDATE jobs SET status='queued',process_epoch=?,updated_at=? "
+                        "WHERE session_id=?",
+                        (cloud_research._PROCESS_EPOCH, now, run_id),
                     )
                 user_limit, global_limit, _, _ = cloud_research._evaluation_queue_limits()
                 active = "('running','stopping')"
@@ -128,7 +134,11 @@ class FundedResearchJobs:
                 global_count = db.execute(
                     f"SELECT COUNT(*) FROM jobs WHERE job_kind='research' AND status IN {active}"
                 ).fetchone()[0]
-                if project_count >= project_limit or user_count >= user_limit or global_count >= global_limit:
+                if (
+                    project_count >= project_limit
+                    or user_count >= user_limit
+                    or global_count >= global_limit
+                ):
                     return False
                 db.execute(
                     "UPDATE jobs SET status='running',process_epoch=?,updated_at=? "
@@ -146,10 +156,13 @@ class FundedResearchJobs:
         with cloud_research._transaction() as db:
             self._schema(db)
             job = self._check_job(db, identity, self.browser.owner, owner)
+            if job is None:
+                # Stop before admission did not consume a queue slot.
+                return
             if (
-                job is None
-                or job["process_epoch"] != cloud_research._PROCESS_EPOCH
-                or job["status"] not in ("running", "stopping")
+                job["process_epoch"] != cloud_research._PROCESS_EPOCH
+                or job["status"]
+                not in ("queued", "running", "stopping", "paused", "terminal", "interrupted")
             ):
                 raise projects.ProjectError("Funded research worker ownership changed.")
             if db.execute(
@@ -166,6 +179,10 @@ class FundedResearchJobs:
                 next_state = "interrupted"
             else:
                 raise projects.ProjectError("Funded research completion state is invalid.")
+            if job["status"] in ("paused", "terminal", "interrupted"):
+                if job["status"] != next_state:
+                    raise projects.ProjectError("Funded research completion state changed.")
+                return
             db.execute(
                 "UPDATE jobs SET status=?,updated_at=? WHERE session_id=?",
                 (next_state, cloud_research._now(), run_id),
