@@ -6956,9 +6956,14 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
         session_observability.invalidate_open_clock(record)
         record["status"] = "paused"
         record["updated_at"] = _now()
-        from sigma.research_curation_service import recover_interrupted_curation
+        if "inference_admission_version" in record:
+            from sigma.research_admitted_curation import recover_registered_curation
 
-        recover_interrupted_curation(record, now=_now)
+            recover_registered_curation(record)
+        else:
+            from sigma.research_curation_service import recover_interrupted_curation
+
+            recover_interrupted_curation(record, now=_now)
         _refresh_token_accounting(record)
         for review in record.get("supervisor_reviews", []):
             if not isinstance(review, dict) or review.get("status") != "running":
@@ -23040,9 +23045,16 @@ def _prior_session_failures_index(
 def _record_worker_cancellation(record: dict[str, Any]) -> None:
     """Persist cancellation without claiming a provider request ran when none started."""
     running_steps = [step for step in record.get("steps", []) if step.get("status") == "running"]
+    interrupted_curation = False
+    if "inference_admission_version" in record:
+        from sigma.research_admitted_curation import recover_registered_curation
+
+        interrupted_curation = recover_registered_curation(record)
+        if interrupted_curation:
+            _refresh_token_accounting(record)
     if record["status"] not in {"stopped", "paused"}:
         record["status"] = "paused"
-        if running_steps:
+        if running_steps or interrupted_curation:
             record["message"] = (
                 "Provider step interrupted. It may still complete or be billed and will not be retried automatically."
             )
