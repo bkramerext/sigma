@@ -1,6 +1,8 @@
 """Offline actual signed-in sponsored selection, route and claim regressions."""
 
+import asyncio
 import hashlib
+import json
 import os
 import tempfile
 import time
@@ -25,6 +27,7 @@ from sigma import (
     paper_inference,
     project_collaboration,
     projects,
+    proposals,
     provider_resolver,
     research_role_ingress,
     research_role_scheduler,
@@ -204,6 +207,124 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
     def wire(self, binding):
         body = b'{"model":"gpt-6.1-sol","max_output_tokens":50}'
         return WireAdmission(binding, hashlib.sha256(body).hexdigest(), len(body), 50, body)
+
+    async def test_registered_proposal_accepted_and_replay(self):
+        await self.select()
+        request_id = str(uuid4())
+        lifecycle = self.registration.proposal_lifecycle(
+            self.browser,
+            ExecutionBudget(
+                1, 200000, Decimal("0.25"), "metered", Limits(5, 200000, 20000, 1000)
+            ),
+        )
+        sends = []
+
+        async def handler(request):
+            sends.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "model": "gpt-6.1-sol",
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [
+                                {
+                                    "type": "output_text",
+                                    "text": json.dumps(
+                                        {
+                                            "title": "Test a construction",
+                                            "summary": "Check a specific construction.",
+                                            "approach": "Compare the boundary conditions.",
+                                        }
+                                    ),
+                                }
+                            ],
+                        }
+                    ],
+                    "usage": {"input_tokens": 100, "output_tokens": 10},
+                },
+            )
+
+        async def adapter(prepared, **kwargs):
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+
+        with (
+            patch.object(proposals, "dispatch_openai", side_effect=adapter),
+            patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
+        ):
+            accepted = await proposals.run_admitted_strategy_inference(
+                self.view.path, self.view.project.id, request_id, lifecycle
+            )
+            replay = await proposals.run_admitted_strategy_inference(
+                self.view.path, self.view.project.id, request_id, lifecycle
+            )
+        self.assertEqual(accepted["inference_status"], "completed")
+        self.assertEqual(replay["strategy"]["id"], accepted["strategy"]["id"])
+        self.assertEqual(len(sends), 1)
+        with cloud_research._transaction() as db:
+            row = db.execute(
+                "SELECT a.owner,a.workspace_id,a.project_id,a.operation_id,a.kind,j.status,"
+                "p.funding,p.state,p.operation_id FROM admitted_auxiliary_jobs_v1 a "
+                "JOIN jobs j ON a.job_id=j.session_id "
+                "JOIN provider_attempts_v1 p ON p.job_id=a.job_id"
+            ).fetchone()
+            self.assertEqual(
+                tuple(row),
+                (
+                    self.owner,
+                    "workspace",
+                    self.view.project.id,
+                    request_id,
+                    "proposal",
+                    "terminal",
+                    "sponsored",
+                    "settled",
+                    request_id,
+                ),
+            )
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
+
+    async def test_registered_proposal_cancel_during_route_resolution(self):
+        await self.select()
+        request_id = str(uuid4())
+        lifecycle = self.registration.proposal_lifecycle(
+            self.browser,
+            ExecutionBudget(
+                1, 200000, Decimal("0.25"), "metered", Limits(5, 200000, 20000, 1000)
+            ),
+        )
+        entered = asyncio.Event()
+
+        async def wait_for_route(*args, **kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+
+        with patch.object(RouteResolver, "route", wait_for_route):
+            task = asyncio.create_task(
+                proposals.run_admitted_strategy_inference(
+                    self.view.path, self.view.project.id, request_id, lifecycle
+                )
+            )
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            await proposals.cancel_inference(self.view.path, self.view.project.id, request_id)
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            replay = await proposals.run_admitted_strategy_inference(
+                self.view.path, self.view.project.id, request_id, lifecycle
+            )
+        self.assertEqual(replay["status"], "cancelled")
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+            row = db.execute(
+                "SELECT j.status FROM jobs j JOIN admitted_auxiliary_jobs_v1 a "
+                "ON j.session_id=a.job_id"
+            ).fetchone()
+            self.assertEqual(row[0], "terminal")
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM admitted_auxiliary_jobs_v1").fetchone()[0], 1
+            )
 
     async def test_registered_scheduler_stop_wins_at_project_fence(self):
         await self.select()
