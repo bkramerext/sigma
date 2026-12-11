@@ -1350,8 +1350,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError), scope(curation):
             claim(curation.attempt_id, curation)
             raise asyncio.CancelledError
-        with scope(unsent), self.assertRaisesRegex(
-            cloud_research.CloudResearchUnavailable, "call or token cap"
+        with (
+            scope(unsent),
+            self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "call or token cap"),
         ):
             claim(unsent.attempt_id, unsent)
         with self.assertRaisesRegex(projects.ProjectError, "claim identity changed"):

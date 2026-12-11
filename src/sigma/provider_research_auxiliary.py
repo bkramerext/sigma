@@ -188,7 +188,7 @@ def _register_research_auxiliary_intent(
                     ).fetchone()
                     or db.execute(
                         "SELECT 1 FROM provider_attempts_v1 WHERE attempt_id=?",
-                        (intent.attempt_id,)
+                        (intent.attempt_id,),
                     ).fetchone()
                 ):
                     raise projects.ProjectError("Research auxiliary task already registered.")
