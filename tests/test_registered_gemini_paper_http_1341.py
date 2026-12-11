@@ -275,6 +275,7 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
                 "ProjectPaperJudgment": "sigma_paper_score_v4",
                 "PaperJudgment": "sigma_paper_score_v4",
                 "Explanation": "sigma_paper_eli5_v2",
+                "PaperPreviewMarkdown": "sigma_paper_preview_markdown",
             }[kwargs["schema"].__name__]
 
             async def handler(request):

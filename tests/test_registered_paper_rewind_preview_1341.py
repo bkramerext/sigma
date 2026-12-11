@@ -1,4 +1,4 @@
-"""Registered published-paper rewind and unfunded Markdown HTTP boundary regression."""
+"""Registered published-paper rewind and funded Markdown HTTP acceptance."""
 
 import json
 import os
@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import httpx
 import test_registered_gemini_paper_http_1341 as gemini_fixture
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from papers_part1 import draft, mock_pdf_inspection
 
 from sigma import (
@@ -16,6 +16,7 @@ from sigma import (
     cloud_auth,
     cloud_research,
     cloud_workspaces,
+    paper_preview_markdown,
     paper_rewind,
     papers,
     project_collaboration,
@@ -57,6 +58,8 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
             budget = helper.execution_budget()
             sends = []
             policy_calls = []
+            preview_enabled = False
+            preview_text = ""
             payload = {
                 "path": path,
                 "expected_project_id": project_id,
@@ -100,11 +103,15 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                     return draft(ref=f"project:{project_id}").model_dump_json()
                 if stage == "sigma_tex_proofread_patches":
                     return '{"corrections":[]}'
+                if stage == "sigma_paper_preview_markdown":
+                    return json.dumps({"body": preview_text})
                 raise AssertionError(stage)
 
             async def policy(browser, candidate_id, candidate_path, operation, operation_id):
                 self.assertEqual(browser, fixture.browser)
                 self.assertEqual((candidate_id, candidate_path), (project_id, path))
+                if operation == "preview" and not preview_enabled:
+                    raise HTTPException(503, "No approved preview funding.")
                 policy_calls.append((operation, operation_id))
                 return budget
 
@@ -133,6 +140,16 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                 ),
                 patch.object(papers, "auth_context", side_effect=AssertionError("Legacy auth")),
                 patch.object(api, "auth_context", side_effect=AssertionError("Legacy API auth")),
+                patch.object(
+                    paper_preview_markdown,
+                    "auth_context",
+                    side_effect=AssertionError("Legacy preview auth"),
+                ),
+                patch.object(
+                    paper_preview_markdown,
+                    "configuration",
+                    side_effect=AssertionError("Legacy preview configuration"),
+                ),
                 patch.object(
                     papers, "configuration", side_effect=AssertionError("Legacy configuration")
                 ),
@@ -280,6 +297,62 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual({(r[0], r[1]) for r in rows}, set(policy_calls))
                         self.assertEqual(len({r[2] for r in rows}), 2)
                         helper.assert_provider_rows(rows, fixture, db)
+
+                    preview_enabled = True
+                    _, preview_text = read_as_owner(
+                        paper_preview_markdown._source, path, paper_id, project_id
+                    )
+                    before_preview = ledger()
+                    calls_before = list(policy_calls)
+                    sends_before = list(sends)
+                    proof_before = list(fixture.entitlements)
+                    wrong = await client.post(
+                        f"{url}/{paper_id}/markdown-preview",
+                        json={**payload, "expected_binding": "different-connection"},
+                    )
+                    self.assertIn(wrong.status_code, (400, 409), wrong.text)
+                    clock.return_value = fixture.observation_time + 301
+                    expired_preview = await client.post(
+                        f"{url}/{paper_id}/markdown-preview", json=payload
+                    )
+                    self.assertIn(expired_preview.status_code, (400, 409, 503), expired_preview.text)
+                    clock.return_value = fixture.observation_time
+                    self.assertEqual(ledger(), before_preview)
+                    self.assertEqual(policy_calls, calls_before)
+                    self.assertEqual(sends, sends_before)
+                    self.assertEqual(fixture.entitlements, proof_before)
+
+                    # Each explicit conversion is separately funded, and
+                    # successful settlement releases the uncertainty marker.
+                    for _ in range(2):
+                        converted = await client.post(
+                            f"{url}/{paper_id}/markdown-preview", json=payload
+                        )
+                        self.assertEqual(converted.status_code, 200, converted.text)
+                        self.assertEqual(converted.json()["markdown"], preview_text)
+                        self.assertEqual(read_as_owner(papers.get_paper, path, paper_id), original)
+                        self.assertEqual(read_as_owner(papers.get_pdf, path, paper_id), pdf)
+                    self.assertEqual(
+                        sends[len(sends_before) :], ["sigma_paper_preview_markdown"] * 2
+                    )
+                    preview_calls = policy_calls[len(calls_before) :]
+                    self.assertEqual([kind for kind, _ in preview_calls], ["preview", "preview"])
+                    self.assertEqual(len({op for _, op in preview_calls}), 2)
+                    with cloud_research._transaction() as db:
+                        preview_rows = db.execute(
+                            "SELECT a.kind,a.operation_id,a.job_id,p.attempt_id,p.state,p.funding,"
+                            "p.observed_input,p.observed_output,j.status,r.input_tokens,r.output_tokens "
+                            "FROM admitted_auxiliary_jobs_v1 a "
+                            "JOIN provider_attempts_v1 p ON p.job_id=a.job_id "
+                            "JOIN jobs j ON j.session_id=a.job_id "
+                            "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
+                            "AND r.digest=p.receipt_digest WHERE a.kind='preview' AND a.project_id=?",
+                            (project_id,),
+                        ).fetchall()
+                        self.assertEqual(len(preview_rows), 2)
+                        self.assertEqual({(r[0], r[1]) for r in preview_rows}, set(preview_calls))
+                        self.assertEqual(len({r[2] for r in preview_rows}), 2)
+                        helper.assert_provider_rows(preview_rows, fixture, db)
         finally:
             try:
                 await helper.cleanup_fixture(fixture)
