@@ -779,9 +779,9 @@ async def check(path):
             real_project_write_lock = projects.project_write_lock
 
             @contextmanager
-            def observed_project_write_lock(value):
+            def observed_project_write_lock(value, **kwargs):
                 if threading.current_thread().name == "session-delete-fixture":
-                    with real_project_write_lock(value) as locked_path:
+                    with real_project_write_lock(value, **kwargs) as locked_path:
                         deletion_locked.set()
                         if not release_deletion.wait(8):
                             raise AssertionError("test did not release the session-delete lock")
@@ -789,7 +789,7 @@ async def check(path):
                 else:
                     if provider_finished.is_set():
                         inference_waiting_for_lock.set()
-                    with real_project_write_lock(value) as locked_path:
+                    with real_project_write_lock(value, **kwargs) as locked_path:
                         yield locked_path
 
             def delete_terminal_session():
