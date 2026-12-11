@@ -34,9 +34,9 @@ from sigma.provider_admission import _binding_json, _units, historical_binding
 from sigma.provider_inventory import make_snapshot_fence, opaque_connection_id
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_project_fence import ExecutionIdentity, execution_locator
+from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_resolver import AttemptRequest, RouteResolver, reviewed_policy
 from sigma.provider_router import VerifiedSession, _authorized, _inventory
-from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.research_role_scheduler import RoleIdentity
 
 
