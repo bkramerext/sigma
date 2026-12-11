@@ -324,13 +324,11 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 db.execute("UPDATE admitted_auxiliary_jobs_v1 SET reservation_owner='wrong-owner'")
             try:
                 with self.assertRaisesRegex(
-                    projects.ProjectError, "Saved provider selection changed"
-                ) as caught:
+                    projects.ProjectError, "Auxiliary job ownership changed"
+                ):
                     await route.authority.before_dispatch(
                         self.wire(route.binding), lease, "tampered-marker"
                     )
-                self.assertIsInstance(caught.exception.__cause__, projects.ProjectError)
-                self.assertEqual(str(caught.exception.__cause__), "Auxiliary job ownership changed.")
                 with cloud_research._transaction() as db:
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
             finally:
@@ -361,13 +359,11 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 db.execute("UPDATE admitted_auxiliary_jobs_v1 SET operation_id='wrong-operation'")
             try:
                 with self.assertRaisesRegex(
-                    projects.ProjectError, "Saved provider selection changed"
-                ) as caught:
+                    projects.ProjectError, "Auxiliary job ownership changed"
+                ):
                     await route.authority.before_dispatch(
                         self.wire(route.binding), lease, "tampered-marker"
                     )
-                self.assertIsInstance(caught.exception.__cause__, projects.ProjectError)
-                self.assertEqual(str(caught.exception.__cause__), "Auxiliary job ownership changed.")
                 with cloud_research._transaction() as db:
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
             finally:

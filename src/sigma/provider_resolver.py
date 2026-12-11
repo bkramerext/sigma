@@ -8,7 +8,7 @@ held through intent commit. No selection from archived project history.
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import TYPE_CHECKING, Literal
@@ -211,22 +211,25 @@ class RouteResolver:
 
         @contextmanager
         def preference_fence():
-            try:
-                with self.store.dispatch_fence(
-                    binding.owner,
-                    binding.connection_id,
-                    selection.selection_revision,
-                    selection.preference_revision,
-                    binding.model,
-                    binding.effort,
-                    auto_authorized=lambda: (
-                        binding.kind == "chatgpt_sponsored"
-                        and supported_dispatch_kinds() == frozenset({"chatgpt_sponsored"})
-                    ),
-                ):
-                    yield
-            except ValueError as exc:
-                raise projects.ProjectError("Saved provider selection changed.") from exc
+            with ExitStack() as stack:
+                try:
+                    stack.enter_context(
+                        self.store.dispatch_fence(
+                            binding.owner,
+                            binding.connection_id,
+                            selection.selection_revision,
+                            selection.preference_revision,
+                            binding.model,
+                            binding.effort,
+                            auto_authorized=lambda: (
+                                binding.kind == "chatgpt_sponsored"
+                                and supported_dispatch_kinds() == frozenset({"chatgpt_sponsored"})
+                            ),
+                        )
+                    )
+                except ValueError as exc:
+                    raise projects.ProjectError("Saved provider selection changed.") from exc
+                yield
 
         authority: AttemptAuthority
         if binding.family == "vertex":
