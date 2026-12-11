@@ -270,12 +270,16 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                         rejected = await client.post(url, json=generation)
                         self.assertIn(rejected.status_code, (400, 409), rejected.text)
                         self.assertEqual(
-                            read_as_owner(project_collaboration.execution_run, path, "paper", run_id),
+                            read_as_owner(
+                                project_collaboration.execution_run, path, "paper", run_id
+                            ),
                             before_run,
                         )
                         with papers.paper_run_scope(run_id):
                             self.assertEqual(read_as_owner(papers._load_work, path), before_work)
-                            self.assertEqual(read_as_owner(papers.progress_status, path), before_progress)
+                            self.assertEqual(
+                                read_as_owner(papers.progress_status, path), before_progress
+                            )
                         self.assertEqual(ledger(), before_ledger)
                         self.assertEqual(sends, ["sigma_research_paper"])
                         selected_budget = budget
