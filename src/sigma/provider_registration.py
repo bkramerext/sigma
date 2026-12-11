@@ -48,6 +48,9 @@ class ExecutionBudget:
     cost_scope: Literal["all_provider", "metered"]
     limits: Limits
 
+    def auxiliary_budget(self) -> tuple[int, int, Literal["all_provider", "metered"], Decimal | None]:
+        return self.call_limit, self.token_limit, self.cost_scope, self.cost_limit
+
 
 class ProviderRegistration:
     def __init__(self, state_directory: Path) -> None:
@@ -123,7 +126,15 @@ class ProviderRegistration:
                 )
                 if reservation.get("project_id") != project_id:
                     raise projects.ProjectError("Proposal project identity changed.")
-                job = start_auxiliary(browser, project_id, locator, request_id, "proposal", owner)
+                job = start_auxiliary(
+                    browser,
+                    project_id,
+                    locator,
+                    request_id,
+                    "proposal",
+                    owner,
+                    budget=budget.auxiliary_budget(),
+                )
             try:
 
                 def require_intent(binding):
@@ -165,11 +176,21 @@ class ProviderRegistration:
         project_path: str,
         run_id: str,
         budget: ExecutionBudget,
+        continue_paper: bool = False,
     ):
         execution = ExecutionIdentity("paper", run_id)
         locator = execution_locator(browser, project_path)
         with project_admission_fence(browser, project_id, project_path, execution, locator):
-            job = start_auxiliary(browser, project_id, locator, run_id, "paper", browser.owner)
+            job = start_auxiliary(
+                browser,
+                project_id,
+                locator,
+                run_id,
+                "paper",
+                browser.owner,
+                budget=budget.auxiliary_budget(),
+                continue_paper=continue_paper,
+            )
         try:
             yield self.paper_resolver(
                 browser,
