@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import sqlite3
 import tempfile
@@ -24,9 +25,10 @@ from sigma.inference_adapter import (
 )
 from sigma.personal_vault import Vault
 from sigma.projects import ProjectError
-from sigma.provider_accounting import Tariff
 from sigma.provider_admission import AdmissionPolicy, historical_binding
 from sigma.provider_lifecycle import BrowserAuthority, GeminiAttemptAuthority
+from sigma.provider_vertex_evidence import VertexEntitlement
+from sigma.provider_vertex_preflight import PreparedVertexEvidence
 
 
 class LifecycleTests(unittest.IsolatedAsyncioTestCase):
@@ -47,7 +49,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL": "admin@example.invalid",
                 "SIGMA_CLOUD_SPONSORED_ENABLED": "1",
                 "SIGMA_CLOUD_FORCE_SPONSORED_MODE": "0",
-                "SIGMA_CLOUD_USER_TOKEN_BUDGET": "10000",
+                "SIGMA_CLOUD_USER_TOKEN_BUDGET": "3000000",
                 "GOOGLE_OIDC_CLIENT_ID": "100-fixture.apps.googleusercontent.com",
                 "GOOGLE_OIDC_CLIENT_SECRET": "fixture",
                 "GOOGLE_GEMINI_OAUTH_CLIENT_ID": "200-fixture.apps.googleusercontent.com",
@@ -153,19 +155,32 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             billing_project="billing-project",
             location="global",
             authorization_generation=self.generation,
-            model="fixture-model",
+            model="gemini-3.5-flash",
             effort="high",
         )
-        self.tariff = Tariff("fixture", Decimal(2), Decimal(10), Decimal(1), Decimal(10))
         self.policy_calls = 0
 
     def wire(self, binding: InferenceBinding | None = None) -> WireAdmission:
-        body = b"fixture"
+        body = json.dumps(
+            {
+                "contents": [{"role": "user", "parts": [{"text": "fixture"}]}],
+                "generationConfig": {
+                    "maxOutputTokens": 50,
+                    "thinkingConfig": {"thinkingLevel": "HIGH"},
+                },
+            }
+        ).encode()
         return WireAdmission(
             binding or self.binding, hashlib.sha256(body).hexdigest(), len(body), 50, body
         )
 
-    def policy(self, wire: WireAdmission, principal: cloud_auth.Principal) -> AdmissionPolicy:
+    async def source(self, wire, lease):
+        now = int(time.time())
+        return VertexEntitlement(wire.binding, now, now + 60)
+
+    def policy(
+        self, wire: WireAdmission, principal: cloud_auth.Principal, prepared: PreparedVertexEvidence
+    ) -> AdmissionPolicy:
         self.assertEqual(principal.subject, self.owner)
         self.assertEqual(wire.binding, self.binding)
         self.policy_calls += 1
@@ -182,15 +197,16 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.service._locked(),
         ):
             self.fail("Competing vault writer acquired admission lock")
+        bounds = prepared.bounds(wire, now=int(time.time()))
         return AdmissionPolicy(
             "job",
             "workspace",
-            100,
-            50,
+            bounds.input_tokens,
+            bounds.output_tokens,
             10,
-            1000,
+            3000000,
             Decimal(10),
-            self.tariff,
+            bounds.tariff,
             True,
             session_generation=self.browser.generation,
         )
@@ -200,7 +216,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             return int(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0])
 
     async def test_actual_role_vault_and_claim_fence_then_revocation_settlement(self):
-        authority = GeminiAttemptAuthority(self.browser, self.policy)
+        authority = GeminiAttemptAuthority(self.browser, self.policy, entitlement_source=self.source)
         lease = await authority.resolve(self.binding)
         # Any reentry into the legacy local auth-mutating helpers would
         # deadlock; make that a direct, deterministic regression assertion.
@@ -226,7 +242,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(historical_binding(self.binding.attempt_id), self.binding)
 
     async def test_revoke_before_dispatch_cannot_reserve(self):
-        authority = GeminiAttemptAuthority(self.browser, self.policy)
+        authority = GeminiAttemptAuthority(self.browser, self.policy, entitlement_source=self.source)
         lease = await authority.resolve(self.binding)
         with cloud_auth._db(cloud_auth.config()) as db:
             db.execute("DELETE FROM sessions WHERE subject=?", (self.owner,))
@@ -235,8 +251,29 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.count(), 0)
         self.assertEqual(self.policy_calls, 0)
 
+    async def test_missing_source_denies_before_reservation(self):
+        authority = GeminiAttemptAuthority(self.browser, self.policy, entitlement_source=None)
+        lease = await authority.resolve(self.binding)
+        with self.assertRaisesRegex(ValueError, "No reviewed Vertex entitlement source"):
+            await authority.before_dispatch(self.wire(), lease, "claim")
+        self.assertEqual(self.count(), 0)
+        self.assertEqual(self.policy_calls, 0)
+
+    async def test_revocation_during_source_await_denies(self):
+        async def revoke(wire, lease):
+            with cloud_auth._db(cloud_auth.config()) as db:
+                db.execute("DELETE FROM sessions WHERE subject=?", (self.owner,))
+            return await self.source(wire, lease)
+
+        authority = GeminiAttemptAuthority(self.browser, self.policy, entitlement_source=revoke)
+        lease = await authority.resolve(self.binding)
+        with self.assertRaises(ProjectError):
+            await authority.before_dispatch(self.wire(), lease, "claim")
+        self.assertEqual(self.count(), 0)
+        self.assertEqual(self.policy_calls, 0)
+
     async def test_changed_generation_or_expiry_cannot_reserve(self):
-        authority = GeminiAttemptAuthority(self.browser, self.policy)
+        authority = GeminiAttemptAuthority(self.browser, self.policy, entitlement_source=self.source)
         lease = await authority.resolve(self.binding)
         account = self.state["accounts"][self.subject]
         account["generation"] = uuid4().hex
