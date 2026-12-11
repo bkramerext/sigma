@@ -112,23 +112,21 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     reached_second_pair.set()
                     await asyncio.Event().wait()
                 route = await resolve(identity)
-                roles[identity.attempt_id] = identity.role
+                roles[identity.attempt_id] = identity
                 return route
 
             return gated
 
         async def adapter(binding, **kwargs):
-
             async def handler(request):
                 body = json.loads(request.content)
                 self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                 self.assertNotIn("previous_response_id", request.content.decode())
                 self.assertEqual(binding.family, "vertex")
                 self.assertEqual(binding.model, "gemini-3.5-flash")
-                role = roles.get(binding.attempt_id)
-                name = (
-                    "research_reference_compilation" if role is None else "research_" + role
-                )
+                identity = roles.get(binding.attempt_id)
+                role = identity.role if identity is not None else None
+                name = "research_reference_compilation" if role is None else "research_" + role
                 input_text = body["contents"][0]["parts"][0]["text"]
                 wire_sha = hashlib.sha256(request.content).hexdigest()
                 with cloud_research._transaction() as db:
@@ -160,14 +158,20 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                             (compiler_attempt,),
                         ).fetchone()
                         self.assertEqual(tuple(row), ("settled",))
+                    assert identity is not None
                     if role in ("investigator", "skeptic"):
                         self.assertIn(guidance, input_text)
-                    cycle = json.loads(input_text).get("cycle", 1)
-                    if name == "research_investigator":
-                        result = investigation(cycle)
-                    elif name == "research_skeptic":
-                        result = skeptic(cycle)
-                    elif name == "research_supervisor":
+                        cycle = json.loads(input_text)["cycle"]
+                        self.assertEqual(cycle, identity.cycle)
+                        result = (
+                            investigation(cycle)
+                            if role == "investigator"
+                            else skeptic(cycle)
+                        )
+                    elif role == "supervisor":
+                        self.assertIn(
+                            investigation(identity.cycle)["claim"], request.content.decode()
+                        )
                         result = {
                             "assessment": "Independent review",
                             "dimensions": {
@@ -211,7 +215,8 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                 )
 
             kwargs["transport"] = httpx2.MockTransport(handler)
-            if roles.get(binding.attempt_id) == "supervisor":
+            identity = roles.get(binding.attempt_id)
+            if identity is not None and identity.role == "supervisor":
                 return await dispatch_vertex(binding, **kwargs)
             return await dispatch_vertex_raw(binding, **kwargs)
 
@@ -295,6 +300,8 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(names.count("research_reference_compilation"), 1)
                     self.assertEqual(names.count("research_investigator"), 1)
                     self.assertEqual(names.count("research_skeptic"), 1)
+                    self.assertEqual(names.count("research_supervisor"), 1)
+                    self.assertEqual(len(sends), 4)
                     principal = cloud_auth.resolve_session(fixture.raw)
                     assert principal is not None
                     token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
@@ -329,6 +336,8 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(final_names.count("research_reference_compilation"), 1)
                     self.assertEqual(final_names.count("research_investigator"), 2)
                     self.assertEqual(final_names.count("research_skeptic"), 2)
+                    self.assertEqual(final_names.count("research_supervisor"), 2)
+                    self.assertEqual(len(sends), 7)
                     self.assertEqual(len({attempt for attempt, _, _ in sends}), len(sends))
                     token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
                     try:
@@ -345,7 +354,6 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(replay.status_code, 200, replay.text)
                     self.assertEqual(replay.json()["id"], run_id)
                     self.assertEqual(ledger(), after)
-
                 finally:
                     if task is not None and not task.done():
                         task.cancel()
