@@ -1,14 +1,17 @@
 """Actual registered research auxiliary authority; offline claim and receipt only."""
 
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
 from decimal import Decimal
 from typing import Literal, TypedDict
+from unittest.mock import patch
 from uuid import uuid4
 
 import test_provider_sponsored_route_1340 as sponsored_fixture
 
 from sigma import cloud_auth, cloud_research, projects, research_role_ingress
+from sigma import provider_settlement_proof as settlement
 from sigma.inference_adapter import AttemptReceipt, Limits, UsageObservation
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_project_fence import ExecutionIdentity
@@ -280,6 +283,38 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._ledger_snapshot(), before)
         jobs.finish(self.view.path, record)
         self.assertEqual(read(jobs, intent), proof)
+
+        # A historical read must resolve project identity before the auth
+        # writer lock; it must never nest inside the domain write transaction.
+        role_active = False
+        original_fence = settlement.role_fence
+        original_inspect = projects.inspect_project
+
+        @contextmanager
+        def fenced(browser):
+            nonlocal role_active
+            with original_fence(browser) as live:
+                role_active = True
+                try:
+                    yield live
+                finally:
+                    role_active = False
+
+        def inspect(path):
+            self.assertFalse(role_active)
+            return original_inspect(path)
+
+        with (
+            patch.object(settlement, "role_fence", fenced),
+            patch.object(projects, "inspect_project", side_effect=inspect),
+        ):
+            self.assertEqual(read(jobs, intent), proof)
+            with projects.project_write_lock(self.view.path, advance_revision=False):
+                self.assertIsNone(read(jobs, intent))
+        with cloud_auth._db(cloud_auth.config()) as db:
+            db.execute("DELETE FROM sessions WHERE subject=?", (self.owner,))
+        self.assertIsNone(read(jobs, intent))
+        self.assertEqual(self._ledger_snapshot(), before)
 
     async def test_worker_exit_closes_orphan_and_preserves_unknown(self):
         budget, jobs, record = await self._prepare()
