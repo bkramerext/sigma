@@ -267,10 +267,8 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                     login_sessions.issue(db, raw, owner, email, cloud_auth._now(), persistent=True)
                 principal = cloud_auth.resolve_session(raw)
                 self.assertIsNotNone(principal)
-                workspace = cloud_workspaces.Workspace(
-                    "workspace", "owner-hash", root, email, owner
-                )
-                token = cloud_workspaces.bind_workspace(workspace)
+                with patch.object(cloud_workspaces, "storage_root", return_value=root):
+                    workspace_token = cloud_workspaces.bind(principal)
                 try:
                     with (
                         patch.object(cloud_auth, "current_principal", return_value=principal),
@@ -279,10 +277,10 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                         patch.object(api, "_PROVIDER_RELEASE_READY", True),
                     ):
                         first = projects.initialize_project(
-                            root / "first.sigma", "First", "Question"
+                            cloud_workspaces.current().path / "first.sigma", "First", "Question"
                         )
                         second = projects.initialize_project(
-                            root / "second.sigma", "Second", "Question"
+                            cloud_workspaces.current().path / "second.sigma", "Second", "Question"
                         )
                         project_collaboration.register_owner(first)
                         project_collaboration.register_owner(second)
@@ -290,6 +288,15 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                         application.router.routes.extend(api.app.router.routes)
                         application.state.provider_registration = ProviderRegistration(root)
                         application.state.provider_registration_enabled = True
+
+                        @application.middleware("http")
+                        async def verified_request(request, call_next):
+                            # Match the production auth middleware's verified
+                            # request state; keep the real workspace dependency.
+                            verified = cloud_auth.resolve_session(raw)
+                            request.state.cloud_principal = verified
+                            return await call_next(request)
+
                         request_id = str(uuid4())
                         entered = asyncio.Event()
 
@@ -319,7 +326,7 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                                 wrong = await client.post(
                                     "/api/projects/proposals/cancel", json=payload
                                 )
-                                self.assertEqual(wrong.status_code, 200)
+                                self.assertEqual(wrong.status_code, 200, wrong.text)
                                 self.assertEqual(wrong.json(), {"status": "not_found"})
                                 self.assertFalse(task.done())
                                 self.assertEqual(
@@ -337,7 +344,7 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                                 other = await client.post(
                                     "/api/projects/proposals/cancel", json=payload
                                 )
-                                self.assertEqual(other.status_code, 200)
+                                self.assertEqual(other.status_code, 200, other.text)
                                 self.assertEqual(other.json()["status"], "cancelled")
                                 self.assertFalse(task.done())
                                 self.assertEqual(
@@ -352,7 +359,7 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                                 right = await client.post(
                                     "/api/projects/proposals/cancel", json=payload
                                 )
-                                self.assertEqual(right.status_code, 200)
+                                self.assertEqual(right.status_code, 200, right.text)
                                 self.assertEqual(right.json()["status"], "cancelled")
                                 with self.assertRaises(asyncio.CancelledError):
                                     await task
@@ -361,7 +368,7 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                                 task.cancel()
                             await asyncio.gather(task, return_exceptions=True)
                 finally:
-                    cloud_workspaces.reset(token)
+                    cloud_workspaces.reset(workspace_token)
 
 
 if __name__ == "__main__":
