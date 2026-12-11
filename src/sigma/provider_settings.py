@@ -173,6 +173,7 @@ class ProviderSettings:
         effort: str,
         *,
         auto_authorized: Callable[[], bool] | None = None,
+        auto_selection: Callable[[SavedSelection], bool] | None = None,
     ):
         """Hold saved intent stable through the durable dispatch claim."""
         with self._write() as db:
@@ -187,6 +188,11 @@ class ProviderSettings:
                     selection.requested is None
                     and auto_authorized is not None
                     and not auto_authorized()
+                )
+                or (
+                    selection.requested is None
+                    and auto_selection is not None
+                    and not auto_selection(selection)
                 )
                 or preference.revision != preference_revision
                 or preference.model_id != model

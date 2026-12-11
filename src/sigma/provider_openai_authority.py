@@ -21,6 +21,7 @@ from sigma import (
     cloud_personal,
     cloud_sponsor,
     cloud_workspaces,
+    gemini_connection,
 )
 from sigma.config_secrets import secret_value
 from sigma.inference_adapter import AttemptReceipt, CredentialLease, InferenceBinding, WireAdmission
@@ -28,7 +29,13 @@ from sigma.openai_connection import AuthContext, sponsored_auth_context
 from sigma.projects import ProjectError
 from sigma.provider_admission import AdmissionPolicy, finish_intent, reserve_intent
 from sigma.provider_inventory import opaque_connection_id, openai_scope
-from sigma.provider_lifecycle import BrowserAuthority, ProjectFence, locked_quota, role_fence
+from sigma.provider_lifecycle import (
+    BrowserAuthority,
+    ProjectFence,
+    SelectionFence,
+    locked_quota,
+    role_fence,
+)
 from sigma.provider_routing import CatalogScope, ConnectionOption, Kind
 
 
@@ -130,6 +137,24 @@ async def credential_fence(browser: BrowserAuthority, kind: Kind) -> AsyncIterat
     )
 
 
+@asynccontextmanager
+async def competing_vertex_vault(
+    browser: BrowserAuthority, required: bool
+) -> AsyncIterator[gemini_connection.GeminiService | None]:
+    if not required:
+        yield None
+        return
+    principal = cloud_auth.resolve_session(browser.proof)
+    if principal is None or principal.subject != browser.owner:
+        raise ProjectError("Provider session authorization changed.")
+    async with gemini_connection.service_for_verified_principal(
+        principal, browser_binding=browser.proof
+    ) as service:
+        with service._locked():
+            service._check_live()
+            yield service
+
+
 class OpenAIAttemptAuthority:
     def __init__(
         self,
@@ -138,11 +163,15 @@ class OpenAIAttemptAuthority:
         *,
         project_fence: ProjectFence = nullcontext,
         preference_fence: ProjectFence = nullcontext,
+        selection_fence: SelectionFence | None = None,
+        require_competing_vertex_vault: bool = False,
     ) -> None:
         self.browser = browser
         self.policy = policy
         self.project_fence = project_fence
         self.preference_fence = preference_fence
+        self.selection_fence = selection_fence
+        self.require_competing_vertex_vault = require_competing_vertex_vault
 
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         workspace = _verified_workspace(self.browser)
@@ -181,11 +210,18 @@ class OpenAIAttemptAuthority:
             or cloud_sponsor.inference_provider() != "api_key"
         ):
             raise ProjectError("Selected plan transport awaits adapter parity.")
-        async with credential_fence(self.browser, kind) as fresh:
+        async with (
+            competing_vertex_vault(self.browser, self.require_competing_vertex_vault) as service,
+            credential_fence(self.browser, kind) as fresh,
+        ):
             with (
                 self.project_fence(),
                 role_fence(self.browser) as live,
-                self.preference_fence(),
+                (
+                    self.selection_fence(service, live)
+                    if self.selection_fence is not None
+                    else self.preference_fence()
+                ),
             ):
                 token = lease.credential.get("token")
                 if (

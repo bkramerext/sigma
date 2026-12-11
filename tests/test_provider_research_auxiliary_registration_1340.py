@@ -46,6 +46,21 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(jobs.prepare_and_claim(self.view.path, record, 1))
         return budget, jobs, record
 
+    async def test_verified_budget_is_exact_read_only_and_rejects_cap_drift(self):
+        budget, jobs, record = await self._prepare()
+        before = self._ledger_snapshot()
+        self.assertEqual(jobs.verified_budget(self.view.path, record), budget.auxiliary_budget())
+        self.assertEqual(self._ledger_snapshot(), before)
+        with cloud_research._transaction() as db:
+            db.execute("UPDATE provider_job_caps_v1 SET call_limit=call_limit+1")
+        tampered = self._ledger_snapshot()
+        with self.assertRaisesRegex(projects.ProjectError, "budget changed"):
+            jobs.verified_budget(self.view.path, record)
+        self.assertEqual(self._ledger_snapshot(), tampered)
+        with self.assertRaises(projects.ProjectError):
+            jobs.verified_budget(self.view.path, {**record, "idempotency_key": "wrong"})
+        self.assertEqual(self._ledger_snapshot(), tampered)
+
     def _intent(self, task):
         return ResearchAuxiliaryIntent(
             self.view.path,
