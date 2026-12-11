@@ -297,6 +297,54 @@ class RegisteredPaperUnknownCharge(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(read_as_owner(papers._load_work, path), before_work)
                         self.assertEqual(read_as_owner(papers.list_papers, path), before_papers)
                     self.assertEqual(policy_calls, [("paper", run_id)] * 3)
+
+                    if failure == "partial_usage":
+                        # Rewinding the manuscript is not a financial reset.
+                        # Even a new authoring checkpoint for the same logical
+                        # run must not release the prior unknown physical hold.
+                        assert before_work is not None
+                        restart = {
+                            "path": path,
+                            "expected_project_id": project_id,
+                            "run_id": run_id,
+                            "request_id": uuid4().hex,
+                            "expected_snapshot_sha256": before_work["snapshot_sha256"],
+                            "stage": "started",
+                            "confirm_restart": True,
+                        }
+                        reset = await client.post(f"{url}/unfinished-checkpoints", json=restart)
+                        self.assertEqual(reset.status_code, 200, reset.text)
+                        self.assertEqual(reset.json()["stage"], "started")
+                        self.assertEqual(ledger(), before)
+                        self.assertEqual(policy_calls, [("paper", run_id)] * 3)
+                        with papers.paper_run_scope(run_id):
+                            restarted_work = read_as_owner(papers._load_work, path)
+                        assert restarted_work is not None
+                        self.assertEqual(
+                            restarted_work["unfinished_restart_request_id"],
+                            restart["request_id"],
+                        )
+                        self.assertEqual(
+                            restarted_work["provider_calls_total"],
+                            before_work["provider_calls_total"],
+                        )
+                        retry = await client.post(f"{url}/unfinished-checkpoints", json=restart)
+                        self.assertEqual(retry.status_code, 200, retry.text)
+                        self.assertFalse(retry.json()["created"])
+                        self.assertEqual(ledger(), before)
+                        play = {
+                            **generation,
+                            "expected_snapshot_sha256": reset.json()["snapshot_sha256"],
+                        }
+                        denied = await client.post(url, json=play)
+                        self.assertEqual(denied.status_code, 409, denied.text)
+                        self.assertEqual(ledger(), before)
+                        self.assertEqual(sends, ["sigma_research_paper"])
+                        self.assertEqual(len(fixture.entitlements), 1)
+                        self.assertEqual(policy_calls, [("paper", run_id)] * 4)
+                        with papers.paper_run_scope(run_id):
+                            self.assertEqual(read_as_owner(papers._load_work, path), restarted_work)
+                        self.assertEqual(read_as_owner(papers.list_papers, path), before_papers)
         finally:
             try:
                 await helper.cleanup_fixture(fixture)
