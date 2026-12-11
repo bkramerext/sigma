@@ -744,7 +744,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ProjectError, "trusted funded research authority"):
             scheduler.adaptive_settlement_reader(path, record)
         lifecycle = Mock(spec=scheduler.FundedLifecycle)
-        budget = (4, 10000, "metered", Decimal("1"))
+        budget = (4, 10000, "metered", Decimal(1))
         lifecycle.verified_budget.return_value = budget
         step = {
             "id": "attempt",
