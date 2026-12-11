@@ -654,9 +654,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     job,
                 )
                 with (
-                    project_admission_fence(
-                        self.browser, project_id, path, paper_execution, locator
-                    ),
+                    project_admission_fence(self.browser, project_id, path, paper_execution, locator),
                     role_fence(self.browser) as live,
                 ):
                     reserve_intent(
@@ -751,6 +749,11 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             unresolved = paper_snapshot()
             self.assertEqual(len(unresolved[4]), 2)
             self.assertEqual(unresolved[6], original[6])
+            with self.assertRaisesRegex(projects.ProjectError, "requires reconciliation"):
+                validate_paper_continuation_budget(
+                    self.browser, project_id, locator, paper_run, budget=caps, funding="personal"
+                )
+            self.assertEqual(paper_snapshot(), unresolved)
             with (
                 project_admission_fence(self.browser, project_id, path, paper_execution, locator),
                 self.assertRaisesRegex(projects.ProjectError, "requires reconciliation"),
@@ -769,18 +772,17 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(paper_snapshot(), unresolved)
 
     async def test_agentic_route_adapter_cannot_replace_claim_authority_or_caps(self):
+        from unittest.mock import Mock
+
         from sigma.agentic import AdmittedAgenticRoute, AgenticAttempt
         from sigma.provider_agentic_lifecycle import agentic_run_scope
+        from sigma.provider_resolver import AdmittedRoute
 
         await self.select()
         path, project_id = self.view.path, self.view.project.id
         budget = ExecutionBudget(2, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
         with self.assertRaisesRegex(projects.ProjectError, "reviewed execution parity"):
             agentic_run_scope(self.browser, budget, self.resolver, funding="google_project")
-
-        from unittest.mock import Mock
-
-        from sigma.provider_resolver import AdmittedRoute
 
         def bad_limits(route: AdmittedRoute):
             return AdmittedAgenticRoute(
