@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import httpx2
 
-from sigma import agentic
+from sigma import agentic, agentic_evidence, proposals
 from sigma.inference_adapter import (
     CredentialLease,
     IncompleteInference,
@@ -22,6 +23,125 @@ from sigma.projects import ProjectError, initialize_project, inspect_project
 
 
 class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
+    async def test_actual_admitted_event_loop_preserves_candidate_provenance(self):
+        with TemporaryDirectory() as directory:
+            view = initialize_project(
+                Path(directory) / "fixture.sigma", "Synthetic project", "Synthetic objective"
+            )
+            candidate = {
+                "title": "Synthetic mechanism",
+                "summary": "Test an independent mechanism.",
+                "approach": "Investigate the synthetic bridge.",
+                "first_tests": "Check the toy case.",
+                "assumptions": "Assume the fixture.",
+                "failure_modes": "Reject unsupported transfer.",
+                "mechanism": "A synthetic bridge with independent conditions.",
+                "evidence_boundary": "No real theorem is claimed.",
+                "prior_finding_ids": [],
+            }
+            review = {
+                "assessment": "distinct",
+                "public_summary": "The toy mechanism is distinct.",
+                "mechanism_comparison": "The candidate uses a different toy condition.",
+                "objections": ["Check the toy boundary."],
+                "missing_obligations": "No actual transfer has been established.",
+                "revision_needed": False,
+            }
+            attempts = []
+            authorities = []
+            responses = []
+
+            @asynccontextmanager
+            async def lifecycle(identity):
+                attempts.append(identity)
+                challenge = identity.role == "challenge"
+                binding = InferenceBinding(
+                    owner="owner",
+                    project=view.project.id,
+                    operation_id=identity.run_id,
+                    attempt_id=identity.attempt_id,
+                    connection_id="second" if challenge else "first",
+                    family="openai",
+                    kind="api_key",
+                    funding="api_key",
+                    inference_principal="fixture-account",
+                    billing_project=None,
+                    location=None,
+                    authorization_generation="fixture-generation",
+                    model="gpt-6.1-sol" if challenge else "gpt-6.1-luna",
+                    effort="high" if challenge else "low",
+                )
+                authority = AsyncMock()
+                authority.resolve.return_value = CredentialLease(
+                    binding, {"mode": "api_key", "status": "connected", "token": "fixture-token"}
+                )
+                authorities.append(authority)
+                yield agentic.AdmittedAgenticRoute(binding, authority)
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                responses.append(payload)
+                challenge = len(responses) == 2
+                if challenge:
+                    self.assertIn(candidate["mechanism"], payload["input"])
+                return httpx.Response(
+                    200,
+                    json={
+                        "model": payload["model"],
+                        "status": "completed",
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [
+                                    {
+                                        "type": "output_text",
+                                        "text": json.dumps(review if challenge else candidate),
+                                    }
+                                ],
+                            }
+                        ],
+                        "usage": {"input_tokens": 5, "output_tokens": 7},
+                    },
+                )
+
+            async def adapter(*args, **kwargs):
+                return await dispatch_openai(*args, **kwargs, transport=httpx.MockTransport(handler))
+
+            with (
+                patch.object(agentic, "auth_context", side_effect=AssertionError("Legacy auth")),
+                patch.object(
+                    agentic, "configuration", side_effect=AssertionError("Legacy configuration")
+                ),
+                patch.object(agentic, "dispatch_openai", side_effect=adapter),
+            ):
+                events = [
+                    event
+                    async for event in agentic.agentic_events(
+                        view.path,
+                        expected_binding="first",
+                        expected_project_id=view.project.id,
+                        admitted_lifecycle=lifecycle,
+                    )
+                ]
+            self.assertEqual(events[-1]["type"], "run.completed")
+            self.assertEqual([item.role for item in attempts], ["explore", "challenge"])
+            self.assertEqual(len({item.attempt_id for item in attempts}), 2)
+            self.assertEqual({item.run_id for item in attempts}, {events[-1]["run_id"]})
+            self.assertEqual(len(responses), 2)
+            for authority in authorities:
+                authority.before_dispatch.assert_awaited_once()
+                authority.finish.assert_awaited_once()
+            self.assertEqual(events[-1]["provenance"]["model"], "gpt-6.1-luna")
+            accepted = proposals.accepted_provenance(events[-1]["receipt"], view.path)
+            self.assertEqual(accepted.model, "gpt-6.1-luna")
+            record = agentic_evidence.get_run(view.path, events[-1]["run_id"])
+            self.assertEqual(record["terminal"]["status"], "completed")
+            self.assertEqual(
+                [step["provider"]["model"] for step in record["steps"]],
+                ["gpt-6.1-luna", "gpt-6.1-sol"],
+            )
+            self.assertEqual(inspect_project(view.path).project, view.project)
+
     async def test_accepted_candidate_crosses_provider_boundary(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)

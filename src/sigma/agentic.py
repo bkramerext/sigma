@@ -5,7 +5,8 @@ import hashlib
 import json
 import re
 import threading
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 from uuid import uuid4
@@ -22,6 +23,7 @@ from sigma.agentic_evidence import save as save_evidence
 from sigma.inference_adapter import (
     AttemptAuthority,
     InferenceBinding,
+    InferenceObservation,
     Limits,
     dispatch_openai,
     prepare_openai,
@@ -296,6 +298,20 @@ class AdmittedAgenticRoute:
     authority: AttemptAuthority
     capability: VertexCapability | None = None
     personal_worker: bool = False
+    limits: Limits | None = None
+
+
+@dataclass(frozen=True)
+class AgenticAttempt:
+    path: str
+    project_id: str
+    run_id: str
+    role: Literal["explore", "challenge", "revise"]
+    attempt_id: str
+    call_index: int
+
+
+AgenticLifecycle = Callable[[AgenticAttempt], AbstractAsyncContextManager[AdmittedAgenticRoute]]
 
 
 def _validate_role_result(result: Candidate | Review) -> Candidate | Review:
@@ -344,7 +360,14 @@ async def _invoke_admitted(
     instructions = {"explore": EXPLORE, "challenge": CHALLENGE, "revise": REVISE}[role]
     # The bounded context is semantic domain input. Provider-native history and
     # the old connection are not required for a subsequent explicitly routed role.
-    limits = Limits(CALL_SECONDS, 512_000, MAX_RESPONSE, MAX_OUTPUT_TOKENS)
+    ceiling = route.limits or Limits(CALL_SECONDS, 512_000, MAX_RESPONSE, MAX_OUTPUT_TOKENS)
+    limits = Limits(
+        min(CALL_SECONDS, ceiling.timeout_seconds),
+        min(512_000, ceiling.max_request_bytes),
+        min(MAX_RESPONSE, ceiling.max_response_bytes),
+        min(MAX_OUTPUT_TOKENS, ceiling.output_tokens),
+    )
+    observations: list[InferenceObservation] = []
     try:
         if binding.family == "vertex":
             if route.capability is None or route.personal_worker:
@@ -358,6 +381,7 @@ async def _invoke_admitted(
                 schema=schema_type,
                 limits=limits,
                 authority=route.authority,
+                on_observation=observations.append,
             )
         else:
             if route.capability is not None:
@@ -365,7 +389,7 @@ async def _invoke_admitted(
             payload: dict[str, Any] = {
                 "model": binding.model,
                 "store": False,
-                "max_output_tokens": MAX_OUTPUT_TOKENS,
+                "max_output_tokens": limits.output_tokens,
                 "reasoning": {"effort": binding.effort},
                 "instructions": instructions,
                 "input": context,
@@ -389,8 +413,16 @@ async def _invoke_admitted(
             prepared = prepare_openai(
                 binding, payload, limits, personal_worker=route.personal_worker
             )
-            raw = await dispatch_openai(prepared, limits=limits, authority=route.authority)
+            raw = await dispatch_openai(
+                prepared, limits=limits, authority=route.authority, on_observation=observations.append
+            )
             result = _openai_role_result(raw, schema_type)
+        if (
+            len(observations) != 1
+            or observations[0].binding != binding
+            or observations[0].receipt.state != "terminal"
+        ):
+            raise ProjectError("Strategy step has no matching terminal receipt.")
         return _validate_role_result(result)
     except ProjectError:
         raise
@@ -546,6 +578,8 @@ async def agentic_events(
     seed: str = "",
     expected_binding: str | None = None,
     expected_project_id: str | None = None,
+    *,
+    admitted_lifecycle: AgenticLifecycle | None = None,
 ) -> AsyncGenerator[dict[str, Any]]:
     """Yield validated, ordered public events; never mutate project research."""
     run_id = uuid4().hex
@@ -553,6 +587,7 @@ async def agentic_events(
     evidence: dict[str, Any] | None = None
     current_step: dict[str, Any] | None = None
     finalized = False
+    candidate_provider: InferenceBinding | None = None
 
     def event(event_type: EventType, **kwargs: Any) -> dict[str, Any]:
         nonlocal sequence
@@ -600,10 +635,12 @@ async def agentic_events(
                     "starting_point_sha256": hashlib.sha256(seed.strip().encode()).hexdigest(),
                 },
                 "provider": {
-                    "name": "openai",
+                    "name": "per-attempt" if admitted_lifecycle is not None else "openai",
                     "mode": None,
-                    "model": view.project.ai_model,
-                    "reasoning_effort": view.project.reasoning_effort,
+                    "model": None if admitted_lifecycle is not None else view.project.ai_model,
+                    "reasoning_effort": (
+                        None if admitted_lifecycle is not None else view.project.reasoning_effort
+                    ),
                 },
                 "protocol": {
                     "instructions": {
@@ -671,6 +708,48 @@ async def agentic_events(
             )
         current_step = None
         save_progress()
+
+    async def invoke_step(
+        role: Literal["explore", "challenge", "revise"],
+        data: dict[str, Any],
+        config: dict[str, Any],
+        credential: dict[str, Any],
+        view: ProjectView,
+    ) -> Candidate | Review:
+        nonlocal candidate_provider
+        if admitted_lifecycle is None:
+            return await _invoke(role, data, config, credential, view)
+        if current_step is None or current_step["role"] != role:
+            raise ProjectError("Strategy step checkpoint unavailable.")
+        identity = AgenticAttempt(
+            view.path, view.project.id, run_id, role, uuid4().hex, current_step["call_index"]
+        )
+        current_step["attempt_id"] = identity.attempt_id
+        save_progress()
+        async with admitted_lifecycle(identity) as route:
+            binding = route.binding
+            if (
+                binding.project != identity.project_id
+                or binding.operation_id != identity.run_id
+                or binding.attempt_id != identity.attempt_id
+                or (
+                    identity.call_index == 1
+                    and expected_binding is not None
+                    and binding.connection_id != expected_binding
+                )
+            ):
+                raise ProjectError("Strategy execution identity changed.")
+            current_step["provider"] = {
+                "name": binding.family,
+                "mode": binding.kind,
+                "model": binding.model,
+                "reasoning_effort": binding.effort,
+            }
+            save_progress()
+            result = await _invoke_admitted(role, data, view, route)
+            if isinstance(result, Candidate):
+                candidate_provider = binding
+            return result
 
     def add_decision(outcome: str, summary: str, **metadata: Any) -> None:
         if evidence is not None:
@@ -748,12 +827,16 @@ async def agentic_events(
         async with asyncio.timeout(overall_seconds):
             if expected_project_id is not None and view.project.id != expected_project_id:
                 raise ProjectError("Project identity changed. Reopen it before generating.")
-            binding = await auth_context()
-            if expected_binding is not None and binding["identity"] != expected_binding:
-                raise ProjectError(
-                    "AI account/billing mode changed. Review the connection and retry."
-                )
-            config = await configuration(view=view, context=binding)
+            if admitted_lifecycle is None:
+                binding = await auth_context()
+                if expected_binding is not None and binding["identity"] != expected_binding:
+                    raise ProjectError(
+                        "AI account/billing mode changed. Review the connection and retry."
+                    )
+                config = await configuration(view=view, context=binding)
+            else:
+                binding = {}
+                config = {"available": True}
             _, context = context_for(path, seed, view)
             project_data = json.loads(context)
             corpus = [
@@ -784,7 +867,7 @@ async def agentic_events(
                     ).hexdigest(),
                 },
                 "provider": {
-                    "name": "openai",
+                    "name": "per-attempt" if admitted_lifecycle is not None else "openai",
                     "mode": binding.get("mode"),
                     "model": config.get("model"),
                     "reasoning_effort": config.get("reasoning_effort"),
@@ -840,7 +923,7 @@ async def agentic_events(
                     if attempt > 1
                     else "Exploring a direction",
                 )
-                candidate = await _invoke(
+                candidate = await invoke_step(
                     "explore",
                     {"project": project_data, "prior_critique": prior_critique},
                     config,
@@ -867,7 +950,7 @@ async def agentic_events(
                         attempt=attempt,
                         summary="Challenging assumptions and overlap",
                     )
-                    review = await _invoke(
+                    review = await invoke_step(
                         "challenge",
                         {"project": project_data, "candidate": candidate.model_dump()},
                         config,
@@ -919,18 +1002,27 @@ async def agentic_events(
                                 "approach": f"{candidate.approach}\n\nMechanism\n{candidate.mechanism}\n\nEvidence status\n{candidate.evidence_boundary}{_history_citations(candidate, project_data)}",
                             }
                         )
-                        provenance = asdict(
-                            Provenance("openai", config["model"], config["reasoning_effort"])
-                        )
+                        if admitted_lifecycle is not None:
+                            if candidate_provider is None:
+                                raise ProjectError("Candidate provider provenance unavailable.")
+                            provider = candidate_provider.family
+                            model = candidate_provider.model
+                            effort = candidate_provider.effort
+                        else:
+                            provider = "openai"
+                            model = config["model"]
+                            effort = config["reasoning_effort"]
+                        provenance = asdict(Provenance(provider, model, effort))
                         completion = event(
                             "run.completed",
                             draft=draft.model_dump(),
                             provenance=provenance,
                             receipt=_receipt(
                                 view.project.id,
-                                config["model"],
-                                config["reasoning_effort"],
+                                model,
+                                effort,
                                 _project_input_digest(path),
+                                provider=provider,
                             ),
                             summary=review.public_summary,
                         )
@@ -968,7 +1060,7 @@ async def agentic_events(
                             attempt=attempt,
                             summary="Revising after critique",
                         )
-                        revised = await _invoke(
+                        revised = await invoke_step(
                             "revise",
                             {
                                 "project": project_data,
