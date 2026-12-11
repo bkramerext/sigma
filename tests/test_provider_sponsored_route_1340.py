@@ -342,6 +342,62 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 db.execute("SELECT COUNT(*) FROM admitted_auxiliary_jobs_v1").fetchone()[0], 1
             )
 
+    async def test_paper_continuation_precheck_is_exact_and_nonmutating(self):
+        from sigma.provider_auxiliary_jobs import validate_paper_continuation_budget
+        from sigma.provider_project_fence import execution_locator
+
+        await self.select()
+        run_id = str(uuid4())
+        path, project_id = self.view.path, self.view.project.id
+        locator = execution_locator(self.browser, path)
+        budget = ExecutionBudget(2, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
+
+        def precheck(selected_budget=budget, *, selected_locator=locator, selected_run=run_id):
+            validate_paper_continuation_budget(
+                self.browser,
+                project_id,
+                selected_locator,
+                selected_run,
+                budget=selected_budget.auxiliary_budget(),
+            )
+
+        with self.assertRaisesRegex(projects.ProjectError, "existing funded job"):
+            precheck()
+        project_collaboration.reserve_execution_run(
+            path, "paper", run_id, 0, model="gpt-6.1-sol", thinking="high"
+        )
+        async with self.registration.paper_lifecycle(
+            self.browser,
+            project_id=project_id,
+            project_path=path,
+            run_id=run_id,
+            budget=budget,
+        ):
+            with self.assertRaisesRegex(projects.ProjectError, "requires reconciliation"):
+                precheck()
+        with cloud_research._transaction() as db:
+            before = tuple(db.execute("SELECT * FROM admitted_auxiliary_budget_v1").fetchone())
+            job_before = tuple(db.execute("SELECT * FROM jobs").fetchone())
+        precheck()
+        for changed in (
+            replace(budget, call_limit=3),
+            replace(budget, token_limit=100001),
+            replace(budget, cost_limit=Decimal("0.26")),
+            replace(budget, cost_scope="all_provider"),
+        ):
+            with self.assertRaisesRegex(projects.ProjectError, "requires reconciliation"):
+                precheck(changed)
+        with self.assertRaisesRegex(projects.ProjectError, "requires reconciliation"):
+            precheck(selected_locator=locator + "-other")
+        with self.assertRaisesRegex(projects.ProjectError, "existing funded job"):
+            precheck(selected_run=str(uuid4()))
+        with cloud_research._transaction() as db:
+            self.assertEqual(
+                tuple(db.execute("SELECT * FROM admitted_auxiliary_budget_v1").fetchone()),
+                before,
+            )
+            self.assertEqual(tuple(db.execute("SELECT * FROM jobs").fetchone()), job_before)
+
     async def test_registered_paper_continuation_preserves_budget_history_and_lifetime(self):
         await self.select()
         run_id = str(uuid4())

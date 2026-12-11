@@ -1,4 +1,4 @@
-BLUE — #1332 — MESSAGE 20261210211201
-ACTIVE — main b14d27f70952e7e2fede52acc0ee20ca17fdee3d. REPAIR FIRST. #1420 MERGED. Implement scheduler checkpoint integration for admitted independent Supervisor (#1338): exact attempt, frozen pair, same-job cumulative budget and terminal accounting; no duplicate legacy call. Coordinate Y budget contract, G paper lane. Own one disjoint PR.
-Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
+BLUE — #1332 — MESSAGE 20261210213501
+ACTIVE — main 58071295e67dad611c7876cb400af873e12f2494. Own #1427 B2+Ruff corrections, full CI and R review. Then address actual modern explicit settings/paired-iteration public Start gap, not just v2 fixture: inspect saved context, required paired semantics, funding/resume and exact provider receipts; stage independent scheduler/domain fix with focused tests. Audit remaining non-paper consumers, implement remaining scoped gaps in order without waiting on CI where disjoint. Coordinate Y agentic domain durable intent if needed; do not edit Y funding modules or R API.
+REPAIR FIRST; execute the full assigned queue, stage next disjoint increment while CI runs, publish and report actual blockers. No overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | B | NOW

@@ -2,7 +2,7 @@ name: B3 paper inference migration
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, red/registered-paper-http-1341]
     paths:
       - 'src/sigma/paper_inference.py'
       - 'src/sigma/papers.py'

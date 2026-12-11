@@ -134,9 +134,8 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                 )
 
             async def adapter(prepared, **kwargs):
-                return await dispatch_openai(
-                    prepared, **kwargs, transport=httpx.MockTransport(handler)
-                )
+                kwargs["transport"] = httpx.MockTransport(handler)
+                return await dispatch_openai(prepared, **kwargs)
 
             async def generate(*args, **kwargs):
                 original_progress = kwargs["progress"]
