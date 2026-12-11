@@ -24,6 +24,7 @@ from sigma import (
     paper_inference,
     project_collaboration,
     projects,
+    research_role_ingress,
 )
 from sigma.inference_adapter import (
     AttemptReceipt,
@@ -244,6 +245,36 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     db.execute("DELETE FROM sessions WHERE subject=?", (self.owner,))
                 response = await client.get("/api/ai/providers")
                 self.assertEqual(response.status_code, 401)
+
+    async def test_funded_registered_queue_stop_and_no_legacy_adoption(self):
+        lifecycle = self.registration.research_jobs(self.browser)
+        record = {
+            "id": self.run_id,
+            "idempotency_key": "funded-owned",
+            "project_id": self.view.project.id,
+            "project_path": self.view.path,
+            "inference_admission_version": research_role_ingress.VERSION,
+            "status": "stopped",
+        }
+        with self.assertRaisesRegex(projects.ProjectError, "ownership changed"):
+            lifecycle.prepare_and_claim(self.view.path, record, 1)
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
+        lifecycle.finish(self.view.path, record)
+        competing = {**record, "id": str(uuid4()), "idempotency_key": "competitor"}
+        self.assertTrue(lifecycle.prepare_and_claim(self.view.path, competing, 1))
+        self.assertFalse(lifecycle.prepare_and_claim(self.view.path, record, 1))
+        self.assertEqual(cloud_research.job_status(self.run_id), "queued")
+        lifecycle.finish(self.view.path, record)
+        lifecycle.finish(self.view.path, record)
+        self.assertEqual(cloud_research.job_status(self.run_id), "paused")
+        lifecycle.finish(self.view.path, competing)
+        self.assertTrue(lifecycle.prepare_and_claim(self.view.path, record, 1))
+        self.assertEqual(cloud_research.job_status(self.run_id), "running")
+        lifecycle.finish(self.view.path, {**record, "status": "completed"})
+        self.assertEqual(cloud_research.job_status(self.run_id), "terminal")
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
 
     async def test_registered_funded_job_lifecycle(self):
         record = {
