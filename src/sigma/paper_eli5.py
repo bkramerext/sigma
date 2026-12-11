@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import os
+from collections.abc import Mapping
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -178,8 +179,15 @@ async def explain(path: str, paper_id: str, expected_binding: str, expected_proj
         return prior
     memory_guard.require_capacity()
 
-    auth = await auth_context()
-    config = await configuration(view=inspect_project(path), context=auth)
+    admitted = await paper_inference.selected_preflight(expected_project_id, path)
+    auth: Mapping[str, Any]
+    if admitted is None:
+        auth = await auth_context()
+        config = await configuration(view=inspect_project(path), context=auth)
+    else:
+        auth, config = admitted
+        if auth["identity"] != expected_binding:
+            raise ProjectError("AI connection changed. Reopen the paper and retry explanation.")
     if not config["available"]:
         raise ProjectError(config["message"])
     sha = record.get("pdf_sha256")

@@ -16762,6 +16762,16 @@ def _accepted_authoring_provenance(work: Mapping[str, Any]) -> dict[str, Any]:
 
 
 
+async def _paper_generation_preflight(
+    path: str, view: Any
+) -> tuple[Mapping[str, Any], dict[str, Any]]:
+    selected = await paper_inference.selected_preflight(view.project.id, path)
+    if selected is not None:
+        return selected
+    auth = await auth_context()
+    return auth, await configuration(view=view, context=auth)
+
+
 async def _generate_impl(
     path: str,
     expected_binding: str | None = None,
@@ -17198,9 +17208,7 @@ async def _generate_impl(
         view = inspect_project(path)
         if expected_project_id and view.project.id != expected_project_id:
             raise ProjectError("Project identity changed; reopen and retry")
-        initial_auth = await auth_context()
-        # The submitted UI binding is not a veto on active account selection.
-        config = await configuration(view=view, context=initial_auth)
+        initial_auth, config = await _paper_generation_preflight(path, view)
 
         def model_for_next_paper_call(base: dict[str, Any]) -> dict[str, Any]:
             # The user may change Model/Thinking during a long paper run.
@@ -18226,7 +18234,7 @@ async def _generate_impl(
             "editorial_overlap_warnings": editorial_overlap_warnings,
             "author_review_warnings": draft.validation_warnings,
             "generation": {
-                "provider": "openai",
+                "provider": initial_auth.get("family", "openai"),
                 "mode": initial_auth["mode"],
                 "model": model,
                 "reasoning_effort": config["reasoning_effort"],

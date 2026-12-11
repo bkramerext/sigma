@@ -904,12 +904,25 @@ async def score_paper(
                     set_phase("Checking AI connection")
                     try:
                         async with asyncio.timeout(SCORE_PREFLIGHT_SECONDS):
-                            auth = await auth_context()
-                            if auth["identity"] != expected_binding:
-                                raise ScoreRecoveryError(
-                                    "AI connection changed. Reopen the paper and retry scoring."
+                            admitted = await paper_inference.selected_preflight(
+                                expected_project_id, path
+                            )
+                            auth: Mapping[str, Any]
+                            if admitted is None:
+                                auth = await auth_context()
+                                if auth["identity"] != expected_binding:
+                                    raise ScoreRecoveryError(
+                                        "AI connection changed. Reopen the paper and retry scoring."
+                                    )
+                                config = await configuration(
+                                    view=inspect_project(path), context=auth
                                 )
-                            config = await configuration(view=inspect_project(path), context=auth)
+                            else:
+                                auth, config = admitted
+                                if auth["identity"] != expected_binding:
+                                    raise ScoreRecoveryError(
+                                        "AI connection changed. Reopen the paper and retry scoring."
+                                    )
                     except TimeoutError:
                         raise ScoreRecoveryError(
                             "AI connection check timed out. Use Score paper to retry."

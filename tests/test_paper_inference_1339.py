@@ -416,6 +416,31 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
+    async def test_generation_preflight_uses_selected_connection_without_legacy_auth(self):
+        choice = paper_inference.PaperSelection(
+            "project", "new", "vertex", VERTEX.model, VERTEX.effort
+        )
+        view = SimpleNamespace(project=SimpleNamespace(id="project"))
+        resolver = AsyncMock(return_value=choice)
+        route = AsyncMock()
+        with (
+            paper_inference.use_selection(resolver),
+            paper_inference.use_route(route),
+            patch("sigma.papers.auth_context", side_effect=AssertionError("legacy auth")),
+            patch("sigma.papers.configuration", side_effect=AssertionError("legacy config")),
+        ):
+            auth, config = await papers._paper_generation_preflight("/project", view)
+            self.assertEqual(auth["identity"], "new")
+            self.assertEqual(auth["family"], "vertex")
+            self.assertNotIn("token", auth)
+            self.assertEqual(config["model"], VERTEX.model)
+            route.assert_not_awaited()
+        with paper_inference.use_selection(resolver):
+            with self.assertRaisesRegex(ProjectError, "admission unavailable"):
+                await papers._paper_generation_preflight("/project", view)
+            with self.assertRaisesRegex(ProjectError, "admission unavailable"):
+                await paper_inference.route_for("project", "/project", "sigma_research_paper")
+
     async def test_installed_resolver_fails_closed(self):
         resolver = AsyncMock(side_effect=ProjectError("admission denied"))
         with (
