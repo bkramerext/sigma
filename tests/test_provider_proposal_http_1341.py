@@ -156,10 +156,7 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(result["status"], "applied")
         self.application = FastAPI()
-        self.application.add_exception_handler(projects.ProjectError, api.project_error)
-        self.application.add_exception_handler(
-            projects.WorkspaceAccessError, api.workspace_access_error
-        )
+        self.application.exception_handlers.update(api.app.exception_handlers)
         self.application.router.routes.extend(api.app.router.routes)
         self.application.state.provider_registration = self.registration
         self.application.state.provider_registration_enabled = True
