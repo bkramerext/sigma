@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import unittest
+from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
@@ -27,6 +28,8 @@ from sigma import (
 from sigma.context_optimization import OptimizationConfig
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex, dispatch_vertex_raw
+from sigma.provider_accounting import maximum_liability
+from sigma.provider_admission import _read_tariff, _units
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_project_fence import execution_locator
 from sigma.provider_registration import ExecutionBudget
@@ -81,7 +84,7 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
             6, 20000000, Decimal(100), "all_provider", Limits(30, 500000, 1000000, 4000)
         )
 
-        application.state.registered_execution_budget_policy = ExplicitBudgetPolicy(
+        trusted_policy = ExplicitBudgetPolicy(
             (
                 ExecutionGrant(
                     fixture.owner,
@@ -92,6 +95,13 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 ),
             )
         )
+        selected_budget = budget
+
+        async def policy(browser, candidate_project, candidate_path, operation, operation_id):
+            await trusted_policy(browser, candidate_project, candidate_path, operation, operation_id)
+            return selected_budget
+
+        application.state.registered_execution_budget_policy = policy
         routes = {}
         sends = []
         ready = asyncio.Event()
@@ -235,6 +245,33 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(preference.status_code, 200, preference.text)
             self.assertEqual(preference.json()["status"], "applied")
 
+        def read_checkpoint(run_id):
+            token = cloud_auth._CURRENT_PRINCIPAL.set(fixture.principal)
+            try:
+                return rs._read(path, run_id)
+            finally:
+                cloud_auth._CURRENT_PRINCIPAL.reset(token)
+
+        def ledger(run_id):
+            with cloud_research._transaction() as db:
+                return {
+                    name: [tuple(row) for row in db.execute(sql, (run_id,))]
+                    for name, sql in (
+                        (
+                            "attempts",
+                            "SELECT * FROM provider_attempts_v1 WHERE job_id=? ORDER BY rowid",
+                        ),
+                        ("caps", "SELECT * FROM provider_job_caps_v1 WHERE job_id=?"),
+                        ("calls", "SELECT * FROM calls WHERE session_id=? ORDER BY rowid"),
+                        (
+                            "receipts",
+                            "SELECT r.* FROM provider_receipt_evidence_v1 r "
+                            "JOIN provider_attempts_v1 p ON r.attempt_id=p.attempt_id "
+                            "WHERE p.job_id=? ORDER BY r.rowid",
+                        ),
+                    )
+                }
+
         task = None
         with (
             patch.object(cloud_auth, "current_principal", fixture.real_principal),
@@ -296,11 +333,7 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                             "sponsored", "google_project"
                         ]
                         self.assertEqual([funding for _, funding, _ in sends], expected)
-                        token = cloud_auth._CURRENT_PRINCIPAL.set(fixture.principal)
-                        try:
-                            checkpoint = rs._read(path, run_id)
-                        finally:
-                            cloud_auth._CURRENT_PRINCIPAL.reset(token)
+                        checkpoint = read_checkpoint(run_id)
                         self.assertEqual(checkpoint["artifacts"], [])
                         self.assertEqual(checkpoint["supervisor_reviews"], [])
                         with cloud_research._transaction() as db:
@@ -322,11 +355,14 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 self.assertGreater(evidence[1][3], 0)
                                 self.assertGreater(evidence[1][4], 0)
                         before = list(sends)
+                        before_ledger = ledger(run_id)
                         await select(client, sponsored, "gpt-6.1-sol")
                         replay = await client.post(f"{url}/start", json=payload)
                         self.assertEqual(replay.status_code, 200, replay.text)
                         self.assertEqual(replay.json()["id"], run_id)
                         self.assertEqual(sends, before)
+                        self.assertEqual(ledger(run_id), before_ledger)
+                        self.assertEqual(read_checkpoint(run_id), checkpoint)
                         return
                     await asyncio.wait_for(restart.wait(), timeout=30)
                     stopped = await client.post(control, json={"path": path, "action": "stop"})
@@ -334,6 +370,15 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     await asyncio.gather(task, return_exceptions=True)
                     self.assertEqual(len(sends), 3)
                     await select(client, sponsored, "gpt-6.1-sol")
+                    checkpoint = read_checkpoint(run_id)
+                    before_ledger = ledger(run_id)
+                    selected_budget = replace(budget, call_limit=7)
+                    denied = await client.post(control, json={"path": path, "action": "resume"})
+                    self.assertEqual(denied.status_code, 400, denied.text)
+                    self.assertEqual(read_checkpoint(run_id), checkpoint)
+                    self.assertEqual(ledger(run_id), before_ledger)
+                    self.assertEqual(len(sends), 3)
+                    selected_budget = budget
                     resumed = True
                     response = await client.post(control, json={"path": path, "action": "resume"})
                     self.assertEqual(response.status_code, 200, response.text)
@@ -344,6 +389,13 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         ["sponsored", "google_project", "google_project"] + ["sponsored"] * 3,
                     )
                     self.assertEqual(len({attempt for attempt, _, _ in sends}), 6)
+                    final = read_checkpoint(run_id)
+                    self.assertIn(final["status"], ("completed", "ended"))
+                    self.assertEqual(len(final["artifacts"]), 2)
+                    self.assertEqual(len(final["supervisor_reviews"]), 2)
+                    self.assertEqual(final["artifacts"][:1], checkpoint["artifacts"])
+                    self.assertEqual(final["steps"][:2], checkpoint["steps"])
+                    self.assertEqual(ledger(run_id)["caps"], before_ledger["caps"])
                     with cloud_research._transaction() as db:
                         rows = db.execute(
                             "SELECT funding,state FROM provider_attempts_v1 "
@@ -354,6 +406,37 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         [tuple(row) for row in rows],
                         [(funding, "settled") for _, funding, _ in sends],
                     )
+                    with cloud_research._transaction() as db:
+                        receipts = db.execute(
+                            "SELECT p.*,r.input_tokens,r.output_tokens,r.state AS receipt_state,"
+                            "c.amount_usd,c.status AS call_status "
+                            "FROM provider_attempts_v1 p "
+                            "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
+                            "AND r.digest=p.receipt_digest "
+                            "JOIN calls c ON c.call_id=p.attempt_id WHERE p.job_id=?",
+                            (run_id,),
+                        ).fetchall()
+                        self.assertEqual(len(receipts), 6)
+                        for row in receipts:
+                            self.assertEqual(row["receipt_state"], "terminal")
+                            self.assertEqual(row["call_status"], "usage_estimated")
+                            self.assertEqual(
+                                row["token_hold"], row["input_tokens"] + row["output_tokens"]
+                            )
+                            self.assertEqual(
+                                row["held_units"],
+                                _units(
+                                    maximum_liability(
+                                        _read_tariff(row["tariff"]),
+                                        row["input_bound"],
+                                        row["output_bound"],
+                                    )
+                                ),
+                            )
+                            self.assertLessEqual(row["charged_units"], row["held_units"])
+                            if row["funding"] == "google_project":
+                                self.assertEqual(row["amount_usd"], 0)
+                    self.assertEqual(cloud_research.job_status(run_id), "terminal")
                 finally:
                     if task is not None and not task.done():
                         task.cancel()
