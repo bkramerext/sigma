@@ -9,4 +9,6 @@ COORDINATOR ACTION — ACTION NOW: main agentic.py save_unstarted at 622, failed
 COORDINATOR ACTION — URGENT CI REPAIR: #1436 99cb4204 Ruff job149801285283 sole formatter diagnostics tests/test_agentic_inference_1338.py:188 and :257 collapse async for event in agentic.agentic_events(view.path, admitted_run_scope=denied/funded) each to single line. Publish exact formatting fix promptly; do not wait for unrelated CI. R independent review assigned to balance B workload. Continue full integrated mixed-provider acceptance and inventory audit, use B confirmed explicit session_settings contract on #1338 (two pairs and two Supervisor calls, six-call budget); no waiting on scheduler to scaffold fixtures.
 
 COORDINATOR ACTION — P assigned repair assistance #1436; B2 runtime all passed, same two Ruff hunks cause both failures. Check complete core/browser diagnostics; publish consolidated correction as soon as terminal. R independent review. Continue mixed-provider scope.
+
+COORDINATOR ACTION — #1436 corrected, R exact review MET, fresh CI underway. Continue full mixed-provider acceptance and inventory audit; B confirmed six-call explicit settings fixture. Work on actual public Start fixture against staged contracts and identify exact missing selection/funding path with C, no passive waiting.
 POKE | M | NOW
