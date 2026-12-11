@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, overload
 
 import httpx
+from pydantic_ai.messages import ModelRequest
 
 from sigma import (
     chat_supervisor,
@@ -16,6 +17,15 @@ from sigma import (
     model_dispatch,
     session_supervisor,
 )
+from sigma.inference_adapter import (
+    AttemptAuthority,
+    InferenceBinding,
+    InferenceObservation,
+    Limits,
+    dispatch_openai,
+    prepare_openai,
+)
+from sigma.inference_vertex import VertexCapability, dispatch_vertex
 from sigma.model_catalog import CATALOG, DEFAULT_MODEL, validate_pair
 from sigma.openai_connection import auth_context, cloud_credential, models
 from sigma.plan_stream import completed, failure
@@ -265,6 +275,68 @@ def response_body(payload: dict[str, Any]) -> bytes:
     return httpx.Request("POST", "https://api.openai.com/v1/responses", json=payload).content
 
 
+@dataclass(frozen=True)
+class AdmittedChatRoute:
+    """Server-selected one-attempt authority, never a chat request DTO."""
+
+    binding: InferenceBinding
+    authority: AttemptAuthority
+    limits: Limits
+    capability: VertexCapability | None = None
+    personal_worker: bool = False
+
+
+async def _respond_admitted(
+    route: AdmittedChatRoute, conversation_id: str, payload: dict[str, Any]
+) -> str:
+    binding = route.binding
+    if binding.operation_id != conversation_id:
+        raise ProjectError("Chat execution identity changed.")
+    limits = Limits(
+        min(route.limits.timeout_seconds, TIMEOUT_SECONDS),
+        route.limits.max_request_bytes,
+        min(route.limits.max_response_bytes, MAX_RESPONSE_BYTES),
+        min(route.limits.output_tokens, MAX_OUTPUT_TOKENS),
+    )
+    observations: list[InferenceObservation] = []
+    if binding.family == "vertex":
+        if route.capability is None or route.personal_worker:
+            raise ProjectError("Vertex chat capability unavailable.")
+        text = await dispatch_vertex(
+            binding,
+            capability=route.capability,
+            messages=[ModelRequest.user_text_prompt(payload["input"][0]["content"])],
+            system_instruction=payload["instructions"],
+            schema=None,
+            limits=limits,
+            authority=route.authority,
+            on_observation=observations.append,
+        )
+    else:
+        if route.capability is not None:
+            raise ProjectError("Unexpected Vertex chat capability.")
+        if binding.effective_openai_mode() == "chatgpt":
+            payload["stream"] = True
+        prepared = prepare_openai(binding, payload, limits, personal_worker=route.personal_worker)
+        raw = await dispatch_openai(
+            prepared,
+            limits=limits,
+            authority=route.authority,
+            on_observation=observations.append,
+        )
+        text = _response_text(raw, binding.model)
+    if (
+        len(observations) != 1
+        or observations[0].binding != binding
+        or observations[0].receipt.state != "terminal"
+    ):
+        raise ProjectError("Chat attempt has no matching terminal receipt.")
+    text = text.strip()
+    if not text or len(text.encode("utf-8")) > limits.max_response_bytes:
+        raise ProjectError("The AI returned an empty or oversized message.")
+    return text
+
+
 @overload
 async def respond(
     *,
@@ -285,6 +357,7 @@ async def respond(
     reserved_wire: ReservedSupervisorWire | None = None,
     before_reserved_dispatch: Callable[[Mapping[str, Any]], Awaitable[None]] | None = None,
     return_raw_response: Literal[True],
+    admitted_route: None = None,
 ) -> dict[str, Any]: ...
 
 
@@ -308,6 +381,7 @@ async def respond(
     reserved_wire: ReservedSupervisorWire | None = None,
     before_reserved_dispatch: Callable[[Mapping[str, Any]], Awaitable[None]] | None = None,
     return_raw_response: Literal[False] = False,
+    admitted_route: AdmittedChatRoute | None = None,
 ) -> str: ...
 
 
@@ -330,6 +404,7 @@ async def respond(
     reserved_wire: ReservedSupervisorWire | None = None,
     before_reserved_dispatch: Callable[[Mapping[str, Any]], Awaitable[None]] | None = None,
     return_raw_response: bool = False,
+    admitted_route: AdmittedChatRoute | None = None,
 ) -> str | dict[str, Any]:
     """Generate one bounded agent turn and account hosted sponsored usage."""
     if len(messages) > MAX_MESSAGES or not messages:
@@ -370,6 +445,33 @@ async def respond(
         raise ProjectError("Reserved Supervisor wire requires local API-key Session billing.")
     if reserved_wire is not None:
         require_local_supervisor_wire_transport()
+
+    if admitted_route is not None:
+        if (
+            session_supervision
+            or external_session_billing
+            or reserved_wire is not None
+            or expected_mode is not None
+            or expected_identity_hash is not None
+            or return_raw_response
+        ):
+            raise ProjectError("Admitted chat cannot reuse a legacy Session reservation.")
+        binding = admitted_route.binding
+        if model != binding.model or reasoning_effort != binding.effort:
+            raise ProjectError("Chat model or thinking selection changed.")
+        payload = build_response_payload(
+            speaker=speaker,
+            messages=messages,
+            model=binding.model,
+            reasoning_effort=binding.effort,
+            mode="api_key",
+            repeated_text=repeated_text,
+            research_objective=research_objective,
+            supervisor_latched=supervisor_latched,
+            instructions_override=instructions_override,
+            output_cap=min(admitted_route.limits.output_tokens, MAX_OUTPUT_TOKENS),
+        )
+        return await _respond_admitted(admitted_route, conversation_id, payload)
 
     credential = await auth_context()
     if session_supervision and (
