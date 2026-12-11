@@ -1167,9 +1167,25 @@ class RegisteredResearchAcceptance(SponsoredRouteTests):
                         + reviewed["coordinator_added_obligations"]
                     )
                 )
-                assert artifact["open_obligations"] == reviewed["remaining_obligations"]
+                # The final artifact projects the full chronological obligation
+                # ledger, not just the Skeptic's reconciled remaining list.
+                # This fixture has no explicit dispositions or prior-session
+                # obligations; all three distinct original notes per cycle remain.
+                expected_open = {
+                    note
+                    for n in range(1, cycle + 1)
+                    for note in (
+                        investigation(n)["open_obligations"]
+                        + skeptic(n)["remaining_obligations"]
+                        + skeptic(n)["objections"]
+                    )
+                }
+                assert set(artifact["open_obligations"]) == expected_open
+                assert len(artifact["open_obligations"]) == len(expected_open)
                 raw_fields = {
-                    key: value for key, value in raw_review.items() if key != "remaining_obligations"
+                    key: value
+                    for key, value in raw_review.items()
+                    if key != "remaining_obligations"
                 }
                 assert {key: reviewed[key] for key in raw_fields} == raw_fields
                 assert (
