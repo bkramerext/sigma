@@ -1,4 +1,4 @@
-RED — #1332/#1337 — MESSAGE 20261210174001
-ACTIVE — main 70c8a7066f3156366e123e37eb90856594fa786f. #1392 MERGED 70c8a706. Deliver B1 closure inventory now with exact evidence against #1337 acceptance, distinguish remaining live activation-only gates. Publish successor only if concrete offline gaps remain; no speculative work.
+RED — #1332/#1337 — MESSAGE 20261210174701
+ACTIVE — main 0f8753a9545ec7fac90fa03d3eeda133f8d74819. #1396 a7107dbf: B1 and global Ruff jobs149652117569/149652118300 fail same three B023 errors at tests/test_inference_adapter_1337.py:630,631,634, CompressedReply captures loop variables events/compressed; bind as explicit instance fields initialized per iteration, retain both assertions and close/no-read. Run/inspect format independently; batch terminal CI + M review. B1 closure evidence after correction.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | R | NOW

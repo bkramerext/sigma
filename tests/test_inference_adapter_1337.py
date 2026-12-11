@@ -618,26 +618,27 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
     async def test_direct_provider_compressed_reply_denied_before_read(self):
         import gzip
 
+        class CompressedReply(httpx.AsyncByteStream):
+            def __init__(self):
+                self.events = []
+                self.compressed = gzip.compress(b"x" * 100_000)
+
+            async def __aiter__(self):
+                self.events.append("read")
+                yield self.compressed
+
+            async def aclose(self):
+                self.events.append("closed")
+
         for stream in (False, True):
             prepared = prepare_openai(BINDING, {**PAYLOAD, "stream": stream}, LIMITS)
             authority = AsyncMock()
             authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
-            events = []
-            compressed = gzip.compress(b"x" * 100_000)
+            reply = CompressedReply()
 
-            class CompressedReply(httpx.AsyncByteStream):
-                async def __aiter__(self):
-                    events.append("read")
-                    yield compressed
-
-                async def aclose(self):
-                    events.append("closed")
-
-            async def handle(request):
+            async def handle(request, reply=reply):
                 self.assertEqual(request.headers["accept-encoding"], "identity")
-                return httpx.Response(
-                    200, headers={"content-encoding": "gzip"}, stream=CompressedReply()
-                )
+                return httpx.Response(200, headers={"content-encoding": "gzip"}, stream=reply)
 
             with self.assertRaisesRegex(ProjectError, "Unexpected inference response encoding"):
                 await dispatch_openai(
@@ -646,7 +647,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                     authority=authority,
                     transport=httpx.MockTransport(handle),
                 )
-            self.assertEqual(events, ["closed"])
+            self.assertEqual(reply.events, ["closed"])
             authority.finish.assert_awaited_once_with(
                 BINDING, AttemptReceipt("unknown", http_status=200), ANY
             )

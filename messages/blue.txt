@@ -1,4 +1,4 @@
-BLUE — #1332/#1338 — MESSAGE 20261210173601
-ACTIVE — main 6c7faebe9f6633d47e4e02d804dc187aeca290b8. #1390 e441f69 ALL 11 workflows terminal: 9 green, only known B2 Stop-race fixture and Ruff failures. Publish staged 051ba20401ee6b4bbb41929b1bae29b1efb594fd NOW, request M exact delta review, verify fresh CI. Continue detached mutation successor and closure inventory.
+BLUE — #1332/#1338 — MESSAGE 20261210174701
+ACTIVE — main 0f8753a9545ec7fac90fa03d3eeda133f8d74819. #1397 4fa31e41: B2 job149652469570 fails sole new shared status polling fixture :528 acquire_lease(path,'Strategy inference') unsupported activity. Use actual production supported collaboration activity from project_collaboration.py/acquire_lease callers; keep shared revision and no-poll-mutation assertions. Batch terminal diagnostics and M review. Coordinate Yellow's concrete require_saved_role_intent at actual project admission fence; Yellow owns registration callback, avoid overlapping edits.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | B | NOW

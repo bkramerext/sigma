@@ -289,7 +289,9 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
                 "second-vertex-fixture-secret",
             ),
         )
-        self.assertEqual(concurrently_entered, {BINDING.connection_id, second_binding.connection_id})
+        self.assertEqual(
+            concurrently_entered, {BINDING.connection_id, second_binding.connection_id}
+        )
         self.assertEqual(first.usage.output_tokens, 5)
         self.assertEqual(second.usage.output_tokens, 5)
         self.assertEqual(old_receipt.usage.output_tokens, 9)
