@@ -98,9 +98,7 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(cloud_auth, "config", return_value=cfg),
                 patch.object(cloud_auth, "current_principal", return_value=None),
                 patch.object(cloud_workspaces, "current", return_value=None),
-                patch.object(
-                    cloud_auth, "verified_provider_session_generation", return_value=None
-                ),
+                patch.object(cloud_auth, "verified_provider_session_generation", return_value=None),
                 patch.object(cloud_auth, "resolve_session", return_value=None),
                 patch.object(registration.store, "initialize") as initialize,
             ):
