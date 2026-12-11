@@ -102,9 +102,7 @@ class FundedResearchJobs:
             browser=self.browser,
         )
 
-    def auxiliary_headroom(
-        self, path: str, record: dict[str, Any], *, required_calls: int
-    ) -> bool:
+    def auxiliary_headroom(self, path: str, record: dict[str, Any], *, required_calls: int) -> bool:
         """Advisory original-job headroom for optional curation and next pairs.
 
         No reservation, provider selection, credential resolution or I/O to a
@@ -510,13 +508,17 @@ def _has_auxiliary_headroom(
     used_tokens = used_units = 0
     for row in rows:
         state, hold, held, charge = (
-            row["state"], row["token_hold"], row["held_units"], row["charged_units"]
+            row["state"],
+            row["token_hold"],
+            row["held_units"],
+            row["charged_units"],
         )
         if (
             row["attempt_id"] is None
             or row["conflict"] != 0
             or state not in ("intent", "unknown", "settled")
-            or row["status"] != {
+            or row["status"]
+            != {
                 "intent": "reserved",
                 "unknown": "unknown",
                 "settled": "usage_estimated",
