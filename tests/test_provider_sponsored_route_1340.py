@@ -648,6 +648,32 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(resumed.lifetime, paper_job.lifetime)
             finish_auxiliary(resumed)
 
+    async def test_agentic_route_adapter_cannot_replace_claim_authority_or_caps(self):
+        from sigma.agentic import AdmittedAgenticRoute, AgenticAttempt
+        from sigma.provider_agentic_lifecycle import agentic_run_scope
+
+        await self.select()
+        path, project_id = self.view.path, self.view.project.id
+        budget = ExecutionBudget(2, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
+        with self.assertRaisesRegex(projects.ProjectError, "reviewed execution parity"):
+            agentic_run_scope(self.browser, budget, self.resolver, funding="google_project")
+
+        def adapter(route):
+            return AdmittedAgenticRoute(
+                route.binding, route.authority, limits=replace(budget.limits, output_tokens=51)
+            )
+
+        run_id = uuid4().hex
+        scope = agentic_run_scope(self.browser, budget, self.resolver, adapt_route=adapter)
+        first = AgenticAttempt(path, project_id, run_id, "explore", uuid4().hex, 1)
+        async with scope(path, project_id, run_id, 2) as owned:
+            owned.record_intent(first)
+            with self.assertRaisesRegex(projects.ProjectError, "route authority changed"):
+                async with owned.lifecycle(first):
+                    self.fail("Route adaptation cannot extend the trusted wire bounds")
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
     async def test_agentic_run_intent_is_cumulative_and_never_reopened(self):
         from sigma.agentic import AgenticAttempt
         from sigma.provider_agentic_lifecycle import agentic_run_scope
