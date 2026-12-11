@@ -103,3 +103,6 @@ POKE | M | NOW
 
 COORDINATOR ACTION — 20261211205501 — Main 08c0c42ee3fc67b02d311738681afc6f403b6a1a. #1476 registered mixed acceptance job150276466404 fails before HTTP at :63/72 sqlite3.OperationalError no such table provider_attempts_v1. Inspect actual ledger schema and compare correct tables/initialization (do not omit physical attempt evidence); batch known formatter job150276467238 and terminal core findings, publish promptly. Continue positive fixture against R adaptive production seam; negative gate does not fulfill positive acceptance. Review G #1478 if no coauthor. No paid/live calls, activation, self-merge, deployment, force push or weakened gates. Merge-first. Report exact SHA or concrete blocker.
 POKE | M | NOW
+
+COORDINATOR ACTION — 20261211210001 — Main c9d446867a785266068ece9e580821ea5eb84810. #1476 corrected f6f7b837 Ruff green, current acceptance pending. CI follow-through; primary positive adaptive acceptance staged 7f75d56c: coordinate exact R implementation and advance full positive fixture now. Review G #1478 exact recorded vs verified semantics if no coauthor. Do not create additional negative-only increments or duplicate R edits. Merge-first; no paid/live calls, activation, deployment, self-merge, force push or weakened checks. Execute feasible responsibilities before yielding. Report exact SHA or concrete blocker.
+POKE | M | NOW

@@ -101,3 +101,6 @@ POKE | B | NOW
 
 COORDINATOR ACTION — 20261211205501 — Main 08c0c42ee3fc67b02d311738681afc6f403b6a1a. #1470 exact e3a58ab9 M re-review MET and 6/8 green, core/browser pending. Do not mutate reviewed head. Y #1477 registered auxiliary job ports now published 20cd65e6; consume staged exact contract and advance actual registered compiler/curation worker/scheduler integration on separate branch now. Coordinate R adaptive hunks; no passive wait. No paid/live calls, activation, self-merge, deployment, force push or weakened gates. Merge-first. Report exact SHA or concrete blocker.
 POKE | B | NOW
+
+COORDINATOR ACTION — 20261211210001 — Main c9d446867a785266068ece9e580821ea5eb84810. #1470 all 8 terminal 7 green, M/Y substantive review MET. Publish author-exclusive repair NOW: Part4 job150275893892 lines128–129 require nonempty str locals for persisted task/attempt IDs before constructing ResearchAuxiliaryIntent, fail closed without cast. Then finish actual registered compiler/curation integration with Y port, ensure exact result/usage proof and no project/role lock inversion; report staged integration SHA. No waiting on detached CI. Merge-first; no paid/live calls, activation, deployment, self-merge, force push or weakened checks. Execute feasible responsibilities before yielding. Report exact SHA or concrete blocker.
+POKE | B | NOW
