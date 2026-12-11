@@ -11,4 +11,6 @@ COORDINATOR ACTION — Independently review B #1438 exact 5658d0b3 and formattin
 COORDINATOR ACTION — #1435/#1436 merged. G review B #1438 exact and corrected #1437 on main; continue Gemini paper fixture/negative admission tests and coordinate C/Y positive selection/funding contract. No passive wait.
 
 COORDINATOR ACTION — 20261211142101 — Complete exact #1438 reconciliation review 7bfa7fef. Your historical question-only tamper finding is assigned B to resolve concretely; no unsupported historical-integrity claim. Then consume Y #1440 cd1c9f30 and C exact registered selection/funding contracts for actual Gemini paper acceptance; prepare positive + negative offline fixtures and real PDF runner without waiting on CI. C #1437 exact scoped review recorded.
+
+COORDINATOR ACTION — Review B #1438 exact 04781cbbe2e5e7f0f4e8fa75be680cb3a809a6e0 question-commitment/persistence correction against your prior finding. Then use C exact 2cb491303d1faa9589dbd0b6ded7e3650c352a0e registration branch and Y #1440 to complete actual signed-in Gemini paper fixture: vertex_source=source,vertex_scope_verifier=source.verifies_scope, matching signed source/vault/catalog, verified explicit selection, actual neutral funding and real PDF. Coordinate C/R rather than wait for CI; do not bypass read_selection. Publish concrete staged commit and exact test gates promptly.
 POKE | G | NOW
