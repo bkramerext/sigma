@@ -10,7 +10,8 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from sigma import session_supervisor
-from sigma.context_optimization.admitted import AdmittedInput
+from sigma.context_optimization import OptimizationConfig
+from sigma.context_optimization.admitted import AdmittedInput, valid_proof
 from sigma.projects import ProjectError
 
 VERSION = 1
@@ -152,6 +153,8 @@ def _valid_projection(evidence: Mapping[str, Any]) -> bool:
                     return False
             elif value is not None and not isinstance(value, str):
                 return False
+    if "context_optimization" in evidence and not valid_proof(evidence["context_optimization"]):
+        return False
     if "adaptive_history" in evidence and not valid_adaptive_history(evidence["adaptive_history"]):
         return False
     status = evidence.get("guidance_receipt")
@@ -378,3 +381,27 @@ def adaptive_history_projection(
     if not valid_adaptive_history(result):
         raise ProjectError("Invalid registered adaptive history projection.")
     return result
+
+
+def recorded_optimization(
+    step: Mapping[str, Any], config: OptimizationConfig
+) -> dict[str, Any] | None:
+    """Expose internally consistent recorded sizes, never raw-wire verification."""
+    if step.get("observability_conflict") or "provider_input_audit" in step:
+        return None
+    evidence = accepted_evidence(step)
+    if evidence is None:
+        return None
+    proof = evidence.get("context_optimization")
+    if not isinstance(proof, dict) or not valid_proof(proof, config):
+        return None
+    request_bytes = step["inference_observation"].get("request_bytes")
+    if type(request_bytes) is not int or request_bytes < proof["final_context_bytes"]:
+        return None
+    return {
+        "basis": "recorded_native_projection_not_raw_wire_replay",
+        "status": proof["status"],
+        "baseline_context_bytes": proof["baseline_context_bytes"],
+        "final_context_bytes": proof["final_context_bytes"],
+        "saved_context_bytes": proof["baseline_context_bytes"] - proof["final_context_bytes"],
+    }
