@@ -5,6 +5,7 @@ production credential authority remain separate integration gates.
 """
 
 import asyncio
+import hashlib
 import json
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
@@ -228,6 +229,7 @@ async def run(
                 row, projection = ledger.rows(binding.attempt_id)
                 assert row["state"] == "intent" and projection["status"] == "reserved"
                 assert row["wire_bytes"] == len(request.content)
+                assert row["wire_sha"] == hashlib.sha256(request.content).hexdigest()
                 assert row["workspace_id"] == ledger.workspace.workspace_id
                 assert "private-fixture-credential-" not in request.content.decode()
                 physical.append(binding.attempt_id)
@@ -467,6 +469,15 @@ async def run(
                 first_text = claim["claim"] + " " + review["response"]
                 second_text = "Recipient completes the remaining evidence-bound section."
                 paper_bindings: list[InferenceBinding] = []
+
+                def metadata(binding):
+                    return {
+                        "provider": binding.family,
+                        "model": binding.model,
+                        "effort": binding.effort,
+                        "attempt_id": binding.attempt_id,
+                    }
+
                 staged = papers._new_work(
                     snapshot_sha, writer.project, "a" * 64, writer.model, writer.effort
                 )
@@ -551,15 +562,20 @@ async def run(
                 assert set(checkpoint["section_drafts"]) == {"1"}
                 assert set(checkpoint["section_dispatches"]) == {"1"}
                 assert checkpoint["provider_calls_total"] == len(paper_bindings) == 2
-                assert checkpoint["plan_attempt"]["attempt_id"] == paper_bindings[0].attempt_id
-                assert (
-                    checkpoint["section_attempts"]["1"]["attempt_id"]
-                    == paper_bindings[1].attempt_id
-                )
+                assert checkpoint["plan_attempt"] == metadata(paper_bindings[0])
+                assert checkpoint["section_attempts"]["1"] == metadata(paper_bindings[1])
                 paper_rows = {
                     binding.attempt_id: ledger.rows(binding.attempt_id)
                     for binding in paper_bindings
                 }
+                for binding in paper_bindings:
+                    detail, projection = paper_rows[binding.attempt_id]
+                    assert detail["state"] == "settled"
+                    assert detail["funding"] == "google_project"
+                    assert detail["workspace_id"] == ledger.workspace.workspace_id
+                    assert detail["charged_units"] > 0
+                    assert projection["amount_usd"] == 0
+                    assert historical_binding(binding.attempt_id) == binding
                 payload = json.loads(project_transfer.export_project(source))
                 decoded = project_transfer.decode_bundle(payload)
                 assert all(
@@ -612,11 +628,23 @@ async def run(
                     str(recipient), copied["snapshot_sha256"], recipient_id
                 )
 
+                assert copied_package["project_id"] == recipient_id
+                imported = rs._all(str(recipient))[0]
+                assert imported["source_session_id"] == operation
+                assert imported["artifacts"] == record["artifacts"]
+                copied_sessions = [
+                    item for item in copied_package["sources"] if item["kind"] == "session"
+                ]
+                assert any(item["id"] == f"session:{imported['id']}" for item in copied_sessions)
+
                 async def handle_recipient(request):
                     verify_wire(resumed, request)
                     wire = json.loads(request.content)
                     semantic = json.loads(wire["input"])
                     assert semantic["section_number"] == 2
+                    assert claim["claim"] in wire["input"]
+                    assert review["response"] in wire["input"]
+                    assert writer.inference_principal not in request.content.decode()
                     assert "previous_response_id" not in wire
                     return httpx.Response(
                         200,
@@ -674,12 +702,17 @@ async def run(
                 final = papers._load_work(str(recipient))
                 assert final is not None
                 assert final["section_attempts"]["1"] == checkpoint["section_attempts"]["1"]
-                assert final["section_attempts"]["2"]["attempt_id"] == resumed.attempt_id
+                assert final["section_attempts"]["2"] == metadata(resumed)
                 assert final["plan_attempt"] == checkpoint["plan_attempt"]
                 assert final["provider_calls_total"] == 3
                 for attempt_id, rows in {**originals, **paper_rows}.items():
                     assert ledger.rows(attempt_id) == rows
-                assert ledger.rows(resumed.attempt_id)[0]["state"] == "settled"
+                detail, projection = ledger.rows(resumed.attempt_id)
+                assert detail["state"] == "settled"
+                assert detail["funding"] == "sponsored"
+                assert detail["workspace_id"] == "recipient-workspace"
+                assert projection["amount_usd"] > 0
+                assert historical_binding(resumed.attempt_id) == resumed
                 assert physical == [binding.attempt_id for _, binding in routes] + [
                     binding.attempt_id for binding in paper_bindings
                 ] + [resumed.attempt_id]
