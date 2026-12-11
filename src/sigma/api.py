@@ -3633,7 +3633,13 @@ class ProposalCancelRequest(BaseModel):
 
 
 @app.get("/api/projects/proposals/config")
-async def proposal_config(request: Request, path: str | None = None, purpose: str | None = None):
+async def proposal_config_view(request: Request, path: str | None = None, purpose: str | None = None):
+    return await proposal_config(path, purpose, request=request)
+
+
+async def proposal_config(
+    path: str | None = None, purpose: str | None = None, *, request: Request | None = None
+):
     principal = cloud_auth.current_principal()
     if principal is not None and principal.role == "guest":
         view = inspect_project(path) if path else None
@@ -3650,7 +3656,7 @@ async def proposal_config(request: Request, path: str | None = None, purpose: st
         }
     if purpose is not None and purpose != "markdown":
         raise ProjectError("Unknown proposal configuration purpose")
-    registered = _provider_execution_context(request)
+    registered = _provider_execution_context(request) if request is not None else None
     if registered is not None:
         if not path:
             raise ProjectError("Registered AI configuration requires a project.")
