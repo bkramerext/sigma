@@ -9,7 +9,7 @@ import unittest
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from sigma import projects
 from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits, WireAdmission
@@ -204,9 +204,10 @@ class ReleasePolicyTests(unittest.IsolatedAsyncioTestCase):
             patch("sigma.provider_inventory._live_policy", return_value=(True, False)) as role,
             patch("sigma.provider_inventory._gemini_rows_locked", return_value=()) as rows,
         ):
+
             def authorized(binding, preferences=()):
                 return auto_dispatch_authorized(
-                    self.browser, None, None, binding, preferences, source.verifies_scope
+                    self.browser, Mock(), Mock(), binding, preferences, source.verifies_scope
                 )
 
             self.assertTrue(authorized(sponsor))

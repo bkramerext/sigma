@@ -1,12 +1,20 @@
 """Offline Auto priority race with the actual encrypted Gemini vault and signed-in registry."""
 
+import hashlib
 import unittest
+from dataclasses import replace
+from decimal import Decimal
 from uuid import uuid4
 
+import httpx2
 import test_registered_gemini_paper_http_1341 as gemini_fixture
+from pydantic_ai import ModelRequest
 
-from sigma import cloud_research, cloud_workspaces, gemini_connection, projects
-from sigma.provider_inventory import opaque_connection_id
+from sigma import cloud_research, cloud_workspaces, gemini_connection, projects, research_role_ingress
+from sigma.inference_adapter import AttemptReceipt, Limits, UsageObservation, WireAdmission
+from sigma.inference_vertex import dispatch_vertex
+from sigma.provider_inventory import opaque_connection_id, reviewed_vertex_capability
+from sigma.provider_registration import ExecutionBudget
 
 
 class RegisteredAutoVaultTests(unittest.IsolatedAsyncioTestCase):
@@ -49,7 +57,31 @@ class RegisteredAutoVaultTests(unittest.IsolatedAsyncioTestCase):
 
             registration._vertex_scope_verifier = verify
             resolver = registration._resolver(fixture.browser)
-            stale = await resolver.route(fixture.request)
+            budget = ExecutionBudget(
+                4, 20000000, Decimal(100), "all_provider", Limits(30, 4000000, 2000000, 128000)
+            )
+            request = replace(
+                fixture.request,
+                call_limit=budget.call_limit,
+                token_limit=budget.token_limit,
+                cost_limit=budget.cost_limit,
+                cost_scope=budget.cost_scope,
+            )
+            jobs = registration.research_jobs(
+                fixture.browser, budget=budget, funding="sponsored"
+            )
+            record = {
+                "id": fixture.run_id,
+                "project_id": fixture.view.project.id,
+                "project_path": fixture.view.path,
+                "idempotency_key": "auto-vault-fixture",
+                "inference_admission_version": research_role_ingress.VERSION,
+                "status": "interrupted",
+            }
+            with cloud_research._transaction() as db:
+                db.execute("DELETE FROM jobs WHERE session_id=?", (fixture.run_id,))
+            self.assertTrue(jobs.prepare_and_claim(fixture.view.path, record, 1))
+            stale = await resolver.route(request)
             self.assertEqual(stale.binding.connection_id, sponsor)
             lease = await stale.authority.resolve(stale.binding)
             proof_visible = True
@@ -58,22 +90,91 @@ class RegisteredAutoVaultTests(unittest.IsolatedAsyncioTestCase):
             with cloud_research._transaction() as db:
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
 
-            fresh = await resolver.route(fixture.request)
+            fresh = await resolver.route(request)
+            sends: list[httpx2.Request] = []
+
+            async def handler(native_request: httpx2.Request):
+                sends.append(native_request)
+                self.assertIn("/projects/first-project/locations/global/", native_request.url.path)
+                return httpx2.Response(
+                    200,
+                    json={
+                        "responseId": fresh.binding.attempt_id,
+                        "modelVersion": fresh.binding.model,
+                        "candidates": [{
+                            "content": {"role": "model", "parts": [{"text": "accepted"}]},
+                            "finishReason": "STOP",
+                        }],
+                        "usageMetadata": {
+                            "promptTokenCount": 100,
+                            "candidatesTokenCount": 10,
+                            "thoughtsTokenCount": 0,
+                            "cachedContentTokenCount": 0,
+                            "totalTokenCount": 110,
+                        },
+                    },
+                )
+
+            self.assertEqual(
+                await dispatch_vertex(
+                    fresh.binding,
+                    capability=reviewed_vertex_capability(fresh.binding),
+                    messages=[ModelRequest.user_text_prompt("Fixture")],
+                    schema=None,
+                    limits=budget.limits,
+                    authority=fresh.authority,
+                    transport=httpx2.MockTransport(handler),
+                ),
+                "accepted",
+            )
+            self.assertEqual(len(sends), 1)
+            fresh = await resolver.route(request)
             self.assertEqual(fresh.binding.connection_id, vertex)
             fresh_lease = await fresh.authority.resolve(fresh.binding)
             self.assertEqual(fresh_lease.binding, fresh.binding)
+            body = sends[0].content
+            wire = WireAdmission(
+                fresh.binding,
+                hashlib.sha256(body).hexdigest(),
+                len(body),
+                budget.limits.output_tokens,
+                body,
+            )
+            proof_visible = False
+            with self.assertRaisesRegex(projects.ProjectError, "entitlement expired or changed"):
+                await fresh.authority.before_dispatch(wire, fresh_lease, "stale-vertex")
+            proof_visible = True
             # Real disconnect serializes with the same owner vault writer lock.
+            assert fixture.principal is not None
             async with gemini_connection.service_for_verified_principal(
                 fixture.principal, browser_binding=fixture.raw
             ) as service:
                 await service.disconnect(vertex, fixture.raw, operation_id=str(uuid4()))
             # A fresh operation may now select the remaining provider. It never
             # changes the already resolved Vertex binding or silently sends it.
-            successor = await resolver.route(fixture.request)
+            with self.assertRaises(gemini_connection.GeminiConnectionError):
+                await fresh.authority.before_dispatch(wire, fresh_lease, "disconnected-vertex")
+            successor = await resolver.route(request)
             self.assertEqual(successor.binding.connection_id, sponsor)
             self.assertEqual(fresh.binding.connection_id, vertex)
+            successor_lease = await successor.authority.resolve(successor.binding)
+            await successor.authority.before_dispatch(
+                fixture.wire(successor.binding), successor_lease, "fresh-sponsor"
+            )
+            await successor.authority.finish(
+                successor.binding,
+                AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0)),
+                "fresh-sponsor",
+            )
+            jobs.finish(fixture.view.path, record)
             with cloud_research._transaction() as db:
-                self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+                rows = db.execute(
+                    "SELECT funding,state FROM provider_attempts_v1 ORDER BY funding"
+                ).fetchall()
+                self.assertEqual(
+                    [tuple(row) for row in rows],
+                    [("google_project", "settled"), ("sponsored", "settled")],
+                )
         finally:
             try:
                 if hasattr(fixture, "google"):
