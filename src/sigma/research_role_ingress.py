@@ -16,6 +16,7 @@ import httpx2
 from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.messages import ModelRequest
 
+from sigma import research_admitted_evidence as admitted_evidence
 from sigma import research_sessions as rs
 from sigma.inference_adapter import (
     AttemptAuthority,
@@ -109,6 +110,7 @@ class _RoleAuthority:
 
     inner: AttemptAuthority
     semantic: dict[str, Any]
+    wire_evidence: list[dict[str, Any]]
 
     def _check(self, lease: CredentialLease, body: bytes | None = None) -> None:
         source = json.loads(self.semantic["input"])
@@ -132,7 +134,11 @@ class _RoleAuthority:
         self, wire: WireAdmission, lease: CredentialLease, claim_id: str
     ) -> None:
         self._check(lease, wire.body)
+        projection = admitted_evidence.observe_wire(
+            wire.body, wire.binding.family, self.semantic, wire.binding.attempt_id
+        )
         await self.inner.before_dispatch(wire, lease, claim_id)
+        self.wire_evidence.append(projection)
 
     async def finish(
         self, binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str
@@ -214,6 +220,7 @@ class ResearchRoleResult:
     wire_sha256: str
     transcript_accepted_response_digest: str | None
     observation: InferenceObservation
+    context_evidence: dict[str, Any] | None = None
 
 
 async def dispatch_saved_role(
@@ -259,7 +266,8 @@ async def dispatch_saved_role(
         if on_observation is not None:
             on_observation(event)
 
-    authority = _RoleAuthority(route.authority, semantic)
+    wire_evidence: list[dict[str, Any]] = []
+    authority = _RoleAuthority(route.authority, semantic, wire_evidence)
     transcript_digest = None
     try:
         if binding.family == "vertex":
@@ -331,6 +339,8 @@ async def dispatch_saved_role(
     ):
         raise ProjectError("Research terminal observation is unavailable.")
     observation = observations[0]
+    if len(wire_evidence) != 1 or wire_evidence[0]["wire_sha256"] != observation.request_sha256:
+        raise ProjectError("Research accepted wire evidence is unavailable.")
     latest, current_step = _saved_step(path, binding, role)
     if current_step != step or semantic_checkpoint(latest, role, context) != checkpoint:
         raise ProjectError("Research semantic checkpoint changed during dispatch.")
@@ -358,4 +368,5 @@ async def dispatch_saved_role(
         wire_sha256=observation.request_sha256,
         transcript_accepted_response_digest=transcript_digest,
         observation=observation,
+        context_evidence=wire_evidence[0],
     )

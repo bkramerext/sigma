@@ -6184,10 +6184,7 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
     # Admitted paired role input is immutable once its running checkpoint
     # exists. Other fields (status, response, receipt, local tool results) may
     # advance; historical legacy steps are intentionally not rewritten.
-    if (
-        "inference_admission_version" in previous
-        and previous.get("iteration_contract_version") == CONTRACT_VERSION
-    ):
+    if "inference_admission_version" in previous:
         current_steps = {step["id"]: step for step in updated.get("steps", [])}
         for step in previous.get("steps", []):
             if step.get("role") not in {"investigator", "skeptic"}:
@@ -6196,12 +6193,21 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
             if current is None or any(
                 current.get(field) != step.get(field)
                 for field in (
+                    "inference_admission_version",
+                    "role",
+                    "strategy_id",
+                    "cycle",
                     "semantic_checkpoint",
                     "iteration_dispatch",
                     "iteration_question_sha256",
                 )
             ):
                 raise ProjectError("Admitted paired dispatch checkpoint cannot change")
+            if "admitted_context_evidence" in step and any(
+                current.get(field) != step.get(field)
+                for field in ("admitted_context_evidence", "inference_observation", "provenance")
+            ):
+                raise ProjectError("Accepted admitted context evidence cannot change")
     for field in (
         "iteration_policy_version",
         "iteration_policy_config",
@@ -20945,6 +20951,25 @@ def _supervisor_role_observation(step: dict[str, Any]) -> dict[str, Any]:
         "access_status": "unknown",
         "guidance_receipt": "unknown",
     }
+    if "inference_admission_version" in step:
+        from sigma.research_admitted_evidence import accepted_evidence
+
+        evidence = accepted_evidence(step)
+        if evidence is None:
+            return observation
+        observation.update(
+            request_sha256=evidence["wire_sha256"],
+            access_status="accepted_response_to_saved_request",
+            access=deepcopy(evidence["access"]),
+            guidance_receipt=evidence.get("guidance_receipt", "unknown"),
+        )
+        if observation["guidance_receipt"] == "accepted_response_not_acknowledgment":
+            observation.update(
+                guidance_id=evidence["guidance_id"],
+                guidance_sha256=evidence["guidance_sha256"],
+                received_guidance_id=evidence["guidance_id"],
+            )
+        return observation
     audit = step.get("provider_input_audit")
     if not isinstance(audit, dict) or audit.get("kind") != "exact_provider_request_body":
         return observation
