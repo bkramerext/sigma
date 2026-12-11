@@ -399,9 +399,11 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                     rs._save(path, saved)
                 from sigma.projects import project_read_lock
 
-                with project_read_lock(path):
-                    with self.assertRaisesRegex(ProjectError, "before durable intent"):
-                        scheduler.require_saved_role_intent(identity, wire.binding)
+                with (
+                    project_read_lock(path),
+                    self.assertRaisesRegex(ProjectError, "before durable intent"),
+                ):
+                    scheduler.require_saved_role_intent(identity, wire.binding)
                 raise ProjectError("Research attempt changed before durable intent.")
 
             authority.before_dispatch.side_effect = claim

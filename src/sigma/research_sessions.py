@@ -20454,11 +20454,19 @@ def _pause_for_stop_advisory(record: dict[str, Any], path: str) -> bool:
     return True
 
 
+@asynccontextmanager
+async def _portfolio_state_transaction(state_lock: asyncio.Lock, path: str, admitted: bool):
+    """Serialize coordinator checkpoints with cross-process admitted Stop/Pause."""
+    from sigma.projects import project_write_lock
+
+    async with state_lock:
+        with project_write_lock(path) if admitted else nullcontext():
+            yield
+
+
 async def _portfolio_worker(session_id: str, path: str) -> None:
     initial = _read(path, session_id)
     admitted = "inference_admission_version" in initial
-    from sigma.projects import project_write_lock
-
     if admitted:
         from sigma.research_role_scheduler import require_admitted_session
 
@@ -20494,311 +20502,44 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
         # Complete any accepted research pairs awaiting a process review, including
         # pairs saved immediately before a backend restart. No accepted role is replayed.
         await _supervise_completed_pairs(session_id, path, state_lock)
-        async with state_lock:
-            with project_write_lock(path) if admitted else nullcontext():
-                record = _read(path, session_id)
-                if record["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
-                    return
-                if _pause_for_stop_advisory(record, path):
-                    _save(path, record)
-                    return
-                runs = record["strategy_runs"]
-                if _grow_unlimited_session_turns(record):
-                    # Persist the extended slot and billing reservation together
-                    # before any subsequent provider call can be dispatched.
-                    record["updated_at"] = _now()
-                    _save(path, record)
-                for branch in runs:
-                    if branch.get("pending_skeptic") is not None and not branch.get(
-                        "protocol_repair_isolation"
-                    ):
-                        _commit_portfolio_review_safely(record, session_id, branch, path)
-                        if branch["status"] == "running":
-                            branch["status"] = "queued"
-                            branch["current_action"] = "Investigator"
-                _reconsider_parked_strategies(record)
-                _apply_pending_peer_handoffs(record)
-                for branch in runs:
-                    if (
-                        branch["status"] == "queued"
-                        and (
-                            branch["cycle"] >= record["cycle_limit"]
-                            or record.get("turn_limit_stop_requested")
-                        )
-                        and not branch.get("pending_investigation")
-                    ):
-                        branch["status"] = "ended"
-                        branch["current_action"] = "Round limit"
-                        branch["reason"] = "Configured research-round limit reached."
-                active = [branch for branch in runs if branch["status"] in {"queued", "running"}]
-                remaining = record["call_limit"] - record["calls_used"]
-                if not active or remaining < 1:
-                    if _pause_for_provider_usage_limit(record):
-                        _save(path, record)
-                        return
-                    recovery_branches, _recovery_error = _provider_limit_recovery_plan(record)
-                    if recovery_branches:
-                        pause_message = (
-                            "Research paused after a confirmed provider usage-limit rejection. Completed "
-                            "turns and rejected attempts are preserved; no automatic retry was made. "
-                            "After confirming the provider limit has reset, explicitly resume this session."
-                        )
-                        for branch in recovery_branches:
-                            branch["status"] = "paused"
-                            branch["current_action"] = "Paused · provider usage limit"
-                            branch["reason"] = pause_message
-                        record["status"] = "paused"
-                        record["current_action"] = "Paused · provider usage limit"
-                        record["termination_reason_code"] = "provider_usage_limit_recovery_available"
-                        record["message"] = pause_message
-                        record["terminal_reason"] = pause_message
-                        record["provider_limit_recovery_ready"] = True
-                        record.setdefault("stopped_at", _now())
-                        record["cycle"] = max((branch["cycle"] for branch in runs), default=0)
-                        record["outcome"] = _outcome(record)
-                        record["strategy_assessments"] = _strategy_assessments(record)
-                        record["portfolio_decision"] = _portfolio_decision(record)
-                        record["updated_at"] = _now()
-                        _event(record, "provider.usage_limit_recovery_paused", pause_message)
-                        _save(path, record)
-                        return
-                    scheduler_disposition = adaptive_parked_portfolio_disposition(
-                        record, time_remaining=_call_timeout_seconds(record) > 0
-                    )
-                    if scheduler_disposition is not None:
-                        record.update(scheduler_disposition)
-                        record["stopped_at"] = _now()
-                        record["updated_at"] = _now()
-                        record["cycle"] = max((branch["cycle"] for branch in runs), default=0)
-                        record["terminal_reason"] = record["message"]
-                        # Parked dependencies can reopen with authorized evidence.
-                        # A projected future skip is not an executed turn cursor.
-                        record["outcome"] = _outcome(record)
-                        record["strategy_assessments"] = _strategy_assessments(record)
-                        record["portfolio_decision"] = _portfolio_decision(record)
-                        _event(
-                            record,
-                            "iteration.portfolio_parked"
-                            if record["termination_reason_code"] == "adaptive_dependencies_parked"
-                            else "portfolio.terminated",
-                            record["message"],
-                        )
-                        _save(path, record)
-                        return
-                    context_paused = [branch for branch in runs if branch.get("status") == "paused"]
-                    if context_paused and remaining >= 1:
-                        record["status"] = "paused"
-                        clipped_pause = next(
-                            (
-                                branch
-                                for branch in context_paused
-                                if branch.get("current_action") == "Paused · clipped response"
-                            ),
-                            None,
-                        )
-                        record["current_action"] = (
-                            "Paused · output limit" if clipped_pause else "Paused · context limit"
-                        )
-                        record["message"] = (
-                            clipped_pause.get("reason")
-                            if clipped_pause
-                            else context_paused[0].get("reason")
-                            or "Research paused before dispatch because mandatory evidence exceeded the context bound."
-                        )
-                        record["updated_at"] = _now()
-                        record["outcome"] = _outcome(record)
-                        record["strategy_assessments"] = _strategy_assessments(record)
-                        _event(
-                            record,
-                            "call.recovery_paused" if clipped_pause else "research.context_blocked",
-                            record["message"],
-                        )
-                        _save(path, record)
-                        return
-                    for branch in active:
-                        branch["status"] = "ended"
-                        branch["current_action"] = "Budget exhausted"
-                        branch["reason"] = (
-                            "Deferred: the shared turn ceiling is exhausted before another complete Investigator/Skeptic pair."
-                        )
-                    # The portfolio ends with a partial result if any sibling
-                    # completed or reached a bounded terminal state. Only an
-                    # all-branches failure makes the whole session failed.
-                    record["status"] = (
-                        "failed"
-                        if runs and all(item["status"] == "failed" for item in runs)
-                        else "ended"
-                    )
-                    record["current_action"] = (
-                        "Ended · research incomplete" if record["status"] == "ended" else "Failed"
-                    )
-                    incomplete_branches = [
-                        branch
-                        for branch in runs
-                        if branch.get("current_action") == "Incomplete · output limit"
-                    ]
-                    deferred_branches = [
-                        str(branch.get("strategy_title") or "Strategy")
-                        for branch in runs
-                        if branch.get("current_action") == "Budget exhausted"
-                        and str(branch.get("reason") or "").startswith("Deferred:")
-                    ]
-                    failed_branches = [branch for branch in runs if branch.get("status") == "failed"]
-                    if record.get("provider_usage_limited") is True and not any(
-                        step.get("status") == "failed"
-                        and step.get("failure_kind")
-                        not in {"provider_limited", "provider_rate_limited"}
-                        for step in record.get("steps", [])
-                    ):
-                        # Keep the established account-limit explanation when it is
-                        # the only failure; a genuine earlier provider failure still
-                        # needs to remain visible alongside this stopping condition.
-                        failed_branches = []
-                    if failed_branches:
-                        record["termination_reason_code"], record["message"] = _portfolio_termination(
-                            record, runs
-                        )
-                        if (
-                            record["status"] == "failed"
-                            and len(runs) == 1
-                            and record.get("assessment_error")
-                        ):
-                            record["assessment_error"] = record["message"]
-                    elif incomplete_branches:
-                        record["termination_reason_code"] = "provider_response_incomplete"
-                        record["message"] = (
-                            f"Research stopped after {record['calls_used']} of {record['call_limit']} "
-                            "available turns because a provider response was incomplete. Partial "
-                            "output and usage were preserved; the research finding was not committed."
-                        )
-                    elif not active and remaining > 0:
-                        reason_code, message = _portfolio_termination(record, runs)
-                        record["termination_reason_code"] = reason_code
-                        record["message"] = message
-                    else:
-                        record["termination_reason_code"] = "turn_limit_reached"
-                        record["message"] = (
-                            f"The shared turn ceiling stopped research after {record['calls_used']} of "
-                            f"{record['call_limit']} available turns (round {record['cycle']} of "
-                            f"{record['cycle_limit']}). Deferred branches: "
-                            + ", ".join(deferred_branches)
-                            + ". Saved findings and branch stopping reasons are preserved; research is incomplete."
-                        )
-                    if record.get("provider_usage_limited") is True:
-                        record["current_action"] = "Provider usage limit"
-                        usage_limit_message = (
-                            "ChatGPT rejected a request because its plan or app usage limit was reached. "
-                            + (
-                                "This was not a SIGMA sponsored-dollar allowance denial. "
-                                if record.get("cloud_sponsored")
-                                else ""
-                            )
-                            + "ChatGPT does not identify whether the limit is plan-wide or app-specific. "
-                            if record.get("mode") == "chatgpt"
-                            else "The model provider rejected a request at its rate or usage limit. "
-                        ) + (
-                            "No further strategy calls were dispatched. SIGMA released the rejected call's "
-                            "spend reservation; no automatic retry or billing fallback occurred."
-                        )
-                        # The provider limit is the session-stopping cause. Never
-                        # append it to a domain-specific strategy failure narrative:
-                        # those remain independently inspectable in saved steps and
-                        # the Session Log, not part of the primary error message.
-                        record["message"] = usage_limit_message
-                        record["terminal_reason"] = usage_limit_message
-                        if failed_branches:
-                            _event(
-                                record,
-                                "portfolio.independent_failures_recorded",
-                                "Other strategy failures are preserved in their saved call records. "
-                                "They are separate from the provider usage-limit stop.",
-                            )
-                    elif limit_message := _portfolio_limit_message(record, runs):
-                        if failed_branches:
-                            record["message"] += " Additional budget detail: " + limit_message
-                        else:
-                            record["message"] = limit_message
-                        record["terminal_reason"] = "; ".join(
-                            f"{branch.get('strategy_title', 'Strategy')}: {branch.get('reason')}"
-                            for branch in runs
-                            if branch.get("current_action")
-                            in {"Cost limit", "Budget limit", "Token limit"}
-                        )
-                    if not record.get("terminal_reason"):
-                        record["terminal_reason"] = record["message"]
-                    if record.get("termination_reason_code") == "research_completed_early":
-                        record["current_action"] = "Completed · early research conclusion"
-                    record["updated_at"] = _now()
-                    record["outcome"] = _outcome(record)
-                    record["strategy_assessments"] = _strategy_assessments(record)
-                    record["portfolio_decision"] = _portfolio_decision(record)
-                    # Completion is a property of accepted role slots, not a
-                    # model's stop decision or remaining attempt allowance.
-                    _mark_protocol_complete(record)
-                    _record_resolved_portfolio_cursor(record)
-                    record["stopped_at"] = record.get("stopped_at") or _now()
-                    if len(runs) == 1 and str(runs[0].get("last_decision", "")).startswith("stop_"):
-                        record["terminal_reason"] = runs[0]["last_decision"]
-                    _event(
-                        record,
-                        "portfolio.completed"
-                        if record.get("termination_reason_code")
-                        in {"protocol_complete", "research_completed_early"}
-                        else "portfolio.terminated",
-                        record["message"],
-                    )
-                    _save(path, record)
-                    return
-                selected, next_cursor = _affordable_portfolio_branches(
-                    active, remaining, int(record.get("portfolio_cursor", 0))
-                )
-                if not selected:
-                    deferred = [branch["strategy_title"] for branch in active]
-                    for branch in active:
-                        branch["status"] = "ended"
-                        branch["current_action"] = "Budget exhausted"
-                        branch["termination_reason_code"] = "turn_limit_reached"
-                        branch["reason"] = (
-                            "Deferred: fewer than two shared turns remain for a complete Investigator/Skeptic pair."
-                        )
-                    record["status"] = "ended"
-                    record["current_action"] = "Ended · turn limit"
-                    record["termination_reason_code"], record["message"] = _portfolio_termination(
-                        record, runs
-                    )
-                    if deferred:
-                        record["message"] += " Deferred strategies: " + ", ".join(deferred) + "."
-                    record["terminal_reason"] = record["message"]
-                    record["cycle"] = max((branch["cycle"] for branch in runs), default=0)
-                    record["outcome"] = _outcome(record)
-                    record["strategy_assessments"] = _strategy_assessments(record)
-                    record["portfolio_decision"] = _portfolio_decision(record)
-                    _mark_protocol_complete(record)
-                    record["updated_at"] = _now()
-                    _event(record, "portfolio.terminated", record["message"])
-                    _save(path, record)
-                    return
-                record["portfolio_cursor"] = next_cursor
-                record["status"] = "running"
-                record["message"] = (
-                    f"Coordinating {len(selected)} enabled strategy branches with shared budget."
-                )
-                record["current_action"] = f"{len(selected)} strategies active · shared budget"
+        async with _portfolio_state_transaction(state_lock, path, admitted):
+            record = _read(path, session_id)
+            if record["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
+                return
+            if _pause_for_stop_advisory(record, path):
                 _save(path, record)
-
-        # Independent branch pipelines: a fast Investigator can dispatch its
-        # Skeptic without waiting for an unrelated slow Investigator. Each
-        # branch remains strictly sequential; the coordinator still applies
-        # cross-branch decisions at a completed wave boundary.
-        await _portfolio_run_selected(session_id, path, selected, semaphore, state_lock, run_wave)
-        async with state_lock:
-            with project_write_lock(path) if admitted else nullcontext():
-                record = _read(path, session_id)
-                if record["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
-                    return
-                # Finish free coordinator bookkeeping after the current response.
-                # The next loop/dispatch boundary obeys stop_advisory before
-                # sending anything else, even if an entire round just completed.
+                return
+            runs = record["strategy_runs"]
+            if _grow_unlimited_session_turns(record):
+                # Persist the extended slot and billing reservation together
+                # before any subsequent provider call can be dispatched.
+                record["updated_at"] = _now()
+                _save(path, record)
+            for branch in runs:
+                if branch.get("pending_skeptic") is not None and not branch.get(
+                    "protocol_repair_isolation"
+                ):
+                    _commit_portfolio_review_safely(record, session_id, branch, path)
+                    if branch["status"] == "running":
+                        branch["status"] = "queued"
+                        branch["current_action"] = "Investigator"
+            _reconsider_parked_strategies(record)
+            _apply_pending_peer_handoffs(record)
+            for branch in runs:
+                if (
+                    branch["status"] == "queued"
+                    and (
+                        branch["cycle"] >= record["cycle_limit"]
+                        or record.get("turn_limit_stop_requested")
+                    )
+                    and not branch.get("pending_investigation")
+                ):
+                    branch["status"] = "ended"
+                    branch["current_action"] = "Round limit"
+                    branch["reason"] = "Configured research-round limit reached."
+            active = [branch for branch in runs if branch["status"] in {"queued", "running"}]
+            remaining = record["call_limit"] - record["calls_used"]
+            if not active or remaining < 1:
                 if _pause_for_provider_usage_limit(record):
                     _save(path, record)
                     return
@@ -20820,9 +20561,7 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                     record["terminal_reason"] = pause_message
                     record["provider_limit_recovery_ready"] = True
                     record.setdefault("stopped_at", _now())
-                    record["cycle"] = max(
-                        (branch["cycle"] for branch in record["strategy_runs"]), default=0
-                    )
+                    record["cycle"] = max((branch["cycle"] for branch in runs), default=0)
                     record["outcome"] = _outcome(record)
                     record["strategy_assessments"] = _strategy_assessments(record)
                     record["portfolio_decision"] = _portfolio_decision(record)
@@ -20830,59 +20569,326 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
                     _event(record, "provider.usage_limit_recovery_paused", pause_message)
                     _save(path, record)
                     return
-                for branch in record["strategy_runs"]:
-                    if branch.get("pending_skeptic") is not None and not branch.get(
-                        "protocol_repair_isolation"
+                scheduler_disposition = adaptive_parked_portfolio_disposition(
+                    record, time_remaining=_call_timeout_seconds(record) > 0
+                )
+                if scheduler_disposition is not None:
+                    record.update(scheduler_disposition)
+                    record["stopped_at"] = _now()
+                    record["updated_at"] = _now()
+                    record["cycle"] = max((branch["cycle"] for branch in runs), default=0)
+                    record["terminal_reason"] = record["message"]
+                    # Parked dependencies can reopen with authorized evidence.
+                    # A projected future skip is not an executed turn cursor.
+                    record["outcome"] = _outcome(record)
+                    record["strategy_assessments"] = _strategy_assessments(record)
+                    record["portfolio_decision"] = _portfolio_decision(record)
+                    _event(
+                        record,
+                        "iteration.portfolio_parked"
+                        if record["termination_reason_code"] == "adaptive_dependencies_parked"
+                        else "portfolio.terminated",
+                        record["message"],
+                    )
+                    _save(path, record)
+                    return
+                context_paused = [branch for branch in runs if branch.get("status") == "paused"]
+                if context_paused and remaining >= 1:
+                    record["status"] = "paused"
+                    clipped_pause = next(
+                        (
+                            branch
+                            for branch in context_paused
+                            if branch.get("current_action") == "Paused · clipped response"
+                        ),
+                        None,
+                    )
+                    record["current_action"] = (
+                        "Paused · output limit" if clipped_pause else "Paused · context limit"
+                    )
+                    record["message"] = (
+                        clipped_pause.get("reason")
+                        if clipped_pause
+                        else context_paused[0].get("reason")
+                        or "Research paused before dispatch because mandatory evidence exceeded the context bound."
+                    )
+                    record["updated_at"] = _now()
+                    record["outcome"] = _outcome(record)
+                    record["strategy_assessments"] = _strategy_assessments(record)
+                    _event(
+                        record,
+                        "call.recovery_paused" if clipped_pause else "research.context_blocked",
+                        record["message"],
+                    )
+                    _save(path, record)
+                    return
+                for branch in active:
+                    branch["status"] = "ended"
+                    branch["current_action"] = "Budget exhausted"
+                    branch["reason"] = (
+                        "Deferred: the shared turn ceiling is exhausted before another complete Investigator/Skeptic pair."
+                    )
+                # The portfolio ends with a partial result if any sibling
+                # completed or reached a bounded terminal state. Only an
+                # all-branches failure makes the whole session failed.
+                record["status"] = (
+                    "failed"
+                    if runs and all(item["status"] == "failed" for item in runs)
+                    else "ended"
+                )
+                record["current_action"] = (
+                    "Ended · research incomplete" if record["status"] == "ended" else "Failed"
+                )
+                incomplete_branches = [
+                    branch
+                    for branch in runs
+                    if branch.get("current_action") == "Incomplete · output limit"
+                ]
+                deferred_branches = [
+                    str(branch.get("strategy_title") or "Strategy")
+                    for branch in runs
+                    if branch.get("current_action") == "Budget exhausted"
+                    and str(branch.get("reason") or "").startswith("Deferred:")
+                ]
+                failed_branches = [branch for branch in runs if branch.get("status") == "failed"]
+                if record.get("provider_usage_limited") is True and not any(
+                    step.get("status") == "failed"
+                    and step.get("failure_kind")
+                    not in {"provider_limited", "provider_rate_limited"}
+                    for step in record.get("steps", [])
+                ):
+                    # Keep the established account-limit explanation when it is
+                    # the only failure; a genuine earlier provider failure still
+                    # needs to remain visible alongside this stopping condition.
+                    failed_branches = []
+                if failed_branches:
+                    record["termination_reason_code"], record["message"] = _portfolio_termination(
+                        record, runs
+                    )
+                    if (
+                        record["status"] == "failed"
+                        and len(runs) == 1
+                        and record.get("assessment_error")
                     ):
-                        _commit_portfolio_review_safely(record, session_id, branch, path)
-                for branch in record["strategy_runs"]:
-                    if branch["status"] == "running":
-                        if (
-                            branch["cycle"] >= record["cycle_limit"]
-                            or record.get("turn_limit_stop_requested")
-                        ) and not branch.get("pending_investigation"):
-                            branch["status"] = "ended"
-                            branch["current_action"] = "Round limit"
-                            branch["reason"] = "Configured research-round limit reached."
-                        elif record["calls_used"] >= record["call_limit"]:
-                            branch["status"] = "ended"
-                            branch["current_action"] = "Budget exhausted"
-                            branch["reason"] = "Shared model-call budget reached."
-                        else:
-                            branch["status"] = "queued"
-                            branch["current_action"] = "Investigator"
-                    if branch["status"] == "queued" and record["calls_used"] >= record["call_limit"]:
-                        branch["status"] = "ended"
-                        branch["current_action"] = "Budget exhausted"
-                        branch["reason"] = (
-                            "Deferred: shared turn ceiling exhausted before another complete "
-                            "Investigator/Skeptic pair."
+                        record["assessment_error"] = record["message"]
+                elif incomplete_branches:
+                    record["termination_reason_code"] = "provider_response_incomplete"
+                    record["message"] = (
+                        f"Research stopped after {record['calls_used']} of {record['call_limit']} "
+                        "available turns because a provider response was incomplete. Partial "
+                        "output and usage were preserved; the research finding was not committed."
+                    )
+                elif not active and remaining > 0:
+                    reason_code, message = _portfolio_termination(record, runs)
+                    record["termination_reason_code"] = reason_code
+                    record["message"] = message
+                else:
+                    record["termination_reason_code"] = "turn_limit_reached"
+                    record["message"] = (
+                        f"The shared turn ceiling stopped research after {record['calls_used']} of "
+                        f"{record['call_limit']} available turns (round {record['cycle']} of "
+                        f"{record['cycle_limit']}). Deferred branches: "
+                        + ", ".join(deferred_branches)
+                        + ". Saved findings and branch stopping reasons are preserved; research is incomplete."
+                    )
+                if record.get("provider_usage_limited") is True:
+                    record["current_action"] = "Provider usage limit"
+                    usage_limit_message = (
+                        "ChatGPT rejected a request because its plan or app usage limit was reached. "
+                        + (
+                            "This was not a SIGMA sponsored-dollar allowance denial. "
+                            if record.get("cloud_sponsored")
+                            else ""
                         )
+                        + "ChatGPT does not identify whether the limit is plan-wide or app-specific. "
+                        if record.get("mode") == "chatgpt"
+                        else "The model provider rejected a request at its rate or usage limit. "
+                    ) + (
+                        "No further strategy calls were dispatched. SIGMA released the rejected call's "
+                        "spend reservation; no automatic retry or billing fallback occurred."
+                    )
+                    # The provider limit is the session-stopping cause. Never
+                    # append it to a domain-specific strategy failure narrative:
+                    # those remain independently inspectable in saved steps and
+                    # the Session Log, not part of the primary error message.
+                    record["message"] = usage_limit_message
+                    record["terminal_reason"] = usage_limit_message
+                    if failed_branches:
+                        _event(
+                            record,
+                            "portfolio.independent_failures_recorded",
+                            "Other strategy failures are preserved in their saved call records. "
+                            "They are separate from the provider usage-limit stop.",
+                        )
+                elif limit_message := _portfolio_limit_message(record, runs):
+                    if failed_branches:
+                        record["message"] += " Additional budget detail: " + limit_message
+                    else:
+                        record["message"] = limit_message
+                    record["terminal_reason"] = "; ".join(
+                        f"{branch.get('strategy_title', 'Strategy')}: {branch.get('reason')}"
+                        for branch in runs
+                        if branch.get("current_action")
+                        in {"Cost limit", "Budget limit", "Token limit"}
+                    )
+                if not record.get("terminal_reason"):
+                    record["terminal_reason"] = record["message"]
+                if record.get("termination_reason_code") == "research_completed_early":
+                    record["current_action"] = "Completed · early research conclusion"
+                record["updated_at"] = _now()
+                record["outcome"] = _outcome(record)
+                record["strategy_assessments"] = _strategy_assessments(record)
+                record["portfolio_decision"] = _portfolio_decision(record)
+                # Completion is a property of accepted role slots, not a
+                # model's stop decision or remaining attempt allowance.
+                _mark_protocol_complete(record)
+                _record_resolved_portfolio_cursor(record)
+                record["stopped_at"] = record.get("stopped_at") or _now()
+                if len(runs) == 1 and str(runs[0].get("last_decision", "")).startswith("stop_"):
+                    record["terminal_reason"] = runs[0]["last_decision"]
+                _event(
+                    record,
+                    "portfolio.completed"
+                    if record.get("termination_reason_code")
+                    in {"protocol_complete", "research_completed_early"}
+                    else "portfolio.terminated",
+                    record["message"],
+                )
+                _save(path, record)
+                return
+            selected, next_cursor = _affordable_portfolio_branches(
+                active, remaining, int(record.get("portfolio_cursor", 0))
+            )
+            if not selected:
+                deferred = [branch["strategy_title"] for branch in active]
+                for branch in active:
+                    branch["status"] = "ended"
+                    branch["current_action"] = "Budget exhausted"
+                    branch["termination_reason_code"] = "turn_limit_reached"
+                    branch["reason"] = (
+                        "Deferred: fewer than two shared turns remain for a complete Investigator/Skeptic pair."
+                    )
+                record["status"] = "ended"
+                record["current_action"] = "Ended · turn limit"
+                record["termination_reason_code"], record["message"] = _portfolio_termination(
+                    record, runs
+                )
+                if deferred:
+                    record["message"] += " Deferred strategies: " + ", ".join(deferred) + "."
+                record["terminal_reason"] = record["message"]
+                record["cycle"] = max((branch["cycle"] for branch in runs), default=0)
+                record["outcome"] = _outcome(record)
+                record["strategy_assessments"] = _strategy_assessments(record)
+                record["portfolio_decision"] = _portfolio_decision(record)
+                _mark_protocol_complete(record)
+                record["updated_at"] = _now()
+                _event(record, "portfolio.terminated", record["message"])
+                _save(path, record)
+                return
+            record["portfolio_cursor"] = next_cursor
+            record["status"] = "running"
+            record["message"] = (
+                f"Coordinating {len(selected)} enabled strategy branches with shared budget."
+            )
+            record["current_action"] = f"{len(selected)} strategies active · shared budget"
+            _save(path, record)
+
+        # Independent branch pipelines: a fast Investigator can dispatch its
+        # Skeptic without waiting for an unrelated slow Investigator. Each
+        # branch remains strictly sequential; the coordinator still applies
+        # cross-branch decisions at a completed wave boundary.
+        await _portfolio_run_selected(session_id, path, selected, semaphore, state_lock, run_wave)
+        async with _portfolio_state_transaction(state_lock, path, admitted):
+            record = _read(path, session_id)
+            if record["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
+                return
+            # Finish free coordinator bookkeeping after the current response.
+            # The next loop/dispatch boundary obeys stop_advisory before
+            # sending anything else, even if an entire round just completed.
+            if _pause_for_provider_usage_limit(record):
+                _save(path, record)
+                return
+            recovery_branches, _recovery_error = _provider_limit_recovery_plan(record)
+            if recovery_branches:
+                pause_message = (
+                    "Research paused after a confirmed provider usage-limit rejection. Completed "
+                    "turns and rejected attempts are preserved; no automatic retry was made. "
+                    "After confirming the provider limit has reset, explicitly resume this session."
+                )
+                for branch in recovery_branches:
+                    branch["status"] = "paused"
+                    branch["current_action"] = "Paused · provider usage limit"
+                    branch["reason"] = pause_message
+                record["status"] = "paused"
+                record["current_action"] = "Paused · provider usage limit"
+                record["termination_reason_code"] = "provider_usage_limit_recovery_available"
+                record["message"] = pause_message
+                record["terminal_reason"] = pause_message
+                record["provider_limit_recovery_ready"] = True
+                record.setdefault("stopped_at", _now())
                 record["cycle"] = max(
                     (branch["cycle"] for branch in record["strategy_runs"]), default=0
                 )
-                record["strategy_assessments"] = _strategy_assessments(record)
                 record["outcome"] = _outcome(record)
-                record["updated_at"] = _now()
-                record["status"] = "running"
-                record["current_action"] = "Comparing strategy evidence"
+                record["strategy_assessments"] = _strategy_assessments(record)
                 record["portfolio_decision"] = _portfolio_decision(record)
-                active_titles = record["portfolio_decision"]["active_strategies"]
-                completed = record["portfolio_decision"]["completed_strategies"]
-                stopped = record["portfolio_decision"]["stopped_strategies"]
-                combinations = record["portfolio_decision"]["combination_candidates"]
-                record["message"] = (
-                    "Coordinator made unverified, evidence-linked recommendations. Continuing: "
-                    + (", ".join(active_titles) if active_titles else "none")
-                    + ". Completed: "
-                    + (", ".join(item["strategy_title"] for item in completed) if completed else "none")
-                    + ". Stopped or failed: "
-                    + (", ".join(item["strategy_title"] for item in stopped) if stopped else "none")
-                    + f". Reciprocal combination candidates: {len(combinations)}. "
-                    + "Saved strategies are unchanged."
-                )
-                _event(record, "coordinator.portfolio_review", record["message"])
+                record["updated_at"] = _now()
+                _event(record, "provider.usage_limit_recovery_paused", pause_message)
                 _save(path, record)
+                return
+            for branch in record["strategy_runs"]:
+                if branch.get("pending_skeptic") is not None and not branch.get(
+                    "protocol_repair_isolation"
+                ):
+                    _commit_portfolio_review_safely(record, session_id, branch, path)
+            for branch in record["strategy_runs"]:
+                if branch["status"] == "running":
+                    if (
+                        branch["cycle"] >= record["cycle_limit"]
+                        or record.get("turn_limit_stop_requested")
+                    ) and not branch.get("pending_investigation"):
+                        branch["status"] = "ended"
+                        branch["current_action"] = "Round limit"
+                        branch["reason"] = "Configured research-round limit reached."
+                    elif record["calls_used"] >= record["call_limit"]:
+                        branch["status"] = "ended"
+                        branch["current_action"] = "Budget exhausted"
+                        branch["reason"] = "Shared model-call budget reached."
+                    else:
+                        branch["status"] = "queued"
+                        branch["current_action"] = "Investigator"
+                if branch["status"] == "queued" and record["calls_used"] >= record["call_limit"]:
+                    branch["status"] = "ended"
+                    branch["current_action"] = "Budget exhausted"
+                    branch["reason"] = (
+                        "Deferred: shared turn ceiling exhausted before another complete "
+                        "Investigator/Skeptic pair."
+                    )
+            record["cycle"] = max(
+                (branch["cycle"] for branch in record["strategy_runs"]), default=0
+            )
+            record["strategy_assessments"] = _strategy_assessments(record)
+            record["outcome"] = _outcome(record)
+            record["updated_at"] = _now()
+            record["status"] = "running"
+            record["current_action"] = "Comparing strategy evidence"
+            record["portfolio_decision"] = _portfolio_decision(record)
+            active_titles = record["portfolio_decision"]["active_strategies"]
+            completed = record["portfolio_decision"]["completed_strategies"]
+            stopped = record["portfolio_decision"]["stopped_strategies"]
+            combinations = record["portfolio_decision"]["combination_candidates"]
+            record["message"] = (
+                "Coordinator made unverified, evidence-linked recommendations. Continuing: "
+                + (", ".join(active_titles) if active_titles else "none")
+                + ". Completed: "
+                + (", ".join(item["strategy_title"] for item in completed) if completed else "none")
+                + ". Stopped or failed: "
+                + (", ".join(item["strategy_title"] for item in stopped) if stopped else "none")
+                + f". Reciprocal combination candidates: {len(combinations)}. "
+                + "Saved strategies are unchanged."
+            )
+            _event(record, "coordinator.portfolio_review", record["message"])
+            _save(path, record)
 
 
 async def _portfolio_run_selected(
@@ -25536,7 +25542,10 @@ async def _worker(session_id: str, path: str) -> None:
         initial = _read(path, session_id)
         admitted_session = "inference_admission_version" in initial
         if admitted_session:
-            from sigma.research_role_scheduler import claim_funded_execution, require_admitted_session
+            from sigma.research_role_scheduler import (
+                claim_funded_execution,
+                require_admitted_session,
+            )
 
             require_admitted_session(initial, path)
             if await claim_funded_execution(path, session_id):

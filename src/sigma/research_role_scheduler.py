@@ -65,9 +65,7 @@ class FundedLifecycle(Protocol):
     No network I/O or await. A capacity deferral is not a provider attempt.
     """
 
-    def prepare_and_claim(
-        self, path: str, record: dict[str, Any], project_limit: int
-    ) -> bool: ...
+    def prepare_and_claim(self, path: str, record: dict[str, Any], project_limit: int) -> bool: ...
 
     def finish(self, path: str, record: dict[str, Any]) -> None: ...
 
