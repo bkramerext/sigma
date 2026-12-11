@@ -306,6 +306,36 @@ def _require_admitted_request_locked(
     return current
 
 
+def _mark_admitted_dispatched(
+    path: str, request_id: str, owner: str, binding: InferenceBinding
+) -> None:
+    with project_write_lock(path):
+        current = _require_admitted_request_locked(path, request_id, owner, "reserved")
+        if (
+            binding.operation_id != request_id
+            or binding.project != current.get("project_id")
+            or not binding.attempt_id
+        ):
+            raise ProjectError("Admitted inference attempt identity changed.")
+        _, ledger = _inference_ledger_locked(path)
+        current.update(status="dispatched", attempt_id=binding.attempt_id)
+        ledger["requests"][_inference_key(request_id)] = current
+        _write_inference_ledger_locked(path, ledger)
+
+
+def require_admitted_inference_intent(
+    path: str, request_id: str, owner: str, binding: InferenceBinding
+) -> None:
+    """B4 callback: caller holds project read lock through durable intent."""
+    current = _require_admitted_request_locked(path, request_id, owner, "dispatched")
+    if (
+        binding.operation_id != request_id
+        or binding.project != current.get("project_id")
+        or binding.attempt_id != current.get("attempt_id")
+    ):
+        raise ProjectError("Admitted inference attempt identity changed.")
+
+
 def _change_inference_record(
     path: str, request_id: str, owner: str, changes: dict[str, Any]
 ) -> dict[str, Any]:
@@ -1240,12 +1270,10 @@ async def generate_proposal(
         if admitted_route is not None:
             if infer_strategy:
                 assert request_id is not None and inference_owner is not None
-                with project_write_lock(path):
-                    _require_admitted_request_locked(
-                        path, request_id, inference_owner, "reserved"
-                    )
-                    mark_inference_dispatched(path, request_id, inference_owner)
-                    admitted_dispatched = True
+                _mark_admitted_dispatched(
+                    path, request_id, inference_owner, admitted_route.binding
+                )
+                admitted_dispatched = True
             output_text = await _admitted_proposal_text(admitted_route, payload)
             returned_model = admitted_route.binding.model
             provider = admitted_route.binding.family
