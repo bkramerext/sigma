@@ -2,11 +2,12 @@ name: B3 paper inference migration
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, red/registered-paper-http-1341]
     paths:
       - 'src/sigma/paper_inference.py'
       - 'src/sigma/papers.py'
       - 'tests/test_paper_inference_1339.py'
+      - 'tests/test_registered_paper_http_acceptance_1341.py'
       - '.github/workflows/paper-inference-1339.yml'
 
 permissions:
@@ -29,8 +30,9 @@ jobs:
       - name: Actual paper transport with offline synthetic provider responses
         run: |
           sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_paper_inference_1339.py
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_registered_paper_http_acceptance_1341.py
       - name: Lint and format
         if: always()
         run: |
-          uv run --locked --no-sync ruff check src/sigma/paper_inference.py src/sigma/papers.py tests/test_paper_inference_1339.py
-          uv run --locked --no-sync ruff format --check src/sigma/paper_inference.py src/sigma/papers.py tests/test_paper_inference_1339.py
+          uv run --locked --no-sync ruff check src/sigma/paper_inference.py src/sigma/papers.py tests/test_paper_inference_1339.py tests/test_registered_paper_http_acceptance_1341.py
+          uv run --locked --no-sync ruff format --check src/sigma/paper_inference.py src/sigma/papers.py tests/test_paper_inference_1339.py tests/test_registered_paper_http_acceptance_1341.py
