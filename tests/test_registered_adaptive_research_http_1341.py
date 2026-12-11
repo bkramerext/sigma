@@ -97,7 +97,11 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
             resolve = original(browser, trusted_budget)
 
             async def gated(identity):
-                if identity.strategy_id == first.id and identity.cycle == 1 and identity.role == "skeptic":
+                if (
+                    identity.strategy_id == first.id
+                    and identity.cycle == 1
+                    and identity.role == "skeptic"
+                ):
                     ready.set()
                     await proceed.wait()
                 if (
@@ -215,9 +219,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         for row in context["other_strategy_evidence"]
                         if row["artifact_id"] == new["id"]
                     )
-                    self.assertEqual(
-                        supplied["investigator_output"], new["investigator_output"]
-                    )
+                    self.assertEqual(supplied["investigator_output"], new["investigator_output"])
                     self.assertEqual(supplied["skeptic_output"], new["skeptic_output"])
                     self.assertEqual(
                         supplied["approval_status"],
@@ -427,7 +429,8 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                             ).fetchone()
                             rows = db.execute(
                                 "SELECT attempt_id,funding,state,wire_sha FROM provider_attempts_v1 "
-                                "WHERE job_id=? ORDER BY rowid", (run_id,)
+                                "WHERE job_id=? ORDER BY rowid",
+                                (run_id,),
                             ).fetchall()
                             assert caps is not None
                             return tuple(caps), [tuple(row) for row in rows]
@@ -447,7 +450,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(sends[-1][1], "sponsored")
                     final_cap, after = ledger()
                     self.assertEqual(final_cap, cap)
-                    self.assertEqual(after[:len(prior)], prior)
+                    self.assertEqual(after[: len(prior)], prior)
                     self.assertTrue(all(row[2] == "settled" for row in after))
                     self.assertEqual(len(after), len(sends))
                     token = cloud_auth._CURRENT_PRINCIPAL.set(principal)

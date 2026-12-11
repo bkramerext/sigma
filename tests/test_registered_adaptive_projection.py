@@ -24,7 +24,11 @@ class RegisteredAdaptiveProjectionTests(unittest.TestCase):
                     "source_session_id": "session",
                     "evidence_availability": "pointer_only_original_not_supplied",
                 },
-                {"artifact_id": "foreign", "strategy_id": "foreign", "source_session_id": "session"},
+                {
+                    "artifact_id": "foreign",
+                    "strategy_id": "foreign",
+                    "source_session_id": "session",
+                },
             ],
             "context_manifest": {"omitted_peer_evidence": {"artifact_ids": ["omitted"]}},
         }

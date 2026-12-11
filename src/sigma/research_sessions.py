@@ -12115,7 +12115,10 @@ def _attach_requested_history(
         for request in requests
         if (
             binding := paired_investigator_binding(
-                record, request, decode_audit=_expand_role_input_audit, settled_reader=settled_reader
+                record,
+                request,
+                decode_audit=_expand_role_input_audit,
+                settled_reader=settled_reader,
             )
         )
         is not None
