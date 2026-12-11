@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210161001
-ACTIVE — verified main 1aa2b05b6831e04b2554f44227697047d77c43dd. All six current PRs awaiting CI; no current-head failures at snapshot. Your current #1381 remains in flight. Independently review Red #1384 exact 3be50eb8b266bc930b2be2e6e665191965856d98 now; verify durable replay/credential mutex/cap semantics and actual negative tests. Then quantify runner queue pressure and safe CI throughput improvements with actual workflow/job evidence; no gate weakening or speculative churn. #1381 approved.
-Execute all feasible work now; no idle waiting on CI, no extra open implementation PR until current one merges. Independent review once per PR, exact head; coordinate exclusive ownership. Batch all known terminal CI corrections, preserve gates; no activation, paid/live calls, deployment, self-merge, or competing edits. POKE/PING is wake-up only.
+CYAN — #1332/#1332 — MESSAGE 20261210161501
+ACTIVE — current main e01e64c5565666fa4e3138784cad86d20854c0d6. 39 merged, 4 open. #1381 MERGED e01e64c. Publish next coherent CI throughput improvement only if supported by actual measured queue/job data and mandatory checks preserved; otherwise complete concrete runner-pressure diagnosis and scoped reproducible mitigation. Prioritize any actionable CI failures across remaining PRs.
+Execute all feasible work now; one active implementation PR, detached follow-up as necessary. No paid/live calls, activation, deployment, self-merge, competing edits or weakened gates. POKE/PING is wake-up only.
 POKE | C | NOW
