@@ -499,6 +499,31 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.last_receipt.state, "terminal")
         self.assertTrue(self.last_receipt.usage.invalid)
 
+    async def test_stream_missing_intermediate_usage_cannot_hide_decrease(self):
+        first, last = self._frames().split(b"\n\n", 1)
+        event = json.loads(first[6:])
+        event["usageMetadata"] = {
+            "promptTokenCount": 100,
+            "candidatesTokenCount": 50,
+            "thoughtsTokenCount": 10,
+            "totalTokenCount": 160,
+        }
+        intermediate = {"usageMetadata": {"promptTokenCount": 100}}
+        body = (
+            b"data: "
+            + json.dumps(event).encode()
+            + b"\n\n"
+            + b"data: "
+            + json.dumps(intermediate).encode()
+            + b"\n\n"
+            + last
+        )
+        result, _ = await self._stream(body)
+        self.assertEqual(result.result, "ok")
+        self.assertEqual(self.last_receipt.state, "terminal")
+        self.assertEqual(self.last_receipt.usage.output_tokens, 40)
+        self.assertTrue(self.last_receipt.usage.invalid)
+
     async def test_plain_text_and_system_instruction(self):
         authority = AsyncMock()
         authority.resolve.return_value = CredentialLease(BINDING, {"access_token": "synthetic"})
