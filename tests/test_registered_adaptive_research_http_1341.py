@@ -100,6 +100,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
         question = "Check the finite recurrence boundary with a new peer result."
         peer_question = "Derive a distinct independent finite recurrence consequence."
         seen = {}
+        supervisor_wires = {}
         selector = None
         target_id = None
         blocked = None
@@ -165,6 +166,13 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 )
             sends.append((binding.attempt_id, binding.funding, identity.role))
             if identity.role == "supervisor":
+                slot = (identity.strategy_id, identity.cycle)
+                self.assertNotIn(slot, supervisor_wires)
+                supervisor_wires[slot] = (
+                    binding.attempt_id,
+                    binding.family,
+                    hashlib.sha256(request.content).hexdigest(),
+                )
                 return assessment
             nonlocal selector, target_id, blocked
             payload = json.loads(request.content)
@@ -298,7 +306,23 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
 
             async def handler(request):
                 value = record(binding, request)
-                response = provider_response(value)
+                if routes[binding.attempt_id].role == "supervisor":
+                    response = {
+                        "status": "completed",
+                        "usage": {
+                            "input_tokens": 120,
+                            "output_tokens": 80,
+                            "input_tokens_details": {"cached_tokens": 20},
+                        },
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [{"type": "output_text", "text": json.dumps(value)}],
+                            }
+                        ],
+                    }
+                else:
+                    response = provider_response(value)
                 return httpx.Response(200, json={**response, "model": binding.model})
 
             return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
@@ -547,6 +571,43 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(final["status"], "ended", final.get("message"))
                         self.assertEqual(len(final["artifacts"]), 6)
                         self.assertEqual(final["artifacts"][:5], saved["artifacts"])
+                        reviews = final["supervisor_reviews"]
+                        self.assertEqual(len(reviews), 6)
+                        self.assertEqual(len(supervisor_wires), 6)
+                        self.assertEqual(
+                            {family for _, family, _ in supervisor_wires.values()},
+                            {"openai", "vertex"},
+                        )
+                        by_attempt = {row[0]: row for row in after}
+                        for review in reviews:
+                            slot = (review["strategy_id"], review["cycle"])
+                            attempt, family, digest = supervisor_wires[slot]
+                            self.assertEqual(review["id"], attempt)
+                            self.assertEqual(review["status"], "completed", review.get("reason"))
+                            self.assertEqual(review["attempt_status"], "settled")
+                            self.assertEqual(review["assessment"], assessment)
+                            self.assertEqual(review["token_usage_status"], "reported")
+                            receipt = review["inference_observation"]
+                            self.assertEqual(receipt["attempt_id"], attempt)
+                            self.assertEqual(receipt["provider"], family)
+                            self.assertEqual(receipt["receipt_state"], "terminal")
+                            self.assertEqual(receipt["request_sha256"], digest)
+                            self.assertEqual(by_attempt[attempt][2:], ("settled", digest))
+                            checkpoint = review["semantic_checkpoint"]
+                            self.assertEqual(checkpoint["role"], "supervisor")
+                            self.assertEqual(
+                                checkpoint["accepted_steps"],
+                                {
+                                    step["role"]: step["id"]
+                                    for step in final["steps"]
+                                    if step["strategy_id"] == slot[0]
+                                    and step["cycle"] == slot[1]
+                                },
+                            )
+                        self.assertEqual(
+                            final["supervisor_reviews"][: len(saved["supervisor_reviews"])],
+                            saved["supervisor_reviews"],
+                        )
                         for step in final["steps"]:
                             if step.get("role") not in ("investigator", "skeptic"):
                                 continue
