@@ -289,6 +289,13 @@ def _live_policy(live: FencedRole) -> tuple[bool, bool]:
     return eligible, forced
 
 
+def supported_dispatch_kinds() -> frozenset[Kind]:
+    """Current reviewed runtime routes; not merely advertised connections."""
+    if cloud_sponsor.inference_provider() == "api_key":
+        return frozenset({"chatgpt_sponsored"})
+    return frozenset()
+
+
 def make_snapshot_fence(browser: BrowserAuthority, cache: CatalogCache) -> SnapshotFence:
     """Request/task-scoped resolver, not a mounted production route.
 
@@ -319,12 +326,7 @@ def make_snapshot_fence(browser: BrowserAuthority, cache: CatalogCache) -> Snaps
             for row in discovered:
                 # The existing legacy routes remain unchanged. The inactive
                 # generic API must not offer an unsupported dispatch route.
-                supported = (
-                    row.option.kind == "chatgpt_sponsored"
-                    and cloud_sponsor.inference_provider() == "api_key"
-                )
-                if row.option.kind == "gemini":
-                    supported = False  # No approved reviewed Vertex catalog.
+                supported = row.option.kind in supported_dispatch_kinds()
                 options.append(
                     row.option if supported else replace(row.option, health="unavailable")
                 )
