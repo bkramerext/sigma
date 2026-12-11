@@ -247,8 +247,7 @@ class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
             ).fetchall()
             self.assertEqual([tuple(row) for row in rows], [("terminal",)])
 
-
-    async def test_registered_preview_replay_purpose_and_cancellation(self):
+    async def test_registered_preview_replay_and_purpose(self):
         await self.select()
         path, project_id = self.view.path, self.view.project.id
         operation = str(uuid4())
@@ -268,8 +267,12 @@ class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
 
         async def run(lifecycle, *, suggestion_only=True, seed=""):
             return await proposals.run_admitted_preview(
-                path, project_id, operation, seed,
-                suggestion_only=suggestion_only, lifecycle=lifecycle,
+                path,
+                project_id,
+                operation,
+                seed,
+                suggestion_only=suggestion_only,
+                lifecycle=lifecycle,
             )
 
         with (
@@ -302,7 +305,7 @@ def load_tests(_loader, _tests, _pattern):
             "test_registered_candidate_recovery_and_replay",
             "test_registered_post_wire_cancellation_retains_liability",
             "test_registered_in_progress_does_not_create_second_job",
-            "test_registered_preview_replay_purpose_and_cancellation",
+            "test_registered_preview_replay_and_purpose",
         )
     )
 
