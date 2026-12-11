@@ -11,24 +11,35 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+import httpx
+from fastapi import FastAPI
+from pydantic import BaseModel
+
 from sigma import (
     cloud_auth,
     cloud_research,
     cloud_workspaces,
     login_sessions,
     openai_connection,
+    paper_inference,
     project_collaboration,
     projects,
 )
-from sigma.inference_adapter import AttemptReceipt, CredentialLease, UsageObservation, WireAdmission
+from sigma.inference_adapter import (
+    AttemptReceipt,
+    CredentialLease,
+    Limits,
+    UsageObservation,
+    WireAdmission,
+)
 from sigma.provider_admission import _binding_json, _units, historical_binding
-from sigma.provider_catalog_cache import CatalogCache
 from sigma.provider_inventory import make_snapshot_fence, opaque_connection_id
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_project_fence import ExecutionIdentity, execution_locator
+from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_resolver import AttemptRequest, RouteResolver, reviewed_policy
 from sigma.provider_router import VerifiedSession, _authorized, _inventory
-from sigma.provider_settings import ProviderSettings
+from sigma.research_role_scheduler import RoleIdentity
 
 
 class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
@@ -129,8 +140,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     cloud_research._PROCESS_EPOCH,
                 ),
             )
-        self.store = ProviderSettings(root / "settings.sqlite")
-        self.snapshot = make_snapshot_fence(self.browser, CatalogCache())
+        self.registration = ProviderRegistration(root)
+        self.store = self.registration.store
+        self.snapshot = make_snapshot_fence(self.browser, self.registration.cache)
         self.session = VerifiedSession(self.owner, self.browser.generation)
         self.connection = opaque_connection_id(
             self.owner, "chatgpt_sponsored", "cloud_service_api_key:owner-hash"
@@ -183,6 +195,114 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
     def wire(self, binding):
         body = b'{"model":"gpt-6.1-sol","max_output_tokens":50}'
         return WireAdmission(binding, hashlib.sha256(body).hexdigest(), len(body), 50, body)
+
+    async def test_registered_router_and_research_claim(self):
+        app = FastAPI()
+        app.include_router(self.registration.router())
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost:9999"
+        ) as client:
+            with patch.object(cloud_auth, "_raw_session", return_value=self.raw):
+                response = await client.get("/api/ai/providers")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["effective_connection_id"], self.connection)
+                self.assertEqual(response.headers["cache-control"], "no-store")
+                await self.select()
+                budget = ExecutionBudget(
+                    10, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50)
+                )
+                resolver = self.registration.research_resolver(self.browser, budget)
+                identity = RoleIdentity(
+                    self.view.path,
+                    self.view.project.id,
+                    self.run_id,
+                    "strategy",
+                    "investigator",
+                    1,
+                    "registered-attempt",
+                )
+                route = await resolver(identity)
+                self.assertEqual(route.binding.attempt_id, identity.attempt_id)
+                self.assertEqual(route.binding.operation_id, self.run_id)
+                self.assertEqual(route.limits, budget.limits)
+                lease = await route.authority.resolve(route.binding)
+                self.store.mutate(
+                    self.owner,
+                    self.browser.generation,
+                    str(uuid4()),
+                    action="select",
+                    expected_revision=response.json()["revision"],
+                    connection_id=self.connection,
+                    verified_connections={self.connection: "chatgpt_sponsored"},
+                )
+                with self.assertRaises(projects.ProjectError):
+                    await route.authority.before_dispatch(self.wire(route.binding), lease, "claim")
+                with cloud_research._transaction() as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+                with cloud_auth._db(cloud_auth.config()) as db:
+                    db.execute("DELETE FROM sessions WHERE subject=?", (self.owner,))
+                response = await client.get("/api/ai/providers")
+                self.assertEqual(response.status_code, 401)
+
+    async def test_registered_paper_rejects_inflated_output_cap(self):
+        await self.select()
+        budget = ExecutionBudget(10, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
+        resolver = self.registration.paper_resolver(
+            self.browser,
+            project_id=self.view.project.id,
+            project_path=self.view.path,
+            run_id=str(uuid4()),
+            job_id=str(uuid4()),
+            budget=budget,
+        )
+        with self.assertRaisesRegex(projects.ProjectError, "Paper execution binding changed"):
+            await resolver("wrong-project", self.view.path, "Fixture")
+        route = await resolver(self.view.project.id, self.view.path, "Fixture")
+        self.assertEqual(route.limits, budget.limits)
+        self.assertEqual(
+            paper_inference._effective_limits(route, {"max_output_tokens": 20}, 90, 9000),
+            Limits(10, 4096, 4096, 20),
+        )
+
+        class Fixture(BaseModel):
+            value: str
+
+        with self.assertRaisesRegex(projects.ProjectError, "trusted admission limit"):
+            await paper_inference.dispatch(
+                route,
+                {
+                    "model": route.binding.model,
+                    "reasoning": {"effort": route.binding.effort},
+                    "max_output_tokens": 51,
+                },
+                Fixture,
+                90,
+                9000,
+            )
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
+    async def test_registered_router_rejects_changed_browser_proof(self):
+        app = FastAPI()
+        app.include_router(self.registration.router())
+        second_raw = uuid4().hex
+        with cloud_auth._db(cloud_auth.config()) as db:
+            login_sessions.issue(
+                db, second_raw, self.owner, self.email, cloud_auth._now(), persistent=True
+            )
+        second = BrowserAuthority.verify(second_raw)
+        self.assertNotEqual(second.generation, self.browser.generation)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost:9999"
+        ) as client:
+            with patch.object(cloud_auth, "_raw_session", side_effect=[self.raw, second_raw]):
+                response = await client.get("/api/ai/providers")
+            self.assertEqual(response.status_code, 401)
+            with patch.object(cloud_auth, "_raw_session", return_value=self.raw):
+                response = await client.get("/api/ai/providers")
+            self.assertEqual(response.status_code, 200)
 
     async def test_wrong_token_mode_owner_and_revoke_before_claim(self):
         route = await self.select()

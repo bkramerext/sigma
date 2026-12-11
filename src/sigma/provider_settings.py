@@ -161,6 +161,32 @@ class ProviderSettings:
         with self._write() as db:
             return self._preference(db, owner, connection_id)
 
+    @contextmanager
+    def dispatch_fence(
+        self,
+        owner: str,
+        connection_id: str,
+        selection_revision: str,
+        preference_revision: str,
+        model: str,
+        effort: str,
+    ):
+        """Hold saved intent stable through the durable dispatch claim."""
+        with self._write() as db:
+            selection = self._selection(db, owner)
+            preference = self._preference(db, owner, connection_id)
+            if (
+                selection.revision != selection_revision
+                or selection.revision == "0"
+                or selection.unresolved_legacy is not None
+                or selection.requested not in (None, connection_id)
+                or preference.revision != preference_revision
+                or preference.model_id != model
+                or preference.thinking_id != effort
+            ):
+                raise ValueError("Saved provider selection changed.")
+            yield
+
     @staticmethod
     def _receipt(db: sqlite3.Connection, owner: str, operation_id: str):
         return db.execute(

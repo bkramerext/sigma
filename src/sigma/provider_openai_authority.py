@@ -137,10 +137,12 @@ class OpenAIAttemptAuthority:
         policy: Callable[[WireAdmission, cloud_auth.Principal], AdmissionPolicy],
         *,
         project_fence: ProjectFence = nullcontext,
+        preference_fence: ProjectFence = nullcontext,
     ) -> None:
         self.browser = browser
         self.policy = policy
         self.project_fence = project_fence
+        self.preference_fence = preference_fence
 
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         workspace = _verified_workspace(self.browser)
@@ -180,7 +182,11 @@ class OpenAIAttemptAuthority:
         ):
             raise ProjectError("Selected plan transport awaits adapter parity.")
         async with credential_fence(self.browser, kind) as fresh:
-            with self.project_fence(), role_fence(self.browser) as live:
+            with (
+                self.project_fence(),
+                role_fence(self.browser) as live,
+                self.preference_fence(),
+            ):
                 token = lease.credential.get("token")
                 if (
                     not isinstance(token, str)
