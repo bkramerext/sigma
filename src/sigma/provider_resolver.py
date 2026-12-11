@@ -38,6 +38,7 @@ from sigma.provider_vertex_preflight import EntitlementSource, PreparedVertexEvi
 
 if TYPE_CHECKING:
     from sigma.provider_auxiliary_jobs import AuxiliaryJob
+    from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
 
 
 @dataclass(frozen=True)
@@ -185,9 +186,32 @@ class RouteResolver:
         *,
         require_intent: Callable[[InferenceBinding], None] | None = None,
         auxiliary_job: AuxiliaryJob | None = None,
+        research_auxiliary: ResearchAuxiliaryIntent | None = None,
     ) -> AdmittedRoute:
         if request.execution is None:
             raise projects.ProjectError("Verified project execution identity is required.")
+        if research_auxiliary is not None and (
+            request.execution.kind != "session"
+            or require_intent is None
+            or auxiliary_job is not None
+            or (
+                request.project_path,
+                request.project_id,
+                request.job_id,
+                request.operation_id,
+                request.execution.run_id,
+                request.attempt_id,
+            )
+            != (
+                research_auxiliary.path,
+                research_auxiliary.project_id,
+                research_auxiliary.session_id,
+                research_auxiliary.session_id,
+                research_auxiliary.session_id,
+                research_auxiliary.attempt_id,
+            )
+        ):
+            raise projects.ProjectError("Research auxiliary route identity changed.")
         selection = await self.selection(request.project_id, request.project_path)
         binding = binding_for(self.browser, selection, request)
         execution = request.execution
@@ -237,6 +261,7 @@ class RouteResolver:
                 project_relpath=locator,
                 job_kind="research" if execution.kind == "session" else "auxiliary",
                 auxiliary_job=auxiliary_job,
+                research_auxiliary=research_auxiliary,
             )
 
         def policy(wire: WireAdmission, principal: cloud_auth.Principal) -> AdmissionPolicy:
