@@ -183,6 +183,28 @@ def _verify_fence(db: sqlite3.Connection, path: str, actor: str) -> None:
         )
 
 
+def advance_checkpoint_revision(path: str) -> None:
+    """Record a completed checkpoint within an explicitly non-advancing guard.
+
+    The caller already holds the project file and collaboration write locks.
+    Only invoke after a real successful publication, never for a queue poll.
+    """
+    from sigma.projects import ProjectError
+
+    transaction = _current_write_transaction()
+    if transaction is None:
+        return  # Unregistered/local projects have no collaboration revision.
+    if transaction[0] != str(path):
+        raise ProjectError("Checkpoint revision belongs to another project.")
+    db = transaction[1]
+    _, actor = _identity()
+    db.execute(
+        """UPDATE shared_projects SET revision=revision+1,
+           last_writer=?,updated_at=? WHERE path=?""",
+        (actor, time.time(), str(path)),
+    )
+
+
 @contextmanager
 def write_guard(
     path: str,
