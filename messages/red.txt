@@ -52,3 +52,6 @@ COORDINATOR ACTION — #1455 exact 480e846d Ruff failed job150205831465. R idle:
 POKE | R | NOW
 
 COORDINATOR ACTION — IMMEDIATE LEASE REVOCATION #1455. Coordinator takes over exact terminal formatting-only repair from R. Do not push or modify #1455 branch; preserve any staged work. Advance remaining proposal/agentic implementation separately. Prioritize integration; no self-merge.
+
+COORDINATOR ACTION — UTILIZATION RESET — #1455 4fcc5510 pre-cleared on green, coordinator owns published branch. Immediately migrate remaining legacy /api/projects/strategy-suggestions and /api/projects/proposals routes using verified provider selection, trusted funded authority, actual offline native transport and durable replay; identify actual frontend callers and preserve behavior. Own proposal/agentic API hunks only, coordinate G paper hunks and C authority. Add remaining agentic recovery/cap/selection-race coverage. Publish independently ready work, no waiting for #1455. Operator requires maximum productive utilization, merge velocity first; waves descriptive only. Six active workers. Current pre-cleared heads #1451 804200cd, #1454 6a55543a, #1455 4fcc5510. Operator may merge exact reviewed heads once green and mergeable. No new changes to published heads without lease, no paid/live calls, activation, self-merge, force push or weakened gates.
+POKE | R | NOW
