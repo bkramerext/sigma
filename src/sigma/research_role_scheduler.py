@@ -112,6 +112,11 @@ def require_admitted_session(
         and execution.lifecycle is None
     ):
         raise ProjectError("Adaptive research requires a trusted funded lifecycle.")
+    if (record.get("obligation_attention") or {}).get("model_curation_enabled") is True:
+        from sigma.research_admitted_curation import RegisteredCurationJobs
+
+        if not isinstance(execution.lifecycle, RegisteredCurationJobs):
+            raise ProjectError("Registered curation budget authority is unavailable.")
     if before_role:
         _require_compiler_checkpoint(record, execution)
     return execution
@@ -228,11 +233,15 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
         or record.get("maximum_input_tokens_per_session") is not None
         or record.get("pending_source_material")
         or settings.get("unlimited_turns")
-        or attention.get("model_curation_enabled")
+        or attention.get("model_curation_enabled") not in {None, False, True}
         or compiler.get("status") not in {None, "disabled", "not_needed", "pending", "completed"}
         or rs.rq_bounded_admission.KEY in record
     ):
         raise ProjectError("This research configuration requires its existing execution path.")
+    if attention.get("model_curation_enabled") is True:
+        from sigma.research_admitted_curation import validate_registered_curation
+
+        validate_registered_curation(record)
     ingress.frozen_optimization_config(record)
     adaptive = record.get("iteration_policy_version") == rs.ADAPTIVE_POLICY_VERSION
     if adaptive:
@@ -867,6 +876,9 @@ def require_saved_role_intent(identity: RoleIdentity, binding: InferenceBinding)
     ):
         raise ProjectError("Research attempt has no current execution authority.")
     _require_compiler_checkpoint(record, execution)
+    from sigma.research_admitted_curation import require_current_curation_proof
+
+    require_current_curation_proof(record)
     if (
         binding.project != identity.project_id
         or binding.operation_id != identity.session_id
@@ -1246,9 +1258,33 @@ async def admitted_role_call(
     if role == "skeptic":
         await rs._complete_pending_python(session_id, path, strategy_id, cycle, state_lock)
     async with rs._portfolio_global_gate(session_id):
-        accepted = await _admitted_role_with_capacity(
-            session_id, path, strategy_id, role, cycle, state_lock, tools
-        )
+        record = rs._read(path, session_id)
+        execution = require_admitted_session(record, path, before_role=True)
+        if (record.get("obligation_attention") or {}).get("model_curation_enabled") is True:
+            from sigma.research_admitted_curation import (
+                RegisteredCurationJobs,
+                registered_curation_scope,
+            )
+
+            jobs = execution.lifecycle
+            if not isinstance(jobs, RegisteredCurationJobs):
+                raise ProjectError("Registered curation budget authority is unavailable.")
+            async with registered_curation_scope(
+                path,
+                session_id,
+                strategy_id,
+                role,
+                cycle,
+                state_lock,
+                jobs=jobs,
+            ):
+                accepted = await _admitted_role_with_capacity(
+                    session_id, path, strategy_id, role, cycle, state_lock, tools
+                )
+        else:
+            accepted = await _admitted_role_with_capacity(
+                session_id, path, strategy_id, role, cycle, state_lock, tools
+            )
     if accepted and role == "investigator":
         await rs._complete_pending_python(session_id, path, strategy_id, cycle, state_lock)
     return accepted
