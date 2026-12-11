@@ -183,6 +183,8 @@ class SelectedProvider:
     model: str
     effort: str
     scope: CatalogScope
+    selection_revision: str = "0"
+    preference_revision: str = "0"
 
 
 async def read_selection(
@@ -201,10 +203,11 @@ async def read_selection(
         if not isinstance(connection_id, str):
             raise TypeError("Invalid effective provider connection.")
     async with fence(session, connection_id) as snapshot:
+        inventory = _inventory(store, session, snapshot)
         if (
             snapshot.owner != session.owner
             or snapshot.session_generation != session.generation
-            or _inventory(store, session, snapshot)["effective_connection_id"] != connection_id
+            or inventory["effective_connection_id"] != connection_id
             or snapshot.scope is None
             or snapshot.scope.owner != session.owner
             or snapshot.scope.connection_id != connection_id
@@ -237,6 +240,8 @@ async def read_selection(
                     preference.model_id,
                     preference.thinking_id,
                     snapshot.scope,
+                    inventory["revision"],
+                    preference.revision,
                 )
         raise ValueError("Saved model preference is unavailable.")
 
