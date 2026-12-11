@@ -454,7 +454,8 @@ async def run(
                 # so the interruption wins before the second section's dispatch.
                 _, template = fast_package(section_count=2)
                 evidence_refs = [
-                    item["id"] for item in package["sources"]
+                    item["id"]
+                    for item in package["sources"]
                     if item["kind"] in {"project", "session"}
                 ]
                 assert evidence_refs and any(ref.startswith("session:") for ref in evidence_refs)
@@ -543,8 +544,12 @@ async def run(
                 assert set(checkpoint["section_dispatches"]) == {"1"}
                 assert checkpoint["provider_calls_total"] == len(paper_bindings) == 2
                 assert checkpoint["plan_attempt"]["attempt_id"] == paper_bindings[0].attempt_id
-                assert checkpoint["section_attempts"]["1"]["attempt_id"] == paper_bindings[1].attempt_id
-                paper_rows = {binding.attempt_id: ledger.rows(binding.attempt_id) for binding in paper_bindings}
+                assert (
+                    checkpoint["section_attempts"]["1"]["attempt_id"] == paper_bindings[1].attempt_id
+                )
+                paper_rows = {
+                    binding.attempt_id: ledger.rows(binding.attempt_id) for binding in paper_bindings
+                }
                 payload = json.loads(project_transfer.export_project(source))
                 decoded = project_transfer.decode_bundle(payload)
                 assert all(b"private-fixture-credential-" not in value for value in decoded.values())
@@ -566,8 +571,13 @@ async def run(
                     db.execute(
                         "INSERT INTO jobs(session_id,workspace_id,project_id,status,process_epoch) "
                         "VALUES (?,?,?,?,?)",
-                        (job, ledger.workspace.workspace_id, recipient_id, "running",
-                         cloud_research._PROCESS_EPOCH),
+                        (
+                            job,
+                            ledger.workspace.workspace_id,
+                            recipient_id,
+                            "running",
+                            cloud_research._PROCESS_EPOCH,
+                        ),
                     )
                 resumed = replace(
                     first, owner="recipient-owner", project=recipient_id,
@@ -583,7 +593,7 @@ async def run(
                 # Use the actual copied frozen package, including rebased
                 # source lineage, not the sender's in-memory package.
                 copied_package = papers._load_frozen_snapshot(
-                    str(recipient), copied["snapshot_sha256"]
+                    str(recipient), copied["snapshot_sha256"], recipient_id
                 )
 
                 async def handle_recipient(request):
