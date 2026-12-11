@@ -277,6 +277,41 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         with cloud_research._transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
 
+    async def test_registered_funded_unknown_hold_on_worker_exit(self):
+        lifecycle = self.registration.research_jobs(self.browser)
+        record = {
+            "id": self.run_id,
+            "idempotency_key": "funded-unknown",
+            "project_id": self.view.project.id,
+            "project_path": self.view.path,
+            "inference_admission_version": research_role_ingress.VERSION,
+            "status": "interrupted",
+        }
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
+        self.assertTrue(lifecycle.prepare_and_claim(self.view.path, record, 1))
+        route = await self.select()
+        lease = await route.authority.resolve(route.binding)
+        await route.authority.before_dispatch(self.wire(route.binding), lease, "claim")
+        with cloud_research._transaction() as db:
+            before = db.execute(
+                "SELECT held_units,token_hold FROM provider_attempts_v1"
+            ).fetchone()
+            self.assertIsNotNone(before)
+        # Save/receipt interruption: no outcome is known and the worker is exiting.
+        lifecycle.finish(self.view.path, record)
+        self.assertEqual(cloud_research.job_status(self.run_id), "interrupted")
+        with cloud_research._transaction() as db:
+            row = db.execute(
+                "SELECT state,held_units,token_hold FROM provider_attempts_v1"
+            ).fetchone()
+            self.assertEqual(tuple(row), ("unknown", *tuple(before)))
+            self.assertEqual(db.execute("SELECT status FROM calls").fetchone()[0], "unknown")
+        self.assertTrue(lifecycle.prepare_and_claim(self.view.path, record, 1))
+        with self.assertRaises(projects.ProjectError):
+            await route.authority.before_dispatch(self.wire(route.binding), lease, "replay")
+        lifecycle.finish(self.view.path, record)
+
     async def test_auto_rejects_changed_reviewed_dispatch_priority(self):
         route = await self.select()
         lease = await route.authority.resolve(route.binding)
