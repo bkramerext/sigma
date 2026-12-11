@@ -1014,8 +1014,15 @@ async def run(
 class RegisteredResearchAcceptance(SponsoredRouteTests):
     async def test_registered_funded_portfolio_accepts_and_settles_roles(self):
         await self.select()
-        path = self.view.path
-        project_id = self.view.project.id
+        view = projects.initialize_project(
+            Path(self.view.path).with_name("funded-math.sigma"),
+            "Funded mathematical acceptance",
+            "A bounded mathematical question",
+            research_mode="mathematical",
+        )
+        project_collaboration.register_owner(view)
+        path = view.path
+        project_id = view.project.id
         strategy = projects.create_strategy(
             path, "Saved approach", "Check the boundary conditions."
         ).project.strategies[0]
@@ -1027,7 +1034,11 @@ class RegisteredResearchAcceptance(SponsoredRouteTests):
             patch.object(rs, "configuration", side_effect=AssertionError("Legacy model")),
         ):
             started = await rs.start_session(
-                path, strategy.id, str(uuid4()), project_id, self.connection,
+                path,
+                strategy.id,
+                str(uuid4()),
+                project_id,
+                self.connection,
                 _admitted_selection=selection,
             )
             run_id = started["id"]
@@ -1055,10 +1066,14 @@ class RegisteredResearchAcceptance(SponsoredRouteTests):
                 binding = prepared.admission.binding
 
                 async def handle(request):
-                    identity = next(row for row in identities if row.attempt_id == binding.attempt_id)
+                    identity = next(
+                        row for row in identities if row.attempt_id == binding.attempt_id
+                    )
                     assert binding.owner == self.owner and binding.connection_id == self.connection
                     assert binding.project == project_id and binding.operation_id == run_id
-                    assert request.headers["Authorization"] == "Bearer fixture-provider-key-123456789"
+                    assert (
+                        request.headers["Authorization"] == "Bearer fixture-provider-key-123456789"
+                    )
                     assert b"fixture-provider-key-123456789" not in request.content
                     record = rs._read(path, run_id)
                     step = next(row for row in record["steps"] if row["id"] == binding.attempt_id)
@@ -1069,7 +1084,9 @@ class RegisteredResearchAcceptance(SponsoredRouteTests):
                             "SELECT * FROM jobs WHERE session_id=?", (run_id,)
                         ).fetchone()
                         assert job is not None and job["status"] == "running"
-                        assert job["workspace_id"] == "workspace" and job["project_id"] == project_id
+                        assert (
+                            job["workspace_id"] == "workspace" and job["project_id"] == project_id
+                        )
                         marker = db.execute(
                             "SELECT * FROM admitted_research_jobs_v1 WHERE session_id=?", (run_id,)
                         ).fetchone()
@@ -1082,6 +1099,20 @@ class RegisteredResearchAcceptance(SponsoredRouteTests):
                         assert detail["job_id"] == run_id and detail["operation_id"] == run_id
                         assert detail["wire_sha"] == hashlib.sha256(request.content).hexdigest()
                         assert detail["wire_bytes"] == len(request.content)
+                        assert detail["workspace_id"] == "workspace"
+                        assert (detail["family"], detail["kind"], detail["funding"]) == (
+                            "openai",
+                            "chatgpt_sponsored",
+                            "sponsored",
+                        )
+                        assert (detail["model"], detail["effort"]) == ("gpt-6.1-sol", "high")
+                        evidence = db.execute(
+                            "SELECT binding_json FROM provider_binding_evidence_v1 "
+                            "WHERE attempt_id=?",
+                            (binding.attempt_id,),
+                        ).fetchone()
+                        assert evidence is not None
+                        assert json.loads(evidence["binding_json"])["owner"] == self.owner
                     physical.append(binding.attempt_id)
                     if identity.role == "skeptic":
                         assert investigation(identity.cycle)["claim"] in request.content.decode()
@@ -1099,16 +1130,38 @@ class RegisteredResearchAcceptance(SponsoredRouteTests):
                 )
 
             with patch.object(research_role_ingress, "dispatch_openai", side_effect=fixture):
-                await scheduler.run_admitted_portfolio(
-                    path, run_id, resolve, lifecycle=lifecycle
-                )
+                await scheduler.run_admitted_portfolio(path, run_id, resolve, lifecycle=lifecycle)
             final = rs._read(path, run_id)
             assert len(final["artifacts"]) == 2, final.get("message")
             assert final["calls_used"] == 4
+            assert final["status"] in {"ended", "completed"}
             assert [row["role"] for row in final["steps"]] == [
-                "investigator", "skeptic", "investigator", "skeptic"
+                "investigator",
+                "skeptic",
+                "investigator",
+                "skeptic",
             ]
             assert all(row["status"] == "completed" for row in final["steps"])
+            for cycle, artifact in enumerate(final["artifacts"], 1):
+                investigator_step, skeptic_step = final["steps"][2 * (cycle - 1) : 2 * cycle]
+                assert artifact["project_id"] == project_id and artifact["session_id"] == run_id
+                assert artifact["strategy_id"] == strategy.id
+                assert artifact["strategy_cycle"] == cycle
+                assert artifact["claim_or_question"] == investigation(cycle)["claim"]
+                assert artifact["method"] == investigation(cycle)["method"]
+                assert artifact["skeptic_response"] == skeptic(cycle)["response"]
+                assert artifact["investigator_output"] == investigator_step["output"]
+                assert artifact["skeptic_output"] == skeptic_step["output"]
+                assert investigator_step["strategy_id"] == skeptic_step["strategy_id"] == strategy.id
+                assert investigator_step["cycle"] == skeptic_step["cycle"] == cycle
+            for step, binding in zip(final["steps"], bindings, strict=True):
+                assert step["provenance"] == {
+                    "provider": "openai",
+                    "model": "gpt-6.1-sol",
+                    "reasoning_effort": "high",
+                    "attempt_id": binding.attempt_id,
+                }
+                assert step["inference_observation"]["receipt_state"] == "terminal"
             assert physical == [binding.attempt_id for binding in bindings]
             assert len(set(physical)) == 4
             assert cloud_research.job_status(run_id) == "terminal"
@@ -1127,7 +1180,25 @@ class RegisteredResearchAcceptance(SponsoredRouteTests):
                     assert call is not None and call["status"] == "usage_estimated"
                     assert call["session_id"] == run_id and call["workspace_id"] == "workspace"
                     assert call["amount_usd"] == 1052000 / cloud_research.USD_UNITS
-                assert db.execute("SELECT COUNT(*) FROM calls").fetchone()[0] == 4
+                    assert call["token_reservation"] == 200
+                    assert (call["input_tokens"], call["output_tokens"]) == (120, 80)
+                    receipts = db.execute(
+                        "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=?",
+                        (binding.attempt_id,),
+                    ).fetchall()
+                    assert len(receipts) == 1
+                    receipt = receipts[0]
+                    assert receipt["state"] == "terminal" and receipt["invalid"] == 0
+                    assert receipt["digest"] == detail["receipt_digest"]
+                    assert (receipt["input_tokens"], receipt["output_tokens"]) == (120, 80)
+                    assert receipt["cached_input_tokens"] == 20
+                for table in (
+                    "provider_attempts_v1",
+                    "provider_binding_evidence_v1",
+                    "provider_receipt_evidence_v1",
+                    "calls",
+                ):
+                    assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 4
             for binding in bindings:
                 assert historical_binding(binding.attempt_id) == binding
 
@@ -1328,8 +1399,12 @@ if __name__ == "__main__":
     asyncio.run(run(orchestrate=True))
     suite = unittest.TestSuite(
         [
-            RegisteredResearchAcceptance("test_registered_funded_portfolio_accepts_and_settles_roles"),
-            RegisteredPaperAcceptance("test_registered_paper_attempts_have_durable_distinct_receipts"),
+            RegisteredResearchAcceptance(
+                "test_registered_funded_portfolio_accepts_and_settles_roles"
+            ),
+            RegisteredPaperAcceptance(
+                "test_registered_paper_attempts_have_durable_distinct_receipts"
+            ),
         ]
     )
     if not unittest.TextTestRunner().run(suite).wasSuccessful():
