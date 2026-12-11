@@ -713,9 +713,9 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 rescored["provider_attempt"],
                 paper_inference.PaperAttempt.from_binding(manual_binding).metadata(),
             )
-            self.assertEqual(
-                paper_scores._read_attempt(path, result["paper_id"])["attempt_id"], operations[0]
-            )
+            saved_score_attempt = paper_scores._read_attempt(path, result["paper_id"])
+            assert saved_score_attempt is not None
+            self.assertEqual(saved_score_attempt["attempt_id"], operations[0])
             manual_authority.before_dispatch.assert_awaited_once()
             manual_authority.finish.assert_awaited_once()
 
