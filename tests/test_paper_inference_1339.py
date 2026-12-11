@@ -416,6 +416,174 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
+    async def test_generation_preflight_uses_selected_connection_without_legacy_auth(self):
+        choice = paper_inference.PaperSelection(
+            "project", "new", "vertex", VERTEX.model, VERTEX.effort
+        )
+        view = SimpleNamespace(project=SimpleNamespace(id="project"))
+        resolver = AsyncMock(return_value=choice)
+        route = AsyncMock()
+        with (
+            paper_inference.use_selection(resolver),
+            paper_inference.use_route(route),
+            patch("sigma.papers.auth_context", side_effect=AssertionError("legacy auth")),
+            patch("sigma.papers.configuration", side_effect=AssertionError("legacy config")),
+        ):
+            auth, config = await papers._paper_generation_preflight("/project", view)
+            self.assertEqual(auth["identity"], "new")
+            self.assertEqual(auth["family"], "vertex")
+            self.assertNotIn("token", auth)
+            self.assertEqual(config["model"], VERTEX.model)
+            route.assert_not_awaited()
+        with paper_inference.use_selection(resolver):
+            with self.assertRaisesRegex(ProjectError, "admission unavailable"):
+                await papers._paper_generation_preflight("/project", view)
+            with self.assertRaisesRegex(ProjectError, "admission unavailable"):
+                await paper_inference.route_for("project", "/project", "sigma_research_paper")
+
+    async def test_public_paper_resume_changes_provider_without_reauthoring(self):
+        from papers_part1 import draft, mock_pdf_inspection
+
+        from sigma.projects import initialize_project
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "provider-restart.sigma")
+            project_id = initialize_project(path, "Provider restart", "Preserve evidence.").project.id
+            authored = draft(ref=f"project:{project_id}")
+            old_binding = replace(OPENAI, project=project_id)
+            new_binding = replace(VERTEX, project=project_id)
+            old_authority = AsyncMock()
+            new_authority = AsyncMock()
+            old_authority.resolve.return_value = CredentialLease(
+                old_binding, {"mode": "api_key", "status": "connected", "token": "synthetic"}
+            )
+            new_authority.resolve.return_value = CredentialLease(
+                new_binding, {"access_token": "synthetic"}
+            )
+
+            async def old_transport(_request):
+                return httpx.Response(
+                    200,
+                    json={
+                        "model": old_binding.model,
+                        "status": "completed",
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [
+                                    {"type": "output_text", "text": authored.model_dump_json()}
+                                ],
+                            }
+                        ],
+                        "usage": {"input_tokens": 100, "output_tokens": 50},
+                    },
+                )
+
+            async def new_transport(_request):
+                return httpx2.Response(
+                    200,
+                    json={
+                        "responseId": "synthetic",
+                        "modelVersion": new_binding.model,
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": '{"corrections":[]}'}],
+                                },
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 100,
+                            "candidatesTokenCount": 20,
+                            "totalTokenCount": 120,
+                        },
+                    },
+                )
+
+            old_route = paper_inference.PaperRoute(
+                old_binding, old_authority, openai_transport=httpx.MockTransport(old_transport)
+            )
+            new_route = paper_inference.PaperRoute(
+                new_binding,
+                new_authority,
+                CAPABILITY,
+                vertex_transport=httpx2.MockTransport(new_transport),
+            )
+            selected = old_binding
+
+            async def selection(candidate_id, candidate_path):
+                self.assertEqual((candidate_id, candidate_path), (project_id, path))
+                return paper_inference.PaperSelection(
+                    project_id,
+                    selected.connection_id,
+                    selected.family,
+                    selected.model,
+                    selected.effort,
+                )
+
+            async def route(candidate_id, candidate_path, schema):
+                self.assertEqual((candidate_id, candidate_path), (project_id, path))
+                if selected is old_binding:
+                    self.assertEqual(schema, "sigma_research_paper")
+                    return old_route
+                self.assertEqual(schema, "sigma_tex_proofread_patches")
+                return new_route
+
+            async def stop_after_authoring(event):
+                if event["stage"] == "validation":
+                    raise ProjectError("fixture interruption after saved authoring")
+
+            with (
+                paper_inference.use_selection(selection),
+                paper_inference.use_route(route),
+                patch("sigma.papers.auth_context", side_effect=AssertionError("legacy auth")),
+                patch("sigma.papers.configuration", side_effect=AssertionError("legacy config")),
+                patch("sigma.papers.login_activity.require_execution_access"),
+                patch.object(
+                    papers.paper_writing_sources,
+                    "select",
+                    new=AsyncMock(return_value=([], "unavailable")),
+                ),
+                patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+                mock_pdf_inspection(),
+            ):
+                with self.assertRaisesRegex(ProjectError, "fixture interruption"):
+                    await papers.generate(
+                        path,
+                        old_binding.connection_id,
+                        project_id,
+                        progress=stop_after_authoring,
+                        automatically_score_paper=False,
+                        editorial_attention="none",
+                    )
+                saved = papers._load_work(path)
+                assert saved is not None
+                self.assertEqual(saved["one_shot_attempt"]["provider"], "openai")
+                self.assertEqual(saved["provider_calls"], 1)
+                old_authority.before_dispatch.assert_awaited_once()
+                selected = new_binding
+                result = await papers.generate(
+                    path,
+                    new_binding.connection_id,
+                    project_id,
+                    automatically_score_paper=False,
+                    editorial_attention="none",
+                )
+
+            record = papers.get_paper(path, result["paper_id"])
+            generation = record["generation"]
+            self.assertEqual(generation["one_shot_attempt"], saved["one_shot_attempt"])
+            self.assertTrue(generation["proofreading_completed_attempts"])
+            self.assertEqual(
+                {a["provider"] for a in generation["proofreading_completed_attempts"].values()},
+                {"vertex"},
+            )
+            old_authority.before_dispatch.assert_awaited_once()
+            self.assertGreater(new_authority.before_dispatch.await_count, 0)
+            self.assertIsNone(papers._load_work(path))
+
     async def test_installed_resolver_fails_closed(self):
         resolver = AsyncMock(side_effect=ProjectError("admission denied"))
         with (

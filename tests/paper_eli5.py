@@ -80,10 +80,17 @@ def test_eli5_persists_in_paper_record_and_reuses_cache() -> None:
             b"%PDF-test-fixture",
         )
         record = papers._read_one(str(path), paper_id)
-        saved = paper_eli5._save(str(path), paper_id, record["pdf_sha256"], explanation())
+        attempt = {
+            "provider": "vertex",
+            "model": "fixture-gemini",
+            "effort": "high",
+            "attempt_id": "explain-attempt",
+        }
+        saved = paper_eli5._save(str(path), paper_id, record["pdf_sha256"], explanation(), attempt)
         assert saved == explanation()
         updated = papers._read_one(str(path), paper_id)
         assert paper_eli5.cached(updated) == explanation()
+        assert updated["eli5"]["provider_attempt"] == attempt
         with patch("sigma.papers.get_paper", return_value=updated):
             result = asyncio.run(
                 paper_eli5.explain(str(path), paper_id, "not-needed", view.project.id)
