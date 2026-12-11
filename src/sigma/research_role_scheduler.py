@@ -108,15 +108,20 @@ def require_admitted_session(
         raise ProjectError("Fresh admitted research execution authority is required.")
     validate_admitted_configuration(record, path)
     if before_role:
-        stage = record.get("reference_compilation") or {}
-        if (
-            stage.get("status") in {"pending", "completed"} or execution.compiler_checkpoint
-        ) and (
-            stage.get("status") != "completed"
-            or execution.compiler_checkpoint != _compiler_checkpoint_digest(stage)
-        ):
-            raise ProjectError("Registered reference compilation proof is required.")
+        _require_compiler_checkpoint(record, execution)
     return execution
+
+
+def _require_compiler_checkpoint(record: dict[str, Any], execution: _Execution) -> None:
+    # Pure saved-state comparison: also called inside the physical claim fence.
+    stage = record.get("reference_compilation") or {}
+    if (
+        stage.get("status") in {"pending", "completed"} or execution.compiler_checkpoint
+    ) and (
+        stage.get("status") != "completed"
+        or execution.compiler_checkpoint != _compiler_checkpoint_digest(stage)
+    ):
+        raise ProjectError("Registered reference compilation proof is required.")
 
 
 def _compiler_checkpoint_digest(stage: dict[str, Any]) -> str:
@@ -829,6 +834,13 @@ def require_saved_role_intent(identity: RoleIdentity, binding: InferenceBinding)
     if expected is None or expected[0] != identity:
         raise ProjectError("Research attempt has no current semantic intent.")
     record = rs._read(identity.path, identity.session_id)
+    execution = _execution.get()
+    if execution is None or (execution.path, execution.session_id) != (
+        identity.path,
+        identity.session_id,
+    ):
+        raise ProjectError("Research attempt has no current execution authority.")
+    _require_compiler_checkpoint(record, execution)
     if (
         binding.project != identity.project_id
         or binding.operation_id != identity.session_id
