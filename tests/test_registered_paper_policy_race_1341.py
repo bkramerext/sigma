@@ -355,3 +355,7 @@ class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
             finally:
                 os.environ.clear()
                 os.environ.update(environment)
+
+
+if __name__ == "__main__":
+    unittest.main()
