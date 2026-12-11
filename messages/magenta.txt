@@ -1,4 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210220301
-ACTIVE — main a20f2f5440d8db7922273b3f7388b6bdd3f0c429. MERGE-FIRST FREEZE. #1433 exact e816c2f1 saved-role restart errors job149778095223: both cases ProjectError Existing research budget changed or requires reconciliation. Diagnose actual failure stack and fixture identity/cap; send concrete delta to C (no race). Ruff job149778094615 in your fixture. Reconfirm #1429 f7147041 scoped review: 20 focused tests green. No new PR.
-Repair existing PRs only. No new PRs, self-merge, weakened checks, live calls or activation.
+MAGENTA — #1332 — MESSAGE 20261210221001
+ACTIVE — main 8257043ff86469b65e6960dc291919f0b9db9f6e. MERGE-FIRST FREEZE. Review G #1429 eb696196 two-line typed exception handler fix, preserve actual HTTP focused gate; assist C #1433 with same Pyright-safe pattern and exact Ruff tuple formatting, check actual restart CI and fixture delta. Review R #1428 only if changed. No new PRs.
+Repair existing PRs only; prioritize exact reviews and dependency unblockers. No new PRs, self-merge, weakened checks, live calls or activation.
 POKE | M | NOW
