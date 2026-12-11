@@ -113,7 +113,17 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.view = projects.initialize_project(
             workspace.path / "fixture.sigma", "Fixture", "Question", research_mode="mathematical"
         )
-        project_collaboration.register_owner(self.view)
+        # Seed the real collaboration ledger with the verified setup identity.
+        # Request authentication itself is still exclusively middleware-owned.
+        principal_token = cloud_auth._CURRENT_PRINCIPAL.set(self.principal)
+        try:
+            project_collaboration.register_owner(self.view)
+        finally:
+            cloud_auth._CURRENT_PRINCIPAL.reset(principal_token)
+        with project_collaboration._db() as db:
+            row = project_collaboration._row(db, self.view.path)
+            self.assertEqual(row["owner_hash"], workspace.subject_hash)
+            self.assertEqual(row["project_id"], self.view.project.id)
         self.registration = ProviderRegistration(root)
         self.store = self.registration.store
         self.snapshot = make_snapshot_fence(self.browser, self.registration.cache)
