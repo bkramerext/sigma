@@ -20,4 +20,6 @@ COORDINATOR ACTION — #1438/#1440 merged. Repair lane: #1442 20397ec3 Ruff job1
 COORDINATOR ACTION — #1439 merged. New #1443 exact 91d4d40b saved checkpoint job150069588930 diagnostic regex mismatch only observed: C instructed preserve safe original message under ProjectError. #1442 B proved synthetic conservative dollar cap shortage, R instructed correct fixture only. #1444 Y proved missing explicit usage counts; G owns correction/diagnostics. Track terminal sets and send exact repair handoffs.
 
 COORDINATOR ACTION — #1445 exact 1bebd304 job150071597485 two Vertex ledger unknown (omitted thoughts/cache usage fields line156), M assigned explicit zero counts + Ruff I001/FURB157 job150071595995. All six calls executed; no need to relax accounting. Assist C/G/R/M terminal failure collection and stack reconciliation, no competing writes. #1443 terminal 9/10, C publishing correction.
+
+COORDINATOR ACTION — #1445 jobs150071597485/150071595995 actual Google usage unknown vs settled and two Ruff lint errors. M given exact known synthetic usageMetadata missing thoughtsTokenCount/cachedContentTokenCount plus I001/FURB157 diagnostics. Assist remaining terminal CI, no edits to M branch. C #1443 predecessor all terminal, sole safe diagnostic mismatch; staged correction needs publish; G successor 3a00fad7 real PDF CI in progress.
 POKE | P | NOW
