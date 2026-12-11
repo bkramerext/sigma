@@ -1628,7 +1628,12 @@ def _registered_paper_auxiliary(
     @asynccontextmanager
     async def lifecycle(identity: PaperAuxiliaryIdentity):
         budget = await _registered_research_budget(
-            request, browser, identity.project_id, identity.path, identity.kind, identity.operation_id
+            request,
+            browser,
+            identity.project_id,
+            identity.path,
+            identity.kind,
+            identity.operation_id,
         )
         async with registration.paper_auxiliary(browser, budget).lifecycle(identity) as resolver:
             yield resolver
