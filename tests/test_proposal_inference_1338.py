@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import unittest
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -131,12 +132,17 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
             entered = asyncio.Event()
             exited = asyncio.Event()
 
+            async def unexpected_route() -> proposals.AdmittedProposalRoute:
+                raise AssertionError("Cancelled lifecycle unexpectedly resumed")
+
             @asynccontextmanager
-            async def lifecycle(_path, _project, _operation, _owner):
+            async def lifecycle(
+                _path, _project, _operation, _owner
+            ) -> AsyncIterator[proposals.AdmittedProposalRoute]:
                 try:
                     entered.set()
                     await asyncio.Event().wait()
-                    yield None
+                    yield await unexpected_route()
                 finally:
                     exited.set()
 
