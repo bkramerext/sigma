@@ -212,6 +212,9 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         ]
         native = NativeContinuation(old.native_scope(), tuple(semantic_messages(turns)))
 
+        concurrently_entered = set()
+        both_entered = asyncio.Event()
+
         async def replay(binding, capability, token):
             self.assertIsNone(native.for_attempt(binding))
             authority = AsyncMock()
@@ -224,6 +227,10 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("old-fixture-secret", request.content.decode())
                 self.assertNotIn("old-openai-account", request.content.decode())
                 self.assertEqual(request.content, authority.before_dispatch.await_args.args[0].body)
+                concurrently_entered.add(binding.connection_id)
+                if len(concurrently_entered) == 2:
+                    both_entered.set()
+                await asyncio.wait_for(both_entered.wait(), 2)
                 return httpx2.Response(
                     200,
                     json={
@@ -263,7 +270,6 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(authority.finish.await_args.args[1].state, "terminal")
             return authority.finish.await_args.args[1]
 
-        first = await replay(BINDING, CAPABILITY, "first-vertex-fixture-secret")
         second_binding = replace(
             BINDING,
             connection_id="another-connection",
@@ -275,11 +281,15 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         vertex_native = NativeContinuation(BINDING.native_scope(), tuple(semantic_messages(turns)))
         self.assertIsNone(vertex_native.for_attempt(second_binding))
         self.assertIsNotNone(vertex_native.for_attempt(replace(BINDING, attempt_id="next-attempt")))
-        second = await replay(
-            second_binding,
-            replace(CAPABILITY, connection_id=second_binding.connection_id),
-            "second-vertex-fixture-secret",
+        first, second = await asyncio.gather(
+            replay(BINDING, CAPABILITY, "first-vertex-fixture-secret"),
+            replay(
+                second_binding,
+                replace(CAPABILITY, connection_id=second_binding.connection_id),
+                "second-vertex-fixture-secret",
+            ),
         )
+        self.assertEqual(concurrently_entered, {BINDING.connection_id, second_binding.connection_id})
         self.assertEqual(first.usage.output_tokens, 5)
         self.assertEqual(second.usage.output_tokens, 5)
         self.assertEqual(old_receipt.usage.output_tokens, 9)
@@ -378,6 +388,43 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.last_receipt.usage.output_tokens, 40)
         self.assertEqual(self.last_receipt.usage.cached_input_tokens, 0)
         self.assertEqual(self.last_receipt.usage.reasoning_output_tokens, 10)
+
+    async def test_provider_compressed_reply_denied_before_read(self):
+        import gzip
+
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, {"access_token": "synthetic"})
+        events = []
+        compressed = gzip.compress(b"x" * 100_000)
+
+        class CompressedReply(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                events.append("read")
+                yield compressed
+
+            async def aclose(self):
+                events.append("closed")
+
+        async def handle(request):
+            self.assertEqual(request.headers["accept-encoding"], "identity")
+            return httpx2.Response(
+                200, headers={"content-encoding": "gzip"}, stream=CompressedReply()
+            )
+
+        with self.assertRaisesRegex(ProjectError, "Unexpected Vertex response encoding"):
+            await dispatch_vertex(
+                BINDING,
+                capability=CAPABILITY,
+                messages=semantic_messages(HISTORY),
+                schema=Answer,
+                limits=LIMITS,
+                authority=authority,
+                stream=True,
+                transport=httpx2.MockTransport(handle),
+            )
+        self.assertEqual(events, ["closed"])
+        authority.finish.assert_awaited_once()
+        self.assertEqual(authority.finish.await_args.args[1].state, "unknown")
 
     async def test_stream_missing_terminal(self):
         with self.assertRaises(ProjectError):
