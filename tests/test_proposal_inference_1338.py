@@ -22,6 +22,110 @@ from sigma.projects import ProjectError, create_strategy, initialize_project, in
 
 
 class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_registered_cancellation_is_project_and_owner_scoped(self):
+        with TemporaryDirectory() as directory:
+            first = initialize_project(
+                Path(directory) / "first.sigma", "First project", "Find an approach"
+            )
+            second = initialize_project(
+                Path(directory) / "second.sigma", "Second project", "Find another approach"
+            )
+            request_id = str(uuid4())
+            first_entered = asyncio.Event()
+            second_entered = asyncio.Event()
+
+            async def unexpected_route() -> proposals.AdmittedProposalRoute:
+                raise AssertionError("Cancelled lifecycle unexpectedly resumed")
+
+            @asynccontextmanager
+            async def lifecycle(
+                path, _project, _operation, _owner
+            ) -> AsyncIterator[proposals.AdmittedProposalRoute]:
+                entered = first_entered if path == first.path else second_entered
+                entered.set()
+                await asyncio.Event().wait()
+                yield await unexpected_route()
+
+            first_task = asyncio.create_task(
+                proposals.run_admitted_strategy_inference(
+                    first.path, first.project.id, request_id, lifecycle
+                )
+            )
+            second_task = None
+            try:
+                await asyncio.wait_for(first_entered.wait(), timeout=5)
+                missing = await proposals.cancel_admitted_inference(
+                    second.path, second.project.id, request_id
+                )
+                self.assertEqual(missing, {"status": "not_found"})
+                self.assertFalse(first_task.done())
+                self.assertNotIn(proposals._request_key(request_id), proposals._cancelled_requests)
+                second_task = asyncio.create_task(
+                    proposals.run_admitted_strategy_inference(
+                        second.path, second.project.id, request_id, lifecycle
+                    )
+                )
+                await asyncio.wait_for(second_entered.wait(), timeout=5)
+                with self.assertRaisesRegex(ProjectError, "already being processed"):
+                    await proposals.run_admitted_strategy_inference(
+                        first.path, first.project.id, request_id, lifecycle
+                    )
+                stopped = await proposals.cancel_admitted_inference(
+                    second.path, second.project.id, request_id
+                )
+                self.assertEqual(stopped["status"], "cancelled")
+                with self.assertRaises(asyncio.CancelledError):
+                    await second_task
+                self.assertFalse(first_task.done())
+                self.assertEqual(
+                    proposals.inference_status(first.path, first.project.id, request_id)["status"],
+                    "reserved",
+                )
+                await proposals.cancel_admitted_inference(first.path, first.project.id, request_id)
+                with self.assertRaises(asyncio.CancelledError):
+                    await first_task
+            finally:
+                tasks = [first_task] if second_task is None else [first_task, second_task]
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def test_registered_cancellation_never_adopts_legacy_request(self):
+        with TemporaryDirectory() as directory:
+            view = initialize_project(
+                Path(directory) / "project.sigma", "Inference project", "Find an approach"
+            )
+            request_id = str(uuid4())
+            task = asyncio.create_task(asyncio.Event().wait())
+            proposals.register_request(request_id, task)
+            try:
+                missing = await proposals.cancel_admitted_inference(
+                    view.path, view.project.id, request_id
+                )
+                self.assertEqual(missing, {"status": "not_found"})
+                self.assertFalse(task.done())
+                proposals.begin_inference(
+                    view.path, view.project.id, request_id, "legacy-account", "api_key"
+                )
+                with self.assertRaisesRegex(ProjectError, "cancellation identity changed"):
+                    await proposals.cancel_admitted_inference(
+                        view.path, view.project.id, request_id
+                    )
+                self.assertFalse(task.done())
+                self.assertEqual(
+                    proposals.inference_status(view.path, view.project.id, request_id)["status"],
+                    "reserved",
+                )
+                legacy = await proposals.cancel_inference(view.path, view.project.id, request_id)
+                self.assertEqual(legacy["status"], "cancelled")
+                self.assertTrue(task.cancelled())
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                proposals.unregister_request(request_id, task)
+
     async def test_logical_mutation_lifecycle_skips_terminal_replay(self):
         with TemporaryDirectory() as directory:
             view = initialize_project(
