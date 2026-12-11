@@ -204,7 +204,7 @@ async def claim_funded_execution(path: str, session_id: str) -> bool:
         await asyncio.sleep(0.5)
 
 
-async def finish_funded_execution(path: str, session_id: str) -> None:
+def finish_funded_execution(path: str, session_id: str) -> None:
     """Settle the owned job before releasing the OS worker lock.
 
     A failed ledger transition retains its durable reservation. This does
@@ -218,10 +218,11 @@ async def finish_funded_execution(path: str, session_id: str) -> None:
         or execution.lifecycle is None
     ):
         return
-    async with rs._session_state_lock(session_id):
-        with project_write_lock(path):
-            record = rs._read(path, session_id)
-            execution.lifecycle.finish(path, record)
+    # No await: a cancelled worker must still release its OS lock. The
+    # project lock serializes the read with Stop/Pause in other processes.
+    with project_write_lock(path):
+        record = rs._read(path, session_id)
+        execution.lifecycle.finish(path, record)
 
 
 async def prepare_admitted_resume(path: str, session_id: str) -> dict[str, Any]:
