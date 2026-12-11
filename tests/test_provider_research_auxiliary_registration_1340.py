@@ -1,6 +1,7 @@
 """Actual registered research auxiliary authority; offline claim and receipt only."""
 
 import unittest
+from dataclasses import replace
 from decimal import Decimal
 from uuid import uuid4
 
@@ -16,6 +17,10 @@ from sigma.provider_research_auxiliary import (
     research_auxiliary_scope,
 )
 from sigma.provider_resolver import AttemptRequest
+from sigma.provider_settlement_proof import (
+    read_research_auxiliary_settlement,
+    read_research_settlement,
+)
 
 
 class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
@@ -142,6 +147,93 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
                 ).fetchone()[0],
                 3,
             )
+
+    async def test_closed_auxiliary_receipt_proof_is_not_role_proof(self):
+        budget, jobs, record = await self._prepare()
+        intent = self._intent("compiler-proof")
+
+        def verify():
+            return None
+
+        def lifecycle(task):
+            return self.registration.research_auxiliary_lifecycle(
+                self.browser, budget, task, verify_checkpoint=verify
+            )
+
+        async with lifecycle(intent) as route:
+            binding = route.binding
+            wire = self.wire(binding)
+            lease = await route.authority.resolve(binding)
+            await route.authority.before_dispatch(wire, lease, "compiler-claim")
+            receipt = AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0), 200)
+            await route.authority.finish(binding, receipt, "compiler-claim")
+            kwargs = {
+                "claim_id": "compiler-claim",
+                "wire_sha256": wire.body_sha256,
+                "family": binding.family,
+                "model": binding.model,
+                "effort": binding.effort,
+                "budget": budget.auxiliary_budget(),
+            }
+            self.assertIsNone(read_research_auxiliary_settlement(intent, **kwargs))
+        before = self._ledger_snapshot()
+        proof = read_research_auxiliary_settlement(intent, **kwargs)
+        assert proof is not None
+        self.assertEqual(proof.usage, receipt.usage)
+        self.assertEqual(proof.funding, binding.funding)
+        self.assertEqual(proof.claim_id, "compiler-claim")
+        self.assertIsNone(
+            read_research_settlement(
+                path=intent.path,
+                project_id=intent.project_id,
+                session_id=intent.session_id,
+                attempt_id=intent.attempt_id,
+                **kwargs,
+            )
+        )
+        for other in (
+            replace(intent, task_id="other-task"),
+            replace(intent, purpose="obligation_curation"),
+            replace(intent, context_sha256="b" * 64),
+            replace(intent, attempt_id=uuid4().hex),
+            replace(intent, session_id="other-session"),
+            replace(intent, project_id="other-project"),
+        ):
+            with self.subTest(other=other):
+                self.assertIsNone(read_research_auxiliary_settlement(other, **kwargs))
+        self.assertIsNone(
+            read_research_auxiliary_settlement(
+                intent, **{**kwargs, "claim_id": "different-claim"}
+            )
+        )
+        self.assertIsNone(
+            read_research_auxiliary_settlement(
+                intent,
+                **{**kwargs, "budget": replace(budget, call_limit=5).auxiliary_budget()},
+            )
+        )
+        self.assertEqual(self._ledger_snapshot(), before)
+
+        unknown = self._intent("unknown-proof")
+        async with lifecycle(unknown) as route:
+            binding = route.binding
+            wire = self.wire(binding)
+            lease = await route.authority.resolve(binding)
+            await route.authority.before_dispatch(wire, lease, "unknown-claim")
+        unknown_kwargs = {
+            **kwargs,
+            "claim_id": "unknown-claim",
+            "wire_sha256": wire.body_sha256,
+            "family": binding.family,
+            "model": binding.model,
+            "effort": binding.effort,
+        }
+        retained = self._ledger_snapshot()
+        self.assertIsNone(read_research_auxiliary_settlement(unknown, **unknown_kwargs))
+        self.assertEqual(self._ledger_snapshot(), retained)
+        jobs.finish(self.view.path, record)
+        self.assertEqual(read_research_auxiliary_settlement(intent, **kwargs), proof)
+        self.assertIsNone(read_research_auxiliary_settlement(unknown, **unknown_kwargs))
 
     async def test_worker_exit_closes_orphan_and_preserves_unknown(self):
         budget, jobs, record = await self._prepare()
