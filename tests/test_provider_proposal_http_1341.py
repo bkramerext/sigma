@@ -76,9 +76,7 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.principal = cloud_auth.resolve_session(self.raw)
         assert self.principal is not None
         for target, name, value in (
-            (cloud_auth, "current_principal", self.principal),
             (cloud_workspaces, "storage_root", root),
-            (cloud_auth, "_raw_session", self.raw),
             (api, "_PROVIDER_RELEASE_READY", True),
         ):
             fixture = patch.object(target, name, return_value=value)
@@ -90,6 +88,11 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
         workspace = cloud_workspaces.current()
         assert workspace is not None
         self.workspace_id = workspace.workspace_id
+        workspace_fixture = patch.object(
+            cloud_workspaces, "workspace_for_subject", return_value=workspace
+        )
+        workspace_fixture.start()
+        self.addCleanup(workspace_fixture.stop)
         key = hashlib.sha256(
             ("api_key" + os.environ["SIGMA_CLOUD_OPENAI_API_KEY"]).encode()
         ).hexdigest()
@@ -145,10 +148,7 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.application.state.provider_registration = self.registration
         self.application.state.provider_registration_enabled = True
 
-        @self.application.middleware("http")
-        async def verified_request(request, call_next):
-            request.state.cloud_principal = cloud_auth.resolve_session(self.raw)
-            return await call_next(request)
+        self.application.middleware("http")(cloud_auth.middleware)
 
     def payload(self, request_id):
         return {
@@ -226,9 +226,18 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
             ),
         ):
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=self.application), base_url="http://test"
+                transport=httpx.ASGITransport(app=self.application),
+                base_url="http://localhost:9999",
+                cookies={"sigma_session": self.raw},
+                headers={"Origin": "http://localhost:9999"},
             ) as client:
                 url = "/api/projects/strategy-inference"
+                denied = await client.post(
+                    url, json=self.payload(request_id), headers={"Origin": "https://invalid.example"}
+                )
+                self.assertEqual(denied.status_code, 403, denied.text)
+                self.assertEqual(calls, [])
+                self.assertEqual(sends, [])
                 accepted = await client.post(url, json=self.payload(request_id))
                 self.assertEqual(accepted.status_code, 200, accepted.text)
                 self.assertEqual(accepted.json()["inference_status"], "completed")
