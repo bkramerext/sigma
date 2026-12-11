@@ -782,6 +782,23 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                     closed.append(identity.operation_id)
 
             selected = explain_binding
+
+            @asynccontextmanager
+            async def clean_failure(identity):
+                paper_inference.require_auxiliary_intent(identity)
+                raise ProjectError("fixture pre-wire denial")
+                yield explain_route
+
+            unavailable = paper_inference.PaperAuxiliaryAdmission(selection, clean_failure)
+            with self.assertRaisesRegex(ProjectError, "fixture pre-wire denial"):
+                await paper_eli5.explain(
+                    path,
+                    result["paper_id"],
+                    explain_binding.connection_id,
+                    project_id,
+                    auxiliary=unavailable,
+                )
+            self.assertEqual(len(operations), 1)
             auxiliary = paper_inference.PaperAuxiliaryAdmission(selection, explain_lifecycle)
             with (
                 patch("sigma.openai_connection.auth_context", side_effect=AssertionError),
