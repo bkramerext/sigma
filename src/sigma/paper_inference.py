@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import httpx2
@@ -126,6 +126,138 @@ def use_route(resolver: Resolver) -> Iterator[None]:
         yield
     finally:
         _resolver.reset(token)
+
+
+@dataclass(frozen=True)
+class PaperAuxiliaryIdentity:
+    """An immutable PDF operation, never a generation run or a payer identity."""
+
+    kind: Literal["score", "eli5"]
+    project_id: str
+    path: str
+    paper_id: str
+    pdf_sha256: str
+    operation_id: str
+
+
+def require_auxiliary_intent(identity: PaperAuxiliaryIdentity) -> None:
+    """Recheck the domain's durable operation marker under the caller's project fence."""
+    from sigma import paper_eli5, paper_scores, papers
+
+    record = papers._read_one(identity.path, identity.paper_id)
+    if (
+        record.get("project_id") != identity.project_id
+        or record.get("pdf_sha256") != identity.pdf_sha256
+        or not papers._valid_pdf_file(identity.path, record)
+    ):
+        raise ProjectError("Paper auxiliary artifact changed.")
+    if identity.kind == "eli5":
+        paper_eli5.require_auxiliary_intent(identity)
+        if paper_eli5.cached(record) is not None:
+            raise ProjectError("Paper explanation is already saved.")
+    elif identity.kind == "score":
+        attempt = paper_scores._read_attempt(identity.path, identity.paper_id)
+        if (
+            attempt is None
+            or attempt.get("project_id") != identity.project_id
+            or attempt.get("pdf_sha256") != identity.pdf_sha256
+            or attempt.get("attempt_id") != identity.operation_id
+            or attempt.get("status") != "started"
+            or attempt.get("rubric_version") != paper_scores.RUBRIC_VERSION
+        ):
+            raise ProjectError("Paper scoring intent changed.")
+    else:
+        raise ProjectError("Paper auxiliary operation unavailable.")
+
+
+AuxiliaryLifecycle = Callable[[PaperAuxiliaryIdentity], AbstractAsyncContextManager[Resolver]]
+
+
+@dataclass(frozen=True)
+class PaperAuxiliaryAdmission:
+    """Server-owned selection and lifecycle installed by the actual task owner."""
+
+    selection: SelectionResolver
+    lifecycle: AuxiliaryLifecycle
+
+    async def preflight(
+        self, project_id: str, path: str, expected_binding: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        with use_selection(self.selection):
+            selected = await selection_for(project_id, path)
+        if selected is None or selected.connection_id != expected_binding:
+            raise ProjectError("AI connection changed. Reopen the paper and retry.")
+        return {
+            "identity": selected.connection_id,
+            "mode": "admitted",
+            "family": selected.family,
+        }, {
+            "available": True,
+            "binding": selected.connection_id,
+            "model": selected.model,
+            "reasoning_effort": selected.effort,
+        }
+
+    @asynccontextmanager
+    async def scope(self, identity: PaperAuxiliaryIdentity, expected_binding: str):
+        async with self.lifecycle(identity) as resolve:
+            async def exact_route(
+                project_id: str | None, path: str | None, schema: str
+            ) -> PaperRoute:
+                expected_schema = (
+                    "sigma_paper_score_v4" if identity.kind == "score" else "sigma_paper_eli5_v2"
+                )
+                if (project_id, path, schema) != (
+                    identity.project_id,
+                    identity.path,
+                    expected_schema,
+                ):
+                    raise ProjectError("Paper auxiliary operation changed.")
+                route = await resolve(project_id, path, schema)
+                if (
+                    not isinstance(route, PaperRoute)
+                    or route.binding.project != identity.project_id
+                    or route.binding.operation_id != identity.operation_id
+                    or route.binding.connection_id != expected_binding
+                ):
+                    raise ProjectError("Paper auxiliary execution binding changed.")
+                return route
+
+            with use_selection(self.selection), use_route(exact_route):
+                yield
+
+
+@dataclass(frozen=True)
+class PaperAutomaticScoreIdentity:
+    """Permit only scoring of the already published artifact in this run."""
+
+    project_id: str
+    path: str
+    run_id: str
+    paper_id: str
+    pdf_sha256: str
+
+
+_automatic_score: ContextVar[PaperAutomaticScoreIdentity | None] = ContextVar(
+    "sigma_paper_automatic_score", default=None
+)
+
+
+@contextmanager
+def automatic_score_scope(identity: PaperAutomaticScoreIdentity) -> Iterator[None]:
+    token = _automatic_score.set(identity)
+    try:
+        yield
+    finally:
+        _automatic_score.reset(token)
+
+
+def current_automatic_score() -> PaperAutomaticScoreIdentity | None:
+    return _automatic_score.get()
+
+
+def has_admitted_route() -> bool:
+    return _resolver.get() is not None
 
 
 def require_projectless_legacy() -> None:
