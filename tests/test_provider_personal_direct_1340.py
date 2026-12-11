@@ -149,7 +149,11 @@ class DirectPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
                 },
             }
             events = [
-                {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_fixture"}},
+                {
+                    "type": "response.created",
+                    "sequence_number": 0,
+                    "response": {"id": "resp_fixture"},
+                },
                 {"type": "response.completed", "sequence_number": 1, "response": response},
             ]
             return httpx.Response(
@@ -174,6 +178,22 @@ class DirectPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(projects.ProjectError, "output-bound evidence"):
             await authority.before_dispatch(stale_wire, lease, "expired-proof")
         proof_current = True
+        malformed = prepare_openai(
+            stale, {**payload, "text": {"format": {"type": "unsupported"}}}, budget.limits
+        ).admission
+        with self.assertRaisesRegex(projects.ProjectError, "Invalid bounded Personal request"):
+            await authority.before_dispatch(malformed, lease, "malformed-format")
+        with self.assertRaisesRegex(projects.ProjectError, "Invalid bounded Personal request"):
+            await authority.before_dispatch(
+                replace(stale_wire, output_limit=49), lease, "mismatched-cap"
+            )
+        lock = directory / "credentials.lock"
+        lock.chmod(0o644)
+        try:
+            with self.assertRaisesRegex(projects.ProjectError, "owned 0700 directory/0600 files"):
+                await authority.before_dispatch(stale_wire, lease, "unsafe-store")
+        finally:
+            lock.chmod(0o600)
         async with ai_store.transaction_at(directory) as state:
             state["accounts"]["fixture-account"].pop("access_token")
         with self.assertRaises(projects.ProjectError):
@@ -184,9 +204,7 @@ class DirectPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
                 "SELECT state,funding,charged_units,observed_input,observed_output "
                 "FROM provider_attempts_v1"
             ).fetchall()
-            self.assertEqual(
-                [tuple(row) for row in rows], [("settled", "personal", None, 100, 10)]
-            )
+            self.assertEqual([tuple(row) for row in rows], [("settled", "personal", None, 100, 10)])
 
 
 if __name__ == "__main__":

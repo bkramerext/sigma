@@ -120,8 +120,17 @@ async def credential_fence(browser: BrowserAuthority, kind: Kind) -> AsyncIterat
         if not cloud_auth.config().local or personal_browser.enabled():
             raise ProjectError("Personal worker atomic admission is not available.")
         path = ai_store.personal_directory_for_subject(browser.owner)
+        denial: ProjectError | None = None
         async with ai_store.transaction_at(path) as state:
-            yield _personal_context_from_state(workspace, state)
+            # ProjectError subclasses ValueError. The storage transaction
+            # normalizes ValueError to an owned-file error; preserve typed
+            # domain denials from this read-only fence after releasing it.
+            try:
+                yield _personal_context_from_state(workspace, state)
+            except ProjectError as exc:
+                denial = exc
+        if denial is not None:
+            raise denial
         return
     if kind != "chatgpt_sponsored":
         raise ProjectError("Unsupported OpenAI credential connection.")
@@ -154,6 +163,24 @@ async def competing_vertex_vault(
         with service._locked():
             service._check_live()
             yield service
+
+
+def _bounded_personal_text_format(value: object) -> bool:
+    if not isinstance(value, dict) or set(value) != {"format"}:
+        return False
+    fmt = value["format"]
+    if not isinstance(fmt, dict):
+        return False
+    if fmt == {"type": "text"}:
+        return True
+    return (
+        set(fmt) == {"type", "name", "schema", "strict"}
+        and fmt["type"] == "json_schema"
+        and isinstance(fmt["name"], str)
+        and bool(fmt["name"])
+        and isinstance(fmt["schema"], dict)
+        and fmt["strict"] is True
+    )
 
 
 class OpenAIAttemptAuthority:
@@ -220,10 +247,7 @@ class OpenAIAttemptAuthority:
             raise ProjectError("Provider credential binding changed.")
         kind = _kind(binding)
         if kind == "chatgpt":
-            if (
-                self.personal_bound_verifier is None
-                or binding.effective_openai_mode() != "chatgpt"
-            ):
+            if self.personal_bound_verifier is None or binding.effective_openai_mode() != "chatgpt":
                 raise ProjectError("Selected plan transport awaits adapter parity.")
             # Do not trust a caller's declared output limit without inspecting
             # the exact frozen native request body before acquiring any lock.
@@ -239,7 +263,8 @@ class OpenAIAttemptAuthority:
                 or type(payload.get("max_output_tokens")) is not int
                 or payload["max_output_tokens"] != wire.output_limit
                 or payload.get("reasoning") != {"effort": binding.effort}
-                or set(payload) - {
+                or set(payload)
+                - {
                     "model",
                     "store",
                     "stream",
@@ -259,6 +284,7 @@ class OpenAIAttemptAuthority:
                     for item in payload["input"]
                 )
                 or ("instructions" in payload and not isinstance(payload["instructions"], str))
+                or ("text" in payload and not _bounded_personal_text_format(payload["text"]))
             ):
                 raise ProjectError("Invalid bounded Personal request.")
         elif (
