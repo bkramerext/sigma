@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
+import httpx2
 import test_registered_gemini_paper_http_1341 as gemini_fixture
 from fastapi import FastAPI, HTTPException
 from papers_part1 import draft, mock_pdf_inspection
@@ -21,6 +22,8 @@ from sigma import (
     papers,
     project_collaboration,
 )
+from sigma.provider_accounting import maximum_liability
+from sigma.provider_admission import _read_tariff, _units
 from sigma.provider_release_policy import VerifiedVertexGrantSource
 
 
@@ -60,6 +63,9 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
             policy_calls = []
             preview_enabled = False
             preview_text = ""
+            expire_during_policy = False
+            ambiguous_preview = False
+            claims: list[tuple[str, int]] = []
             payload = {
                 "path": path,
                 "expected_project_id": project_id,
@@ -104,6 +110,28 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                 if stage == "sigma_tex_proofread_patches":
                     return '{"corrections":[]}'
                 if stage == "sigma_paper_preview_markdown":
+                    if ambiguous_preview:
+                        with cloud_research._transaction() as db:
+                            claim = db.execute(
+                                "SELECT p.attempt_id,p.held_units,p.tariff,p.input_bound,"
+                                "p.output_bound FROM provider_attempts_v1 p "
+                                "JOIN admitted_auxiliary_jobs_v1 a ON a.job_id=p.job_id "
+                                "WHERE a.project_id=? AND a.kind='preview' AND p.state='intent'",
+                                (project_id,),
+                            ).fetchone()
+                            assert claim is not None
+                            self.assertEqual(
+                                claim["held_units"],
+                                _units(
+                                    maximum_liability(
+                                        _read_tariff(claim["tariff"]),
+                                        claim["input_bound"],
+                                        claim["output_bound"],
+                                    )
+                                ),
+                            )
+                            claims.append((claim["attempt_id"], claim["held_units"]))
+                        raise httpx2.ReadError("Synthetic ambiguous preview transport failure")
                     return json.dumps({"body": preview_text})
                 raise AssertionError(stage)
 
@@ -113,6 +141,8 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                 if operation == "preview" and not preview_enabled:
                     raise HTTPException(503, "No approved preview funding.")
                 policy_calls.append((operation, operation_id))
+                if operation == "preview" and expire_during_policy:
+                    clock.return_value = fixture.observation_time + 301
                 return budget
 
             application.state.registered_execution_budget_policy = policy
@@ -324,6 +354,19 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(sends, sends_before)
                     self.assertEqual(fixture.entitlements, proof_before)
 
+                    # Revoke the entitlement during the awaited funding policy, not
+                    # merely before entry. No auxiliary job or physical intent may escape.
+                    expire_during_policy = True
+                    raced = await client.post(f"{url}/{paper_id}/markdown-preview", json=payload)
+                    self.assertIn(raced.status_code, (400, 409, 503), raced.text)
+                    expire_during_policy = False
+                    clock.return_value = fixture.observation_time
+                    self.assertEqual(ledger(), before_preview)
+                    self.assertEqual(sends, sends_before)
+                    self.assertEqual(fixture.entitlements, proof_before)
+                    self.assertEqual(len(policy_calls), len(calls_before) + 1)
+                    calls_before = list(policy_calls)
+
                     # Each explicit conversion is separately funded, and
                     # successful settlement releases the uncertainty marker.
                     for _ in range(2):
@@ -355,6 +398,70 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual({(r[0], r[1]) for r in preview_rows}, set(preview_calls))
                         self.assertEqual(len({r[2] for r in preview_rows}), 2)
                         helper.assert_provider_rows(preview_rows, fixture, db)
+
+                    # An ambiguous physical transport error after the durable claim
+                    # preserves liability and the marker, not a fresh replay allowance.
+                    ambiguous_preview = True
+                    # Use the real HTTP error response rather than ASGITransport's
+                    # default in-process exception propagation for this one request.
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=application, raise_app_exceptions=False),
+                        base_url="http://localhost:9999",
+                        cookies={"sigma_session": fixture.raw},
+                        headers={"Origin": "http://localhost:9999"},
+                    ) as failing_client:
+                        failed = await failing_client.post(
+                            f"{url}/{paper_id}/markdown-preview", json=payload
+                        )
+                    self.assertEqual(failed.status_code, 500, failed.text)
+                    self.assertEqual(sends.count("sigma_paper_preview_markdown"), 3)
+                    failed_operation = policy_calls[-1][1]
+                    with cloud_research._transaction() as db:
+                        row = db.execute(
+                            "SELECT p.attempt_id,p.state,p.held_units,p.charged_units,"
+                            "p.receipt_digest,c.status,j.status,c.amount_usd,c.maximum_liability_usd "
+                            "FROM provider_attempts_v1 p "
+                            "JOIN calls c ON c.call_id=p.attempt_id "
+                            "JOIN jobs j ON j.session_id=p.job_id "
+                            "WHERE p.operation_id=?",
+                            (failed_operation,),
+                        ).fetchone()
+                        assert row is not None
+                        self.assertEqual(row["state"], "unknown")
+                        self.assertGreater(row["held_units"], 0)
+                        self.assertEqual(claims, [(row["attempt_id"], row["held_units"])])
+                        self.assertIsNone(row["charged_units"])
+                        self.assertIsNone(row["receipt_digest"])
+                        self.assertEqual(tuple(row)[5:], ("unknown", "terminal", 0, 0))
+                        receipts = db.execute(
+                            "SELECT state,input_tokens,output_tokens,reasoning_output_tokens "
+                            "FROM provider_receipt_evidence_v1 WHERE attempt_id=?",
+                            (row["attempt_id"],),
+                        ).fetchall()
+                        self.assertEqual(
+                            [tuple(receipt) for receipt in receipts],
+                            [("unknown", None, None, None)],
+                        )
+                    marker = read_as_owner(papers._paper_dir, path) / f".{paper_id}.preview-attempt"
+                    self.assertEqual(
+                        json.loads(marker.read_text())["operation_id"], failed_operation
+                    )
+                    marker_bytes = marker.read_bytes()
+                    after_failure = (
+                        ledger(),
+                        list(sends),
+                        list(policy_calls),
+                        list(fixture.entitlements),
+                    )
+                    ambiguous_preview = False
+                    replay = await client.post(f"{url}/{paper_id}/markdown-preview", json=payload)
+                    self.assertGreaterEqual(replay.status_code, 400, replay.text)
+                    self.assertEqual(
+                        (ledger(), sends, policy_calls, fixture.entitlements), after_failure
+                    )
+                    self.assertEqual(marker.read_bytes(), marker_bytes)
+                    self.assertEqual(read_as_owner(papers.get_paper, path, paper_id), original)
+                    self.assertEqual(read_as_owner(papers.get_pdf, path, paper_id), pdf)
         finally:
             try:
                 await helper.cleanup_fixture(fixture)
