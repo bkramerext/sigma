@@ -379,6 +379,43 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.last_receipt.usage.cached_input_tokens, 0)
         self.assertEqual(self.last_receipt.usage.reasoning_output_tokens, 10)
 
+    async def test_provider_compressed_reply_denied_before_read(self):
+        import gzip
+
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, {"access_token": "synthetic"})
+        events = []
+        compressed = gzip.compress(b"x" * 100_000)
+
+        class CompressedReply(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                events.append("read")
+                yield compressed
+
+            async def aclose(self):
+                events.append("closed")
+
+        async def handle(request):
+            self.assertEqual(request.headers["accept-encoding"], "identity")
+            return httpx2.Response(
+                200, headers={"content-encoding": "gzip"}, stream=CompressedReply()
+            )
+
+        with self.assertRaisesRegex(ProjectError, "Unexpected Vertex response encoding"):
+            await dispatch_vertex(
+                BINDING,
+                capability=CAPABILITY,
+                messages=semantic_messages(HISTORY),
+                schema=Answer,
+                limits=LIMITS,
+                authority=authority,
+                stream=True,
+                transport=httpx2.MockTransport(handle),
+            )
+        self.assertEqual(events, ["closed"])
+        authority.finish.assert_awaited_once()
+        self.assertEqual(authority.finish.await_args.args[1].state, "unknown")
+
     async def test_stream_missing_terminal(self):
         with self.assertRaises(ProjectError):
             await self._stream(self._frames(reason=None))

@@ -568,7 +568,11 @@ async def dispatch_openai(
                     raise ProjectError("Inference response exceeds configured limit.")
             else:
                 assert isinstance(token, str)
-                headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+                headers = {
+                    "Authorization": "Bearer " + token,
+                    "Content-Type": "application/json",
+                    "Accept-Encoding": "identity",
+                }
                 if prepared.stream:
                     headers["Accept"] = "text/event-stream"
                 guard = hashlib.sha256((mode + token).encode()).hexdigest()
@@ -587,6 +591,9 @@ async def dispatch_openai(
                     ) as response,
                 ):
                     receipt = AttemptReceipt("unknown", http_status=response.status_code)
+                    encoding = response.headers.get("content-encoding", "identity")
+                    if encoding.strip().lower() != "identity":
+                        raise ProjectError("Unexpected inference response encoding.")
                     provider_request_id = _safe_id(response.headers.get("x-request-id"))
                     if provider_request_id and token in provider_request_id:
                         provider_request_id = None
