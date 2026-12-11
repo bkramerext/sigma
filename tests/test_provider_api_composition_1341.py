@@ -140,7 +140,6 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                 api._provider_execution_context(request)
             self.assertEqual(missing.exception.status_code, 503)
 
-
     async def test_registered_proposal_control_does_not_require_provider_selection(self):
         application = FastAPI()
         application.router.routes.extend(api.app.router.routes)
