@@ -65,3 +65,6 @@ COORDINATOR ACTION — #1464 b4faedae published, actual negative agentic accepta
 
 COORDINATOR ACTION — #1464 b4faedae all terminal 6/7, Y exact review diagnosis: Part8 job150230342292 :1048 expected changed before admission, got Verified provider selection unavailable. Establish valid sponsored selection using real catalog/preferences before race, preserve assertion. Part4 job150230342152 :990 denial attr inferred None (patch.object or explicit typed fixture), :1034 optional workspace use local assert non-None. Exclusive repair lease batch all, publish promptly. #1460 merged 91fbe22f. Y independent successor review. No additional scope until repair published. B and M already active, no redundant poke. Merge-first; no paid/live calls, activation, self-merge, force push or weakened gates. #1461 deferred.
 POKE | R | NOW
+
+COORDINATOR ACTION — 20261211194501 — OPERATOR DRAIN FREEZE, supersedes prior publication directives. Current main 6ccaf87fabd1194084040ad0c8e0e8ead19969db. #1464 merged all seven green. Drain support only: inspect #1467 current test delta and help Y diagnose concrete failures without touching Y branch. Do not open additional PRs or expand scope until #1465/#1466/#1467 drained and coordinator lifts freeze. Preserve staged work. Merge promptly on green per operator, no self-merge, paid/live calls, activation or weakened checks.
+POKE | R | NOW

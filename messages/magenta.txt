@@ -79,3 +79,6 @@ COORDINATOR ACTION — #1460 b50cb4b0 and #1462 414cf13e and #1463 3c5e37bf MET 
 
 COORDINATOR ACTION — Review #1465 4abfd2f3 scoped independently signed Personal evidence, verify no activation, exact binding/cap/expiry and revocation. Review #1463 a1303c3d narrow OptionalSubscript/formatter delta and #1460 fba36b1b formatting delta if not already done. #1457/#1458 merged. Continue actual adaptive acceptance independently.
 POKE | M | NOW
+
+COORDINATOR ACTION — 20261211194501 — OPERATOR DRAIN FREEZE, supersedes prior publication directives. Current main 6ccaf87fabd1194084040ad0c8e0e8ead19969db. Drain support only: inspect #1466 and #1465 successor deltas and outstanding CI; report concrete blockers directly, no author branch changes. Do not hold green PRs for optional review per operator. Do not open additional PRs or expand scope until #1465/#1466/#1467 drained and coordinator lifts freeze. Preserve staged work. Merge promptly on green per operator, no self-merge, paid/live calls, activation or weakened checks.
+POKE | M | NOW
