@@ -126,6 +126,7 @@ class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
             self.owner, "chatgpt_sponsored", "cloud_service_api_key:owner-hash"
         )
         async with snapshot_fence(session, sponsor) as snapshot:
+            assert snapshot.scope is not None
             cap, evidence = next(
                 pair for pair in snapshot.models if pair[0].model_id == observation.model
             )
@@ -167,9 +168,9 @@ class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
         with cloud_research._transaction() as db:
             db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
         self.assertTrue(jobs.prepare_and_claim(self.view.path, record, 1))
-        # A lower-priority sponsored lease obtained during evidence expiry
+        # A lower-priority sponsored lease obtained before evidence validity
         # cannot claim after the real locked Personal grant regains eligibility.
-        now[0] = 1100
+        now[0] = 980
         stale_sponsor = await resolver.route(request)
         self.assertEqual(stale_sponsor.binding.connection_id, sponsor)
         sponsor_lease = await stale_sponsor.authority.resolve(stale_sponsor.binding)

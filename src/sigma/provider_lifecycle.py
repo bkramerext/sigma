@@ -1,7 +1,8 @@
 """Actual auth-DB and Gemini credential fencing for B4 (not activated).
 
 The verified browser proof is transient server memory; never persisted by
-this module. Vault -> project execution -> auth DB -> ledger is the lock order.
+this module. Personal store -> Gemini vault -> project execution -> auth DB ->
+settings -> ledger is the claim lock order when both stores are required.
 """
 
 from __future__ import annotations
@@ -287,37 +288,39 @@ class GeminiAttemptAuthority:
             expires_at=expires,
         )
         async with (
-            self._personal_competition()
-            if self._personal_competition is not None
-            else nullcontext(lambda: False)
-        ) as competing_personal:
-            async with gemini_connection.service_for_verified_principal(
+            (
+                self._personal_competition()
+                if self._personal_competition is not None
+                else nullcontext(lambda: False)
+            ) as competing_personal,
+            gemini_connection.service_for_verified_principal(
                 principal, browser_binding=self._browser.proof
-            ) as service:
-                with (
-                    service.dispatch_fence(expected) as fresh,
-                    self._project_fence(),
-                    role_fence(self._browser) as live,
-                    (
-                        self._selection_fence(service, live)
-                        if self._selection_fence is not None
-                        else self._preference_fence()
-                    ),
+            ) as service,
+        ):
+            with (
+                service.dispatch_fence(expected) as fresh,
+                self._project_fence(),
+                role_fence(self._browser) as live,
+                (
+                    self._selection_fence(service, live)
+                    if self._selection_fence is not None
+                    else self._preference_fence()
+                ),
+            ):
+                reject_personal_competition(live, competing_personal())
+                if not _matches(binding, fresh):
+                    raise ProjectError("Gemini credential binding changed.")
+                bounds = prepared.bounds(wire, now=int(time.time()))
+                policy = self._policy(wire, live.principal, prepared)
+                if (
+                    policy.input_bound != bounds.input_tokens
+                    or policy.output_bound != bounds.output_tokens
+                    or policy.tariff != bounds.tariff
                 ):
-                    reject_personal_competition(live, competing_personal())
-                    if not _matches(binding, fresh):
-                        raise ProjectError("Gemini credential binding changed.")
-                    bounds = prepared.bounds(wire, now=int(time.time()))
-                    policy = self._policy(wire, live.principal, prepared)
-                    if (
-                        policy.input_bound != bounds.input_tokens
-                        or policy.output_bound != bounds.output_tokens
-                        or policy.tariff != bounds.tariff
-                    ):
-                        raise ProjectError("Vertex funding bounds changed.")
-                    if policy.session_generation != self._browser.generation:
-                        raise ProjectError("Provider session generation changed.")
-                    reserve_intent(wire, claim_id, policy, quota=locked_quota(live, binding))
+                    raise ProjectError("Vertex funding bounds changed.")
+                if policy.session_generation != self._browser.generation:
+                    raise ProjectError("Provider session generation changed.")
+                reserve_intent(wire, claim_id, policy, quota=locked_quota(live, binding))
 
     async def finish(
         self, binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str

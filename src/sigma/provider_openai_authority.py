@@ -167,14 +167,16 @@ async def competing_personal_store(
     async with ai_store.transaction_at(path) as state:
         # Only expected absence of a usable grant is ineligibility. Secure
         # storage failures must abort the claim rather than authorize fallback.
-        try:
-            context = _personal_context_from_state(workspace, state)
-        except ProjectError:
-            scope = None
-        else:
+        def available() -> bool:
+            try:
+                context = _personal_context_from_state(workspace, state)
+            except ProjectError:
+                return False
             scope = context_scope(browser, "chatgpt", context)
+            return source.verifies_scope(scope)
+
         try:
-            yield lambda: scope is not None and source.verifies_scope(scope)
+            yield available
         except ProjectError as exc:
             denial = exc
     if denial is not None:

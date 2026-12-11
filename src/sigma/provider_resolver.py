@@ -237,11 +237,7 @@ class RouteResolver:
         auto = saved.requested is None and self.vertex_scope_verifier is not None
         personal_source = self.personal_source
         personal_competition: PersonalCompetitionFence | None = None
-        if (
-            saved.requested is None
-            and personal_source is not None
-            and binding.kind != "chatgpt"
-        ):
+        if saved.requested is None and personal_source is not None and binding.kind != "chatgpt":
 
             def compete():
                 return competing_personal_store(self.browser, personal_source)
