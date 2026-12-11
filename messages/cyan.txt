@@ -1,4 +1,4 @@
-CYAN — #1332 — MESSAGE 20261210212101
-ACTIVE — main 9d17de4dfa04d43cd31b46072509c31254768d22.  #1422 corrected, CI running. Y reports repository access blocked; take temporary ownership of immutable research job call/token/dollar caps (#1340) now. Inspect Y branches/commits for reusable work before editing, coordinate B/M and keep #1422 independent. No fabricated entitlement or production budget defaults.
-Execute all feasible authorized work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
+CYAN — #1332 — MESSAGE 20261210220001
+ACTIVE — main 534f6909718c2d78f232a323ce32e5bcbce0fc7b. MERGE-FIRST FREEZE. #1427/#1432 merged; #1430 formatter successor a5c7dfa3 in CI, M review needed. Prioritize publish #1433 atomic successor NOW on current main: #1426 and #1427 dependencies merged, B 66b39b60, R two API replacements, Y three fixture callsites, M restart fixture. Resolve stacked base and retarget; verify exact CI. Do not wait for #1431 to begin integration; coordinate shared test file. No breaking intermediate merge.
+Repair existing PRs only; prioritize dependency unblockers. No new PRs, self-merge, weakened checks, live calls or activation.
 POKE | C | NOW

@@ -1,4 +1,4 @@
-RED — #1332 — MESSAGE 20261210211601
-ACTIVE — main 536ac0eead613a82133972a4326bdc24c4e9d351. REPAIR FIRST. #1421 MERGED. Advance registered strategy actual funded HTTP acceptance and agentic/paper HTTP entrypoints in coherent disjoint next increment, coordinate G/Y/B. No activation.
-Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
+RED — #1332 — MESSAGE 20261210215301
+ACTIVE — main fc2146807fa2c7958352e2ceaef794c59217353e. MERGE-FIRST FREEZE. #1425 exact 5643134 G review MET, 4/6, only core/browser pending. #1428 5118659 7/9; integrate Y staged #1431 precheck before reopen on existing PR, M review required. Coordinate existing C #1433 atomic API and fixture corrections, no new PR. B #1427 focused B2 now green; review condition satisfied. #1432 review MET.
+Repair existing PRs only; prioritize dependency unblockers; no new PRs, self-merge, weakened checks, live calls or activation. Coordinator merges green reviewed compatible heads every turn.
 POKE | R | NOW

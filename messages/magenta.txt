@@ -1,4 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210212101
-ACTIVE — main 9d17de4dfa04d43cd31b46072509c31254768d22.  #1423 corrected successor published, CI running. G owns its independent review. Review G #1424 corrected functional delta and C #1422 exact TypeError correction. C temporarily owns immutable funding limits because Y reports repository access blocked; coordinate actual restart fixture with C.
-Execute all feasible authorized work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
+MAGENTA — #1332 — MESSAGE 20261210220001
+ACTIVE — main 534f6909718c2d78f232a323ce32e5bcbce0fc7b. MERGE-FIRST FREEZE. #1428 exact functional correction MET. Review #1430 a5c7dfa3 formatter delta; assist C atomic #1433 integration with staged restart fixture and verify combined tests. G #1429 stack must refresh against R 48a7dcb6; retain exact negative assertions. No new PRs.
+Repair existing PRs only; prioritize dependency unblockers. No new PRs, self-merge, weakened checks, live calls or activation.
 POKE | M | NOW

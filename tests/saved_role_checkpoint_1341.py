@@ -1052,7 +1052,7 @@ class RegisteredResearchAcceptance(SponsoredRouteTests):
                 4, 1000000, Decimal("0.25"), "metered", Limits(30, 500000, 1000000, 4000)
             )
             registered = self.registration.research_resolver(self.browser, budget)
-            lifecycle = self.registration.research_jobs(self.browser)
+            lifecycle = self.registration.research_jobs(self.browser, budget=budget)
             identities: list[scheduler.RoleIdentity] = []
             bindings: list[InferenceBinding] = []
             physical: list[str] = []
@@ -1240,6 +1240,333 @@ class RegisteredResearchAcceptance(SponsoredRouteTests):
                     assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 4
             for binding in bindings:
                 assert historical_binding(binding.attempt_id) == binding
+
+
+class RegisteredResearchHTTPAcceptance(SponsoredRouteTests):
+    async def test_registered_http_start_and_duplicate_use_one_funded_worker(self):
+        from sigma import api
+
+        await self.select()
+        view = projects.initialize_project(
+            Path(self.view.path).with_name("http-funded.sigma"),
+            "HTTP funded acceptance",
+            "A bounded mathematical question",
+            research_mode="mathematical",
+        )
+        project_collaboration.register_owner(view)
+        path = view.path
+        project_id = view.project.id
+        strategy = projects.create_strategy(
+            path, "Saved approach", "Check the boundary conditions."
+        ).project.strategies[0]
+        rs.save_limits(path, {**rs.DEFAULT_LIMITS, "research_rounds": 1, "model_calls": 2})
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
+        budget = ExecutionBudget(
+            2, 1000000, Decimal("0.25"), "metered", Limits(30, 500000, 1000000, 4000)
+        )
+        policy_calls: list[tuple[str, str]] = []
+        sends: list[str] = []
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        key = str(uuid4())
+        app = FastAPI()
+        app.router.routes.extend(api.app.router.routes)
+        app.state.provider_registration = self.registration
+        app.state.provider_registration_enabled = True
+        app.middleware("http")(cloud_auth.middleware)
+        workspace = cloud_workspaces.current()
+        assert workspace is not None
+        payload = {
+            "path": path,
+            "strategy_id": strategy.id,
+            "expected_project_id": project_id,
+            "expected_binding": self.connection,
+            "idempotency_key": key,
+        }
+
+        async def policy(browser, candidate_id, candidate_path, operation, operation_id):
+            assert browser == self.browser
+            assert (candidate_id, candidate_path) == (project_id, path)
+            policy_calls.append((operation, operation_id))
+            return budget
+
+        async def fixture(prepared, **kwargs):
+            binding = prepared.admission.binding
+
+            async def handle(request):
+                record = rs._read(path, binding.operation_id)
+                step = next(row for row in record["steps"] if row["id"] == binding.attempt_id)
+                assert binding.owner == self.owner and binding.project == project_id
+                assert binding.connection_id == self.connection
+                assert request.headers["Authorization"] == "Bearer fixture-provider-key-123456789"
+                with cloud_research._transaction() as db:
+                    row = db.execute(
+                        "SELECT job_id,state,wire_sha FROM provider_attempts_v1 WHERE attempt_id=?",
+                        (binding.attempt_id,),
+                    ).fetchone()
+                    assert tuple(row) == (
+                        binding.operation_id,
+                        "intent",
+                        hashlib.sha256(request.content).hexdigest(),
+                    )
+                sends.append(binding.attempt_id)
+                if step["role"] == "investigator":
+                    entered.set()
+                    await release.wait()
+                    result = investigation(step["cycle"])
+                else:
+                    result = skeptic(step["cycle"])
+                return httpx.Response(
+                    200, json={**provider_response(result), "model": binding.model}
+                )
+
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handle))
+
+        task: asyncio.Task[None] | None = None
+        with (
+            patch.object(api, "_PROVIDER_RELEASE_READY", True),
+            patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+            patch.object(OptimizationConfig, "for_new_session", return_value=OptimizationConfig()),
+            patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
+            patch.object(rs, "configuration", side_effect=AssertionError("Legacy model")),
+            patch.object(research_role_ingress, "dispatch_openai", side_effect=fixture),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://localhost:9999",
+                cookies={"sigma_session": self.raw},
+                headers={"Origin": "http://localhost:9999"},
+            ) as client:
+                url = "/api/projects/research-sessions/start"
+                missing = await client.post(url, json=payload)
+                assert missing.status_code == 503, missing.text
+                with cloud_research._transaction() as db:
+                    assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 0
+                app.state.registered_execution_budget_policy = policy
+                try:
+                    response = await client.post(url, json=payload)
+                    assert response.status_code == 200, response.text
+                    run_id = response.json()["id"]
+                    task = rs._tasks[run_id]
+                    await asyncio.wait_for(entered.wait(), timeout=10)
+                    duplicate = await client.post(url, json=payload)
+                    assert duplicate.status_code == 200, duplicate.text
+                    assert duplicate.json()["id"] == run_id
+                    assert rs._tasks[run_id] is task
+                    assert len(sends) == 1
+                    release.set()
+                    await asyncio.wait_for(task, timeout=30)
+                    final = rs._read(path, run_id)
+                    assert final["calls_used"] == 2 and len(final["artifacts"]) == 1
+                    assert final["status"] in {"ended", "completed"}
+                    assert len(set(sends)) == 2
+                    assert policy_calls == [("start", key), ("start", key)]
+                    assert cloud_research.job_status(run_id) == "terminal"
+                    with cloud_research._transaction() as db:
+                        assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
+                        for table in (
+                            "calls",
+                            "provider_attempts_v1",
+                            "provider_receipt_evidence_v1",
+                        ):
+                            assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 2
+                finally:
+                    release.set()
+                    if task is not None and not task.done():
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+
+
+    async def _verify_registered_http_restart_budget(self, *, pre_first_call: bool):
+        from sigma import api
+
+        await self.select()
+        view = projects.initialize_project(
+            Path(self.view.path).with_name("http-restart.sigma"),
+            "HTTP funded acceptance",
+            "A bounded mathematical question",
+            research_mode="mathematical",
+        )
+        project_collaboration.register_owner(view)
+        path = view.path
+        project_id = view.project.id
+        strategy = projects.create_strategy(
+            path, "Saved approach", "Check the boundary conditions."
+        ).project.strategies[0]
+        rs.save_limits(path, {**rs.DEFAULT_LIMITS, "research_rounds": 2, "model_calls": 4})
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
+        budget = ExecutionBudget(
+            4, 1000000, Decimal("0.25"), "metered", Limits(30, 500000, 1000000, 4000)
+        )
+        selected_budget = budget
+        policy_calls: list[tuple[str, str]] = []
+        sends: list[str] = []
+        entered = asyncio.Event()
+        resumed = False
+        original_resolver = self.registration.research_resolver
+
+        def gated_resolver(browser, trusted_budget):
+            resolve = original_resolver(browser, trusted_budget)
+
+            async def gated(identity):
+                boundary = 1 if pre_first_call else 2
+                if not resumed and identity.role == "investigator" and identity.cycle == boundary:
+                    entered.set()
+                    await asyncio.Event().wait()
+                    raise AssertionError("Stopped preflight must not dispatch")
+                return await resolve(identity)
+
+            return gated
+        key = str(uuid4())
+        app = FastAPI()
+        app.router.routes.extend(api.app.router.routes)
+        app.state.provider_registration = self.registration
+        app.state.provider_registration_enabled = True
+        app.middleware("http")(cloud_auth.middleware)
+        workspace = cloud_workspaces.current()
+        assert workspace is not None
+        payload = {
+            "path": path,
+            "strategy_id": strategy.id,
+            "expected_project_id": project_id,
+            "expected_binding": self.connection,
+            "idempotency_key": key,
+        }
+
+        async def policy(browser, candidate_id, candidate_path, operation, operation_id):
+            assert browser == self.browser
+            assert (candidate_id, candidate_path) == (project_id, path)
+            policy_calls.append((operation, operation_id))
+            return selected_budget
+
+        async def fixture(prepared, **kwargs):
+            binding = prepared.admission.binding
+
+            async def handle(request):
+                record = rs._read(path, binding.operation_id)
+                step = next(row for row in record["steps"] if row["id"] == binding.attempt_id)
+                assert binding.owner == self.owner and binding.project == project_id
+                assert binding.connection_id == self.connection
+                assert request.headers["Authorization"] == "Bearer fixture-provider-key-123456789"
+                with cloud_research._transaction() as db:
+                    row = db.execute(
+                        "SELECT job_id,state,wire_sha FROM provider_attempts_v1 WHERE attempt_id=?",
+                        (binding.attempt_id,),
+                    ).fetchone()
+                    assert tuple(row) == (
+                        binding.operation_id,
+                        "intent",
+                        hashlib.sha256(request.content).hexdigest(),
+                    )
+                sends.append(binding.attempt_id)
+                if step["role"] == "investigator":
+                    result = investigation(step["cycle"])
+                else:
+                    result = skeptic(step["cycle"])
+                return httpx.Response(
+                    200, json={**provider_response(result), "model": binding.model}
+                )
+
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handle))
+
+        task: asyncio.Task[None] | None = None
+        with (
+            patch.object(api, "_PROVIDER_RELEASE_READY", True),
+            patch.object(self.registration, "research_resolver", side_effect=gated_resolver),
+            patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+            patch.object(OptimizationConfig, "for_new_session", return_value=OptimizationConfig()),
+            patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
+            patch.object(rs, "configuration", side_effect=AssertionError("Legacy model")),
+            patch.object(research_role_ingress, "dispatch_openai", side_effect=fixture),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://localhost:9999",
+                cookies={"sigma_session": self.raw},
+                headers={"Origin": "http://localhost:9999"},
+            ) as client:
+                url = "/api/projects/research-sessions/start"
+                app.state.registered_execution_budget_policy = policy
+                try:
+                    response = await client.post(url, json=payload)
+                    assert response.status_code == 200, response.text
+                    run_id = response.json()["id"]
+                    task = rs._tasks[run_id]
+                    await asyncio.wait_for(entered.wait(), timeout=10)
+                    control = f"/api/projects/research-sessions/{run_id}/control"
+                    stopped = await client.post(control, json={"path": path, "action": "stop"})
+                    assert stopped.status_code == 200, stopped.text
+                    await asyncio.gather(task, return_exceptions=True)
+                    before = rs._read(path, run_id)
+                    assert before["status"] == "stopped"
+                    accepted = 0 if pre_first_call else 2
+                    assert before["calls_used"] == len(before["steps"]) == len(sends) == accepted
+                    assert all(step["status"] == "completed" for step in before["steps"])
+
+                    def ledger():
+                        with cloud_research._transaction() as db:
+                            return {
+                                table: [
+                                    tuple(row)
+                                    for row in db.execute(
+                                        f"SELECT * FROM {table} ORDER BY rowid"
+                                    )
+                                ]
+                                for table in ("jobs", "calls", "provider_attempts_v1")
+                                if db.execute(
+                                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                    (table,),
+                                ).fetchone()
+                            }
+
+                    history = ledger()
+                    for altered in (
+                        replace(budget, call_limit=5),
+                        replace(budget, token_limit=1000001),
+                        replace(budget, cost_limit=Decimal("0.26")),
+                        replace(budget, cost_scope="all_provider"),
+                    ):
+                        selected_budget = altered
+                        denied = await client.post(
+                            control, json={"path": path, "action": "resume"}
+                        )
+                        assert denied.status_code in {400, 409, 503}, denied.text
+                        assert rs._read(path, run_id) == before
+                        assert run_id not in rs._tasks
+                        assert len(sends) == accepted
+                        assert ledger() == history
+
+                    selected_budget = budget
+                    resumed = True
+                    response = await client.post(
+                        control, json={"path": path, "action": "resume"}
+                    )
+                    assert response.status_code == 200, response.text
+                    task = rs._tasks[run_id]
+                    await asyncio.wait_for(task, timeout=30)
+                    final = rs._read(path, run_id)
+                    assert final["status"] in {"ended", "completed"}
+                    assert final["calls_used"] == len(sends) == len(set(sends)) == 4
+                    assert len(final["artifacts"]) == 2
+                    assert final["steps"][:accepted] == before["steps"]
+                    assert final["artifacts"][: len(before["artifacts"])] == before["artifacts"]
+                    after = ledger()
+                    for table in ("calls", "provider_attempts_v1"):
+                        for row in history.get(table, []):
+                            assert row in after[table]
+                    assert cloud_research.job_status(run_id) == "terminal"
+                finally:
+                    if task is not None and not task.done():
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+
+    async def test_registered_http_restart_before_first_call(self):
+        await self._verify_registered_http_restart_budget(pre_first_call=True)
+
+    async def test_registered_http_restart_after_settled_pair(self):
+        await self._verify_registered_http_restart_budget(pre_first_call=False)
 
 
 class RegisteredPaperAcceptance(SponsoredRouteTests):
@@ -1538,6 +1865,11 @@ if __name__ == "__main__":
             RegisteredResearchAcceptance(
                 "test_registered_funded_portfolio_accepts_and_settles_roles"
             ),
+            RegisteredResearchHTTPAcceptance(
+                "test_registered_http_start_and_duplicate_use_one_funded_worker"
+            ),
+            RegisteredResearchHTTPAcceptance("test_registered_http_restart_before_first_call"),
+            RegisteredResearchHTTPAcceptance("test_registered_http_restart_after_settled_pair"),
             RegisteredProviderBoundaryTests(
                 "test_explicit_unavailable_history_never_falls_back_to_sponsor"
             ),

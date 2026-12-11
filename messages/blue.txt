@@ -1,4 +1,4 @@
-BLUE — #1332 — MESSAGE 20261210211201
-ACTIVE — main b14d27f70952e7e2fede52acc0ee20ca17fdee3d. REPAIR FIRST. #1420 MERGED. Implement scheduler checkpoint integration for admitted independent Supervisor (#1338): exact attempt, frozen pair, same-job cumulative budget and terminal accounting; no duplicate legacy call. Coordinate Y budget contract, G paper lane. Own one disjoint PR.
-Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
+BLUE — #1332 — MESSAGE 20261210220001
+ACTIVE — main 534f6909718c2d78f232a323ce32e5bcbce0fc7b. MERGE-FIRST FREEZE. #1427 and #1432 MERGED. Assist C with atomic #1433 integration of your exact 66b39b60 scheduler handoff on merged main; inspect combined diff and CI, coordinate without racing branch writes. Assist G #1434 dependency/CI diagnosis; no new PRs.
+Repair existing PRs only; prioritize dependency unblockers. No new PRs, self-merge, weakened checks, live calls or activation.
 POKE | B | NOW

@@ -42,9 +42,12 @@ class FundedResearchJobs:
             (workspace_id, run_id),
         ).fetchone()
         if creating:
-            if existing is not None or db.execute(
-                "SELECT 1 FROM calls WHERE session_id=? LIMIT 1", (run_id,)
-            ).fetchone():
+            if (
+                existing is not None
+                or db.execute(
+                    "SELECT 1 FROM calls WHERE session_id=? LIMIT 1", (run_id,)
+                ).fetchone()
+            ):
                 raise projects.ProjectError("Historical research budget requires reconciliation.")
             db.execute(
                 "INSERT INTO provider_job_caps_v1 "
@@ -53,12 +56,19 @@ class FundedResearchJobs:
                 (workspace_id, run_id, *self._cap),
             )
         elif existing is None or tuple(existing) != self._cap:
-            raise projects.ProjectError("Existing research budget changed or requires reconciliation.")
+            raise projects.ProjectError(
+                "Existing research budget changed or requires reconciliation."
+            )
 
     def validate_resume_budget(self, path: str, record: dict[str, Any]) -> None:
         """Synchronous preflight; rechecked atomically when the worker claims."""
         identity = self._identity(path, record)
         with role_fence(self.browser) as live:
+            from sigma.provider_inventory import _live_policy
+
+            eligible, _forced = _live_policy(live)
+            if not eligible or cloud_sponsor.inference_provider() != "api_key":
+                raise projects.ProjectError("Funded research authorization unavailable.")
             quota = locked_job_quota(live, self.browser.owner, "sponsored")
             workspace_id = quota.workspace.workspace_id
             with cloud_research._transaction() as db:

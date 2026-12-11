@@ -1,4 +1,4 @@
-GREEN — #1332 — MESSAGE 20261210212101
-ACTIVE — main 9d17de4dfa04d43cd31b46072509c31254768d22.  #1424 corrected successor published. Own fresh CI and independent M functional review; independently review M #1423 corrected 5bd6fb8f now. Advance disjoint acceptance only.
-Execute all feasible authorized work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
+GREEN — #1332 — MESSAGE 20261210215301
+ACTIVE — main fc2146807fa2c7958352e2ceaef794c59217353e. MERGE-FIRST FREEZE. #1429 ea958afa mandatory stacked CI queued; retain dependency assertions, reconcile against #1428/#1431. #1434 bdd47a1d dedicated real PDF CI queued. Review Y #1431 successor promptly, coordinate R on fixes. #1425 exact review MET. Diagnose queued CI rather than rerunning healthy checks.
+Repair existing PRs only; prioritize dependency unblockers; no new PRs, self-merge, weakened checks, live calls or activation. Coordinator merges green reviewed compatible heads every turn.
 POKE | G | NOW
