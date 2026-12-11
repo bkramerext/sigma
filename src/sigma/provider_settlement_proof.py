@@ -18,6 +18,7 @@ from sigma import cloud_auth, cloud_research, cloud_workspaces, projects
 from sigma.inference_adapter import AttemptReceipt, InferenceBinding, UsageObservation
 from sigma.provider_accounting import maximum_liability, usage_cost
 from sigma.provider_admission import _binding_json, _digest, _read_tariff, _units
+from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ def _read(
     model: str,
     effort: str,
     cap: tuple[str, int | None, int, int],
+    auxiliary: ResearchAuxiliaryIntent | None = None,
 ) -> ResearchSettlementProof | None:
     job = db.execute(
         "SELECT a.owner,a.workspace_id,a.project_id,a.project_relpath,a.idempotency_key,"
@@ -92,17 +94,39 @@ def _read(
         or not row["receipt_digest"]
     ):
         return None
-    # A compiler/curation attempt cannot serve as an accepted role proof:
-    # the saved role identity must be unique and distinct from auxiliary slots.
-    if (
-        db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' "
-            "AND name='admitted_research_auxiliary_intents_v1'"
-        ).fetchone()
-        and db.execute(
-            "SELECT 1 FROM admitted_research_auxiliary_intents_v1 WHERE attempt_id=?",
+    # A compiler/curation attempt cannot serve as an accepted role proof.
+    # An auxiliary proof requires its exact closed durable semantic slot.
+    auxiliary_row = None
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='admitted_research_auxiliary_intents_v1'"
+    ).fetchone():
+        auxiliary_row = db.execute(
+            "SELECT session_id,owner,workspace_id,project_id,locator,task_id,"
+            "purpose,context_sha256,process_epoch,closed "
+            "FROM admitted_research_auxiliary_intents_v1 WHERE attempt_id=?",
             (attempt_id,),
         ).fetchone()
+    if auxiliary is None:
+        if auxiliary_row is not None:
+            return None
+    elif (
+        auxiliary_row is None
+        or (auxiliary.session_id, auxiliary.project_id, auxiliary.attempt_id)
+        != (session_id, project_id, attempt_id)
+        or tuple(auxiliary_row)[:8]
+        != (
+            session_id,
+            owner,
+            workspace_id,
+            project_id,
+            locator,
+            auxiliary.task_id,
+            auxiliary.purpose,
+            auxiliary.context_sha256,
+        )
+        or not auxiliary_row["process_epoch"]
+        or auxiliary_row["closed"] != 1
     ):
         return None
     snapshot = db.execute(
@@ -229,12 +253,65 @@ def read_research_settlement(
     effort: str,
     budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
 ) -> ResearchSettlementProof | None:
-    """Read a historical receipt in the current verified project/workspace.
+    """Read a historical role receipt, never an auxiliary attempt."""
+    return _read_settlement(
+        path=path,
+        project_id=project_id,
+        session_id=session_id,
+        attempt_id=attempt_id,
+        claim_id=claim_id,
+        wire_sha256=wire_sha256,
+        family=family,
+        model=model,
+        effort=effort,
+        budget=budget,
+    )
 
-    Caller supplies the trusted original budget and separately verifies saved
-    role/checkpoint/output identity. No current provider selection, credential
-    lease, or historical browser generation is required to read evidence.
+
+def read_research_auxiliary_settlement(
+    intent: ResearchAuxiliaryIntent,
+    *,
+    claim_id: str,
+    wire_sha256: str,
+    family: str,
+    model: str,
+    effort: str,
+    budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
+) -> ResearchSettlementProof | None:
+    """Read exact closed-task accounting evidence, never permission to dispatch.
+
+    Caller separately verifies saved semantic task and accepted output identity.
     """
+    return _read_settlement(
+        path=intent.path,
+        project_id=intent.project_id,
+        session_id=intent.session_id,
+        attempt_id=intent.attempt_id,
+        claim_id=claim_id,
+        wire_sha256=wire_sha256,
+        family=family,
+        model=model,
+        effort=effort,
+        budget=budget,
+        auxiliary=intent,
+    )
+
+
+def _read_settlement(
+    *,
+    path: str,
+    project_id: str,
+    session_id: str,
+    attempt_id: str,
+    claim_id: str,
+    wire_sha256: str,
+    family: str,
+    model: str,
+    effort: str,
+    budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
+    auxiliary: ResearchAuxiliaryIntent | None = None,
+) -> ResearchSettlementProof | None:
+    """Read historical evidence under verified project/workspace and original cap."""
     try:
         workspace = cloud_workspaces.current()
         principal = cloud_auth.current_principal()
@@ -290,6 +367,7 @@ def read_research_settlement(
                 model=model,
                 effort=effort,
                 cap=cap,
+                auxiliary=auxiliary,
             )
     except (
         sqlite3.Error,
