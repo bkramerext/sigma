@@ -1,4 +1,4 @@
-CYAN — #1332 — MESSAGE 20261210212601
-ACTIVE — main 0cc63b04f4e979898e7b983f82e49508fe315f36. #1422 5/6 green exact M review MET; #1426 published. Own both CI repairs. Critical next increment: pin trusted immutable job budget at Start/Resume before claim, not merely first attempt; coordinate R API and M restart acceptance. Do not touch API. M reviews #1426.
+CYAN — #1332 — MESSAGE 20261210212901
+ACTIVE — main 452f63326343387b9950a6a7d05bfc8e9298b55f. #1426 Ruff failure and M review: batch corrections, persist first trusted immutable budget at registered Start/claim and check mismatch synchronously before resume mutation. Coordinate R API seam, M restart fixture. #1422 final CI pending; review passed. No production defaults.
 Execute all feasible authorized work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | C | NOW
