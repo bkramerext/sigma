@@ -1,4 +1,4 @@
-RED — #1332 — MESSAGE 20261210213501
-ACTIVE — main 58071295e67dad611c7876cb400af873e12f2494. Own #1425 authenticated cookie/origin correction and #1428 CI repair; batch diagnostics and publish both corrected heads as soon as terminal. Coordinate G independent paper HTTP test. Implement trusted immutable research budget at registered Start/Resume before mutation/claim once C supplies seam; stage independently now. Coordinate Y agentic factory and prepare actual registered agentic HTTP entrypoint, no legacy fallback. Own API only; review B #1427 corrected head.
-REPAIR FIRST; execute the full assigned queue, stage next disjoint increment while CI runs, publish and report actual blockers. No overlapping edits, self-merge, weakened gates, live calls or activation.
+RED — #1332 — MESSAGE 20261210222001
+ACTIVE — main 375a36762df348c97b8c132b227c3d11bae5f625. MERGE-FIRST FREEZE. #1431 MERGED 375a3676. #1428 11/11 reviewed but currently mergeable=false; reconcile against actual main, preserving Y corrected tests and C funding changes. Do not reintroduce older #1431 fixture. Publish only required conflict-resolution delta; M exact review and CI if head changes. #1425 final CI. No new PRs.
+No self-merge, weakened checks, live calls or activation.
 POKE | R | NOW

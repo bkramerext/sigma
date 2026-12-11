@@ -152,6 +152,11 @@ def _schema(db: sqlite3.Connection) -> None:
             PRIMARY KEY(workspace_id,job_id)
         )
     """)
+    # Preserve the old monetary-cap schema and migrate in the same transaction.
+    columns = {row[1] for row in db.execute("PRAGMA table_info(provider_job_caps_v1)")}
+    for name in ("call_limit", "token_limit"):
+        if name not in columns:
+            db.execute(f"ALTER TABLE provider_job_caps_v1 ADD COLUMN {name} INTEGER")
     db.execute(
         "CREATE INDEX IF NOT EXISTS provider_attempts_v1_job "
         "ON provider_attempts_v1(workspace_id,job_id)"
@@ -289,21 +294,23 @@ def reserve_intent(
         ).fetchone():
             raise _ERROR("Provider attempt receipt conflict requires reconciliation.")
         cap = db.execute(
-            "SELECT cost_scope,cost_limit_units FROM provider_job_caps_v1 "
+            "SELECT cost_scope,cost_limit_units,call_limit,token_limit FROM provider_job_caps_v1 "
             "WHERE workspace_id=? AND job_id=?",
             (policy.workspace_id, policy.job_id),
         ).fetchone()
-        if cap is not None and tuple(cap) != (policy.cost_scope, cap_units):
+        expected_cap = (policy.cost_scope, cap_units, policy.call_limit, policy.token_limit)
+        if cap is not None and tuple(cap) != expected_cap:
             raise _ERROR("Existing budget scope or ceiling requires explicit reconciliation.")
         if cap is None:
-            # A new metered scope may not silently reinterpret legacy rows.
-            # Without proof of an explicitly reconciled historical budget,
-            # keep legacy jobs on the existing all-provider contract.
-            if count and policy.cost_scope == "metered":
+            # Historical registered research calls without a complete cap cannot
+            # establish their original ceilings from a new resume request.
+            if count and (policy.cost_scope == "metered" or policy.job_kind == "research"):
                 raise _ERROR("Historical budget requires explicit scope reconciliation.")
             db.execute(
-                "INSERT INTO provider_job_caps_v1 VALUES (?,?,?,?)",
-                (policy.workspace_id, policy.job_id, policy.cost_scope, cap_units),
+                "INSERT INTO provider_job_caps_v1 "
+                "(workspace_id,job_id,cost_scope,cost_limit_units,call_limit,token_limit) "
+                "VALUES (?,?,?,?,?,?)",
+                (policy.workspace_id, policy.job_id, *expected_cap),
             )
         if cap_units is not None:
             # Count all metered liabilities; subscription remains unknown/not
