@@ -30,6 +30,7 @@ from sigma import (
     research_role_scheduler,
     research_sessions,
 )
+from sigma.context_optimization import OptimizationConfig
 from sigma.inference_adapter import (
     AttemptReceipt,
     CredentialLease,
@@ -38,7 +39,6 @@ from sigma.inference_adapter import (
     WireAdmission,
     dispatch_openai,
 )
-from sigma.context_optimization import OptimizationConfig
 from sigma.provider_admission import _binding_json, _units, historical_binding
 from sigma.provider_inventory import make_snapshot_fence, opaque_connection_id
 from sigma.provider_lifecycle import BrowserAuthority
@@ -215,9 +215,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         selection = research_role_scheduler.AdmittedSelection(
             self.connection, "gpt-6.1-sol", "high"
         )
-        with patch.object(
-            OptimizationConfig, "for_new_session", return_value=OptimizationConfig()
-        ):
+        with patch.object(OptimizationConfig, "for_new_session", return_value=OptimizationConfig()):
             started = await research_sessions.start_session(
                 self.view.path,
                 strategy.id,
