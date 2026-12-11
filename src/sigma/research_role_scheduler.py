@@ -274,6 +274,13 @@ def _running_step(
     return matches[0]
 
 
+# This expectation belongs to the task performing the physical claim. The
+# registered B4 fence must execute synchronously within that same claim.
+_expected_intent: ContextVar[tuple[RoleIdentity, dict[str, Any]] | None] = ContextVar(
+    "research_expected_intent", default=None
+)
+
+
 def require_saved_role_intent(identity: RoleIdentity, binding: InferenceBinding) -> None:
     """Revalidate the current running role inside B4's project admission fence.
 
@@ -281,6 +288,9 @@ def require_saved_role_intent(identity: RoleIdentity, binding: InferenceBinding)
     creation. Do not acquire another write lock or await from this callback.
     This is a domain-state check, not a credential or billing authorization.
     """
+    expected = _expected_intent.get()
+    if expected is None or expected[0] != identity:
+        raise ProjectError("Research attempt has no current semantic intent.")
     record = rs._read(identity.path, identity.session_id)
     if (
         binding.project != identity.project_id
@@ -301,6 +311,7 @@ def require_saved_role_intent(identity: RoleIdentity, binding: InferenceBinding)
     checkpoint = step.get("semantic_checkpoint")
     if (
         not isinstance(checkpoint, dict)
+        or checkpoint != expected[1]
         or checkpoint.get("version") != ingress.VERSION
         or checkpoint.get("role") != identity.role
         or not isinstance(checkpoint.get("sha256"), str)
@@ -344,7 +355,11 @@ class _SchedulerAuthority:
                 or inspect_project(self.identity.path).project.id != self.identity.project_id
             ):
                 raise ProjectError("Research attempt changed before dispatch.")
-            await self.inner.before_dispatch(wire, lease, claim_id)
+            token = _expected_intent.set((self.identity, dict(self.checkpoint)))
+            try:
+                await self.inner.before_dispatch(wire, lease, claim_id)
+            finally:
+                _expected_intent.reset(token)
 
     async def finish(
         self, binding: InferenceBinding, receipt: AttemptReceipt, claim_id: str
