@@ -183,6 +183,7 @@ class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
                     cookies={"sigma_session": fixture.raw},
                     headers={"Origin": "http://localhost:9999"},
                 ) as client:
+
                     async def select(connection):
                         inventory = await client.get(prefix)
                         self.assertEqual(inventory.status_code, 200, inventory.text)
@@ -197,7 +198,9 @@ class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(chosen.status_code, 200, chosen.text)
                         self.assertEqual(chosen.json()["status"], "applied")
 
-                    async def policy(browser, candidate_id, candidate_path, operation, operation_id):
+                    async def policy(
+                        browser, candidate_id, candidate_path, operation, operation_id
+                    ):
                         self.assertEqual(browser, fixture.browser)
                         self.assertEqual((candidate_id, candidate_path), (project_id, path))
                         policy_calls.append((operation, operation_id))
@@ -272,7 +275,9 @@ class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(sends, before_sends)
                         self.assertEqual(fixture.entitlements, before_entitlements)
                         self.assertEqual(
-                            read_as_owner(project_collaboration.execution_run, path, "paper", run_id),
+                            read_as_owner(
+                                project_collaboration.execution_run, path, "paper", run_id
+                            ),
                             before_run,
                         )
                         with papers.paper_run_scope(run_id):
