@@ -382,6 +382,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaisesRegex(projects.ProjectError, "requires reconciliation"):
                 precheck()
+
         def snapshot():
             with cloud_research._transaction() as db:
                 job_id = db.execute(
