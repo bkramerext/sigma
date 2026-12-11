@@ -524,6 +524,7 @@ def role_retrieval_requests(
     *,
     decode_audit: Callable[[dict[str, Any]], None] | None = None,
     unresolved_rechecks: list[str] | None = None,
+    settled_reader: Callable[[Mapping[str, Any]], dict[str, Any] | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Restore saved evidence for both roles of a pair, including retries."""
     outputs: list[tuple[str, int, Any, bool]] = []
@@ -586,7 +587,9 @@ def role_retrieval_requests(
             if entry not in result:
                 result.append(entry)
     if decode_audit is not None:
-        rechecks = _parked_history_recheck(record, role, cycle, decode_audit, unresolved_rechecks)
+        rechecks = _parked_history_recheck(
+            record, role, cycle, decode_audit, unresolved_rechecks, settled_reader=settled_reader
+        )
         if rechecks:
             rechecked = {row["request_id"] for row in rechecks}
             result = [*rechecks, *(row for row in result if row["request_id"] not in rechecked)]
@@ -654,6 +657,8 @@ def _parked_history_recheck(
     cycle: int,
     decode_audit: Callable[[dict[str, Any]], None],
     unresolved_rechecks: list[str] | None,
+    *,
+    settled_reader: Callable[[Mapping[str, Any]], dict[str, Any] | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Recover only saved blocked conditions, including older committed pairs."""
     from sigma.research_evidence_dependencies import blocked_outcome, dependency_key
@@ -734,6 +739,10 @@ def _parked_history_recheck(
                 or step.get("attempt_status") == "not_dispatched"
             ):
                 return []
+            if "inference_admission_version" in record and (
+                settled_reader is None or settled_reader(step) is None
+            ):
+                return []
             accepted.append(step)
         return accepted
 
@@ -766,10 +775,13 @@ def _parked_history_recheck(
             [checkpoint.get("investigator_step_id"), checkpoint.get("skeptic_step_id")],
             pair_cycle,
         )
-        if accepted and all(
-            isinstance(step.get("provider_input_audit"), dict)
-            and step["provider_input_audit"].get("status") == "provider_response_received"
-            for step in accepted
+        if accepted and (
+            "inference_admission_version" in record
+            or all(
+                isinstance(step.get("provider_input_audit"), dict)
+                and step["provider_input_audit"].get("status") == "provider_response_received"
+                for step in accepted
+            )
         ):
             observations.append((pair_cycle, accepted))
 
@@ -778,10 +790,8 @@ def _parked_history_recheck(
         if len(found) == len(required):
             break
         for step in steps:
-            supplied = _accepted_history_wire(record, step, decode_audit)
-            if supplied is None:
-                continue
-            for row in supplied.get("context_retrieval_results", []):
+            rows = _accepted_retrieval_rows(record, step, decode_audit, settled_reader)
+            for row in rows:
                 if not isinstance(row, dict):
                     continue
                 kind, target = row.get("kind"), row.get("target")
@@ -844,6 +854,7 @@ def paired_investigator_binding(
     result: Mapping[str, Any],
     *,
     decode_audit: Callable[[dict[str, Any]], None],
+    settled_reader: Callable[[Mapping[str, Any]], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any] | None:
     """Bind the paired Skeptic to the integrity-checked original input."""
     if not result.get("paired_replay") or result.get("destination_role") != "skeptic":
@@ -859,12 +870,10 @@ def paired_investigator_binding(
     ]
     if len(steps) != 1:
         return None
-    supplied = _accepted_history_wire(record, steps[0], decode_audit)
-    if supplied is None:
-        return None
+    rows = _accepted_retrieval_rows(record, steps[0], decode_audit, settled_reader)
     matches = [
         row
-        for row in supplied.get("context_retrieval_results", [])
+        for row in rows
         if isinstance(row, dict)
         and row.get("request_id") == result.get("request_id")
         and row.get("source_digest")
@@ -1678,3 +1687,25 @@ def requested_peer_argument(
             )
             return projection
     return None
+
+
+def _accepted_retrieval_rows(
+    record: Mapping[str, Any],
+    step: Mapping[str, Any],
+    decode_audit: Callable[[dict[str, Any]], None],
+    settled_reader: Callable[[Mapping[str, Any]], dict[str, Any] | None] | None,
+) -> list[dict[str, Any]]:
+    if "inference_admission_version" in record or "inference_admission_version" in step:
+        if settled_reader is None or step.get("strategy_id") != record.get("strategy_id"):
+            return []
+        evidence = settled_reader(step)
+        if evidence is None:
+            return []
+        return [
+            row
+            for row in evidence.get("adaptive_history", {}).get("retrieval", [])
+            if row.get("destination_role") == step.get("role")
+            and row.get("destination_cycle") == step.get("cycle")
+        ]
+    supplied = _accepted_history_wire(record, step, decode_audit)
+    return supplied.get("context_retrieval_results", []) if supplied is not None else []

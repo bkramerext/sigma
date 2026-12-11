@@ -1,0 +1,492 @@
+"""Staged real registered adaptive execution; synthetic native transports only."""
+
+import asyncio
+import hashlib
+import json
+import os
+import unittest
+from decimal import Decimal
+from unittest.mock import patch
+from uuid import uuid4
+
+import httpx
+import httpx2
+from fastapi import FastAPI
+from research_sessions_part1 import investigation, provider_response, skeptic
+from test_registered_gemini_paper_http_1341 import make_gemini_fixture
+
+from sigma import (
+    api,
+    chat,
+    cloud_auth,
+    cloud_research,
+    cloud_workspaces,
+    projects,
+    research_role_ingress,
+    research_sessions,
+)
+from sigma.context_optimization import OptimizationConfig
+from sigma.context_optimization.wire_context import decode_context
+from sigma.inference_adapter import Limits, dispatch_openai
+from sigma.inference_vertex import dispatch_vertex, dispatch_vertex_raw
+from sigma.provider_inventory import opaque_connection_id
+from sigma.provider_registration import ExecutionBudget
+from sigma.research_admitted_evidence import settled_evidence
+
+
+class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
+    async def test_registered_adaptive_peer_reopening_switch_and_resume(self):
+        fixture = make_gemini_fixture()
+        await fixture.asyncSetUp()
+        self.addCleanup(fixture.doCleanups)
+        self.addCleanup(fixture.google.tmp.cleanup)
+        self.addAsyncCleanup(fixture.google.client.aclose)
+        await fixture.select_gemini()
+        workspace = cloud_workspaces.current()
+        assert workspace is not None
+        path = fixture.view.path
+        project_id = fixture.view.project.id
+        strategy = projects.create_strategy(
+            path, "Independent approach", "Check synthetic boundary conditions."
+        ).project.strategies[0]
+        first = strategy
+        peer = projects.create_strategy(
+            path, "Peer recurrence", "Check the independent finite recurrence boundary."
+        ).project.strategies[-1]
+        rs = research_sessions
+        rs.save_limits(path, {**rs.DEFAULT_LIMITS, "research_rounds": 3, "model_calls": 12})
+        registration = fixture.registration
+        vertex = fixture.connection
+        sponsored = opaque_connection_id(
+            fixture.owner, "chatgpt_sponsored", f"cloud_service_api_key:{workspace.subject_hash}"
+        )
+        application = FastAPI()
+        application.exception_handlers.update(api.app.exception_handlers)
+        application.router.routes.extend(api.app.router.routes)
+        application.include_router(registration.router())
+        application.state.provider_registration = registration
+        application.state.provider_registration_enabled = True
+        application.middleware("http")(cloud_auth.middleware)
+        budget = ExecutionBudget(
+            18, 20000000, Decimal(100), "all_provider", Limits(30, 500000, 1000000, 4000)
+        )
+
+        async def policy(browser, candidate_project, candidate_path, operation, operation_id):
+            self.assertEqual(browser, fixture.browser)
+            self.assertEqual((candidate_project, candidate_path), (project_id, path))
+            self.assertIn(operation, ("start", "resume"))
+            self.assertTrue(operation_id)
+            return budget
+
+        application.state.registered_execution_budget_policy = policy
+        routes = {}
+        sends = []
+        ready = asyncio.Event()
+        proceed = asyncio.Event()
+        restart = asyncio.Event()
+        resumed = False
+        question = "Check the finite recurrence boundary with a new peer result."
+        peer_question = "Derive a distinct independent finite recurrence consequence."
+        seen = {}
+        selector = None
+        target_id = None
+        blocked = None
+        original = registration.research_resolver
+
+        def resolver(browser, trusted_budget):
+            resolve = original(browser, trusted_budget)
+
+            async def gated(identity):
+                if (
+                    identity.strategy_id == first.id
+                    and identity.cycle == 1
+                    and identity.role == "skeptic"
+                ):
+                    ready.set()
+                    await proceed.wait()
+                if (
+                    identity.strategy_id == first.id
+                    and identity.cycle == 3
+                    and identity.role == "investigator"
+                    and not resumed
+                ):
+                    restart.set()
+                    await asyncio.Event().wait()
+                route = await resolve(identity)
+                routes[identity.attempt_id] = identity
+                return route
+
+            return gated
+
+        profile = {
+            "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+            "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
+            "SIGMA_RESEARCH_SCHEDULE_POLICY": "adaptive-schedule-v1",
+            "SIGMA_RESEARCH_CONTEXT_POLICY": "targeted-v1",
+        }
+        assessment = {
+            "assessment": "Independent review",
+            "dimensions": {
+                "objective_alignment": 6,
+                "originality": 5,
+                "substantive_advancement": 5,
+                "evidence_validation": 4,
+                "research_health": 7,
+            },
+            "action": "continue",
+            "recipient": None,
+            "guidance": "",
+            "breakthrough_candidate": False,
+            "breakthrough_detail": "",
+        }
+
+        def record(binding, request):
+            identity = routes[binding.attempt_id]
+            with cloud_research._transaction() as db:
+                row = db.execute(
+                    "SELECT state,funding,wire_sha FROM provider_attempts_v1 WHERE attempt_id=?",
+                    (binding.attempt_id,),
+                ).fetchone()
+                self.assertEqual(
+                    tuple(row),
+                    ("intent", binding.funding, hashlib.sha256(request.content).hexdigest()),
+                )
+            sends.append((binding.attempt_id, binding.funding, identity.role))
+            if identity.role == "supervisor":
+                return assessment
+            nonlocal selector, target_id, blocked
+            payload = json.loads(request.content)
+            input_text = (
+                payload["contents"][0]["parts"][0]["text"]
+                if binding.family == "vertex"
+                else payload["input"]
+            )
+            context = decode_context(input_text)
+            role = identity.role
+            lane = context["strategy"]["id"]
+            cycle = context["cycle"]
+            slot = (lane, role, cycle)
+            self.assertIn(lane, (first.id, peer.id))
+            self.assertNotIn(slot, seen)
+            if role == "skeptic":
+                self.assertIn((lane, "investigator", cycle), seen)
+            seen[slot] = hashlib.sha256(request.content).hexdigest()
+            output = investigation(cycle) if role == "investigator" else skeptic(cycle)
+            output["next_opportunities"] = []
+            output["context_requests"] = []
+            if role == "investigator":
+                output["claim"] = "A finite recurrence boundary has an independent test."
+                output["method"] = "Check the finite recurrence boundary."
+                if lane == first.id and cycle == 2:
+                    anchor = next(
+                        row
+                        for row in context["other_strategy_evidence"]
+                        if row["strategy_id"] == peer.id
+                    )
+                    selector = "followup:" + anchor["artifact_id"]
+                    output["context_requests"] = [{"kind": "peer_artifact", "target": selector}]
+                    instructions = (
+                        payload["systemInstruction"]["parts"][0]["text"]
+                        if binding.family == "vertex"
+                        else payload["instructions"]
+                    )
+                    self.assertIn("followup:", instructions)
+                elif lane == first.id and cycle == 3:
+                    self.assertEqual(context["question"], question)
+                    matches = [
+                        row
+                        for row in context["context_retrieval_results"]
+                        if row["target"] == selector
+                    ]
+                    self.assertTrue(matches)
+                    saved = rs._read(path, identity.session_id)
+                    new = next(
+                        row
+                        for row in saved["artifacts"]
+                        if row["strategy_id"] == peer.id and row["strategy_cycle"] == 3
+                    )
+                    self.assertTrue(
+                        all(
+                            row["dependency_outcome"] == "delivered"
+                            and row["artifact_id"] == new["id"]
+                            and row["source_strategy_id"] == peer.id
+                            and row["source_digest"]
+                            for row in matches
+                        )
+                    )
+                    supplied = next(
+                        row
+                        for row in context["other_strategy_evidence"]
+                        if row["artifact_id"] == new["id"]
+                    )
+                    self.assertEqual(supplied["investigator_output"], new["investigator_output"])
+                    self.assertEqual(supplied["skeptic_output"], new["skeptic_output"])
+                    self.assertEqual(
+                        supplied["approval_status"],
+                        "peer_work_not_researcher_approved_transfer",
+                    )
+            else:
+                output["prior_opportunity_outcome"] = None
+                output["next_question"] = ""
+                if cycle == 1 or (lane == peer.id and cycle == 2):
+                    next_question = peer_question if cycle == 2 else question
+                    output["next_question"] = next_question
+                    output["next_opportunities"] = [
+                        {
+                            "mode": "deepen",
+                            "question": next_question,
+                            "reason": "Independent finite test of the recurrence boundary.",
+                            "expected_progress": "Check a distinct finite consequence.",
+                            "dependency_request_id": None,
+                        }
+                    ]
+                elif lane == first.id and cycle == 2:
+                    result = next(
+                        row
+                        for row in context["context_retrieval_results"]
+                        if row["target"] == selector
+                    )
+                    self.assertEqual(result["status"], "peer_followup_unavailable")
+                    output["context_requests"] = [{"kind": "peer_artifact", "target": selector}]
+                    output["next_opportunities"] = [
+                        {
+                            "mode": "integrate",
+                            "question": question,
+                            "reason": "A new attributable peer result is required.",
+                            "expected_progress": "Check the related finite argument.",
+                            "dependency_request_id": result["request_id"],
+                        }
+                    ]
+                elif lane == peer.id and cycle == 3:
+                    saved = rs._read(path, identity.session_id)
+                    blocked = json.loads(json.dumps(saved["strategy_runs"][0]))
+                    self.assertEqual(blocked["adaptive_schedule"]["state"], "parked")
+                    target = next(
+                        row
+                        for row in saved["artifacts"]
+                        if row["strategy_id"] == first.id and row["strategy_cycle"] == 2
+                    )
+                    target_id = target["id"]
+                    self.assertIn(
+                        target_id,
+                        [row["artifact_id"] for row in context["other_strategy_evidence"]],
+                    )
+                    output["cross_strategy_relations"] = [
+                        {
+                            "strategy_id": first.id,
+                            "artifact_id": target_id,
+                            "relation": "complements",
+                            "rationale": "An independent finite test of the blocked recurrence.",
+                        }
+                    ]
+            return output
+
+        async def openai_adapter(prepared, **kwargs):
+            binding = prepared.admission.binding
+
+            async def handler(request):
+                value = record(binding, request)
+                response = provider_response(value)
+                return httpx.Response(200, json={**response, "model": binding.model})
+
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+
+        async def vertex_adapter(binding, **kwargs):
+            async def handler(request):
+                self.assertEqual(request.url.host, "aiplatform.googleapis.com")
+                self.assertNotIn("previous_response_id", request.content.decode())
+                value = record(binding, request)
+                return httpx2.Response(
+                    200,
+                    json={
+                        "responseId": binding.attempt_id,
+                        "modelVersion": binding.model,
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": json.dumps(value)}],
+                                },
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 120,
+                            "candidatesTokenCount": 80,
+                            "totalTokenCount": 200,
+                            "thoughtsTokenCount": 0,
+                            "cachedContentTokenCount": 0,
+                        },
+                    },
+                )
+
+            kwargs["transport"] = httpx2.MockTransport(handler)
+            if routes[binding.attempt_id].role == "supervisor":
+                return await dispatch_vertex(binding, **kwargs)
+            return await dispatch_vertex_raw(binding, **kwargs)
+
+        async def select(client, connection, model):
+            prefix = "/api/ai/providers"
+            inventory = await client.get(prefix)
+            self.assertEqual(inventory.status_code, 200, inventory.text)
+            selected = await client.post(
+                prefix + "/select",
+                json={
+                    "operation_id": str(uuid4()),
+                    "expected_revision": inventory.json()["revision"],
+                    "connection_id": connection,
+                },
+            )
+            self.assertEqual(selected.status_code, 200, selected.text)
+            self.assertEqual(selected.json()["status"], "applied")
+            catalog = await client.get(f"{prefix}/{connection}/models")
+            self.assertEqual(catalog.status_code, 200, catalog.text)
+            preference = await client.put(
+                f"{prefix}/{connection}/preferences",
+                json={
+                    "operation_id": str(uuid4()),
+                    "expected_revision": catalog.json()["revision"],
+                    "model_id": model,
+                    "thinking_id": "high",
+                },
+            )
+            self.assertEqual(preference.status_code, 200, preference.text)
+            self.assertEqual(preference.json()["status"], "applied")
+
+        task = None
+        with (
+            patch.dict(os.environ, profile),
+            patch.object(cloud_auth, "current_principal", fixture.real_principal),
+            patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+            patch.object(api, "_PROVIDER_RELEASE_READY", True),
+            patch.object(registration, "research_resolver", side_effect=resolver),
+            patch.object(OptimizationConfig, "for_new_session", return_value=OptimizationConfig()),
+            patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
+            patch.object(rs, "configuration", side_effect=AssertionError("Legacy configuration")),
+            patch.object(chat, "respond", side_effect=AssertionError("Legacy Supervisor")),
+            patch.object(research_role_ingress, "dispatch_openai", side_effect=openai_adapter),
+            patch.object(chat, "dispatch_openai", side_effect=openai_adapter),
+            patch.object(research_role_ingress, "dispatch_vertex_raw", side_effect=vertex_adapter),
+            patch.object(chat, "dispatch_vertex", side_effect=vertex_adapter),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=application),
+                base_url="http://localhost:9999",
+                cookies={"sigma_session": fixture.raw},
+                headers={"Origin": "http://localhost:9999"},
+            ) as client:
+                await select(client, sponsored, "gpt-6.1-sol")
+                url = "/api/projects/research-sessions"
+                key = str(uuid4())
+                payload = {
+                    "path": path,
+                    "strategy_id": first.id,
+                    "strategy_ids": [first.id, peer.id],
+                    "expected_project_id": project_id,
+                    "expected_binding": sponsored,
+                    "idempotency_key": key,
+                    "session_settings": {"turn_limit": 3, "supervisor_mode": "none"},
+                }
+                try:
+                    started = await client.post(f"{url}/start", json=payload)
+                    self.assertEqual(started.status_code, 200, started.text)
+                    run_id = started.json()["id"]
+                    task = rs._tasks[run_id]
+                    await asyncio.wait_for(ready.wait(), timeout=15)
+                    await select(client, vertex, "gemini-3.5-flash")
+                    proceed.set()
+                    await asyncio.wait_for(restart.wait(), timeout=30)
+                    control = f"{url}/{run_id}/control"
+                    stopped = await client.post(control, json={"path": path, "action": "stop"})
+                    self.assertEqual(stopped.status_code, 200, stopped.text)
+                    await asyncio.gather(task, return_exceptions=True)
+                    self.assertEqual(len(seen), 10)
+                    self.assertIsNotNone(blocked)
+                    principal = cloud_auth.resolve_session(fixture.raw)
+                    assert principal is not None
+                    self.assertEqual(principal.subject, workspace.verified_subject)
+                    token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+                    try:
+                        saved = rs._read(path, run_id)
+                        self.assertEqual(len(saved["artifacts"]), 5)
+                        self.assertEqual(saved["iteration_policy_version"], "adaptive-v1")
+                        self.assertEqual(saved["adaptive_schedule_version"], "adaptive-schedule-v1")
+                        self.assertEqual(
+                            saved["strategy_runs"][0]["adaptive_schedule"]["state"], "reopened"
+                        )
+                        self.assertNotIn((first.id, "investigator", 3), seen)
+                        assert blocked is not None
+                        self.assertEqual(blocked["adaptive_schedule"]["state"], "parked")
+                    finally:
+                        cloud_auth._CURRENT_PRINCIPAL.reset(token)
+
+                    def ledger():
+                        with cloud_research._transaction() as db:
+                            caps = db.execute(
+                                "SELECT cost_scope,cost_limit_units,call_limit,token_limit "
+                                "FROM provider_job_caps_v1 WHERE job_id=?",
+                                (run_id,),
+                            ).fetchone()
+                            rows = db.execute(
+                                "SELECT attempt_id,funding,state,wire_sha FROM provider_attempts_v1 "
+                                "WHERE job_id=? ORDER BY rowid",
+                                (run_id,),
+                            ).fetchall()
+                            assert caps is not None
+                            return tuple(caps), [tuple(row) for row in rows]
+
+                    cap, prior = ledger()
+                    self.assertEqual(cap[2:], (18, 20000000))
+                    await select(client, sponsored, "gpt-6.1-sol")
+                    resumed = True
+                    response = await client.post(control, json={"path": path, "action": "resume"})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    task = rs._tasks[run_id]
+                    await asyncio.wait_for(task, timeout=30)
+                    self.assertEqual(len(seen), 12)
+                    self.assertEqual(len({attempt for attempt, _, _ in sends}), len(sends))
+                    self.assertIn("sponsored", {funding for _, funding, _ in sends})
+                    self.assertIn("google_project", {funding for _, funding, _ in sends})
+                    self.assertEqual(sends[-1][1], "sponsored")
+                    final_cap, after = ledger()
+                    self.assertEqual(final_cap, cap)
+                    self.assertEqual(after[: len(prior)], prior)
+                    self.assertTrue(all(row[2] == "settled" for row in after))
+                    self.assertEqual(len(after), len(sends))
+                    token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+                    try:
+                        final = rs._read(path, run_id)
+                        self.assertEqual(final["status"], "ended", final.get("message"))
+                        self.assertEqual(len(final["artifacts"]), 6)
+                        self.assertEqual(final["artifacts"][:5], saved["artifacts"])
+                        for step in final["steps"]:
+                            if step.get("role") not in ("investigator", "skeptic"):
+                                continue
+                            slot = (step["strategy_id"], step["role"], step["cycle"])
+                            self.assertNotIn("provider_input_audit", step)
+                            evidence = settled_evidence(
+                                step,
+                                path=path,
+                                project_id=project_id,
+                                session_id=run_id,
+                                budget=(18, 20000000, "all_provider", Decimal(100)),
+                            )
+                            self.assertIsNotNone(evidence)
+                            assert evidence is not None
+                            self.assertEqual(evidence["wire_sha256"], seen[slot])
+                            self.assertIn("adaptive_history", evidence)
+                    finally:
+                        cloud_auth._CURRENT_PRINCIPAL.reset(token)
+                    replay = await client.post(f"{url}/start", json=payload)
+                    self.assertEqual(replay.status_code, 200, replay.text)
+                    self.assertEqual(replay.json()["id"], run_id)
+                    self.assertEqual(ledger(), (final_cap, after))
+
+                finally:
+                    if task is not None and not task.done():
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
