@@ -519,9 +519,7 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
             patch.object(api, "require_cloud_inference_binding") as legacy_binding,
             patch.object(api, "auth_context") as legacy_auth,
             patch.object(api, "generate_proposal") as legacy_generate,
-            patch.object(
-                proposals, "run_admitted_strategy_inference", return_value={}
-            ) as admitted,
+            patch.object(proposals, "run_admitted_strategy_inference", return_value={}) as admitted,
             patch.object(proposals, "inference_status", return_value={"status": "completed"}),
         ):
             async with httpx.AsyncClient(

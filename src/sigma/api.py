@@ -3358,9 +3358,7 @@ async def strategy_inference_view(body: ProposalRequest, request: Request):
             await proposals.run_admitted_strategy_inference(
                 body.path, body.expected_project_id, request_id, lifecycle
             )
-            current = proposals.inference_status(
-                body.path, body.expected_project_id, request_id
-            )
+            current = proposals.inference_status(body.path, body.expected_project_id, request_id)
             if current.get("status") in {"completed", "no_strategy"}:
                 return {**current, "inference_status": current["status"]}
             return current
