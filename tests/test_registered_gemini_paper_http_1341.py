@@ -15,10 +15,10 @@ from uuid import uuid4
 
 import httpx
 import httpx2
-from fastapi import FastAPI
 import test_gemini_connection as gemini_fixture
 import test_provider_sponsored_route_1340 as sponsored_fixture
 import test_registered_paper_http_acceptance_1341 as paper_fixture
+from fastapi import FastAPI
 
 from sigma import cloud_auth, cloud_research, cloud_workspaces, gemini_connection, paper_inference
 from sigma.inference_adapter import Limits
@@ -90,7 +90,9 @@ def make_gemini_fixture():
                 self.principal, browser_binding=self.raw
             ) as service:
                 started = await service.begin(self.raw)
-                self.google.nonce = parse_qs(urlsplit(started["authorization_url"]).query)["nonce"][0]
+                self.google.nonce = parse_qs(urlsplit(started["authorization_url"]).query)["nonce"][
+                    0
+                ]
                 result = await service.finish(
                     self.raw, started["state"], started["state"], code="fixture-code"
                 )
@@ -166,7 +168,9 @@ def make_gemini_fixture():
                     fixture.assertEqual(
                         binding.authorization_generation, fixture.access.credential_generation
                     )
-                    fixture.assertEqual(lease.credential["access_token"], fixture.access.access_token)
+                    fixture.assertEqual(
+                        lease.credential["access_token"], fixture.access.access_token
+                    )
                     fixture.assertEqual(hashlib.sha256(wire.body).hexdigest(), wire.body_sha256)
                     fixture.entitlements.append((binding.attempt_id, wire.body_sha256))
                     return result
@@ -176,7 +180,7 @@ def make_gemini_fixture():
                 self.root, vertex_source=source, vertex_scope_verifier=source.verifies_scope
             )
 
-        async def select(self):
+        async def select_gemini(self):
             app = FastAPI()
             app.include_router(self.registration.router())
             app.middleware("http")(cloud_auth.middleware)
@@ -235,13 +239,16 @@ def make_gemini_fixture():
                     current = await client.get(prefix)
                     self.assertEqual(current.json()["effective_connection_id"], self.connection)
 
-
     return GeminiPaperFixture("test_registered_paper_rejects_inflated_output_cap")
 
 class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
     real_pdf = False
+
     def make_fixture(self):
         return make_gemini_fixture()
+
+    async def select_fixture(self, fixture):
+        await fixture.select_gemini()
 
     def execution_budget(self):
         # Each Vertex call conservatively reserves the full documented context.
@@ -352,15 +359,25 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
     async def test_advertised_catalog_without_entitlement_cannot_select_model(self):
         fixture = self.make_fixture()
         fixture.verified_source = False
+        environment = dict(os.environ)
         try:
             await fixture.asyncSetUp()
-            await fixture.select()
+            await self.select_fixture(fixture)
         finally:
-            await self.cleanup_fixture(fixture)
+            try:
+                await self.cleanup_fixture(fixture)
+            finally:
+                os.environ.clear()
+                os.environ.update(environment)
 
     async def test_missing_or_mismatched_entitlement_cannot_send(self):
         for denial in (
-            "missing", "billing_project", "credential_generation", "expired", "signature", "project"
+            "missing",
+            "billing_project",
+            "credential_generation",
+            "expired",
+            "signature",
+            "project",
         ):
             with self.subTest(denial=denial):
                 await self.exercise_paper(recover_score=False, denial=denial)

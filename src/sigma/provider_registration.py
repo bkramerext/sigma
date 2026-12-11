@@ -237,7 +237,10 @@ class ProviderRegistration:
                     auxiliary_job=job,
                 )
                 yield proposals.AdmittedProposalRoute(
-                    route.binding, route.authority, budget.limits, capability=self._capability(route)
+                    route.binding,
+                    route.authority,
+                    budget.limits,
+                    capability=self._capability(route),
                 )
             finally:
                 finish_auxiliary(job)
@@ -260,7 +263,9 @@ class ProviderRegistration:
             raise projects.ProjectError("Published scoring requires funded continuation.")
         execution = ExecutionIdentity("paper", run_id, published)
         locator = execution_locator(browser, project_path)
-        funding = self.funding_for(await self._resolver(browser).selection(project_id, project_path))
+        funding = self.funding_for(
+            await self._resolver(browser).selection(project_id, project_path)
+        )
         with project_admission_fence(browser, project_id, project_path, execution, locator):
             job = start_auxiliary(
                 browser,

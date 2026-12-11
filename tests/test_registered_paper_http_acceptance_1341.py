@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import unittest
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import AsyncMock, patch
@@ -47,6 +47,9 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
             "test_registered_paper_rejects_inflated_output_cap"
         )
 
+    async def select_fixture(self, fixture):
+        await fixture.select()
+
     def execution_budget(self):
         return ExecutionBudget(
             12, 1000000, Decimal(4), "metered", Limits(30, 4000000, 2000000, 128000)
@@ -57,11 +60,9 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
 
     def assert_provider_rows(self, rows, fixture):
         for row in rows:
-            self.assertEqual(
-                tuple(row)[4:], ("settled", "sponsored", 100, 50, "terminal", 100, 50)
-            )
+            self.assertEqual(tuple(row)[4:], ("settled", "sponsored", 100, 50, "terminal", 100, 50))
 
-    def provider_transport(self, fixture, respond):
+    def provider_transport(self, fixture, respond) -> AbstractContextManager:
         async def handler(request):
             stage = json.loads(request.content)["text"]["format"]["name"]
             self.assertEqual(
@@ -94,15 +95,16 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
 
         return patch.object(paper_inference, "dispatch_openai", side_effect=adapter)
 
-    def assert_denial_observed(self, fixture):
+    def assert_denial_observed(self, fixture) -> None:
         raise AssertionError("No provider denial assertion supplied")
 
-    def configure_denial(self, fixture, denial):
+    def configure_denial(self, fixture, denial) -> None:
         raise AssertionError(f"Unsupported fixture denial: {denial}")
 
     async def exercise_paper(
         self, *, recover_score, interrupt=False, real_pdf=False, cancel=False, denial=None
     ):
+        original_environment = dict(os.environ)
         compiler_environment = {
             name: os.environ[name]
             for name in ("SIGMA_TECTONIC", "SIGMA_STATE_DIR")
@@ -117,7 +119,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("SIGMA_TECTONIC", compiler_environment)
                 self.assertIn("SIGMA_STATE_DIR", compiler_environment)
                 os.environ.update(compiler_environment)
-            await fixture.select()
+            await self.select_fixture(fixture)
             path, project_id = fixture.view.path, fixture.view.project.id
             workspace = cloud_workspaces.current()
             assert workspace is not None
@@ -305,7 +307,9 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                             self.assertIn(response.status_code, (400, 409, 503), response.text)
                         self.assertEqual(sends, [])
                         with cloud_research._transaction() as db:
-                            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+                            self.assertEqual(
+                                db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0
+                            )
                         self.assertEqual(read_as_owner(papers.list_papers, path), [])
                         self.assert_denial_observed(fixture)
                         return
@@ -348,12 +352,15 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(
                             before_work["one_shot_attempt"]["attempt_id"], before_ledger[0][3]
                         )
+
                         def cap_snapshot():
                             with cloud_research._transaction() as db:
                                 return {
                                     table: [
                                         tuple(row)
-                                        for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")
+                                        for row in db.execute(
+                                            f"SELECT * FROM {table} ORDER BY rowid"
+                                        )
                                     ]
                                     for table in (
                                         "jobs",
@@ -376,7 +383,9 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                             replace(
                                 budget,
                                 cost_scope=(
-                                    "metered" if budget.cost_scope == "all_provider" else "all_provider"
+                                    "metered"
+                                    if budget.cost_scope == "all_provider"
+                                    else "all_provider"
                                 ),
                             ),
                         ):
@@ -390,7 +399,9 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                                 before_run,
                             )
                             with papers.paper_run_scope(run_id):
-                                self.assertEqual(read_as_owner(papers._load_work, path), before_work)
+                                self.assertEqual(
+                                    read_as_owner(papers._load_work, path), before_work
+                                )
                                 self.assertEqual(
                                     read_as_owner(papers.progress_status, path), before_progress
                                 )
@@ -484,7 +495,11 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                 self.assert_provider_rows(rows, fixture)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], len(rows))
         finally:
-            await self.cleanup_fixture(fixture)
+            try:
+                await self.cleanup_fixture(fixture)
+            finally:
+                os.environ.clear()
+                os.environ.update(original_environment)
 
 
 if __name__ == "__main__":
