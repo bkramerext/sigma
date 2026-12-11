@@ -1,0 +1,193 @@
+"""Detached, server-owned auxiliary funding lifecycle."""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from uuid import uuid4
+
+from sigma import cloud_research, cloud_sponsor, projects
+from sigma.provider_inventory import _live_policy
+from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
+
+
+@dataclass(frozen=True)
+class AuxiliaryJob:
+    job_id: str
+    owner: str
+    workspace_id: str
+    project_id: str
+    locator: str
+    operation_id: str
+    kind: str
+    reservation_owner: str
+    key: str
+
+
+def _schema(db):
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS admitted_auxiliary_jobs_v1 (
+            job_id TEXT PRIMARY KEY,
+            owner TEXT NOT NULL,
+            workspace_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            locator TEXT NOT NULL,
+            operation_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            reservation_owner TEXT NOT NULL,
+            UNIQUE(workspace_id,project_id,kind,operation_id)
+        )
+    """)
+
+
+def start_auxiliary(
+    browser: BrowserAuthority,
+    project_id: str,
+    locator: str,
+    operation_id: str,
+    kind: str,
+    reservation_owner: str,
+) -> AuxiliaryJob:
+    """Caller holds canonical project authorization and logical reservation fence."""
+    if kind not in ("proposal", "paper") or not all(
+        (project_id, locator, operation_id, reservation_owner)
+    ):
+        raise projects.ProjectError("Auxiliary execution identity unavailable.")
+    with role_fence(browser) as live:
+        eligible, _ = _live_policy(live)
+        if not eligible or cloud_sponsor.inference_provider() != "api_key":
+            raise projects.ProjectError("Auxiliary funding authorization unavailable.")
+        quota = locked_job_quota(live, browser.owner, "sponsored")
+        workspace_id = quota.workspace.workspace_id
+        key = hashlib.sha256(
+            repr((workspace_id, project_id, kind, operation_id)).encode()
+        ).hexdigest()
+        job = AuxiliaryJob(
+            uuid4().hex,
+            browser.owner,
+            workspace_id,
+            project_id,
+            locator,
+            operation_id,
+            kind,
+            reservation_owner,
+            key,
+        )
+        with cloud_research._transaction() as db:
+            _schema(db)
+            if db.execute(
+                "SELECT 1 FROM admitted_auxiliary_jobs_v1 WHERE workspace_id=? "
+                "AND project_id=? AND kind=? AND operation_id=?",
+                (workspace_id, project_id, kind, operation_id),
+            ).fetchone():
+                raise projects.ProjectError("Auxiliary operation already admitted.")
+            if (
+                quota.global_cap_units is None
+                or quota.user_cap_units is None
+                or (
+                    not quota.global_cap_exempt
+                    and cloud_research._global_call_amount_units_for_window(
+                        db, quota.global_window_start, include_exempt=quota.include_exempt
+                    )
+                    >= quota.global_cap_units
+                )
+                or (
+                    not quota.unlimited_admin
+                    and (
+                        cloud_research._user_call_amount_units(db, workspace_id)
+                        >= quota.user_cap_units
+                        or cloud_research._user_call_tokens(db, workspace_id)
+                        >= quota.user_token_budget
+                    )
+                )
+            ):
+                raise projects.ProjectError("Auxiliary funding allowance exhausted.")
+            now = cloud_research._now()
+            db.execute(
+                "INSERT INTO jobs(session_id,workspace_id,project_id,idempotency_key,"
+                "status,created_at,updated_at,project_relpath,process_epoch,session_slot,"
+                "job_kind) VALUES(?,?,?,?,'running',?,?,?,?,0,'auxiliary')",
+                (
+                    job.job_id,
+                    workspace_id,
+                    project_id,
+                    key,
+                    now,
+                    now,
+                    locator,
+                    cloud_research._PROCESS_EPOCH,
+                ),
+            )
+            db.execute(
+                "INSERT INTO admitted_auxiliary_jobs_v1 VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    job.job_id,
+                    job.owner,
+                    workspace_id,
+                    project_id,
+                    locator,
+                    operation_id,
+                    kind,
+                    reservation_owner,
+                ),
+            )
+        return job
+
+
+def require_auxiliary_job(job: AuxiliaryJob) -> None:
+    """Check exact immutable identity; never adopt a legacy or foreign job."""
+    with cloud_research._transaction() as db:
+        _check(db, job, ("running",))
+
+
+def _check(db, job: AuxiliaryJob, states: tuple[str, ...]):
+    _schema(db)
+    row = db.execute(
+        "SELECT owner,workspace_id,project_id,locator,operation_id,kind,reservation_owner "
+        "FROM admitted_auxiliary_jobs_v1 WHERE job_id=?",
+        (job.job_id,),
+    ).fetchone()
+    current = db.execute("SELECT * FROM jobs WHERE session_id=?", (job.job_id,)).fetchone()
+    if (
+        row is None
+        or tuple(row)
+        != (
+            job.owner,
+            job.workspace_id,
+            job.project_id,
+            job.locator,
+            job.operation_id,
+            job.kind,
+            job.reservation_owner,
+        )
+        or current is None
+        or current["workspace_id"] != job.workspace_id
+        or current["project_id"] != job.project_id
+        or current["project_relpath"] != job.locator
+        or current["idempotency_key"] != job.key
+        or current["process_epoch"] != cloud_research._PROCESS_EPOCH
+        or current["job_kind"] != "auxiliary"
+        or current["session_slot"] != 0
+        or current["status"] not in states
+    ):
+        raise projects.ProjectError("Auxiliary job ownership changed.")
+    return current
+
+
+def finish_auxiliary(job: AuxiliaryJob) -> None:
+    """Release exact owned job after I/O ends, retaining unresolved liability."""
+    with cloud_research._transaction() as db:
+        current = _check(db, job, ("running", "stopping", "terminal"))
+        if current["status"] == "terminal":
+            return
+        now = cloud_research._now()
+        db.execute(
+            "UPDATE calls SET status='unknown',updated_at=? "
+            "WHERE session_id=? AND workspace_id=? AND status='reserved'",
+            (now, job.job_id, job.workspace_id),
+        )
+        cloud_research._reconcile_claimed_unknown(db)
+        db.execute(
+            "UPDATE jobs SET status='terminal',updated_at=? WHERE session_id=?",
+            (now, job.job_id),
+        )
