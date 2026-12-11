@@ -351,6 +351,26 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(before[key], after[key])
         self.assertNotIn(session_id, rs._tasks)
 
+    async def test_resume_budget_denial_preserves_checkpoint(self):
+        path, session_id = await self._start_fixture()
+        await rs.control_session(path, session_id, "stop")
+        before = rs._read(path, session_id)
+        lifecycle = Mock(spec=scheduler.FundedLifecycle)
+        lifecycle.validate_resume_budget.side_effect = ProjectError("Research budget changed.")
+        resolver = AsyncMock()
+        with (
+            patch.object(rs, "_worker", new_callable=AsyncMock) as worker,
+            self.assertRaisesRegex(ProjectError, "Research budget changed"),
+        ):
+            await scheduler.control_admitted_session(
+                path, session_id, "resume", resolver=resolver, lifecycle=lifecycle
+            )
+        lifecycle.validate_resume_budget.assert_called_once_with(path, before)
+        lifecycle.prepare_and_claim.assert_not_called()
+        resolver.assert_not_awaited()
+        worker.assert_not_awaited()
+        self.assertEqual(rs._read(path, session_id), before)
+
     async def test_resume_refuses_unreconciled_step(self):
         path, session_id = await self._start_fixture()
         await rs.control_session(path, session_id, "stop")
