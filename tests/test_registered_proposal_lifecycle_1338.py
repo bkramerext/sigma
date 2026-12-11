@@ -20,7 +20,9 @@ from sigma.provider_resolver import RouteResolver
 
 class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
     def budget(self):
-        return ExecutionBudget(1, 200000, Decimal("0.25"), "metered", Limits(5, 200000, 20000, 1000))
+        return ExecutionBudget(
+            1, 200000, Decimal("0.25"), "metered", Limits(5, 200000, 20000, 1000)
+        )
 
     def forbidden_lifecycle(
         self, *_args
@@ -124,11 +126,9 @@ class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
                 "commit_inference_candidate",
                 side_effect=projects.ProjectError("Fixture crash before candidate commit"),
             ),
+            self.assertRaisesRegex(projects.ProjectError, "Fixture crash"),
         ):
-            with self.assertRaisesRegex(projects.ProjectError, "Fixture crash"):
-                await proposals.run_admitted_strategy_inference(
-                    path, project_id, operation, lifecycle
-                )
+            await proposals.run_admitted_strategy_inference(path, project_id, operation, lifecycle)
         self.assertEqual(
             proposals.inference_status(path, project_id, operation)["status"], "provider_completed"
         )
