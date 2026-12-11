@@ -179,10 +179,12 @@ class GeminiAttemptAuthority:
         policy: Callable[[WireAdmission, cloud_auth.Principal], AdmissionPolicy],
         *,
         project_fence: ProjectFence = nullcontext,
+        preference_fence: ProjectFence = nullcontext,
     ) -> None:
         self._browser = browser
         self._policy = policy
         self._project_fence = project_fence
+        self._preference_fence = preference_fence
 
     def _principal(self, binding: InferenceBinding) -> cloud_auth.Principal:
         verified = BrowserAuthority.verify(self._browser.proof)
@@ -247,6 +249,7 @@ class GeminiAttemptAuthority:
                 service.dispatch_fence(expected) as fresh,
                 self._project_fence(),
                 role_fence(self._browser) as live,
+                self._preference_fence(),
             ):
                 if not _matches(binding, fresh):
                     raise ProjectError("Gemini credential binding changed.")
