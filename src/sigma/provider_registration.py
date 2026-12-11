@@ -171,6 +171,27 @@ class ProviderRegistration:
 
         return lifecycle
 
+    def paper_continuation_precheck(
+        self,
+        browser: BrowserAuthority,
+        *,
+        project_id: str,
+        project_path: str,
+        run_id: str,
+        budget: ExecutionBudget,
+    ) -> None:
+        from sigma.provider_auxiliary_jobs import validate_paper_continuation_budget
+
+        if projects.inspect_project(project_path).project.id != project_id:
+            raise projects.ProjectError("Paper project identity changed.")
+        validate_paper_continuation_budget(
+            browser,
+            project_id,
+            execution_locator(browser, project_path),
+            run_id,
+            budget=budget.auxiliary_budget(),
+        )
+
     @asynccontextmanager
     async def paper_lifecycle(
         self,
