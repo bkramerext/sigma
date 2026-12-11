@@ -16,7 +16,7 @@ from typing import Literal
 
 from sigma import cloud_auth, cloud_research, cloud_workspaces, projects
 from sigma.inference_adapter import AttemptReceipt, InferenceBinding, UsageObservation
-from sigma.provider_accounting import usage_cost
+from sigma.provider_accounting import maximum_liability, usage_cost
 from sigma.provider_admission import _binding_json, _digest, _read_tariff, _units
 
 
@@ -85,6 +85,10 @@ def _read(
         or (row["family"], row["model"], row["effort"]) != (family, model, effort)
         or row["state"] != "settled"
         or row["conflict"] != 0
+        or type(row["wire_bytes"]) is not int
+        or not 0 < row["wire_bytes"] <= row["input_bound"]
+        or type(row["output_bound"]) is not int
+        or row["output_bound"] < 1
         or not row["receipt_digest"]
     ):
         return None
@@ -99,7 +103,8 @@ def _read(
     ).fetchone():
         return None
     snapshot = db.execute(
-        "SELECT binding_json,session_generation FROM provider_binding_evidence_v1 WHERE attempt_id=?",
+        "SELECT binding_json,session_generation FROM provider_binding_evidence_v1 "
+        "WHERE attempt_id=?",
         (attempt_id,),
     ).fetchone()
     if snapshot is None or not snapshot["session_generation"]:
@@ -129,7 +134,9 @@ def _read(
         or not 0 <= incoming <= row["input_bound"]
         or not 0 <= outgoing <= row["output_bound"]
         or (cached is not None and (type(cached) is not int or not 0 <= cached <= incoming))
-        or (reasoning is not None and (type(reasoning) is not int or not 0 <= reasoning <= outgoing))
+        or (
+            reasoning is not None and (type(reasoning) is not int or not 0 <= reasoning <= outgoing)
+        )
         or (incoming, outgoing, incoming + outgoing)
         != (row["observed_input"], row["observed_output"], row["token_hold"])
     ):
@@ -143,11 +150,17 @@ def _read(
         return None
     charge = row["charged_units"]
     if binding.funding == "personal":
-        if cap[0] != "metered" or charge is not None or row["tariff"] is not None:
+        if (
+            cap[0] != "metered"
+            or charge is not None
+            or row["tariff"] is not None
+            or row["held_units"] is not None
+        ):
             return None
     else:
+        tariff = _read_tariff(row["tariff"])
         measured = usage_cost(
-            _read_tariff(row["tariff"]),
+            tariff,
             input_tokens=incoming,
             output_tokens=outgoing,
             cached_input_tokens=cached,
@@ -158,12 +171,16 @@ def _read(
             or type(charge) is not int
             or charge != _units(measured)
             or type(row["held_units"]) is not int
+            or row["held_units"]
+            != _units(maximum_liability(tariff, row["input_bound"], row["output_bound"]))
             or not 0 <= charge <= row["held_units"]
+            or cap[1] is None
+            or row["held_units"] > cap[1]
         ):
             return None
     call = db.execute(
         "SELECT workspace_id,session_id,status,input_tokens,output_tokens,token_reservation,"
-        "amount_usd FROM calls WHERE call_id=?",
+        "amount_usd,maximum_liability_usd FROM calls WHERE call_id=?",
         (attempt_id,),
     ).fetchone()
     sponsor_amount = (
@@ -179,10 +196,22 @@ def _read(
         outgoing,
         incoming + outgoing,
         sponsor_amount,
+        row["held_units"] / cloud_research.USD_UNITS
+        if binding.funding == "sponsored"
+        else 0,
     ):
         return None
     return ResearchSettlementProof(
-        attempt_id, claim_id, wire_sha256, digest, family, model, effort, binding.funding, usage, charge
+        attempt_id,
+        claim_id,
+        wire_sha256,
+        digest,
+        family,
+        model,
+        effort,
+        binding.funding,
+        usage,
+        charge,
     )
 
 
@@ -269,6 +298,7 @@ def read_research_settlement(
         ValueError,
         TypeError,
         KeyError,
+        IndexError,
         OSError,
         OverflowError,
     ):
