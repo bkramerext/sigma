@@ -124,16 +124,14 @@ def _precheck_paper_history(db, job_id: str) -> None:
         ).fetchone()
     ):
         raise projects.ProjectError("Auxiliary history requires reconciliation.")
-    if (
-        db.execute(
-            "SELECT 1 FROM calls c LEFT JOIN provider_attempts_v1 p "
-            "ON c.call_id=p.attempt_id AND c.workspace_id=p.workspace_id "
-            "AND c.session_id=p.job_id "
-            "WHERE c.session_id=? AND (p.attempt_id IS NULL "
-            "OR p.state!='settled' OR p.conflict=1 OR c.status!='usage_estimated')",
-            (job_id,),
-        ).fetchone()
-    ):
+    if db.execute(
+        "SELECT 1 FROM calls c LEFT JOIN provider_attempts_v1 p "
+        "ON c.call_id=p.attempt_id AND c.workspace_id=p.workspace_id "
+        "AND c.session_id=p.job_id "
+        "WHERE c.session_id=? AND (p.attempt_id IS NULL "
+        "OR p.state!='settled' OR p.conflict=1 OR c.status!='usage_estimated')",
+        (job_id,),
+    ).fetchone():
         raise projects.ProjectError("Paper continuation requires reconciliation.")
 
 

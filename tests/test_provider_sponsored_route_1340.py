@@ -615,6 +615,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     budget=caps,
                     funding="google_project",
                 )
+
             def paper_claim(job, funding: Literal["personal", "google_project"]):
                 binding = InferenceBinding(
                     self.owner,
@@ -654,7 +655,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     job,
                 )
                 with (
-                    project_admission_fence(self.browser, project_id, path, paper_execution, locator),
+                    project_admission_fence(
+                        self.browser, project_id, path, paper_execution, locator
+                    ),
                     role_fence(self.browser) as live,
                 ):
                     reserve_intent(
@@ -684,12 +687,16 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                             "SELECT * FROM provider_job_caps_v1 WHERE job_id=?",
                             "SELECT * FROM calls WHERE session_id=? ORDER BY call_id",
                             "SELECT * FROM provider_attempts_v1 WHERE job_id=? ORDER BY attempt_id",
-                            "SELECT r.* FROM provider_receipt_evidence_v1 r "
-                            "JOIN provider_attempts_v1 p ON r.attempt_id=p.attempt_id "
-                            "WHERE p.job_id=? ORDER BY r.attempt_id,r.digest",
-                            "SELECT b.* FROM provider_binding_evidence_v1 b "
-                            "JOIN provider_attempts_v1 p ON b.attempt_id=p.attempt_id "
-                            "WHERE p.job_id=? ORDER BY b.attempt_id",
+                            (
+                                "SELECT r.* FROM provider_receipt_evidence_v1 r "
+                                "JOIN provider_attempts_v1 p ON r.attempt_id=p.attempt_id "
+                                "WHERE p.job_id=? ORDER BY r.attempt_id,r.digest"
+                            ),
+                            (
+                                "SELECT b.* FROM provider_binding_evidence_v1 b "
+                                "JOIN provider_attempts_v1 p ON b.attempt_id=p.attempt_id "
+                                "WHERE p.job_id=? ORDER BY b.attempt_id"
+                            ),
                         )
                     )
 
