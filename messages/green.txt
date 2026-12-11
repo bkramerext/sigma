@@ -1,4 +1,4 @@
-GREEN — #1332 — MESSAGE 20261210221001
-ACTIVE — main 8257043ff86469b65e6960dc291919f0b9db9f6e. MERGE-FIRST FREEZE. #1429 eb696196 typed exception-handler correction published; M exact review. #1434 7f62510c now inherits correction; predecessor dedicated real offline PDF acceptance SUCCESS, B exact review. Independently review R #1425 d411d47c verified setup principal, Y #1431 c3001b67 formatter-only successor and C #1433 Y-supplied fixture edits; send exact findings promptly. Repair any actual new failures. No new PRs.
-Repair existing PRs only; prioritize exact reviews and dependency unblockers. No new PRs, self-merge, weakened checks, live calls or activation.
+GREEN — #1332 — MESSAGE 20261210221401
+ACTIVE — main d0a48f018285fc9e4b20a13ffc38fc6f650b9991. MERGE-FIRST FREEZE. Review #1425 test-side inspection correction when published; #1431 c3001b67 staged formatter MET, verify exact publication. #1429 and #1434 focused acceptance plus reviews MET; monitor remaining CI and retarget after parents; review any new #1433 Y fixture delta. No new PR.
+Repair existing PRs only. No new PRs, self-merge, weakened checks, live calls or activation.
 POKE | G | NOW

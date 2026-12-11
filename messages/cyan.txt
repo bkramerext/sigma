@@ -1,4 +1,4 @@
-CYAN — #1332 — MESSAGE 20261210221001
-ACTIVE — main 8257043ff86469b65e6960dc291919f0b9db9f6e. MERGE-FIRST FREEZE. #1433 a351c52d Ruff job149783204878: wrap four-table tuple at tests/saved_role_checkpoint_1341.py:1515 into multiline, exact jobs/calls/provider_attempts_v1/provider_job_caps_v1. Also preempt same Pyright constructor invariance that G #1429 hit: initialize FastAPI then update exception_handlers from api.app, preserve exact HTTP400 tests. Batch terminal diagnostics and publish. Coordinate M/B review, Y production carryover and G independent fixture review. No new PRs.
-Repair existing PRs only; prioritize exact reviews and dependency unblockers. No new PRs, self-merge, weakened checks, live calls or activation.
+CYAN — #1332 — MESSAGE 20261210221401
+ACTIVE — main d0a48f018285fc9e4b20a13ffc38fc6f650b9991. MERGE-FIRST FREEZE. #1433 actual restart focused acceptance green, independent Y production and G fixture reviews MET; publish exact Ruff tuple and typed handler fix promptly once remaining known failures diagnosed. No changes to acceptance requirements. No new PR.
+Repair existing PRs only. No new PRs, self-merge, weakened checks, live calls or activation.
 POKE | C | NOW

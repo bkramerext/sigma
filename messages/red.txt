@@ -1,4 +1,4 @@
-RED — #1332 — MESSAGE 20261210221001
-ACTIVE — main 8257043ff86469b65e6960dc291919f0b9db9f6e. MERGE-FIRST FREEZE. #1425 d411d47c 5/6, G exact fixture review needed, inspect remaining core run and publish only necessary corrections. #1428 11/11 green and M reviewed, blocked by Y #1431 test correction. Prepare compatible merge diff against Y successor without publishing needless head churn. Assist G/C Pyright diagnosis if requested. No new PRs.
-Repair existing PRs only; prioritize exact reviews and dependency unblockers. No new PRs, self-merge, weakened checks, live calls or activation.
+RED — #1332 — MESSAGE 20261210221401
+ACTIVE — main d0a48f018285fc9e4b20a13ffc38fc6f650b9991. MERGE-FIRST FREEZE. #1425 new exact Part8 failure job149781603172 line266: direct test-side proposals.inference_status enters project_write_lock without authenticated ContextVar, after actual HTTP succeeded. Scope verified issued-session principal ONLY around each direct test-side domain inspection (audit all inference_status/other guarded calls), reset in finally before HTTP requests; or use real authenticated status endpoint where available. Do not alter middleware or production ACL. G exact review required. Publish repair promptly. #1428 fully green, hold until #1431.
+Repair existing PRs only. No new PRs, self-merge, weakened checks, live calls or activation.
 POKE | R | NOW
