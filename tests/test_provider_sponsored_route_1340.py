@@ -208,6 +208,21 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         body = b'{"model":"gpt-6.1-sol","max_output_tokens":50}'
         return WireAdmission(binding, hashlib.sha256(body).hexdigest(), len(body), 50, body)
 
+    async def test_catalog_rate_limit_preserves_scoped_unavailable_access(self):
+        with patch(
+            "sigma.provider_inventory.models",
+            return_value={
+                "connection": {"status": "limited"},
+                "models": [{"id": "gpt-6.1-sol", "availability": "unverified"}],
+            },
+        ):
+            async with self.snapshot(self.session, self.connection) as snapshot:
+                capability, evidence = snapshot.models[0]
+                self.assertEqual(capability.model_id, "gpt-6.1-sol")
+                self.assertEqual(evidence.health, "temporarily_throttled")
+                self.assertFalse(evidence.access_verified)
+                self.assertEqual(evidence.scope, snapshot.scope)
+
     async def test_registered_proposal_accepted_and_replay(self):
         await self.select()
         request_id = str(uuid4())
