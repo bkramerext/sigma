@@ -416,7 +416,8 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 ).fetchone()[0]
                                 self.assertEqual(original_state, "settled")
                                 db.execute(
-                                    "UPDATE provider_attempts_v1 SET state='unknown' WHERE attempt_id=?",
+                                    "UPDATE provider_attempts_v1 SET state='unknown' "
+                                    "WHERE attempt_id=?",
                                     (skeptic_id,),
                                 )
                             try:
@@ -425,15 +426,15 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 self.assertEqual(
                                     _committed_pairs(saved_before, pair, settled_reader=settled), []
                                 )
-                    finally:
-                            with cloud_research._transaction() as db:
-                                db.execute(
-                                    "UPDATE provider_attempts_v1 SET state=? WHERE attempt_id=?",
-                                    (original_state, skeptic_id),
-                                )
-                        self.assertEqual(
-                            len(_committed_pairs(saved_before, pair, settled_reader=settled)), 1
-                        )
+                            finally:
+                                with cloud_research._transaction() as db:
+                                    db.execute(
+                                        "UPDATE provider_attempts_v1 SET state=? WHERE attempt_id=?",
+                                        (original_state, skeptic_id),
+                                    )
+                            self.assertEqual(
+                                len(_committed_pairs(saved_before, pair, settled_reader=settled)), 1
+                            )
                     finally:
                         cloud_auth._CURRENT_PRINCIPAL.reset(token)
                     await select(client, sponsored, "gpt-6.1-sol")
