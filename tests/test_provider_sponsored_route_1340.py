@@ -120,7 +120,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         )
         network.start()
         self.addCleanup(network.stop)
-        self.view = projects.initialize_project(root / "fixture.sigma", "Fixture", "Question")
+        self.view = projects.initialize_project(
+            root / "fixture.sigma", "Fixture", "Question", research_mode="mathematical"
+        )
         project_collaboration.register_owner(self.view)
         self.run_id = str(uuid4())
         project_collaboration.reserve_execution_run(
