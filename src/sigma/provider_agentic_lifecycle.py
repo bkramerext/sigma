@@ -116,15 +116,22 @@ def agentic_run_scope(
                         or identity.call_index > call_limit
                         or (
                             previous is not None
-                            and db.execute(
-                                "SELECT 1 FROM provider_attempts_v1 p JOIN calls c "
-                                "ON p.attempt_id=c.call_id AND p.job_id=c.session_id "
-                                "AND p.workspace_id=c.workspace_id "
-                                "WHERE p.attempt_id=? AND p.job_id=? AND p.state='settled' "
-                                "AND p.conflict=0 AND c.status='usage_estimated'",
-                                (previous["attempt_id"], owned_job.job_id),
-                            ).fetchone()
-                            is None
+                            and (
+                                db.execute(
+                                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                                    "AND name='provider_attempts_v1'"
+                                ).fetchone()
+                                is None
+                                or db.execute(
+                                    "SELECT 1 FROM provider_attempts_v1 p JOIN calls c "
+                                    "ON p.attempt_id=c.call_id AND p.job_id=c.session_id "
+                                    "AND p.workspace_id=c.workspace_id "
+                                    "WHERE p.attempt_id=? AND p.job_id=? AND p.state='settled' "
+                                    "AND p.conflict=0 AND c.status='usage_estimated'",
+                                    (previous["attempt_id"], owned_job.job_id),
+                                ).fetchone()
+                                is None
+                            )
                         )
                         or db.execute(
                             "SELECT 1 FROM admitted_agentic_attempts_v1 WHERE attempt_id=?",
@@ -173,27 +180,27 @@ def agentic_run_scope(
                         if tuple(row) != (identity.role, identity.call_index):
                             raise projects.ProjectError("Agentic attempt intent changed.")
 
-                route = await resolver.route(
-                    AttemptRequest(
-                        project_id,
-                        path,
-                        owned_job.job_id,
-                        run_id,
-                        budget.call_limit,
-                        budget.token_limit,
-                        budget.cost_limit,
-                        budget.cost_scope,
-                        execution,
-                        identity.attempt_id,
-                    ),
-                    require_intent=require_intent,
-                    auxiliary_job=owned_job,
-                )
-                if route.binding.kind != "chatgpt_sponsored" or (
-                    route.binding.effective_openai_mode() != "api_key"
-                ):
-                    raise projects.ProjectError("Agentic provider awaits reviewed execution parity.")
                 try:
+                    route = await resolver.route(
+                        AttemptRequest(
+                            project_id,
+                            path,
+                            owned_job.job_id,
+                            run_id,
+                            budget.call_limit,
+                            budget.token_limit,
+                            budget.cost_limit,
+                            budget.cost_scope,
+                            execution,
+                            identity.attempt_id,
+                        ),
+                        require_intent=require_intent,
+                        auxiliary_job=owned_job,
+                    )
+                    if route.binding.kind != "chatgpt_sponsored" or (
+                        route.binding.effective_openai_mode() != "api_key"
+                    ):
+                        raise projects.ProjectError("Agentic provider awaits reviewed execution parity.")
                     yield AdmittedAgenticRoute(route.binding, route.authority, limits=budget.limits)
                 finally:
                     # A route that escaped its exact physical attempt scope
