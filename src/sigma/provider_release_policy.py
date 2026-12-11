@@ -22,6 +22,7 @@ from sigma.inference_adapter import CredentialLease, InferenceBinding, WireAdmis
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_project_fence import execution_locator
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
+from sigma.provider_routing import CatalogScope
 from sigma.provider_vertex_evidence import VertexEntitlement
 
 _OPERATIONS = frozenset({"research", "paper", "proposal", "score", "eli5", "agentic"})
@@ -188,6 +189,56 @@ class VerifiedVertexGrantSource:
         self._observations = tuple(observations)
         self._clock = clock
 
+    def _verified(self, signed: SignedVertexObservation, now: int) -> bool:
+        observation = signed.observation
+        expected = hmac.new(self._key, observation.canonical(), hashlib.sha256).hexdigest()
+        return (
+            hmac.compare_digest(expected, signed.signature)
+            and observation.verification == "successful_generation"
+            and bool(observation.evidence_id)
+            and type(observation.observed_at) is int
+            and type(observation.expires_at) is int
+            and 0 <= observation.observed_at <= now < observation.expires_at
+            and observation.expires_at - observation.observed_at <= 300
+        )
+
+    def verifies_scope(self, scope: CatalogScope, project_id: str | None = None) -> bool:
+        """Global preference metadata or an exact project execution preflight."""
+        if scope.family != "vertex":
+            return False
+        now = self._clock()
+        projects: set[str] = set()
+        for signed in self._observations:
+            o = signed.observation
+            if (
+                self._verified(signed, now)
+                and (project_id is None or project_id == o.project)
+                and (
+                    o.owner,
+                    o.connection_id,
+                    o.inference_principal,
+                    o.billing_project,
+                    o.location,
+                    o.authorization_generation,
+                    o.model,
+                    o.effort,
+                )
+                == (
+                    scope.owner,
+                    scope.connection_id,
+                    scope.inference_principal,
+                    scope.billing_project,
+                    scope.location,
+                    scope.authorization_generation,
+                    "gemini-3.5-flash",
+                    "high",
+                )
+            ):
+                if o.project in projects:
+                    return False
+                projects.add(o.project)
+        return bool(projects)
+
     async def __call__(self, wire: WireAdmission, lease: CredentialLease) -> VertexEntitlement:
         binding = wire.binding
         if lease.binding != binding:
@@ -196,17 +247,7 @@ class VerifiedVertexGrantSource:
         matches = []
         for signed in self._observations:
             observation = signed.observation
-            expected = hmac.new(self._key, observation.canonical(), hashlib.sha256).hexdigest()
-            if (
-                hmac.compare_digest(expected, signed.signature)
-                and observation.matches(binding)
-                and observation.verification == "successful_generation"
-                and observation.evidence_id
-                and type(observation.observed_at) is int
-                and type(observation.expires_at) is int
-                and 0 <= observation.observed_at <= now < observation.expires_at
-                and observation.expires_at - observation.observed_at <= 300
-            ):
+            if self._verified(signed, now) and observation.matches(binding):
                 matches.append(observation)
         if len(matches) != 1:
             raise ValueError("No unique current verified Vertex generation observation.")
@@ -231,5 +272,10 @@ def prepare_release_components(
     require_explicit_quota_configuration()
     budget_policy = ExplicitBudgetPolicy(grants)
     return ReleaseComponents(
-        ProviderRegistration(state_directory, vertex_source=vertex_source), budget_policy
+        ProviderRegistration(
+            state_directory,
+            vertex_source=vertex_source,
+            vertex_scope_verifier=vertex_source.verifies_scope if vertex_source else None,
+        ),
+        budget_policy,
     )

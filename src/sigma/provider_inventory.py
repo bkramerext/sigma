@@ -8,6 +8,7 @@ This source does not yet serve a mutation fence or authorize dispatch.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 
@@ -466,7 +467,15 @@ def supported_dispatch_kinds() -> frozenset[Kind]:
     return frozenset()
 
 
-def make_snapshot_fence(browser: BrowserAuthority, cache: CatalogCache) -> SnapshotFence:
+VertexScopeVerifier = Callable[[CatalogScope, str | None], bool]
+
+
+def make_snapshot_fence(
+    browser: BrowserAuthority,
+    cache: CatalogCache,
+    *,
+    vertex_scope_verifier: VertexScopeVerifier | None = None,
+) -> SnapshotFence:
     """Request/task-scoped resolver, not a mounted production route.
 
     Discover before locks, then revalidate exact selected scope and role
@@ -496,9 +505,28 @@ def make_snapshot_fence(browser: BrowserAuthority, cache: CatalogCache) -> Snaps
             for row in discovered:
                 # The existing legacy routes remain unchanged. The inactive
                 # generic API must not offer an unsupported dispatch route.
-                supported = row.option.kind in supported_dispatch_kinds()
+                supported = row.option.kind in supported_dispatch_kinds() or (
+                    row.option.kind == "gemini"
+                    and row.scope is not None
+                    and vertex_scope_verifier is not None
+                    and vertex_scope_verifier(row.scope, None)
+                )
                 options.append(
                     row.option if supported else replace(row.option, health="unavailable")
+                )
+            verified_catalog = catalog
+            if (
+                current is not None
+                and current.option.kind == "gemini"
+                and current.scope is not None
+                and vertex_scope_verifier is not None
+                and vertex_scope_verifier(current.scope, None)
+            ):
+                verified_catalog = tuple(
+                    (capability, replace(evidence, access_verified=True))
+                    if capability.model_id == _VERTEX_MODEL and evidence.scope == current.scope
+                    else (capability, evidence)
+                    for capability, evidence in catalog
                 )
             return ProviderSnapshot(
                 session.owner,
@@ -508,7 +536,7 @@ def make_snapshot_fence(browser: BrowserAuthority, cache: CatalogCache) -> Snaps
                 forced,
                 legacy,
                 current.scope if current is not None else None,
-                catalog,
+                verified_catalog,
             )
 
         if selected is None:

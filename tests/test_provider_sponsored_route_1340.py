@@ -430,6 +430,250 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             precheck(selected_browser=replace(self.browser, owner="different-owner"))
         self.assertEqual(snapshot(), before)
 
+    async def test_neutral_auxiliary_jobs_separate_liability_and_preserve_caps(self):
+        from typing import Literal
+
+        from sigma.inference_adapter import InferenceBinding
+        from sigma.provider_accounting import Tariff
+        from sigma.provider_admission import AdmissionPolicy, finish_intent, reserve_intent
+        from sigma.provider_auxiliary_jobs import (
+            AuxiliaryFunding,
+            finish_auxiliary,
+            start_auxiliary,
+            validate_paper_continuation_budget,
+        )
+        from sigma.provider_lifecycle import locked_job_quota, role_fence
+        from sigma.provider_project_fence import project_admission_fence
+
+        path, project_id = self.view.path, self.view.project.id
+        locator = execution_locator(self.browser, path)
+        caps: tuple[int, int, Literal["all_provider", "metered"], Decimal | None] = (
+            2,
+            100000,
+            "metered",
+            Decimal("0.25"),
+        )
+        fundings: tuple[Literal["personal", "google_project"], ...] = (
+            "personal",
+            "google_project",
+        )
+        for funding in fundings:
+            operation = uuid4().hex
+            identity = ExecutionIdentity("proposal", operation)
+            with (
+                patch.dict(os.environ, {"SIGMA_CLOUD_SPONSORED_ENABLED": "0"}),
+                project_admission_fence(self.browser, project_id, path, identity, locator),
+            ):
+                job = start_auxiliary(
+                    self.browser,
+                    project_id,
+                    locator,
+                    operation,
+                    "proposal",
+                    self.owner,
+                    budget=caps,
+                    funding=funding,
+                )
+                binding = InferenceBinding(
+                    self.owner,
+                    project_id,
+                    operation,
+                    uuid4().hex,
+                    "fixture-connection",
+                    "vertex" if funding == "google_project" else "openai",
+                    "gemini" if funding == "google_project" else "chatgpt",
+                    funding,
+                    "fixture-provider-subject",
+                    "fixture-billing-project" if funding == "google_project" else None,
+                    "global" if funding == "google_project" else None,
+                    "fixture-generation",
+                    "fixture-model",
+                    "high",
+                )
+                wire = self.wire(binding)
+                tariff = (
+                    Tariff("fixture", Decimal(2), Decimal(10), Decimal(1), Decimal(10))
+                    if funding == "google_project"
+                    else None
+                )
+                policy = AdmissionPolicy(
+                    job.job_id,
+                    job.workspace_id,
+                    100,
+                    50,
+                    2,
+                    100000,
+                    Decimal("0.25"),
+                    tariff,
+                    True,
+                    "metered",
+                    self.browser.generation,
+                    locator,
+                    "auxiliary",
+                    job,
+                )
+                # Ledger-only test: synthetic exact binding and tariff are fixture
+                # evidence, not an authorization source or provider transport.
+                with role_fence(self.browser) as live:
+                    quota = locked_job_quota(live, self.owner, funding)
+                    self.assertIsNone(quota.global_cap_units)
+                    self.assertIsNone(quota.user_cap_units)
+                    with self.assertRaisesRegex(projects.ProjectError, "budget changed"):
+                        reserve_intent(
+                            wire, "changed", replace(policy, call_limit=3), quota=quota
+                        )
+                    reserve_intent(wire, "fixture-claim", policy, quota=quota)
+                with cloud_research._transaction() as db:
+                    row = db.execute(
+                        "SELECT funding,held_units,state FROM provider_attempts_v1 "
+                        "WHERE attempt_id=?",
+                        (binding.attempt_id,),
+                    ).fetchone()
+                    self.assertEqual((row["funding"], row["state"]), (funding, "intent"))
+                    if funding == "personal":
+                        self.assertIsNone(row["held_units"])
+                    else:
+                        self.assertGreater(row["held_units"], 0)
+                    projection = db.execute(
+                        "SELECT amount_usd,maximum_liability_usd FROM calls WHERE call_id=?",
+                        (binding.attempt_id,),
+                    ).fetchone()
+                    self.assertEqual(tuple(projection), (0, 0))
+                finish_intent(
+                    binding,
+                    AttemptReceipt("terminal", UsageObservation(40, 10, 0, 0)),
+                    "fixture-claim",
+                )
+                finish_auxiliary(job)
+                with cloud_research._transaction() as db:
+                    row = db.execute(
+                        "SELECT p.state,p.charged_units,c.amount_usd,c.maximum_liability_usd "
+                        "FROM provider_attempts_v1 p JOIN calls c ON p.attempt_id=c.call_id "
+                        "WHERE p.attempt_id=?",
+                        (binding.attempt_id,),
+                    ).fetchone()
+                    self.assertEqual(row["state"], "settled")
+                    self.assertEqual(tuple(row)[2:], (0, 0))
+                    if funding == "personal":
+                        self.assertIsNone(row["charged_units"])
+                    else:
+                        self.assertGreater(row["charged_units"], 0)
+
+        def start(
+            funding: AuxiliaryFunding,
+            budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None] = caps,
+        ):
+            operation = uuid4().hex
+            with project_admission_fence(
+                self.browser, project_id, path, ExecutionIdentity("proposal", operation), locator
+            ):
+                return start_auxiliary(
+                    self.browser,
+                    project_id,
+                    locator,
+                    operation,
+                    "proposal",
+                    self.owner,
+                    budget=budget,
+                    funding=funding,
+                )
+
+        with cloud_research._transaction() as db:
+            jobs_before = db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+        with self.assertRaisesRegex(projects.ProjectError, "Subscription dollar liability"):
+            start("personal", (2, 100000, "all_provider", Decimal("0.25")))
+        with patch.dict(os.environ, {"SIGMA_LOCAL_SPONSORED_TEST_MODE": "1"}):
+            for funding in fundings:
+                with self.assertRaisesRegex(projects.ProjectError, "Sponsored connection required"):
+                    start(funding)
+        with patch.dict(os.environ, {"SIGMA_CLOUD_SPONSORED_ENABLED": "0"}):
+            with self.assertRaisesRegex(projects.ProjectError, "funding authorization"):
+                start("sponsored")
+        with patch.dict(os.environ, {"SIGMA_CLOUD_USER_TOKEN_BUDGET": "100"}):
+            for funding in fundings:
+                with self.assertRaisesRegex(projects.ProjectError, "allowance exhausted"):
+                    start(funding)
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], jobs_before)
+
+        # A stopped paper retains the same immutable cap across a newly
+        # verified payer choice, without adopting a historical unowned job.
+        paper_run = uuid4().hex
+        project_collaboration.reserve_execution_run(
+            path, "paper", paper_run, 0, model="gpt-6.1-sol", thinking="high"
+        )
+        paper_execution = ExecutionIdentity("paper", paper_run)
+        with patch.dict(os.environ, {"SIGMA_CLOUD_SPONSORED_ENABLED": "0"}):
+            with project_admission_fence(
+                self.browser, project_id, path, paper_execution, locator
+            ):
+                paper_job = start_auxiliary(
+                    self.browser,
+                    project_id,
+                    locator,
+                    paper_run,
+                    "paper",
+                    self.owner,
+                    budget=caps,
+                    funding="google_project",
+                )
+            finish_auxiliary(paper_job)
+            validate_paper_continuation_budget(
+                self.browser, project_id, locator, paper_run, budget=caps, funding="personal"
+            )
+            with self.assertRaisesRegex(projects.ProjectError, "requires reconciliation"):
+                validate_paper_continuation_budget(
+                    self.browser,
+                    project_id,
+                    locator,
+                    paper_run,
+                    budget=(3, 100000, "metered", Decimal("0.25")),
+                    funding="google_project",
+                )
+            with project_admission_fence(
+                self.browser, project_id, path, paper_execution, locator
+            ):
+                resumed = start_auxiliary(
+                    self.browser,
+                    project_id,
+                    locator,
+                    paper_run,
+                    "paper",
+                    self.owner,
+                    budget=caps,
+                    continue_paper=True,
+                    funding="personal",
+                )
+            self.assertEqual(resumed.job_id, paper_job.job_id)
+            self.assertNotEqual(resumed.lifetime, paper_job.lifetime)
+            finish_auxiliary(resumed)
+
+    async def test_agentic_route_adapter_cannot_replace_claim_authority_or_caps(self):
+        from sigma.agentic import AdmittedAgenticRoute, AgenticAttempt
+        from sigma.provider_agentic_lifecycle import agentic_run_scope
+
+        await self.select()
+        path, project_id = self.view.path, self.view.project.id
+        budget = ExecutionBudget(2, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
+        with self.assertRaisesRegex(projects.ProjectError, "reviewed execution parity"):
+            agentic_run_scope(self.browser, budget, self.resolver, funding="google_project")
+
+        def adapter(route):
+            return AdmittedAgenticRoute(
+                route.binding, route.authority, limits=replace(budget.limits, output_tokens=51)
+            )
+
+        run_id = uuid4().hex
+        scope = agentic_run_scope(self.browser, budget, self.resolver, adapt_route=adapter)
+        first = AgenticAttempt(path, project_id, run_id, "explore", uuid4().hex, 1)
+        async with scope(path, project_id, run_id, 2) as owned:
+            owned.record_intent(first)
+            with self.assertRaisesRegex(projects.ProjectError, "route authority changed"):
+                async with owned.lifecycle(first):
+                    self.fail("Route adaptation cannot extend the trusted wire bounds")
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
     async def test_agentic_run_intent_is_cumulative_and_never_reopened(self):
         from sigma.agentic import AgenticAttempt
         from sigma.provider_agentic_lifecycle import agentic_run_scope
@@ -517,6 +761,8 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 self.fail("A terminal agentic run cannot be reopened")
         with self.assertRaisesRegex(projects.ProjectError, "not active"):
             owned.record_intent(second)
+        with self.assertRaisesRegex(projects.ProjectError, "binding changed"):
+            await route.authority.before_dispatch(self.wire(route.binding), lease, "escaped-route")
         empty_run = uuid4().hex
         async with scope(path, project_id, empty_run, 2):
             pass

@@ -10,11 +10,27 @@ from uuid import uuid4
 
 from sigma import cloud_research, cloud_sponsor, projects
 from sigma.provider_inventory import _live_policy
-from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
+from sigma.provider_lifecycle import BrowserAuthority, FencedRole, locked_job_quota, role_fence
 
 if TYPE_CHECKING:
     from sigma.inference_adapter import InferenceBinding
     from sigma.provider_admission import AdmissionPolicy
+
+
+AuxiliaryFunding = Literal["sponsored", "personal", "google_project"]
+
+
+def _funding_quota(live: FencedRole, owner: str, funding: AuxiliaryFunding, scope: str):
+    """Job registration only; actual wire still requires exact credential and tariff."""
+    if funding not in ("sponsored", "personal", "google_project"):
+        raise projects.ProjectError("Auxiliary funding authorization unavailable.")
+    if funding == "personal" and scope != "metered":
+        raise projects.ProjectError("Subscription dollar liability is unknown.")
+    if funding == "sponsored":
+        eligible, _ = _live_policy(live)
+        if not eligible or cloud_sponsor.inference_provider() != "api_key":
+            raise projects.ProjectError("Auxiliary funding authorization unavailable.")
+    return locked_job_quota(live, owner, funding)
 
 
 @dataclass(frozen=True)
@@ -87,6 +103,7 @@ def validate_paper_continuation_budget(
     run_id: str,
     *,
     budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
+    funding: AuxiliaryFunding = "sponsored",
 ) -> None:
     """Read-only cap precheck before reopening the domain reservation.
 
@@ -98,10 +115,7 @@ def validate_paper_continuation_budget(
         raise projects.ProjectError("Auxiliary execution identity unavailable.")
     budget_row = _budget_values(budget)
     with role_fence(browser) as live:
-        eligible, _ = _live_policy(live)
-        if not eligible or cloud_sponsor.inference_provider() != "api_key":
-            raise projects.ProjectError("Auxiliary funding authorization unavailable.")
-        quota = locked_job_quota(live, browser.owner, "sponsored")
+        quota = _funding_quota(live, browser.owner, funding, budget_row[2])
         workspace_id = quota.workspace.workspace_id
         key = hashlib.sha256(repr((workspace_id, project_id, "paper", run_id)).encode()).hexdigest()
         with cloud_research._transaction() as db:
@@ -151,6 +165,7 @@ def start_auxiliary(
     *,
     budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
     continue_paper: bool = False,
+    funding: AuxiliaryFunding = "sponsored",
 ) -> AuxiliaryJob:
     """Caller holds canonical project authorization and logical reservation fence."""
     if kind not in ("proposal", "paper", "score", "eli5", "agentic") or not all(
@@ -161,10 +176,7 @@ def start_auxiliary(
         raise projects.ProjectError("Auxiliary budget unavailable.")
     budget_row = _budget_values(budget)
     with role_fence(browser) as live:
-        eligible, _ = _live_policy(live)
-        if not eligible or cloud_sponsor.inference_provider() != "api_key":
-            raise projects.ProjectError("Auxiliary funding authorization unavailable.")
-        quota = locked_job_quota(live, browser.owner, "sponsored")
+        quota = _funding_quota(live, browser.owner, funding, budget_row[2])
         workspace_id = quota.workspace.workspace_id
         key = hashlib.sha256(
             repr((workspace_id, project_id, kind, operation_id)).encode()
@@ -281,24 +293,26 @@ def start_auxiliary(
                     )
                     db.execute("DELETE FROM jobs WHERE session_id=?", (previous_id,))
             if (
-                quota.global_cap_units is None
-                or quota.user_cap_units is None
-                or (
-                    not quota.global_cap_exempt
-                    and cloud_research._global_call_amount_units_for_window(
-                        db, quota.global_window_start, include_exempt=quota.include_exempt
+                funding == "sponsored"
+                and (
+                    quota.global_cap_units is None
+                    or quota.user_cap_units is None
+                    or (
+                        not quota.global_cap_exempt
+                        and cloud_research._global_call_amount_units_for_window(
+                            db, quota.global_window_start, include_exempt=quota.include_exempt
+                        )
+                        >= quota.global_cap_units
                     )
-                    >= quota.global_cap_units
-                )
-                or (
-                    not quota.unlimited_admin
-                    and (
-                        cloud_research._user_call_amount_units(db, workspace_id)
+                    or (
+                        not quota.unlimited_admin
+                        and cloud_research._user_call_amount_units(db, workspace_id)
                         >= quota.user_cap_units
-                        or cloud_research._user_call_tokens(db, workspace_id)
-                        >= quota.user_token_budget
                     )
                 )
+            ) or (
+                not quota.unlimited_admin
+                and cloud_research._user_call_tokens(db, workspace_id) >= quota.user_token_budget
             ):
                 raise projects.ProjectError("Auxiliary funding allowance exhausted.")
             now = cloud_research._now()

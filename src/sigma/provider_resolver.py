@@ -18,7 +18,7 @@ from uuid import uuid4
 from sigma import cloud_auth, cloud_workspaces, projects
 from sigma.inference_adapter import AttemptAuthority, InferenceBinding, WireAdmission
 from sigma.provider_admission import AdmissionPolicy
-from sigma.provider_inventory import supported_dispatch_kinds
+from sigma.provider_inventory import VertexScopeVerifier, supported_dispatch_kinds
 from sigma.provider_lifecycle import BrowserAuthority, GeminiAttemptAuthority
 from sigma.provider_openai_authority import OpenAIAttemptAuthority
 from sigma.provider_pricing import reviewed_openai_bounds
@@ -137,23 +137,32 @@ class RouteResolver:
         ],
         *,
         vertex_source: EntitlementSource | None = None,
+        vertex_scope_verifier: VertexScopeVerifier | None = None,
     ) -> None:
         self.browser = browser
         self.store = store
         self.snapshot = snapshot
         self.policy_factory = policy_factory
         self.vertex_source = vertex_source
+        self.vertex_scope_verifier = vertex_scope_verifier
 
     async def selection(self, project_id: str, project_path: str) -> SelectedProvider:
         # Read-only preflight, same verified project identity; no attempt ID.
         view = projects.inspect_project(project_path)
         if view.project.id != project_id:
             raise projects.ProjectError("Project identity changed.")
-        return await read_selection(
+        selected = await read_selection(
             self.store,
             self.snapshot,
             VerifiedSession(self.browser.owner, self.browser.generation),
         )
+        if selected.kind == "gemini" and (
+            self.vertex_source is None
+            or self.vertex_scope_verifier is None
+            or not self.vertex_scope_verifier(selected.scope, project_id)
+        ):
+            raise projects.ProjectError("No verified Vertex project entitlement.")
+        return selected
 
     async def route(
         self,
@@ -246,6 +255,7 @@ class RouteResolver:
                             binding.effort,
                             auto_authorized=lambda: (
                                 binding.kind == "chatgpt_sponsored"
+                                and self.vertex_scope_verifier is None
                                 and supported_dispatch_kinds() == frozenset({"chatgpt_sponsored"})
                             ),
                         )

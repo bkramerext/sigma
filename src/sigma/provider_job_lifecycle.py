@@ -18,11 +18,16 @@ class FundedResearchJobs:
         self,
         browser: BrowserAuthority,
         budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
+        *,
+        funding: Literal["sponsored", "personal", "google_project"] = "sponsored",
     ) -> None:
         self.browser = browser
+        self.funding = funding
         calls, tokens, scope, dollars = budget
         if (
-            type(calls) is not int
+            funding not in ("sponsored", "personal", "google_project")
+            or (funding == "personal" and scope != "metered")
+            or type(calls) is not int
             or calls < 1
             or type(tokens) is not int
             or tokens < 1
@@ -67,9 +72,11 @@ class FundedResearchJobs:
             from sigma.provider_inventory import _live_policy
 
             eligible, _forced = _live_policy(live)
-            if not eligible or cloud_sponsor.inference_provider() != "api_key":
+            if self.funding == "sponsored" and (
+                not eligible or cloud_sponsor.inference_provider() != "api_key"
+            ):
                 raise projects.ProjectError("Funded research authorization unavailable.")
-            quota = locked_job_quota(live, self.browser.owner, "sponsored")
+            quota = locked_job_quota(live, self.browser.owner, self.funding)
             workspace_id = quota.workspace.workspace_id
             with cloud_research._transaction() as db:
                 self._schema(db)
@@ -143,9 +150,11 @@ class FundedResearchJobs:
             from sigma.provider_inventory import _live_policy
 
             eligible, _forced = _live_policy(live)
-            if not eligible or cloud_sponsor.inference_provider() != "api_key":
+            if self.funding == "sponsored" and (
+                not eligible or cloud_sponsor.inference_provider() != "api_key"
+            ):
                 raise projects.ProjectError("Funded research authorization unavailable.")
-            quota = locked_job_quota(live, self.browser.owner, "sponsored")
+            quota = locked_job_quota(live, self.browser.owner, self.funding)
             owner = quota.workspace.workspace_id
             with cloud_research._transaction() as db:
                 self._schema(db)
@@ -160,23 +169,28 @@ class FundedResearchJobs:
                 ).fetchone():
                     raise projects.ProjectError("Funded research has an unsettled reservation.")
                 if (
-                    quota.global_cap_units is None
-                    or quota.user_cap_units is None
-                    or (
-                        not quota.global_cap_exempt
-                        and cloud_research._global_call_amount_units_for_window(
-                            db, quota.global_window_start, include_exempt=quota.include_exempt
+                    (
+                        self.funding == "sponsored"
+                        and (
+                            quota.global_cap_units is None
+                            or quota.user_cap_units is None
+                            or (
+                                not quota.global_cap_exempt
+                                and cloud_research._global_call_amount_units_for_window(
+                                    db, quota.global_window_start, include_exempt=quota.include_exempt
+                                )
+                                >= quota.global_cap_units
+                            )
+                            or (
+                                not quota.unlimited_admin
+                                and cloud_research._user_call_amount_units(db, owner)
+                                >= quota.user_cap_units
+                            )
                         )
-                        >= quota.global_cap_units
                     )
                     or (
                         not quota.unlimited_admin
-                        and (
-                            cloud_research._user_call_amount_units(db, owner)
-                            >= quota.user_cap_units
-                            or cloud_research._user_call_tokens(db, owner)
-                            >= quota.user_token_budget
-                        )
+                        and cloud_research._user_call_tokens(db, owner) >= quota.user_token_budget
                     )
                 ):
                     raise projects.ProjectError("Funded research allowance exhausted.")
