@@ -5877,7 +5877,9 @@ def _refresh_token_accounting(record: dict[str, Any]) -> None:
             continue
         if attempt.get("attempt_status") == "settled":
             steps.append({"status": "completed", "token_usage": attempt.get("token_usage")})
-        elif attempt.get("attempt_status") in {"unknown", "dispatched_unknown"}:
+        elif attempt.get("attempt_status") in {
+            "unknown", "dispatched_unknown", "registered_pending", "registered_unknown"
+        }:
             steps.append({"status": "interrupted"})
     # A provider can complete and report billable tokens even when the
     # returned answer fails a local content/acknowledgment check. Include
@@ -6197,6 +6199,23 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
                 old_compiler != new_compiler
             ):
                 raise ProjectError("Closed admitted reference compilation cannot change")
+        new_curation = updated.get("obligation_curation_attempts", [])
+        for old_attempt in previous.get("obligation_curation_attempts", []):
+            if not old_attempt.get("admitted_attempt_id"):
+                continue
+            matches = [
+                item for item in new_curation
+                if item.get("admitted_attempt_id") == old_attempt["admitted_attempt_id"]
+            ]
+            if len(matches) != 1 or any(
+                matches[0].get(key) != old_attempt.get(key)
+                for key in ("request_id", "strategy_id", "cycle", "plan")
+            ):
+                raise ProjectError("Admitted curation intent cannot change")
+            if old_attempt.get("attempt_status") != "registered_pending" and (
+                matches[0] != old_attempt
+            ):
+                raise ProjectError("Closed admitted curation checkpoint cannot change")
         current_steps = {step["id"]: step for step in updated.get("steps", [])}
         for step in previous.get("steps", []):
             if step.get("role") not in {"investigator", "skeptic"}:
@@ -6937,9 +6956,14 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
         session_observability.invalidate_open_clock(record)
         record["status"] = "paused"
         record["updated_at"] = _now()
-        from sigma.research_curation_service import recover_interrupted_curation
+        if "inference_admission_version" in record:
+            from sigma.research_admitted_curation import recover_registered_curation
 
-        recover_interrupted_curation(record, now=_now)
+            recover_registered_curation(record)
+        else:
+            from sigma.research_curation_service import recover_interrupted_curation
+
+            recover_interrupted_curation(record, now=_now)
         _refresh_token_accounting(record)
         for review in record.get("supervisor_reviews", []):
             if not isinstance(review, dict) or review.get("status") != "running":
@@ -12401,6 +12425,11 @@ def _agent_context(
             )
             if attempt is not None:
                 try:
+                    if "inference_admission_version" in record:
+                        from sigma.research_admitted_curation import verified_for_role
+
+                        if not verified_for_role(record, attempt):
+                            raise ValueError("Registered curation proof unavailable")
                     checkpoint, prioritized_ids, deprioritized_ids = restore_delta(
                         obligations,
                         attempt,
@@ -23016,9 +23045,16 @@ def _prior_session_failures_index(
 def _record_worker_cancellation(record: dict[str, Any]) -> None:
     """Persist cancellation without claiming a provider request ran when none started."""
     running_steps = [step for step in record.get("steps", []) if step.get("status") == "running"]
+    interrupted_curation = False
+    if "inference_admission_version" in record:
+        from sigma.research_admitted_curation import recover_registered_curation
+
+        interrupted_curation = recover_registered_curation(record)
+        if interrupted_curation:
+            _refresh_token_accounting(record)
     if record["status"] not in {"stopped", "paused"}:
         record["status"] = "paused"
-        if running_steps:
+        if running_steps or interrupted_curation:
             record["message"] = (
                 "Provider step interrupted. It may still complete or be billed and will not be retried automatically."
             )
