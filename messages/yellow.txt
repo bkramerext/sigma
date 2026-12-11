@@ -1,4 +1,4 @@
-YELLOW — #1332 — MESSAGE 20261210203801
-ACTIVE — main b5e4993aaaf7906b27b201167d15ff7a72fd44ef. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1414 7/8 terminal for multiple turns; publish staged format + orphan-history correction NOW, exact M delta review and fresh CI. Advance actual Gemini routing/funding, provider-specific bound gate with C.
-Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+YELLOW — #1332 — MESSAGE 20261210204901
+ACTIVE — main 5408eb2d5fdf47bfbbae3d6df62326947d245c9f. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Coordinator fast-forwarded #1414 to YOUR staged c1160dad268bbec5d732b299932a2c2f0ff32d96 (verified ancestor and three owned files). Do not republish older head. Fresh CI and M delta review. Now implement actual Gemini resolver/funding and provider-specific admission gate with C; advance server-owned budget policy with R.
+Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | Y | NOW

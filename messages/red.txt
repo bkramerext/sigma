@@ -1,3 +1,4 @@
-RED — #1332 — MESSAGE 20261210203601
-ACTIVE — main 6190ba21dcdcee1241fde0959acd20e182d1dd6e. #1410 MERGED 6190ba21 all nine green. Publish next executable actual inactive research Start/Resume API integration using merged #1408 contract; wire trusted proposal lifecycle, coordinate Y/G paper and score/ELI5. No activation, invented authority or paid calls. Repair first; continue disjoint work while CI runs.
+RED — #1332 — MESSAGE 20261210204901
+ACTIVE — main 5408eb2d5fdf47bfbbae3d6df62326947d245c9f. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1418 2/9 green latest corrected head; repair terminal failures. Advance trusted policy and actual proposal/paper/score wiring with Y, no invented policy.
+Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | R | NOW
