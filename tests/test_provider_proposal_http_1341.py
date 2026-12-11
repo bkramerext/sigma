@@ -233,7 +233,9 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
             ) as client:
                 url = "/api/projects/strategy-inference"
                 denied = await client.post(
-                    url, json=self.payload(request_id), headers={"Origin": "https://invalid.example"}
+                    url,
+                    json=self.payload(request_id),
+                    headers={"Origin": "https://invalid.example"},
                 )
                 self.assertEqual(denied.status_code, 403, denied.text)
                 self.assertEqual(calls, [])
