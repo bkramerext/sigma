@@ -38,12 +38,12 @@ from sigma.provider_inventory import (
 from sigma.provider_job_lifecycle import FundedResearchJobs
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
+from sigma.provider_pricing import research_headroom_upper_bound
 from sigma.provider_project_fence import (
     ExecutionIdentity,
     execution_locator,
     project_admission_fence,
 )
-from sigma.provider_pricing import research_headroom_upper_bound
 from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent, research_auxiliary_scope
 from sigma.provider_resolver import AdmittedRoute, AttemptRequest, RouteResolver, reviewed_policy
 from sigma.provider_router import (
