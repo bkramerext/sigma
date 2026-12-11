@@ -5472,6 +5472,39 @@ def _normalize_phase_attempts(work: dict[str, Any]) -> None:
         )
 
 
+def _normalize_inherited_authoring(value: Any) -> dict[str, Any]:
+    """Optional historical source receipts, not reservations for this run."""
+    if not isinstance(value, dict):
+        return {}
+    source = value.get("source_paper_id")
+    if not isinstance(source, str) or not re.fullmatch(r"[0-9a-f]{32}", source):
+        return {}
+    result: dict[str, Any] = {}
+    for field in ("one_shot_attempt", "plan_attempt"):
+        attempt = value.get(field)
+        if isinstance(attempt, dict) and paper_inference.valid_attempt_metadata(attempt):
+            result[field] = dict(attempt)
+    for field in ("section_attempts", "evidence_attempts", "reduction_attempts"):
+        attempts = value.get(field)
+        if isinstance(attempts, dict) and len(attempts) <= MAX_LONG_PAPER_CALLS:
+            retained = {
+                key: attempt
+                for key, attempt in attempts.items()
+                if isinstance(key, str)
+                and key.isascii()
+                and key.isdecimal()
+                and len(key) <= 20
+                and not key.startswith("0")
+                and (field != "section_attempts" or int(key) <= MAX_LONG_PAPER_SECTIONS)
+                and paper_inference.valid_attempt_metadata(attempt)
+            }
+            if retained:
+                result[field] = retained
+    if result:
+        result["source_paper_id"] = source
+    return result
+
+
 def _load_work(path: str) -> dict[str, Any] | None:
     # The reset receipt is authoritative until another Play is accepted;
     # stale disk checkpoints must not resurrect the previous generation.
@@ -5528,6 +5561,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "evidence_attempts",
         "reduction_attempts",
         "proofreading_completed_attempts",
+        "inherited_authoring_provenance",
         "editorial_restart_draft",
         "editorial_stage_version",
         "editorial_revision",
@@ -6018,6 +6052,10 @@ def _load_work(path: str) -> dict[str, Any] | None:
     if "section_attempts" in value:
         value["section_attempts"] = _valid_section_attempts(value, sections)
     _normalize_phase_attempts(value)
+    if "inherited_authoring_provenance" in value:
+        value["inherited_authoring_provenance"] = _normalize_inherited_authoring(
+            value["inherited_authoring_provenance"]
+        )
     proofreading = value.get("proofreading")
     if proofreading is not None:
         if (
@@ -7947,6 +7985,10 @@ async def restart_unfinished_step(
             # Preserve provenance for retained authored sections, not for a writing rewind.
             if work.get("section_attempts"):
                 next_work["section_attempts"] = dict(work["section_attempts"])
+            if work.get("inherited_authoring_provenance"):
+                next_work["inherited_authoring_provenance"] = dict(
+                    work["inherited_authoring_provenance"]
+                )
             next_work["validated_draft"] = work["validated_draft"]
             next_work["validated_warnings"] = list(work.get("validated_warnings", []))
             if isinstance(work.get("visual_selection"), dict):
@@ -16752,6 +16794,7 @@ def _accepted_authoring_provenance(work: Mapping[str, Any]) -> dict[str, Any]:
             "section_attempts",
             "evidence_attempts",
             "reduction_attempts",
+            "inherited_authoring_provenance",
         )
         if work.get(key)
     }
