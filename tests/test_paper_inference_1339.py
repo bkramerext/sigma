@@ -881,7 +881,8 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             calls.append(stage)
             authority = AsyncMock()
             authorities.append(authority)
-            receipts[binding.attempt_id] = paper_inference.PaperAttempt.from_binding(binding).metadata()
+            receipt = paper_inference.PaperAttempt.from_binding(binding)
+            receipts[binding.attempt_id] = receipt.metadata()
             if binding.family == "vertex":
                 authority.resolve.return_value = CredentialLease(
                     binding, {"access_token": "fixture-legacy-reduction-secret"}
@@ -1165,7 +1166,10 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                         )
 
                     return paper_inference.PaperRoute(
-                        binding, authority, CAPABILITY, vertex_transport=httpx2.MockTransport(vertex)
+                        binding,
+                        authority,
+                        CAPABILITY,
+                        vertex_transport=httpx2.MockTransport(vertex),
                     )
                 authority.resolve.return_value = CredentialLease(
                     binding,
