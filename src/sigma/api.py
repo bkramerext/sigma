@@ -3322,18 +3322,65 @@ async def strategy_suggestion_view(body: ProposalRequest):
 
 
 @app.post("/api/projects/strategy-inference")
-async def strategy_inference_view(body: ProposalRequest):
+async def strategy_inference_view(body: ProposalRequest, request: Request):
     if not body.expected_binding or not body.expected_mode or not body.expected_project_id:
         raise ProjectError(
             "Inference requires the current AI account and project identity; reopen the project and retry."
         )
+    if body.request_id is None:
+        raise ProjectError("Inference request identifier is required; no request was sent.")
+    request_id = str(body.request_id)
+    registered = _provider_execution_context(request)
+    if registered is not None:
+        from contextlib import asynccontextmanager
+
+        registration, browser = registered
+
+        @asynccontextmanager
+        async def lifecycle(path: str, project_id: str, operation: str, owner: str):
+            # The domain calls this only for a new reserved logical mutation.
+            # Terminal replay and accepted candidate recovery need neither a
+            # current selection nor a new funded job.
+            selection = await _registered_research_selection(
+                registration, browser, project_id, path
+            )
+            if selection.connection_id != body.expected_binding or body.expected_mode != "api_key":
+                raise ProjectError("AI account or billing mode changed before admission.")
+            budget = await _registered_research_budget(
+                request, browser, project_id, path, "proposal", operation
+            )
+            async with registration.proposal_lifecycle(browser, budget)(
+                path, project_id, operation, owner
+            ) as route:
+                yield route
+
+        try:
+            await proposals.run_admitted_strategy_inference(
+                body.path, body.expected_project_id, request_id, lifecycle
+            )
+            current = proposals.inference_status(
+                body.path, body.expected_project_id, request_id
+            )
+            if current.get("status") in {"completed", "no_strategy"}:
+                return {**current, "inference_status": current["status"]}
+            return current
+        except asyncio.CancelledError:
+            pressure = memory_guard.is_critical()
+            return JSONResponse(
+                {
+                    "error": memory_guard.MESSAGE
+                    if pressure
+                    else "Cancellation was requested. The provider outcome may be uncertain; this request will not be repeated.",
+                    "inference_status": proposals.inference_status(
+                        body.path, body.expected_project_id, request_id
+                    )["status"],
+                },
+                status_code=503 if pressure else 409,
+            )
     await require_cloud_inference_binding(
         body.expected_binding, body.expected_project_id, body.path
     )
     credential = await auth_context()
-    if body.request_id is None:
-        raise ProjectError("Inference request identifier is required; no request was sent.")
-    request_id = str(body.request_id)
     action, record = proposals.begin_inference(
         body.path,
         body.expected_project_id,
