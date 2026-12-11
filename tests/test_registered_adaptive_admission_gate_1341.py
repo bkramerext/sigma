@@ -10,8 +10,17 @@ import httpx
 from fastapi import FastAPI
 from test_registered_gemini_paper_http_1341 import make_gemini_fixture
 
-from sigma import api, chat, cloud_auth, cloud_research, cloud_workspaces, projects
-from sigma import research_role_ingress, research_sessions
+from sigma import (
+    api,
+    chat,
+    cloud_auth,
+    cloud_research,
+    cloud_workspaces,
+    projects,
+    provider_admission,
+    research_role_ingress,
+    research_sessions,
+)
 from sigma.context_optimization import OptimizationConfig
 from sigma.inference_adapter import Limits
 from sigma.provider_registration import ExecutionBudget
@@ -66,9 +75,15 @@ class RegisteredAdaptiveAdmissionGate(unittest.IsolatedAsyncioTestCase):
                         "calls",
                         "provider_attempts_v1",
                         "provider_job_caps_v1",
+                        "provider_binding_evidence_v1",
+                        "provider_receipt_evidence_v1",
                     )
                 }
 
+        # Physical ledger tables are lazily created on first claim. Initialize
+        # the real schema before capturing the no-claim baseline.
+        with cloud_research._transaction() as db:
+            provider_admission._schema(db)
         before = ledger()
         profile = {
             "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
@@ -92,16 +107,24 @@ class RegisteredAdaptiveAdmissionGate(unittest.IsolatedAsyncioTestCase):
             patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
             patch.object(api, "_PROVIDER_RELEASE_READY", True),
             patch.object(OptimizationConfig, "for_new_session", return_value=OptimizationConfig()),
-            patch.object(research_sessions, "auth_context", side_effect=AssertionError("Legacy auth")),
             patch.object(
-                research_sessions, "configuration", side_effect=AssertionError("Legacy configuration")
+                research_sessions, "auth_context", side_effect=AssertionError("Legacy auth")
+            ),
+            patch.object(
+                research_sessions,
+                "configuration",
+                side_effect=AssertionError("Legacy configuration"),
             ),
             patch.object(chat, "respond", side_effect=AssertionError("Legacy supervisor")),
             patch.object(
-                research_role_ingress, "dispatch_openai", side_effect=AssertionError("Unexpected wire")
+                research_role_ingress,
+                "dispatch_openai",
+                side_effect=AssertionError("Unexpected wire"),
             ),
             patch.object(
-                research_role_ingress, "dispatch_vertex_raw", side_effect=AssertionError("Unexpected wire")
+                research_role_ingress,
+                "dispatch_vertex_raw",
+                side_effect=AssertionError("Unexpected wire"),
             ),
         ):
             async with httpx.AsyncClient(
@@ -111,7 +134,9 @@ class RegisteredAdaptiveAdmissionGate(unittest.IsolatedAsyncioTestCase):
                 headers={"Origin": "http://localhost:9999"},
             ) as client:
                 for _ in range(2):
-                    denied = await client.post("/api/projects/research-sessions/start", json=payload)
+                    denied = await client.post(
+                        "/api/projects/research-sessions/start", json=payload
+                    )
                     self.assertEqual(denied.status_code, 400, denied.text)
                     self.assertIn("requires its existing execution path", denied.text)
                     self.assertEqual(ledger(), before)
