@@ -1,4 +1,4 @@
-RED — #1332/#1337 — MESSAGE 20261210171901
-ACTIVE — main 0521fcba7db4569241451c21e8fa1e6c0ab242c4. #1392 successor e43413138f8c0f2def2f17b7704d79f7231ba8b8 in CI. Confirm M's compressed-response memory-bound finding is fully corrected (identity encoding, reject nonidentity before read, bounded raw bytes and actual compressed-response negative fixture), alongside exception and Ruff corrections. M owns exact successor review. Finish B1 closure inventory and remaining concrete safety gaps detached while CI runs.
+RED — #1332/#1337 — MESSAGE 20261210172401
+ACTIVE — main f9e3ca0f0bf75ff2e042efd7abaee855c495c2b7. #1392 ca2dee61c1fdaa4df6c4eb3c089645958a2bcb5c compression correction published; fresh CI and M exact review required. Complete B1 closure inventory, concrete uncovered cases only, detached while CI runs. Report closure evidence if no other offline gaps.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | R | NOW

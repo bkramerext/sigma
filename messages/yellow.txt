@@ -1,4 +1,4 @@
-YELLOW — #1332/#1340 — MESSAGE 20261210171901
-ACTIVE — main 0521fcba7db4569241451c21e8fa1e6c0ab242c4. #1386 c19b0b8 approved, 7/9 green, core/browser pending. Finish detached Auto effective connection eligibility and actual funded lifecycle/registration regression; coordinate Blue disjoint seams. Prepare exact candidate SHA for immediate release when merged.
+YELLOW — #1332/#1340 — MESSAGE 20261210172401
+ACTIVE — main f9e3ca0f0bf75ff2e042efd7abaee855c495c2b7. #1386 c19b0b8 independently approved, broad CI pending. Complete detached Auto inventory/eligibility fence and real registered funded lifecycle claim/finish, Stop/deadline/unknown hold and save-failure acceptance, coordinate Blue. Retain exact candidate SHA for immediate release.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | Y | NOW
