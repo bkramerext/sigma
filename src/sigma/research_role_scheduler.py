@@ -97,6 +97,12 @@ def require_admitted_session(record: dict[str, Any], path: str) -> _Execution:
     return execution
 
 
+def _unreconciled_supervisor(record: dict[str, Any]) -> bool:
+    return any(
+        review.get("status") == "running" for review in record.get("supervisor_reviews", [])
+    )
+
+
 def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
     # Unsupported auxiliary/provider paths must not silently spend using a
     # historical connection. Preserve frozen policies; fail before any I/O.
@@ -154,8 +160,10 @@ async def run_admitted_portfolio(
             if existing is task and record["status"] in TERMINAL:
                 # Stop may win between public task registration and execution.
                 return
-            if record["status"] not in {"queued", "running"} or any(
-                step.get("status") != "completed" for step in record["steps"]
+            if (
+                record["status"] not in {"queued", "running"}
+                or _unreconciled_supervisor(record)
+                or any(step.get("status") != "completed" for step in record["steps"])
             ):
                 raise ProjectError("Research restart requires explicit attempt reconciliation.")
             rs._tasks[session_id] = task
@@ -185,8 +193,10 @@ async def _launch_owned_worker(
             return rs._public(record)
         if record["status"] in TERMINAL:
             return rs._public(record)
-        if record["status"] != "queued" or any(
-            step.get("status") != "completed" for step in record["steps"]
+        if (
+            record["status"] != "queued"
+            or _unreconciled_supervisor(record)
+            or any(step.get("status") != "completed" for step in record["steps"])
         ):
             raise ProjectError("Research restart requires explicit attempt reconciliation.")
         validate_admitted_configuration(record, path)
@@ -410,7 +420,9 @@ async def prepare_admitted_resume(
             task = rs._tasks.get(session_id)
             if task is not None and not task.done():
                 raise ProjectError("Research worker is still releasing resources.")
-            if any(step.get("status") != "completed" for step in record["steps"]):
+            if _unreconciled_supervisor(record) or any(
+                step.get("status") != "completed" for step in record["steps"]
+            ):
                 raise ProjectError("Research restart requires explicit attempt reconciliation.")
             if record["calls_used"] >= record["call_limit"]:
                 raise ProjectError("No remaining research call budget.")
@@ -595,7 +607,10 @@ def _running_supervisor(
         or record["status"] != "running"
     ):
         return None
-    frozen = _supervisor_input(record, identity.strategy_id, identity.cycle)
+    try:
+        frozen = _supervisor_input(record, identity.strategy_id, identity.cycle)
+    except ProjectError:
+        return None
     return review if frozen is not None and frozen.checkpoint == checkpoint else None
 
 
@@ -813,7 +828,13 @@ async def admitted_supervisor_call(
                 if _supervisor_input(record, strategy_id, cycle) is None:
                     return
                 identity = RoleIdentity(
-                    path, record["project_id"], session_id, strategy_id, "supervisor", cycle, str(uuid4())
+                    path,
+                    record["project_id"],
+                    session_id,
+                    strategy_id,
+                    "supervisor",
+                    cycle,
+                    str(uuid4()),
                 )
         route = await execution.resolver(identity)
         binding = route.binding
@@ -922,7 +943,7 @@ async def admitted_supervisor_call(
                         and result is not None
                         and observation is not None
                         and observation == result.observation
-                        and observation.receipt.state == "terminal"
+                        and usage_known
                         and _running_supervisor(record, identity, frozen.checkpoint) is not None
                         and not rs._stop_advisory_requested(record, path)
                         and inspect_project(path).project.id == identity.project_id
@@ -948,12 +969,16 @@ async def admitted_supervisor_call(
                         )
                         suppressed = (
                             session_supervisor.suppress_recent_recurrence(
-                                assessment, record["supervisor_reviews"], strategy_id, cycle,
+                                assessment,
+                                record["supervisor_reviews"],
+                                strategy_id,
+                                cycle,
                                 frozen.observation,
                             )
                             if frozen.safe_policy
                             else session_supervisor.suppress_repeated_guidance(
-                                assessment, previous,
+                                assessment,
+                                previous,
                                 frozen.observation.get("participant_access", {}),
                                 observation=frozen.observation,
                             )
@@ -962,6 +987,14 @@ async def admitted_supervisor_call(
                             review["original_process_proposal"] = original
                         if suppressed is not None:
                             review["suppressed_intervention"] = suppressed
+                        if frozen.safe_policy and assessment["action"] in {"nudge", "redirect"}:
+                            review["recurrence_status"] = (
+                                "comparison_unavailable_or_changed"
+                                if previous is not None
+                                else "no_adjacent_completed_review"
+                            )
+                        elif suppressed is not None:
+                            review["recurrence_status"] = "exact_observed_recurrence_suppressed"
                         review.update(status="completed", assessment=assessment)
                     elif review["status"] == "running":
                         review.update(
