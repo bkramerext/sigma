@@ -402,8 +402,18 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                     # An ambiguous physical transport error after the durable claim
                     # preserves liability and the marker, not a fresh replay allowance.
                     ambiguous_preview = True
-                    failed = await client.post(f"{url}/{paper_id}/markdown-preview", json=payload)
-                    self.assertGreaterEqual(failed.status_code, 400, failed.text)
+                    # Use the real HTTP error response rather than ASGITransport's
+                    # default in-process exception propagation for this one request.
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=application, raise_app_exceptions=False),
+                        base_url="http://localhost:9999",
+                        cookies={"sigma_session": fixture.raw},
+                        headers={"Origin": "http://localhost:9999"},
+                    ) as failing_client:
+                        failed = await failing_client.post(
+                            f"{url}/{paper_id}/markdown-preview", json=payload
+                        )
+                    self.assertEqual(failed.status_code, 500, failed.text)
                     self.assertEqual(sends.count("sigma_paper_preview_markdown"), 3)
                     failed_operation = policy_calls[-1][1]
                     with cloud_research._transaction() as db:
