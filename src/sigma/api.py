@@ -3679,20 +3679,96 @@ async def strategy_inference_status(
 
 @app.post("/api/projects/proposals/agentic")
 async def agentic_proposal_view(body: ProposalRequest, request: Request):
-    if _provider_execution_context(request) is not None:
-        raise HTTPException(503, "Registered agentic execution is unavailable.")
-    await require_cloud_inference_binding(
-        body.expected_binding, body.expected_project_id, body.path
-    )
+    from contextlib import asynccontextmanager
+
+    from anyio import CancelScope
+    from starlette.types import Send
+
+    from sigma.agentic import AgenticRunScope
+    from sigma.provider_inventory import make_snapshot_fence
+    from sigma.provider_router import VerifiedSession, read_selection
+
+    registered = _provider_execution_context(request)
+    run_scope: AgenticRunScope | None = None
+    if registered is None:
+        await require_cloud_inference_binding(
+            body.expected_binding, body.expected_project_id, body.path
+        )
+    else:
+        registration, browser = registered
+        if not body.expected_project_id or not body.expected_binding:
+            raise ProjectError(
+                "Strategy generation requires the current project and AI connection."
+            )
+        memory_guard.require_capacity()
+        view = await run_in_threadpool(inspect_project, body.path)
+        if view.project.id != body.expected_project_id:
+            raise ProjectError("Project identity changed.")
+        body = body.model_copy(update={"path": view.path})
+        if not callable(getattr(request.app.state, "registered_execution_budget_policy", None)):
+            raise HTTPException(503, "Registered agentic funding is unavailable.")
+
+        async def require_selection():
+            selected = await read_selection(
+                registration.store,
+                make_snapshot_fence(browser, registration.cache),
+                VerifiedSession(browser.owner, browser.generation),
+            )
+            if selected.connection_id != body.expected_binding:
+                raise ProjectError("AI connection changed. Reopen the project and retry.")
+
+        await require_selection()
+
+        @asynccontextmanager
+        async def funded_run(path: str, project_id: str, run_id: str, call_limit: int):
+            if path != body.path or project_id != body.expected_project_id:
+                raise ProjectError("Strategy generation project identity changed.")
+            try:
+                budget = await _registered_research_budget(
+                    request, browser, project_id, path, "agentic", run_id
+                )
+            except HTTPException:
+                # Once streaming begins, policy denial is a domain failure event.
+                raise ProjectError("Registered agentic funding is unavailable.") from None
+            if budget.call_limit != call_limit:
+                raise ProjectError("Registered agentic budget does not match the frozen run limit.")
+            await require_selection()
+            async with registration.agentic_run_scope(browser, budget)(
+                path, project_id, run_id, call_limit
+            ) as admitted:
+                yield admitted
+
+        run_scope = funded_run
 
     async def stream():
-        async for event in agentic_events(
-            body.path, body.seed, body.expected_binding, body.expected_project_id
-        ):
-            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        events = agentic_events(
+            body.path,
+            body.seed,
+            body.expected_binding,
+            body.expected_project_id,
+            admitted_run_scope=run_scope,
+        )
+        try:
+            async for event in events:
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        finally:
+            with CancelScope(shield=True):
+                await events.aclose()
 
-    return StreamingResponse(
-        stream(),
+    iterator = stream()
+
+    class AgenticStreamingResponse(StreamingResponse):
+        async def stream_response(self, send: Send) -> None:
+            try:
+                await super().stream_response(send)
+            finally:
+                # A failed ASGI send can leave the generator suspended at yield.
+                # Close it in its owning task, including under disconnect cancellation.
+                with CancelScope(shield=True):
+                    await iterator.aclose()
+
+    return AgenticStreamingResponse(
+        iterator,
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
