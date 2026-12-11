@@ -575,6 +575,25 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             authority.finish.assert_awaited_once()
             authority.reset_mock()
             rpc.reset_mock()
+            rpc.return_value = {
+                "binding": worker_binding,
+                "response": {
+                    **RAW,
+                    "status": "incomplete",
+                    "incomplete_details": {"reason": "max_output_tokens"},
+                    "output": [
+                        {"type": "message", "content": [{"type": "output_text", "text": "partial"}]}
+                    ],
+                },
+            }
+            with self.assertRaises(IncompleteInference) as incomplete:
+                await dispatch_openai(prepared, limits=LIMITS, authority=authority)
+            self.assertEqual(incomplete.exception.partial_text, "partial")
+            finish = authority.finish.await_args
+            assert finish is not None
+            self.assertEqual(finish.args[1].state, "terminal")
+            authority.reset_mock()
+            rpc.reset_mock()
             account.return_value = {
                 "status": "verified",
                 "binding": "b" * 64,

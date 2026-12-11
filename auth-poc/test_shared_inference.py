@@ -8,20 +8,23 @@ This protects the shared-container request boundary, not provider eligibility.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import os
+import time
 from unittest.mock import patch
 
 import httpx
 
 import model_gateway
 import shared_service
-from sigma import ai_store
+from sigma import ai_store, chatgpt_auth
 from sigma.model_catalog import CATALOG
 
 A, B = "a" * 32, "b" * 32
-BINDING = "d" * 64
+ACCOUNT_ID = "shared-fixture-account"
+BINDING = hashlib.sha256(ACCOUNT_ID.encode()).hexdigest()
 MODEL = next(iter(CATALOG))
 
 
@@ -44,6 +47,7 @@ def payload() -> dict:
             "store": False,
             "stream": True,
             "input": "SIGMA model transport acceptance",
+            "max_output_tokens": 100,
         },
     }
 
@@ -52,11 +56,26 @@ async def verify() -> None:
     account_scopes: list[str] = []
     upstream_calls: list[str] = []
     original_client = httpx.AsyncClient
+    rotated = False
+    expiry_override = None
 
     async def fake_account() -> tuple[dict, str | None]:
         current_workspace = ai_store.directory().name
         account_scopes.append(current_workspace)
         if current_workspace == A:
+            async with ai_store.transaction() as state:
+                state["active"] = ACCOUNT_ID
+                state["accounts"][ACCOUNT_ID] = {
+                    "access_token": "synthetic-private-token",
+                    "plan_authorized": True,
+                    "scopes": sorted(chatgpt_auth.PLAN_SCOPES),
+                    "expires_at": (
+                        time.time() + 3600 if expiry_override is None else expiry_override
+                    ),
+                }
+            if rotated:
+                async with ai_store.transaction() as state:
+                    state["accounts"][ACCOUNT_ID]["access_token"] = "rotated-fixture"
             return (
                 {
                     "status": "verified",
@@ -84,6 +103,7 @@ async def verify() -> None:
         assert forwarded["model"] == MODEL
         assert forwarded["stream"] is True
         assert forwarded["store"] is False
+        assert forwarded["max_output_tokens"] == 100
         assert "access_token" not in forwarded
         upstream_calls.append(str(request.url))
         return httpx.Response(200, content=b"data: [DONE]\\n\\n")
@@ -150,6 +170,17 @@ async def verify() -> None:
             )
             assert denied.status_code == 422
             assert len(upstream_calls) == 1
+
+            rotated = True
+            denied = await client.post("/v1/response", json=payload(), headers=headers(A))
+            assert denied.status_code == 409, denied.text
+            assert len(upstream_calls) == 1
+
+            rotated = False
+            for expiry_override in (float("nan"), float("inf"), float("-inf"), True, False, 0):
+                denied = await client.post("/v1/response", json=payload(), headers=headers(A))
+                assert denied.status_code == 409, denied.text
+                assert len(upstream_calls) == 1
 
     print("PASS scoped Personal model RPC, provider endpoint, no cross-user fallback")
 

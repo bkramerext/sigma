@@ -1304,9 +1304,11 @@ def _test_paired_cited_passages(live: dict[str, Any]) -> None:
 
 async def _test_personal_gateway_wire(live: dict[str, Any]) -> None:
     """Actual backend RPC and worker HTTP endpoint with strictly fake upstream."""
+    import time
+
     from provider_replay import deny_network
 
-    from sigma import cloud_auth, personal_inference
+    from sigma import ai_store, chatgpt_auth, cloud_auth, personal_inference
 
     record = deepcopy(live)
     record["mode"] = "chatgpt"
@@ -1328,7 +1330,9 @@ async def _test_personal_gateway_wire(live: dict[str, Any]) -> None:
     assert len(payload["text"]["format"]["schema"]["properties"]) > 5
 
     root = Path(__file__).resolve().parents[1] / "auth-poc"
-    binding, workspace, seed = "a" * 64, "b" * 32, "c" * 64
+    account_id = "fixture-personal-account"
+    binding = hashlib.sha256(account_id.encode()).hexdigest()
+    workspace, seed = "b" * 32, "c" * 64
     principal = cloud_auth.Principal("synthetic-subject", "fixture@example.test", "member")
     env = {
         "SIGMA_AUTH_POC_LAB": "1",
@@ -1373,8 +1377,18 @@ async def _test_personal_gateway_wire(live: dict[str, Any]) -> None:
     }
     raw_response = {"status": "completed", "model": record["model"], "output": []}
     with (
+        TemporaryDirectory(prefix="sigma-personal-wire-vault-") as vault_temp,
         deny_network(),
-        patch.dict(os.environ, env),
+        patch.dict(
+            os.environ,
+            {
+                **env,
+                "SIGMA_PERSONAL_SHARED_WORKSPACES": str(Path(vault_temp) / "workspaces"),
+                "SIGMA_PERSONAL_SHARED_RECORDS": str(Path(vault_temp) / "records"),
+                "SIGMA_PERSONAL_SHARED_KEY_FILE": str(Path(vault_temp) / "master-key"),
+            },
+        ),
+        ai_store.use_directory(Path(vault_temp) / "workspaces" / workspace),
         patch.object(personal_inference, "_current_principal", return_value=principal),
         patch.object(personal_inference, "_socket", new=AsyncMock(return_value="unused.sock")),
         patch.object(personal_inference.personal_browser, "_principal", return_value=principal),
@@ -1397,6 +1411,19 @@ async def _test_personal_gateway_wire(live: dict[str, Any]) -> None:
         ),
         patch.object(httpx, "AsyncClient", side_effect=client_factory),
     ):
+        ai_store.directory().mkdir(mode=0o700, parents=True)
+        (Path(vault_temp) / "records").mkdir(mode=0o700)
+        key_file = Path(vault_temp) / "master-key"
+        key_file.write_bytes(os.urandom(32))
+        key_file.chmod(0o600)
+        async with ai_store.transaction() as state:
+            state["active"] = account_id
+            state["accounts"][account_id] = {
+                "access_token": "synthetic-private-token",
+                "plan_authorized": True,
+                "scopes": sorted(chatgpt_auth.PLAN_SCOPES),
+                "expires_at": time.time() + 3600,
+            }
         result = await personal_inference.respond(
             payload, expected_binding=binding, request_id="d" * 32
         )
