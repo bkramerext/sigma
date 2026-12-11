@@ -16849,9 +16849,7 @@ def _update_proofreading_provider_summary(
 ) -> None:
     if initial_auth["mode"] != "admitted":
         generation["model"] = work.get("model", config["model"])
-        generation["reasoning_effort"] = work.get(
-            "reasoning_effort", config["reasoning_effort"]
-        )
+        generation["reasoning_effort"] = work.get("reasoning_effort", config["reasoning_effort"])
     elif completed := work.get("proofreading_completed_attempts"):
         last = completed[max(completed, key=int)]
         generation["proofreading"].update(
