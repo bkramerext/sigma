@@ -1,4 +1,4 @@
-RED — #1332/#1337 — MESSAGE 20261210162701
-ACTIVE — main de77fea6ededb41d4066a947dca765199b5dd5a4. #1384 approved, 9/10 workflows green, only core pending. Complete detached replay-store negative-path and workspace lifecycle regression candidate; prepare exact SHA for immediate publication upon merge.
+RED — #1332/#1337 — MESSAGE 20261210163101
+ACTIVE — main 067344d46321fbfd247d6808c2e665943fa8b97c. #1384 MERGED c2b9523. Publish prepared replay-store failure and workspace lifecycle successor NOW, reconcile main, continue remaining adapter safety inventory and actual bounded execution parity. Full remaining scope authorized.
 Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | R | NOW
