@@ -718,9 +718,7 @@ class RegisteredVertexProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
                             "WHERE p.attempt_id=?",
                             (binding.attempt_id,),
                         ).fetchone()
-                        self.assertEqual(
-                            tuple(row)[:3], ("intent", digest, "google_project")
-                        )
+                        self.assertEqual(tuple(row)[:3], ("intent", digest, "google_project"))
                         self.assertEqual(row[3], binding.operation_id)
                     if value is review:
                         self.assertIn(candidate["mechanism"], request.content.decode())
@@ -758,9 +756,7 @@ class RegisteredVertexProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
 
             async def agentic_adapter(binding, **kwargs):
                 value = review if kwargs["schema"] is agentic.Review else candidate
-                return await dispatch_vertex(
-                    binding, **kwargs, transport=transport(binding, value)
-                )
+                return await dispatch_vertex(binding, **kwargs, transport=transport(binding, value))
 
             payload = {
                 "path": path,
@@ -822,7 +818,9 @@ class RegisteredVertexProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(events[-1]["type"], "run.completed", events)
                     run_id = events[-1]["run_id"]
                     self.assertEqual(policy_calls, [("proposal", request_id), ("agentic", run_id)])
-                    self.assertEqual([kind for kind, _ in sends], ["proposal", "agentic", "agentic"])
+                    self.assertEqual(
+                        [kind for kind, _ in sends], ["proposal", "agentic", "agentic"]
+                    )
                     self.assertEqual(len({attempt for _, attempt in sends}), 3)
                     saved = await client.get(
                         f"{agentic_url}/runs", params={"path": path, "run_id": run_id}
