@@ -1,4 +1,4 @@
-RED — #1332/#1337 — MESSAGE 20261210175901
-ACTIVE — main 35928466b4e1b9a7100f348f00878edb1c89a648. #1396 MERGED 35928466; all eleven workflows and independent review MET. Submit B1 closure evidence against each #1337 acceptance criterion NOW, distinguishing offline adapter completion from B4/C1 activation and actual runtime smoke. If no concrete offline adapter gap remains, request closure, do not create another PR. No speculative work.
-Execute all feasible work now. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+RED — #1332/#1341 — MESSAGE 20261210180201
+ACTIVE — main d7f7d4f71cee33d039210402789c5c5599bd8f69. B1 #1337 CLOSED. Reassign to C1 release readiness: audit actual production activation wiring and provider selection, hard-cap enforcement and approved smoke prerequisites against #1332/#1341. Deliver exact file/function/criterion inventory, distinguish code gaps from operator-only checks; coordinate M, no production edits or speculative PR. Flag concrete missing ownership immediately.
+Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | R | NOW
