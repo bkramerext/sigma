@@ -164,8 +164,11 @@ class RegisteredCurationHTTP(unittest.IsolatedAsyncioTestCase):
                     task_input = json.loads(body["input"])
                     self.assertEqual(task_input["base_revision"], attempt["plan"]["base_revision"])
                     self.assertGreater(len(task_input["obligations"]), 2)
-                    target = task_input["obligations"][-1]
-                    self.assertIn("Check whether property", target["text"])
+                    target = next(
+                        row
+                        for row in reversed(task_input["obligations"])
+                        if row["text"].startswith("Check whether property")
+                    )
                     if scenario == "unknown":
                         raise httpx.ReadError("Synthetic interruption after physical claim")
                     result = {
@@ -278,8 +281,8 @@ class RegisteredCurationHTTP(unittest.IsolatedAsyncioTestCase):
         profile = {
             "SIGMA_REFERENCE_COMPILATION_ENABLED": "false",
             "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
-            "SIGMA_RESEARCH_ITERATION_POLICY": "legacy",
-            "SIGMA_RESEARCH_SCHEDULE_POLICY": "legacy",
+            "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+            "SIGMA_RESEARCH_SCHEDULE_POLICY": "legacy-v1",
             "SIGMA_RESEARCH_CONTEXT_POLICY": "targeted-v1",
             "SIGMA_OBLIGATION_ATTENTION": "attention-v2",
             "SIGMA_OBLIGATION_ATTENTION_LIMIT": "2",
@@ -356,6 +359,7 @@ class RegisteredCurationHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(cap[2:], (budget.call_limit, budget.token_limit))
                     self.assertEqual(len(saved["artifacts"]), 1)
                     self.assertTrue(saved["obligation_attention"]["model_curation_enabled"])
+                    self.assertEqual(saved["supervisor_reviews"][0]["status"], "completed")
                     attempts = saved.get("obligation_curation_attempts", [])
                     names = [name for _, name, _ in sends]
                     self.assertEqual(
