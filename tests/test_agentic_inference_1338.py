@@ -185,9 +185,7 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
             with patch.object(agentic, "save_evidence") as save:
                 events = [
                     event
-                    async for event in agentic.agentic_events(
-                        view.path, admitted_run_scope=denied
-                    )
+                    async for event in agentic.agentic_events(view.path, admitted_run_scope=denied)
                 ]
                 self.assertEqual(events[-1]["type"], "run.failed")
                 self.assertIn("Funding denied", events[-1]["summary"])
@@ -256,9 +254,7 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
             with patch.object(agentic, "context_for", side_effect=ProjectError("Fixture failure")):
                 events = [
                     event
-                    async for event in agentic.agentic_events(
-                        view.path, admitted_run_scope=funded
-                    )
+                    async for event in agentic.agentic_events(view.path, admitted_run_scope=funded)
                 ]
             self.assertEqual(events[-1]["type"], "run.failed")
             saved = agentic_evidence.get_run(view.path, events[-1]["run_id"])
