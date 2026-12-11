@@ -381,7 +381,7 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
         application.router.routes.extend(api.app.router.routes)
         browser = BrowserAuthority("owner", "generation", "synthetic-proof")
         registration = Mock(spec=ProviderRegistration)
-        budget = ExecutionBudget(3, 1000, Decimal("1"), "metered", Limits(5, 1000, 1000, 100))
+        budget = ExecutionBudget(3, 1000, Decimal(1), "metered", Limits(5, 1000, 1000, 100))
         selection = research_role_scheduler.AdmittedSelection("connection", "model", "low")
         policy = AsyncMock(return_value=budget)
         application.state.registered_execution_budget_policy = policy

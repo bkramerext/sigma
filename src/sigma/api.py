@@ -9,13 +9,13 @@ import secrets
 import sqlite3
 import stat
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import asdict, replace
 from io import BytesIO
 from pathlib import Path
 from time import perf_counter
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import quote, urlencode
 from uuid import UUID, uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -256,7 +256,10 @@ async def _registered_research_budget(
     policy = getattr(request.app.state, "registered_execution_budget_policy", None)
     if not callable(policy):
         raise HTTPException(503, "Registered research funding is unavailable.")
-    budget = await policy(browser, project_id, path, operation, operation_id)
+    trusted_policy = cast(
+        "Callable[[BrowserAuthority, str, str, str, str], Awaitable[ExecutionBudget]]", policy
+    )
+    budget = await trusted_policy(browser, project_id, path, operation, operation_id)
     if not isinstance(budget, ExecutionBudget):
         raise HTTPException(503, "Registered research funding is unavailable.")
     return budget
