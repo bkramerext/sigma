@@ -8,6 +8,7 @@ This protects the shared-container request boundary, not provider eligibility.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import hmac
 import json
@@ -61,6 +62,16 @@ async def verify() -> None:
     rotated = False
     expiry_override = None
     other_authorized = False
+    compressed_reply = False
+    compression_events: list[str] = []
+
+    class CompressedReply(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            compression_events.append("read")
+            yield gzip.compress(b"x" * 100_000)
+
+        async def aclose(self):
+            compression_events.append("closed")
 
     async def fake_account() -> tuple[dict, str | None]:
         current_workspace = ai_store.directory().name
@@ -109,6 +120,11 @@ async def verify() -> None:
         assert forwarded["max_output_tokens"] == 100
         assert "access_token" not in forwarded
         upstream_calls.append(str(request.url))
+        assert request.headers["accept-encoding"] == "identity"
+        if compressed_reply:
+            return httpx.Response(
+                200, headers={"content-encoding": "gzip"}, stream=CompressedReply()
+            )
         return httpx.Response(200, content=b"data: [DONE]\\n\\n")
 
     def provider_client(*args, **kwargs):
@@ -265,6 +281,16 @@ async def verify() -> None:
             duplicate = await client.post("/v1/response", json=fresh, headers=headers(A))
             assert duplicate.status_code == 409, duplicate.text
             assert len(upstream_calls) == 3
+
+            compressed_reply = True
+            compressed = {**payload(), "request_id": "f" * 32}
+            denied = await client.post("/v1/response", json=compressed, headers=headers(A))
+            assert denied.status_code == 502, denied.text
+            assert compression_events == ["closed"]
+            assert len(upstream_calls) == 4
+            duplicate = await client.post("/v1/response", json=compressed, headers=headers(A))
+            assert duplicate.status_code == 409, duplicate.text
+            assert len(upstream_calls) == 4
 
     print("PASS scoped Personal model RPC, provider endpoint, no cross-user fallback")
 

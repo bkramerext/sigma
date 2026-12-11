@@ -246,8 +246,13 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         self.admission_started = True
         await self.authority.before_dispatch(admission, self.lease, self.claim_id)
         self.admitted = True
+        request.headers["Accept-Encoding"] = "identity"
         response = await self.inner.handle_async_request(request)
         self.status = response.status_code
+        encoding = response.headers.get("content-encoding", "identity")
+        if encoding.strip().lower() != "identity":
+            await response.aclose()
+            raise ProjectError("Unexpected Vertex response encoding.")
         self.provider_request_id = response.headers.get("x-request-id")
         if self.provider_request_id and self.token in self.provider_request_id:
             self.provider_request_id = None

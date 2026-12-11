@@ -337,12 +337,16 @@ async def response(request: Request) -> dict[str, Any]:
                         "Authorization": "Bearer " + token,
                         "Accept": "text/event-stream",
                         "Content-Type": "application/json",
+                        **({"Accept-Encoding": "identity"} if bounded else {}),
                     },
                     content=wire,
                 ) as upstream,
             ):
                 if upstream.status_code != 200:
                     raise HTTPException(502, f"ChatGPT rejected this request (HTTP {upstream.status_code}).")
+                encoding = upstream.headers.get("content-encoding", "identity")
+                if bounded and encoding.strip().lower() != "identity":
+                    raise HTTPException(502, "Unexpected ChatGPT response encoding.")
                 result = await plan_stream.completed(
                     upstream,
                     max_stream_bytes=16_000_000,
