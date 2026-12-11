@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
+from decimal import Decimal
+from typing import Any, Literal
 
 from sigma import cloud_research, cloud_sponsor, projects, research_role_ingress
+from sigma.provider_admission import _schema as _admission_schema
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
 from sigma.provider_project_fence import execution_locator
 
@@ -12,8 +14,58 @@ from sigma.provider_project_fence import execution_locator
 class FundedResearchJobs:
     """Only the server may construct this authority; no legacy job adoption."""
 
-    def __init__(self, browser: BrowserAuthority) -> None:
+    def __init__(
+        self,
+        browser: BrowserAuthority,
+        budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
+    ) -> None:
         self.browser = browser
+        calls, tokens, scope, dollars = budget
+        if (
+            type(calls) is not int
+            or calls < 1
+            or type(tokens) is not int
+            or tokens < 1
+            or scope not in ("all_provider", "metered")
+            or not isinstance(dollars, Decimal)
+            or not dollars.is_finite()
+            or dollars < 0
+        ):
+            raise projects.ProjectError("Funded research budget unavailable.")
+        self._cap = (scope, cloud_research._ceiling_units(dollars), calls, tokens)
+
+    def _check_budget(self, db, workspace_id, run_id, *, creating=False):
+        _admission_schema(db)
+        existing = db.execute(
+            "SELECT cost_scope,cost_limit_units,call_limit,token_limit FROM provider_job_caps_v1 "
+            "WHERE workspace_id=? AND job_id=?",
+            (workspace_id, run_id),
+        ).fetchone()
+        if creating:
+            if existing is not None or db.execute(
+                "SELECT 1 FROM calls WHERE session_id=? LIMIT 1", (run_id,)
+            ).fetchone():
+                raise projects.ProjectError("Historical research budget requires reconciliation.")
+            db.execute(
+                "INSERT INTO provider_job_caps_v1 "
+                "(workspace_id,job_id,cost_scope,cost_limit_units,call_limit,token_limit) "
+                "VALUES (?,?,?,?,?,?)",
+                (workspace_id, run_id, *self._cap),
+            )
+        elif existing is None or tuple(existing) != self._cap:
+            raise projects.ProjectError("Existing research budget changed or requires reconciliation.")
+
+    def validate_resume_budget(self, path: str, record: dict[str, Any]) -> None:
+        """Synchronous preflight; rechecked atomically when the worker claims."""
+        identity = self._identity(path, record)
+        with role_fence(self.browser) as live:
+            quota = locked_job_quota(live, self.browser.owner, "sponsored")
+            workspace_id = quota.workspace.workspace_id
+            with cloud_research._transaction() as db:
+                self._schema(db)
+                if self._check_job(db, identity, self.browser.owner, workspace_id) is None:
+                    raise projects.ProjectError("Research budget is not durably registered.")
+                self._check_budget(db, workspace_id, identity[0])
 
     def _identity(self, path: str, record: dict[str, Any]) -> tuple[str, str, str, str]:
         run_id = record.get("id")
@@ -88,6 +140,7 @@ class FundedResearchJobs:
             with cloud_research._transaction() as db:
                 self._schema(db)
                 job = self._check_job(db, identity, self.browser.owner, owner)
+                self._check_budget(db, owner, run_id, creating=job is None)
                 now = cloud_research._now()
                 if job is not None and job["status"] not in ("queued", "paused", "interrupted"):
                     raise projects.ProjectError("Funded research job is not claimable.")
