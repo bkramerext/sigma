@@ -1,8 +1,11 @@
 """Admitted proposal preview through the actual domain entrypoint."""
 
+import asyncio
 import hashlib
 import json
 import unittest
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,6 +22,149 @@ from sigma.projects import ProjectError, create_strategy, initialize_project, in
 
 
 class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_logical_mutation_lifecycle_skips_terminal_replay(self):
+        with TemporaryDirectory() as directory:
+            view = initialize_project(
+                Path(directory) / "project.sigma", "Inference project", "Find an approach"
+            )
+            path = view.path
+            request_id = str(uuid4())
+            events = []
+            binding = InferenceBinding(
+                "owner",
+                view.project.id,
+                request_id,
+                str(uuid4()),
+                "connection",
+                "openai",
+                "api_key",
+                "api_key",
+                "principal",
+                None,
+                None,
+                "generation",
+                "gpt-6.1-sol",
+                "low",
+            )
+            authority = AsyncMock()
+            authority.resolve.return_value = CredentialLease(
+                binding, {"mode": "api_key", "status": "connected", "token": "fixture-secret"}
+            )
+
+            @asynccontextmanager
+            async def lifecycle(project_path, project_id, operation, owner):
+                self.assertEqual(
+                    (project_path, project_id, operation), (path, view.project.id, request_id)
+                )
+                events.append("enter")
+
+                async def claim(wire, lease, claim_id):
+                    with proposals.project_write_lock(path, advance_revision=False):
+                        proposals.require_admitted_inference_intent(
+                            path, request_id, owner, wire.binding
+                        )
+
+                authority.before_dispatch.side_effect = claim
+                try:
+                    yield proposals.AdmittedProposalRoute(
+                        binding, authority, Limits(5, 200_000, 20_000, 1000)
+                    )
+                finally:
+                    events.append("exit")
+
+            async def handler(_request):
+                events.append("wire")
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "completed",
+                        "model": binding.model,
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [
+                                    {
+                                        "type": "output_text",
+                                        "text": json.dumps(
+                                            {
+                                                "title": "Test a construction",
+                                                "summary": "Check a specific construction.",
+                                                "approach": "Compare the boundary conditions.",
+                                            }
+                                        ),
+                                    }
+                                ],
+                            }
+                        ],
+                        "usage": {"input_tokens": 100, "output_tokens": 10},
+                    },
+                )
+
+            async def adapter(prepared, **kwargs):
+                return await dispatch_openai(
+                    prepared, **kwargs, transport=httpx.MockTransport(handler)
+                )
+
+            with (
+                patch.object(proposals, "dispatch_openai", side_effect=adapter),
+                patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
+            ):
+                accepted = await proposals.run_admitted_strategy_inference(
+                    path, view.project.id, request_id, lifecycle
+                )
+                replay = await proposals.run_admitted_strategy_inference(
+                    path, view.project.id, request_id, lifecycle
+                )
+            self.assertEqual(accepted["inference_status"], "completed")
+            self.assertEqual(replay["strategy"]["id"], accepted["strategy"]["id"])
+            self.assertEqual(events, ["enter", "wire", "exit"])
+            self.assertEqual(len(inspect_project(path).project.strategies), 1)
+            authority.before_dispatch.assert_awaited_once()
+            authority.finish.assert_awaited_once()
+
+    async def test_logical_mutation_stop_during_lifecycle_never_dispatches(self):
+        with TemporaryDirectory() as directory:
+            view = initialize_project(
+                Path(directory) / "project.sigma", "Inference project", "Find an approach"
+            )
+            path = view.path
+            request_id = str(uuid4())
+            entered = asyncio.Event()
+            exited = asyncio.Event()
+
+            async def unexpected_route() -> proposals.AdmittedProposalRoute:
+                raise AssertionError("Cancelled lifecycle unexpectedly resumed")
+
+            @asynccontextmanager
+            async def lifecycle(
+                _path, _project, _operation, _owner
+            ) -> AsyncIterator[proposals.AdmittedProposalRoute]:
+                try:
+                    entered.set()
+                    await asyncio.Event().wait()
+                    yield await unexpected_route()
+                finally:
+                    exited.set()
+
+            with patch.object(proposals, "dispatch_openai", new_callable=AsyncMock) as dispatch:
+                task = asyncio.create_task(
+                    proposals.run_admitted_strategy_inference(
+                        path, view.project.id, request_id, lifecycle
+                    )
+                )
+                await asyncio.wait_for(entered.wait(), timeout=5)
+                cancelled = await proposals.cancel_inference(path, view.project.id, request_id)
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                self.assertTrue(exited.is_set())
+                self.assertEqual(cancelled["status"], "cancelled")
+                replay = await proposals.run_admitted_strategy_inference(
+                    path, view.project.id, request_id, lifecycle
+                )
+                self.assertEqual(replay["status"], "cancelled")
+                dispatch.assert_not_awaited()
+            self.assertFalse(inspect_project(path).project.strategies)
+
     async def test_admitted_preview_and_signed_provider_receipt(self):
         with TemporaryDirectory() as directory:
             view = initialize_project(
