@@ -698,8 +698,12 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 mock_pdf_inspection(),
             ):
                 rescored = await paper_scores.score_paper(
-                    path, result["paper_id"], selected.connection_id, project_id,
-                    force=True, auxiliary=manual,
+                    path,
+                    result["paper_id"],
+                    selected.connection_id,
+                    project_id,
+                    force=True,
+                    auxiliary=manual,
                 )
                 reused = await paper_scores.score_paper(
                     path, result["paper_id"], selected.connection_id, project_id, auxiliary=manual
@@ -784,11 +788,17 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 patch("sigma.papers.login_activity.require_execution_access"),
             ):
                 first = await paper_eli5.explain(
-                    path, result["paper_id"], explain_binding.connection_id, project_id,
+                    path,
+                    result["paper_id"],
+                    explain_binding.connection_id,
+                    project_id,
                     auxiliary=auxiliary,
                 )
                 second = await paper_eli5.explain(
-                    path, result["paper_id"], explain_binding.connection_id, project_id,
+                    path,
+                    result["paper_id"],
+                    explain_binding.connection_id,
+                    project_id,
                     auxiliary=auxiliary,
                 )
             self.assertEqual(len(operations), 2)

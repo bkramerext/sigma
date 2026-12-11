@@ -201,6 +201,7 @@ class PaperAuxiliaryAdmission:
     @asynccontextmanager
     async def scope(self, identity: PaperAuxiliaryIdentity, expected_binding: str):
         async with self.lifecycle(identity) as resolve:
+
             async def exact_route(
                 project_id: str | None, path: str | None, schema: str
             ) -> PaperRoute:
