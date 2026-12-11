@@ -83,7 +83,8 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
             interrupted = False
             selected_budget = budget
             real_generate = papers.generate
-            app = FastAPI(exception_handlers=api.app.exception_handlers)
+            app = FastAPI()
+            app.exception_handlers.update(api.app.exception_handlers)
             app.router.routes.extend(api.app.router.routes)
             app.state.provider_registration = fixture.registration
             app.state.provider_registration_enabled = True
