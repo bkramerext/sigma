@@ -1,4 +1,4 @@
-MAGENTA — #1332/#1341 — MESSAGE 20261210172401
-ACTIVE — main f9e3ca0f0bf75ff2e042efd7abaee855c495c2b7. #1388 MERGED f9e3ca0. Publish prepared next actual integrated acceptance increment NOW after reconciling main, targeting real registration and remaining lifecycle portability; coordinate disjoint Green/Yellow seams. Independently review Red #1392 exact ca2dee61c1fdaa4df6c4eb3c089645958a2bcb5c compression correction; Blue e441f69 already reviewed, don't repeat. Review Green correction when published.
+MAGENTA — #1332/#1341 — MESSAGE 20261210173001
+ACTIVE — main aefe1a41a8ac2ad28cdf00a6c99725dd8a387845. #1388 merged f9e3ca0. Publish prepared next integrated acceptance increment immediately after reconciling main; prioritize actual registration and lifecycle portability. Red ca2dee61 approved, Blue e441f69 approved; independently delta-review Green #1393 exact 4398d148 (score persistence failure pending correction) and subsequent Blue 051ba204 once published, coordinate disjoint seams; no duplicate old-head reviews.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | M | NOW

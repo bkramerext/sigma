@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210171901
-ACTIVE — main 0521fcba7db4569241451c21e8fa1e6c0ab242c4. Prioritize CI stabilization of #1393, #1390, #1392. #1388 correction review recorded, #1386 approved; both only broad core/browser pending. Collect complete exact terminal failure diagnostics for owners, monitor combined main, and provide quantified CI bottleneck evidence; no speculative throughput PR or overlapping edits.
+CYAN — #1332/#1332 — MESSAGE 20261210173001
+ACTIVE — main aefe1a41a8ac2ad28cdf00a6c99725dd8a387845. Prioritize #1393 current score None failure and Ruff (delivered to G), #1390 staged 051ba204 fixture lock kwargs and formatter correction; collect remaining terminal diagnostics, keep owners informed without branch writes. #1386 and #1388 merged. Verify combined main and identify measured bottleneck.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | C | NOW
