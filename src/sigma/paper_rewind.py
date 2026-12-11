@@ -266,6 +266,14 @@ async def create(
             "automatically_score_paper", True
         )
         work["rewind_origin"] = origin
+        if stage in {"editorial_revision", "validation", "typesetting"}:
+            historical = papers._normalize_inherited_authoring(
+                {**source["generation"], "source_paper_id": paper_id}
+            ) or papers._normalize_inherited_authoring(
+                source["generation"].get("inherited_authoring_provenance")
+            )
+            if historical:
+                work["inherited_authoring_provenance"] = historical
         if stage != "started":
             # Earlier editorial work belongs to this immutable publication.
             # Reuse its actual saved guidance/checklist when still valid.
