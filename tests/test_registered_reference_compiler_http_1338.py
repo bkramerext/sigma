@@ -100,6 +100,7 @@ class RegisteredCompilerHTTP(unittest.IsolatedAsyncioTestCase):
         }
         guidance = "Check the recurrence against base cases and counterexamples."
         sends = []
+        identities = {}
         reached_second_pair = asyncio.Event()
         original = registration.research_resolver
         resumed = False
@@ -111,7 +112,9 @@ class RegisteredCompilerHTTP(unittest.IsolatedAsyncioTestCase):
                 if identity.role == "investigator" and identity.cycle == 2 and not resumed:
                     reached_second_pair.set()
                     await asyncio.Event().wait()
-                return await resolve(identity)
+                route = await resolve(identity)
+                identities[identity.attempt_id] = identity
+                return route
 
             return gated
 
@@ -151,14 +154,24 @@ class RegisteredCompilerHTTP(unittest.IsolatedAsyncioTestCase):
                             (compiler_attempt,),
                         ).fetchone()
                         self.assertEqual(tuple(row), ("settled",))
-                    context = json.loads(body["input"])
-                    cycle = context["cycle"]
-                    self.assertIn(guidance, body["input"])
-                    if name == "research_investigator":
-                        result = investigation(cycle)
-                    elif name == "research_skeptic":
-                        result = skeptic(cycle)
+                    # Supervisor has its own message envelope, not role context.
+                    # Use the registered resolver identity for the cycle and
+                    # check guidance only on the investigator/skeptic wire.
+                    if name in ("research_investigator", "research_skeptic"):
+                        context = json.loads(body["input"])
+                        cycle = context["cycle"]
+                        self.assertIn(guidance, body["input"])
+                        result = (
+                            investigation(cycle)
+                            if name == "research_investigator"
+                            else skeptic(cycle)
+                        )
                     elif name == "research_supervisor":
+                        identity = identities[binding.attempt_id]
+                        self.assertEqual(identity.role, "supervisor")
+                        self.assertIn(
+                            investigation(identity.cycle)["claim"], request.content.decode()
+                        )
                         result = {
                             "assessment": "Independent review",
                             "dimensions": {
@@ -262,6 +275,8 @@ class RegisteredCompilerHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(names.count("research_reference_compilation"), 1)
                     self.assertEqual(names.count("research_investigator"), 1)
                     self.assertEqual(names.count("research_skeptic"), 1)
+                    self.assertEqual(names.count("research_supervisor"), 1)
+                    self.assertEqual(len(sends), 4)
                     principal = cloud_auth.resolve_session(fixture.raw)
                     assert principal is not None
                     token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
