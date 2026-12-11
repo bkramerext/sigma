@@ -43,6 +43,7 @@ from sigma.provider_project_fence import (
     execution_locator,
     project_admission_fence,
 )
+from sigma.provider_pricing import research_headroom_upper_bound
 from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent, research_auxiliary_scope
 from sigma.provider_resolver import AdmittedRoute, AttemptRequest, RouteResolver, reviewed_policy
 from sigma.provider_router import (
@@ -188,6 +189,11 @@ class ProviderRegistration:
             budget.auxiliary_budget(),
             funding=funding,
             auxiliary_lifecycle=auxiliary_lifecycle,
+            auxiliary_upper_bound=research_headroom_upper_bound(
+                budget.limits,
+                vertex_enabled=self._vertex_source is not None
+                and self._vertex_scope_verifier is not None,
+            ),
         )
 
     def research_resolver(
