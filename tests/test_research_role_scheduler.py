@@ -729,6 +729,59 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(accepted_evidence(steps[1]))
 
+    def test_adaptive_reader_requires_worker_scope_and_verified_budget(self):
+        from decimal import Decimal
+
+        from sigma.research_iteration_checkpoints import dispatch_checkpoint
+
+        path = "/fixture"
+        record = {
+            "id": "session",
+            "project_id": "project",
+            "inference_admission_version": ingress.VERSION,
+            "steps": [],
+        }
+        with self.assertRaisesRegex(ProjectError, "trusted funded research authority"):
+            scheduler.adaptive_settlement_reader(path, record)
+        lifecycle = Mock(spec=scheduler.FundedLifecycle)
+        budget = (4, 10000, "metered", Decimal(1))
+        lifecycle.verified_budget.return_value = budget
+        step = {
+            "id": "attempt",
+            "role": "investigator",
+            "strategy_id": "strategy",
+            "cycle": 1,
+            "inference_admission_version": ingress.VERSION,
+            "context_artifact_ids": [],
+            "iteration_question_sha256": scheduler._iteration_question_digest("question"),
+            "iteration_dispatch": dispatch_checkpoint(
+                scheduler.Scope("session", "strategy", 1),
+                "investigator",
+                "question",
+                [],
+                policy_version=scheduler.LEGACY_VERSION,
+            ),
+        }
+        record["steps"].append(step)
+        token = scheduler._execution.set(
+            scheduler._Execution(path, "session", AsyncMock(), lifecycle)
+        )
+        try:
+            reader = scheduler.adaptive_settlement_reader(path, record)
+            lifecycle.verified_budget.assert_called_once_with(path, record)
+            with patch.object(scheduler.admitted_evidence, "settled_evidence") as settled:
+                settled.return_value = {"projection": "fixture"}
+                self.assertEqual(reader(step), {"projection": "fixture"})
+                settled.assert_called_once_with(
+                    step, path=path, project_id="project", session_id="session", budget=budget
+                )
+                self.assertIsNone(reader({**step, "cycle": 2}))
+                record["steps"].append(step.copy())
+                self.assertIsNone(reader(step))
+                settled.assert_called_once()
+        finally:
+            scheduler._execution.reset(token)
+
     async def test_modern_dispatch_checkpoint_rejects_tampered_action(self):
         path, session_id = await self._start_fixture({"supervisor_mode": "none", "turn_limit": 2})
         record = rs._read(path, session_id)

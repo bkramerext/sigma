@@ -5,6 +5,7 @@ import hashlib
 import json
 import unittest
 from copy import deepcopy
+from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
@@ -28,8 +29,11 @@ from sigma import (
 from sigma.context_optimization import OptimizationConfig
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex, dispatch_vertex_raw
+from sigma.provider_accounting import maximum_liability
+from sigma.provider_admission import _read_tariff, _units
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_registration import ExecutionBudget
+from sigma.provider_settlement_proof import read_research_settlement
 from sigma.research_adaptive_iteration_records import _committed_pairs
 from sigma.research_admitted_evidence import FIELD, accepted_evidence, settled_evidence
 from sigma.research_iteration import AcceptedRole, PairObservation, Scope
@@ -37,6 +41,12 @@ from sigma.research_iteration import AcceptedRole, PairObservation, Scope
 
 class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
     async def test_registered_switch_and_resume(self):
+        await self._exercise_mixed_recovery(unknown_vertex=False)
+
+    async def test_registered_switch_and_resume_retains_unknown_vertex_liability(self):
+        await self._exercise_mixed_recovery(unknown_vertex=True)
+
+    async def _exercise_mixed_recovery(self, *, unknown_vertex):
         fixture = make_gemini_fixture()
         await fixture.asyncSetUp()
         self.addCleanup(fixture.doCleanups)
@@ -76,6 +86,7 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
             return budget
 
         application.state.registered_execution_budget_policy = policy
+        original_budget = budget
         routes = {}
         sends = []
         ready = asyncio.Event()
@@ -151,6 +162,17 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                 self.assertNotIn("previous_response_id", request.content.decode())
                 value = record(binding, request)
+                usage = {
+                    "promptTokenCount": 120,
+                    "candidatesTokenCount": 80,
+                    "totalTokenCount": 200,
+                    "thoughtsTokenCount": 0,
+                    "cachedContentTokenCount": 0,
+                }
+                if unknown_vertex and routes[binding.attempt_id].role == "skeptic":
+                    # Terminal scientific delivery, incomplete billable categories.
+                    # Keep the original conservative liability, not a zero charge.
+                    del usage["cachedContentTokenCount"]
                 return httpx2.Response(
                     200,
                     json={
@@ -165,13 +187,7 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 "finishReason": "STOP",
                             }
                         ],
-                        "usageMetadata": {
-                            "promptTokenCount": 120,
-                            "candidatesTokenCount": 80,
-                            "totalTokenCount": 200,
-                            "thoughtsTokenCount": 0,
-                            "cachedContentTokenCount": 0,
-                        },
+                        "usageMetadata": usage,
                     },
                 )
 
@@ -254,21 +270,86 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(stopped.status_code, 200, stopped.text)
                     await asyncio.gather(task, return_exceptions=True)
                     self.assertEqual(len(sends), 3)
+
+                    def ledger_snapshot():
+                        with cloud_research._transaction() as db:
+                            caps = db.execute(
+                                "SELECT cost_scope,cost_limit_units,call_limit,token_limit "
+                                "FROM provider_job_caps_v1 WHERE job_id=?",
+                                (run_id,),
+                            ).fetchone()
+                            rows = db.execute(
+                                "SELECT p.*,c.status AS call_status,c.amount_usd,"
+                                "c.maximum_liability_usd,c.token_reservation "
+                                "FROM provider_attempts_v1 p JOIN calls c "
+                                "ON c.call_id=p.attempt_id WHERE p.job_id=? ORDER BY p.rowid",
+                                (run_id,),
+                            ).fetchall()
+                            assert caps is not None
+                            return tuple(caps), [dict(row) for row in rows]
+
+                    original_cap, before = ledger_snapshot()
+                    self.assertEqual(len(before), 3)
+                    self.assertEqual(
+                        original_cap,
+                        (
+                            "all_provider",
+                            cloud_research._ceiling_units(Decimal(100)),
+                            6,
+                            20000000,
+                        ),
+                    )
+                    self.assertEqual(
+                        [row["state"] for row in before],
+                        ["settled", "unknown" if unknown_vertex else "settled", "settled"],
+                    )
+                    if unknown_vertex:
+                        hold = before[1]
+                        self.assertEqual(hold["funding"], "google_project")
+                        self.assertEqual(hold["call_status"], "unknown")
+                        self.assertIsNone(hold["charged_units"])
+                        self.assertIsNone(hold["receipt_digest"])
+                        self.assertEqual(hold["conflict"], 0)
+                        self.assertEqual(hold["amount_usd"], 0)
+                        self.assertEqual(hold["maximum_liability_usd"], 0)
+                        with cloud_research._transaction() as db:
+                            terminal = db.execute(
+                                "SELECT state,input_tokens,output_tokens,cached_input_tokens,"
+                                "reasoning_output_tokens,invalid FROM provider_receipt_evidence_v1 "
+                                "WHERE attempt_id=? AND state='terminal'",
+                                (hold["attempt_id"],),
+                            ).fetchall()
+                        self.assertEqual(
+                            [tuple(row) for row in terminal], [("terminal", 120, 80, None, 0, 0)]
+                        )
+                        self.assertEqual(
+                            hold["held_units"],
+                            _units(
+                                maximum_liability(
+                                    _read_tariff(hold["tariff"]),
+                                    hold["input_bound"],
+                                    hold["output_bound"],
+                                )
+                            ),
+                        )
+                        self.assertEqual(
+                            hold["token_reservation"], hold["input_bound"] + hold["output_bound"]
+                        )
                     token = cloud_auth._CURRENT_PRINCIPAL.set(fixture.principal)
                     try:
-                        before = rs._read(path, run_id)
+                        saved_before = rs._read(path, run_id)
                         lifecycle = registration.research_jobs(
                             fixture.browser, budget=budget, funding="sponsored"
                         )
-                        verified = lifecycle.verified_budget(path, before)
+                        verified = lifecycle.verified_budget(path, saved_before)
                         self.assertEqual(verified, budget.auxiliary_budget())
-                        self.assertEqual(len(before["artifacts"]), 1)
-                        artifact = before["artifacts"][0]
+                        self.assertEqual(len(saved_before["artifacts"]), 1)
+                        artifact = saved_before["artifacts"][0]
                         checkpoint = artifact["iteration_checkpoint"]
                         roles = [
                             next(
                                 step
-                                for step in before["steps"]
+                                for step in saved_before["steps"]
                                 if step["id"] == checkpoint[f"{role}_step_id"]
                             )
                             for role in ("investigator", "skeptic")
@@ -287,67 +368,89 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 budget=verified,
                             )
 
-                        for step in roles:
-                            self.assertEqual(settled(step), step[FIELD])
                         scope = Scope(run_id, strategy.id, 2)
                         pair = PairObservation(
                             scope,
                             AcceptedRole(scope, "investigator", "next-investigator"),
                             AcceptedRole(scope, "skeptic", "next-skeptic"),
                         )
-                        self.assertEqual(_committed_pairs(before, pair), [])
-                        self.assertEqual(
-                            len(_committed_pairs(before, pair, settled_reader=settled)), 1
-                        )
-                        skeptic_id = roles[1]["id"]
-                        for field, replacement in (
-                            ("claim_id", "different-claim"),
-                            (
-                                "usage",
-                                {
-                                    **roles[1]["inference_observation"]["usage"],
-                                    "input_tokens": 121,
-                                },
-                            ),
-                        ):
-                            tampered = deepcopy(before)
-                            step = next(s for s in tampered["steps"] if s["id"] == skeptic_id)
-                            step["inference_observation"][field] = replacement
-                            self.assertIsNone(settled(step))
-                            self.assertEqual(
-                                _committed_pairs(tampered, pair, settled_reader=settled), []
-                            )
-                        # A terminal observation is not itself durable settlement.
-                        # Simulate a retained unknown hold in the isolated ledger,
-                        # without changing the actual accepted semantic checkpoint.
-                        with cloud_research._transaction() as db:
-                            original_state = db.execute(
-                                "SELECT state FROM provider_attempts_v1 WHERE attempt_id=?",
-                                (skeptic_id,),
-                            ).fetchone()[0]
-                            self.assertEqual(original_state, "settled")
-                            db.execute(
-                                "UPDATE provider_attempts_v1 SET state='unknown' WHERE attempt_id=?",
-                                (skeptic_id,),
-                            )
-                        try:
+                        if unknown_vertex:
+                            self.assertEqual(settled(roles[0]), roles[0][FIELD])
                             self.assertIsNotNone(accepted_evidence(roles[1]))
                             self.assertIsNone(settled(roles[1]))
                             self.assertEqual(
-                                _committed_pairs(before, pair, settled_reader=settled), []
+                                _committed_pairs(saved_before, pair, settled_reader=settled), []
                             )
-                        finally:
-                            with cloud_research._transaction() as db:
-                                db.execute(
-                                    "UPDATE provider_attempts_v1 SET state=? WHERE attempt_id=?",
-                                    (original_state, skeptic_id),
+                        else:
+                            for step in roles:
+                                self.assertEqual(settled(step), step[FIELD])
+                            self.assertEqual(_committed_pairs(saved_before, pair), [])
+                            self.assertEqual(
+                                len(_committed_pairs(saved_before, pair, settled_reader=settled)), 1
+                            )
+                            skeptic_id = roles[1]["id"]
+                            for field, replacement in (
+                                ("claim_id", "different-claim"),
+                                (
+                                    "usage",
+                                    {
+                                        **roles[1]["inference_observation"]["usage"],
+                                        "input_tokens": 121,
+                                    },
+                                ),
+                            ):
+                                tampered = deepcopy(saved_before)
+                                step = next(s for s in tampered["steps"] if s["id"] == skeptic_id)
+                                step["inference_observation"][field] = replacement
+                                self.assertIsNone(settled(step))
+                                self.assertEqual(
+                                    _committed_pairs(tampered, pair, settled_reader=settled), []
                                 )
-                        self.assertEqual(
-                            len(_committed_pairs(before, pair, settled_reader=settled)), 1
-                        )
+                            # A terminal observation is not itself durable settlement.
+                            # Simulate a retained unknown hold in the isolated ledger,
+                            # without changing the actual accepted semantic checkpoint.
+                            with cloud_research._transaction() as db:
+                                original_state = db.execute(
+                                    "SELECT state FROM provider_attempts_v1 WHERE attempt_id=?",
+                                    (skeptic_id,),
+                                ).fetchone()[0]
+                                self.assertEqual(original_state, "settled")
+                                db.execute(
+                                    "UPDATE provider_attempts_v1 SET state='unknown' "
+                                    "WHERE attempt_id=?",
+                                    (skeptic_id,),
+                                )
+                            try:
+                                self.assertIsNotNone(accepted_evidence(roles[1]))
+                                self.assertIsNone(settled(roles[1]))
+                                self.assertEqual(
+                                    _committed_pairs(saved_before, pair, settled_reader=settled), []
+                                )
+                            finally:
+                                with cloud_research._transaction() as db:
+                                    db.execute(
+                                        "UPDATE provider_attempts_v1 SET state=? "
+                                        "WHERE attempt_id=?",
+                                        (original_state, skeptic_id),
+                                    )
+                            self.assertEqual(
+                                len(_committed_pairs(saved_before, pair, settled_reader=settled)), 1
+                            )
                     finally:
                         cloud_auth._CURRENT_PRINCIPAL.reset(token)
                     await select(client, sponsored, "gpt-6.1-sol")
+                    if unknown_vertex:
+                        budget = replace(original_budget, call_limit=7)
+                        denied = await client.post(control, json={"path": path, "action": "resume"})
+                        self.assertIn(denied.status_code, (400, 409, 503), denied.text)
+                        self.assertEqual(ledger_snapshot(), (original_cap, before))
+                        token = cloud_auth._CURRENT_PRINCIPAL.set(fixture.principal)
+                        try:
+                            self.assertEqual(rs._read(path, run_id), saved_before)
+                        finally:
+                            cloud_auth._CURRENT_PRINCIPAL.reset(token)
+                        self.assertEqual(len(sends), 3)
+                        budget = original_budget
                     resumed = True
                     response = await client.post(control, json={"path": path, "action": "resume"})
                     self.assertEqual(response.status_code, 200, response.text)
@@ -358,10 +461,6 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         ["sponsored", "google_project", "google_project"] + ["sponsored"] * 3,
                     )
                     self.assertEqual(len({attempt for attempt, _, _ in sends}), 6)
-                    replay = await client.post(f"{url}/start", json=payload)
-                    self.assertEqual(replay.status_code, 200, replay.text)
-                    self.assertEqual(replay.json()["id"], run_id)
-                    self.assertEqual(len(sends), 6)
                     with cloud_research._transaction() as db:
                         rows = db.execute(
                             "SELECT funding,state FROM provider_attempts_v1 "
@@ -370,7 +469,68 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         ).fetchall()
                     self.assertEqual(
                         [tuple(row) for row in rows],
-                        [(funding, "settled") for _, funding, _ in sends],
+                        [
+                            (funding, "unknown" if unknown_vertex and index == 1 else "settled")
+                            for index, (_, funding, _) in enumerate(sends)
+                        ],
+                    )
+                    final_cap, after = ledger_snapshot()
+                    self.assertEqual(final_cap, original_cap)
+                    self.assertEqual(after[:3], before)
+                    self.assertEqual(len(after), original_budget.call_limit)
+                    replay = await client.post(f"{url}/start", json=payload)
+                    self.assertEqual(replay.status_code, 200, replay.text)
+                    self.assertEqual(replay.json()["id"], run_id)
+                    self.assertEqual(len(sends), 6)
+                    self.assertEqual(ledger_snapshot(), (final_cap, after))
+                    # ASGI middleware restores its request principal on return.
+                    # Historical proof must be read in the verified owner context,
+                    # not by the unauthenticated test client task.
+                    principal = cloud_auth.resolve_session(fixture.raw)
+                    assert principal is not None
+                    self.assertEqual(principal.subject, workspace.verified_subject)
+                    token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+                    try:
+                        self.assertEqual(cloud_auth.current_principal(), principal)
+                        for row in after:
+                            proof = read_research_settlement(
+                                path=path,
+                                project_id=project_id,
+                                session_id=run_id,
+                                attempt_id=row["attempt_id"],
+                                claim_id=row["claim_id"],
+                                wire_sha256=row["wire_sha"],
+                                family=row["family"],
+                                model=row["model"],
+                                effort=row["effort"],
+                                budget=original_budget.auxiliary_budget(),
+                            )
+                            if row["state"] == "unknown":
+                                self.assertIsNone(proof)
+                            else:
+                                assert proof is not None, (
+                                    row["funding"],
+                                    row["state"],
+                                    row["conflict"],
+                                )
+                                self.assertEqual(proof.funding, row["funding"])
+                                self.assertEqual(proof.charged_units, row["charged_units"])
+                                self.assertEqual(proof.usage.input_tokens, row["observed_input"])
+                                self.assertEqual(proof.usage.output_tokens, row["observed_output"])
+                    finally:
+                        cloud_auth._CURRENT_PRINCIPAL.reset(token)
+                    self.assertLessEqual(
+                        sum(row["token_reservation"] for row in after),
+                        original_budget.token_limit,
+                    )
+                    self.assertLessEqual(
+                        sum(
+                            row["held_units"]
+                            if row["charged_units"] is None
+                            else row["charged_units"]
+                            for row in after
+                        ),
+                        original_cap[1],
                     )
                 finally:
                     if task is not None and not task.done():

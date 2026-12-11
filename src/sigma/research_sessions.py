@@ -19187,6 +19187,16 @@ def _commit_portfolio_review_safely(
         try:
             cycle = branch["cycle"]
             pair = accepted_pair(record, branch, session_id, cycle)
+            settled_reader = None
+            if (
+                record.get("iteration_policy_version") == ADAPTIVE_POLICY_VERSION
+                and "inference_admission_version" in record
+            ):
+                from sigma.research_adaptive_iteration_records import require_settled_pair
+                from sigma.research_role_scheduler import adaptive_settlement_reader
+
+                settled_reader = adaptive_settlement_reader(path, record)
+                require_settled_pair(record, pair, settled_reader)
             if "pending_iteration_proposal" not in branch:
                 # Keep accepted role evidence unchanged until the artifact transaction.
                 output = deepcopy(branch["pending_skeptic"])
@@ -19208,6 +19218,7 @@ def _commit_portfolio_review_safely(
                         branch["pending_investigation"],
                         output,
                         verification_rows=_accepted_pair_verification_outcomes(record, pair),
+                        settled_reader=settled_reader,
                     )
                 created = True
             else:

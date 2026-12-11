@@ -345,7 +345,7 @@ class ProviderRegistration:
 
         @asynccontextmanager
         async def lifecycle(identity: paper_inference.PaperAuxiliaryIdentity):
-            if identity.kind not in ("score", "eli5"):
+            if identity.kind not in ("score", "eli5", "preview"):
                 raise projects.ProjectError("Paper auxiliary operation unavailable.")
             execution = ExecutionIdentity(identity.kind, identity.operation_id)
             locator = execution_locator(browser, identity.path)
@@ -367,11 +367,7 @@ class ProviderRegistration:
             try:
 
                 async def resolve(project_id: str | None, path: str | None, schema: str):
-                    expected = (
-                        "sigma_paper_score_v4"
-                        if identity.kind == "score"
-                        else "sigma_paper_eli5_v2"
-                    )
+                    expected = paper_inference.auxiliary_schema(identity)
                     if (project_id, path, schema) != (identity.project_id, identity.path, expected):
                         raise projects.ProjectError("Paper auxiliary operation changed.")
                     route = await resolver.route(

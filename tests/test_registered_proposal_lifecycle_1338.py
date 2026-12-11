@@ -1,7 +1,9 @@
 """Actual registered proposal lifecycle, with offline HTTP and explicit crash/race seams."""
 
 import asyncio
+import hashlib
 import json
+import os
 import unittest
 from contextlib import AbstractAsyncContextManager
 from decimal import Decimal
@@ -10,10 +12,22 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
+import httpx2
 import test_provider_sponsored_route_1340 as registered
+import test_registered_gemini_paper_http_1341 as gemini_fixture
+from fastapi import FastAPI
 
-from sigma import cloud_research, project_collaboration, projects, proposals
+from sigma import (
+    api,
+    cloud_auth,
+    cloud_research,
+    cloud_workspaces,
+    project_collaboration,
+    projects,
+    proposals,
+)
 from sigma.inference_adapter import Limits, dispatch_openai
+from sigma.inference_vertex import dispatch_vertex_raw
 from sigma.provider_registration import ExecutionBudget
 from sigma.provider_resolver import RouteResolver
 
@@ -247,17 +261,231 @@ class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
             ).fetchall()
             self.assertEqual([tuple(row) for row in rows], [("terminal",)])
 
+    async def test_registered_preview_replay_and_purpose(self):
+        await self.select()
+        path, project_id = self.view.path, self.view.project.id
+        operation = str(uuid4())
+        lifecycle = self.registration.proposal_lifecycle(self.browser, self.budget())
+        sends = []
+
+        async def handler(request):
+            sends.append(request)
+            response = self.receipt().json()
+            response["output"][0]["content"][0]["text"] = json.dumps(
+                {"markdown": "## Independent boundary test"}
+            )
+            return httpx.Response(200, json=response)
+
+        async def adapter(prepared, **kwargs):
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+
+        async def run(lifecycle, *, suggestion_only=True, seed=""):
+            return await proposals.run_admitted_preview(
+                path,
+                project_id,
+                operation,
+                seed,
+                suggestion_only=suggestion_only,
+                lifecycle=lifecycle,
+            )
+
+        with (
+            patch.object(proposals, "dispatch_openai", side_effect=adapter),
+            patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
+        ):
+            accepted = await run(lifecycle)
+            self.assertEqual(accepted["markdown"], "## Independent boundary test")
+            self.assertEqual(accepted["provenance"]["provider"], "openai")
+            replay = await run(self.forbidden_lifecycle)
+            self.assertEqual(replay, accepted)
+            with self.assertRaisesRegex(projects.ProjectError, "identity or source changed"):
+                await run(self.forbidden_lifecycle, suggestion_only=False)
+            with self.assertRaisesRegex(projects.ProjectError, "identity or source changed"):
+                await run(self.forbidden_lifecycle, seed="Changed")
+            with self.assertRaisesRegex(projects.ProjectError, "proposal preview"):
+                await proposals.run_admitted_strategy_inference(
+                    path, project_id, operation, self.forbidden_lifecycle
+                )
+        self.assertEqual(len(sends), 1)
+        self.assertFalse(projects.inspect_project(path).project.strategies)
+        self.assert_funded_attempt(operation, "settled")
+
+
+class RegisteredVertexPreviewHTTPTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_preview_http(self):
+        fixture = gemini_fixture.make_gemini_fixture()
+        environment = dict(os.environ)
+        try:
+            await fixture.asyncSetUp()
+            await fixture.select_gemini()
+            path, project_id = fixture.view.path, fixture.view.project.id
+            workspace = cloud_workspaces.current()
+            assert workspace is not None
+            with cloud_research._transaction() as db:
+                db.execute("DELETE FROM jobs WHERE session_id=?", (fixture.run_id,))
+            application = FastAPI()
+            application.exception_handlers.update(api.app.exception_handlers)
+            application.router.routes.extend(api.app.router.routes)
+            application.state.provider_registration = fixture.registration
+            application.state.provider_registration_enabled = True
+            application.middleware("http")(cloud_auth.middleware)
+            budget = ExecutionBudget(
+                1, 20000000, Decimal(100), "all_provider", Limits(30, 4000000, 2000000, 128000)
+            )
+            sends = []
+            policy_calls = []
+            draft = {
+                "title": "Synthetic construction",
+                "summary": "Check a specific construction.",
+                "approach": "Compare the boundary conditions.",
+                "first_tests": "Check the toy case.",
+                "assumptions": "Assume the fixture.",
+                "failure_modes": "Reject unsupported transfer.",
+            }
+            suggestion = {"markdown": "## Independent boundary test"}
+
+            async def policy(browser, candidate_id, candidate_path, operation, operation_id):
+                self.assertEqual(browser, fixture.browser)
+                self.assertEqual(
+                    (candidate_id, candidate_path, operation), (project_id, path, "proposal")
+                )
+                policy_calls.append(operation_id)
+                return budget
+
+            async def adapter(binding, **kwargs):
+                value = suggestion if kwargs["schema_name"] == "strategy_suggestion" else draft
+
+                async def handler(request):
+                    digest = hashlib.sha256(request.content).hexdigest()
+                    self.assertIn((binding.attempt_id, digest), fixture.entitlements)
+                    self.assertEqual(request.url.host, "aiplatform.googleapis.com")
+                    with cloud_research._transaction() as db:
+                        row = db.execute(
+                            "SELECT state,wire_sha,funding FROM provider_attempts_v1 "
+                            "WHERE attempt_id=?",
+                            (binding.attempt_id,),
+                        ).fetchone()
+                        self.assertEqual(tuple(row), ("intent", digest, "google_project"))
+                    sends.append(binding.operation_id)
+                    return httpx2.Response(
+                        200,
+                        json={
+                            "responseId": binding.attempt_id,
+                            "modelVersion": binding.model,
+                            "candidates": [
+                                {
+                                    "content": {
+                                        "role": "model",
+                                        "parts": [{"text": json.dumps(value)}],
+                                    },
+                                    "finishReason": "STOP",
+                                }
+                            ],
+                            "usageMetadata": {
+                                "promptTokenCount": 100,
+                                "candidatesTokenCount": 50,
+                                "thoughtsTokenCount": 0,
+                                "cachedContentTokenCount": 0,
+                                "totalTokenCount": 150,
+                            },
+                        },
+                    )
+
+                return await dispatch_vertex_raw(
+                    binding, **kwargs, transport=httpx2.MockTransport(handler)
+                )
+
+            def payload(operation):
+                return {
+                    "path": path,
+                    "expected_project_id": project_id,
+                    "expected_binding": fixture.connection,
+                    "expected_mode": "gemini",
+                    "request_id": operation,
+                }
+
+            before = (Path(path) / "project.json").read_bytes()
+            proposal_id, suggestion_id = str(uuid4()), str(uuid4())
+            proposal_url = "/api/projects/proposals"
+            suggestion_url = "/api/projects/strategy-suggestions"
+            with (
+                patch.object(api, "_PROVIDER_RELEASE_READY", True),
+                patch.object(cloud_auth, "current_principal", fixture.real_principal),
+                patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+                patch.object(proposals, "dispatch_vertex_raw", side_effect=adapter),
+                patch.object(proposals, "dispatch_openai", side_effect=AssertionError("Fallback")),
+                patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=application),
+                    base_url="http://localhost:9999",
+                    cookies={"sigma_session": fixture.raw},
+                    headers={"Origin": "http://localhost:9999"},
+                ) as client:
+                    denied = await client.post(proposal_url, json=payload(proposal_id))
+                    self.assertEqual(denied.status_code, 503, denied.text)
+                    application.state.registered_execution_budget_policy = policy
+                    first = await client.post(proposal_url, json=payload(proposal_id))
+                    self.assertEqual(first.status_code, 200, first.text)
+                    self.assertEqual(first.json()["draft"], draft)
+                    second = await client.post(suggestion_url, json=payload(suggestion_id))
+                    self.assertEqual(second.status_code, 200, second.text)
+                    self.assertEqual(second.json()["markdown"], suggestion["markdown"])
+                    for response in (first, second):
+                        self.assertEqual(response.json()["provenance"]["provider"], "vertex")
+                    collision = await client.post(suggestion_url, json=payload(proposal_id))
+                    self.assertEqual(collision.status_code, 400, collision.text)
+                    fixture.configure_source()
+                    application.state.provider_registration = fixture.registration
+                    del application.state.registered_execution_budget_policy
+                    replay = await client.post(proposal_url, json=payload(proposal_id))
+                    self.assertEqual(replay.status_code, 200, replay.text)
+                    self.assertEqual(replay.json()["draft"], draft)
+                    replay = await client.post(suggestion_url, json=payload(suggestion_id))
+                    self.assertEqual(replay.json(), second.json())
+                    self.assertEqual(sends, [proposal_id, suggestion_id])
+                    self.assertEqual(policy_calls, sends)
+            self.assertEqual((Path(path) / "project.json").read_bytes(), before)
+            with cloud_research._transaction() as db:
+                rows = db.execute(
+                    "SELECT a.operation_id,j.status,p.state,p.funding,"
+                    "r.input_tokens,r.output_tokens "
+                    "FROM admitted_auxiliary_jobs_v1 a JOIN jobs j ON j.session_id=a.job_id "
+                    "JOIN provider_attempts_v1 p ON p.job_id=a.job_id "
+                    "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
+                    "AND r.digest=p.receipt_digest WHERE a.project_id=?",
+                    (project_id,),
+                ).fetchall()
+                self.assertEqual({row[0] for row in rows}, {proposal_id, suggestion_id})
+                self.assertEqual(len(rows), 2)
+                for row in rows:
+                    self.assertEqual(
+                        tuple(row)[1:], ("terminal", "settled", "google_project", 100, 50)
+                    )
+        finally:
+            try:
+                if hasattr(fixture, "google"):
+                    await fixture.google.client.aclose()
+                    fixture.google.tmp.cleanup()
+            finally:
+                fixture.doCleanups()
+                os.environ.clear()
+                os.environ.update(environment)
+
 
 def load_tests(_loader, _tests, _pattern):
     # Reuse the signed-in setup, not the inherited provider registration suite.
-    return unittest.TestSuite(
+    suite = unittest.TestSuite(
         RegisteredProposalLifecycleTests(name)
         for name in (
             "test_registered_candidate_recovery_and_replay",
             "test_registered_post_wire_cancellation_retains_liability",
             "test_registered_in_progress_does_not_create_second_job",
+            "test_registered_preview_replay_and_purpose",
         )
     )
+    suite.addTest(RegisteredVertexPreviewHTTPTests("test_native_preview_http"))
+    return suite
 
 
 if __name__ == "__main__":

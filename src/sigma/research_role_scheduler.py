@@ -10,11 +10,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from decimal import Decimal
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from sigma import chat, session_supervisor
@@ -71,6 +72,10 @@ class FundedLifecycle(Protocol):
     No network I/O or await. A capacity deferral is not a provider attempt.
     """
 
+    def verified_budget(
+        self, path: str, record: dict[str, Any]
+    ) -> tuple[int, int, Literal["all_provider", "metered"], Decimal | None]: ...
+
     def validate_resume_budget(self, path: str, record: dict[str, Any]) -> None: ...
 
     def prepare_and_claim(self, path: str, record: dict[str, Any], project_limit: int) -> bool: ...
@@ -100,6 +105,41 @@ def require_admitted_session(record: dict[str, Any], path: str) -> _Execution:
         raise ProjectError("Fresh admitted research execution authority is required.")
     validate_admitted_configuration(record, path)
     return execution
+
+
+def adaptive_settlement_reader(
+    path: str, record: dict[str, Any]
+) -> Callable[[Mapping[str, Any]], dict[str, Any] | None]:
+    """Bind policy reads to the current worker's immutable registered job cap."""
+    execution = _execution.get()
+    if (
+        execution is None
+        or execution.path != path
+        or execution.session_id != record.get("id")
+        or record.get("inference_admission_version") != ingress.VERSION
+        or execution.lifecycle is None
+    ):
+        raise ProjectError("Adaptive history requires trusted funded research authority.")
+    budget = execution.lifecycle.verified_budget(path, record)
+    project_id = record["project_id"]
+    session_id = record["id"]
+
+    def read(step: Mapping[str, Any]) -> dict[str, Any] | None:
+        identifier = step.get("id")
+        matches = [item for item in record.get("steps", []) if item.get("id") == identifier]
+        if (
+            len(matches) != 1
+            or matches[0] != step
+            or step.get("inference_admission_version") != ingress.VERSION
+            or "provider_input_audit" in step
+            or not _valid_iteration_dispatch(record, matches[0], step.get("iteration_dispatch"))
+        ):
+            return None
+        return admitted_evidence.settled_evidence(
+            step, path=path, project_id=project_id, session_id=session_id, budget=budget
+        )
+
+    return read
 
 
 def _unreconciled_supervisor(record: dict[str, Any]) -> bool:
@@ -1172,6 +1212,25 @@ async def _admitted_role_with_capacity(
             context, _, guidance, _, _ = rs._portfolio_dispatch_context(
                 record, branch, role, cycle, strategy_id, None, tools
             )
+            # A preview that reopened a parked strategy is not delivery.
+            # Recheck against the final native semantic context before making
+            # any attempt, recording guidance or charging the domain quota.
+            if role == "investigator" and rs.adaptive_schedule_enabled(record):
+                wire_facts = rs.adaptive_reopening_wire_facts(branch, context)
+                repark = rs.adaptive_propose_repark(wire_facts) if wire_facts is not None else None
+                if repark is not None:
+                    branch["adaptive_schedule"] = rs.adaptive_apply_repark(
+                        branch["adaptive_schedule"], repark
+                    )
+                    branch.update(
+                        status="ended",
+                        current_question="",
+                        current_action="Deferred · reopening basis unavailable",
+                        reason="The reopening basis did not survive final context selection.",
+                    )
+                    rs._event(record, "iteration.reparked", branch["reason"])
+                    rs._save(path, record)
+                    return False
             checkpoint = ingress.semantic_checkpoint(record, role, context)
             iteration = (
                 dispatch_checkpoint(
