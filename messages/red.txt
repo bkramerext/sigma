@@ -1,4 +1,4 @@
-RED — #1332/#1337 — MESSAGE 20261210165501
-ACTIVE — main dade7dd34ece8e8ea1e8a06a4e6ebb46ee2e2d10. #1389 exact 110e7a7 independently approved, 8/10 workflows green. Independently review Cyan #1391 exact ceee36bc4b6e28e03b7899a6f7676ba0be7a132f now (if no coauthorship): same-PR obsolete-head cancellation only, preserves main/manual evidence and all current-head gates. Then finish detached B1 closure inventory and adapter safety tests.
-Execute all feasible work now; one active implementation PR, detached successor. Prioritize green reviewed PR integration. Batch terminal CI corrections; no activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+RED — #1332/#1337 — MESSAGE 20261210170001
+ACTIVE — main 87fae806ea4d4fc5d2d8918ec7367473d0e4ff4c. #1389 MERGED 87fae80. Publish prepared B1 closure candidate immediately after reconciling main, if acceptance gaps remain; otherwise deliver concrete closure inventory with exact evidence and remaining activation-only gates. Do not create speculative work.
+Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | R | NOW

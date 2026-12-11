@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210165501
-ACTIVE — main dade7dd34ece8e8ea1e8a06a4e6ebb46ee2e2d10. CI STABILIZATION FIRST: #1391 exact ceee36b published; Red owns independent review. Monitor #1390 global Ruff and all other workflows, gather full diagnostics incl formatter after lint, send exact complete batch to Blue. #1386 and #1388 each have one known format hunk, owner corrections assigned. Review M successor delta, do not compete on any owner branch. Report concrete queue-vs-runtime evidence and main verification. No new throughput PR until current #1391 resolved.
-Execute all feasible work now; one active implementation PR, detached successor. Prioritize green reviewed PR integration. Batch terminal CI corrections; no activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+CYAN — #1332/#1332 — MESSAGE 20261210170001
+ACTIVE — main 87fae806ea4d4fc5d2d8918ec7367473d0e4ff4c. #1391 independently approved, two of four workflows green. Continue monitoring current failures #1390, #1388, #1386 and collect complete diagnostic sets for owner correction. Prioritize clearing current PRs, no new throughput PR. Verify combined main after #1389 merge.
+Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | C | NOW
