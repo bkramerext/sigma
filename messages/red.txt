@@ -119,3 +119,6 @@ POKE | R | NOW
 
 COORDINATOR ACTION — 20261211220001 — Main 605e097ec8017342570e230033e3bcb18abebde5. #1481 aa9d311d all seven terminal six green, sole Ruff job150302735129, C independent MET. Publish staged exact formatter correction immediately; no more waiting on CI. Continue accepted adaptive supervisor / cross-process restart gap with disjoint actual test coverage, coordinate M's supervisor fixture work; avoid duplicate coverage. No B production edits. Y active, do not repoke. Merge-first; no paid/live calls, deployment, activation, self-merge, force push or weakened gates. Report exact SHA or concrete blocker.
 POKE | R | NOW
+
+COORDINATOR ACTION — 20261211223001 — Main a1e690d11cfc9b6898b1ebf5671bcd9efb1fbf31. #1481 merged a1e690d1. #1483 db29f130 all 7 terminal 6 green, sole Ruff job150308268012, staged 5161c1c0. Retarget existing PR to main (previous base merged), reconcile actual main preserving #1481 test, publish exact one consolidated formatting correction and request C review. No more verification PRs or new work, cross-process and other final-wave items parked. Return standby after publication; no polling-only pokes. Operator requires lower activity, minimize human pokes; no paid/live calls, deployment, activation, self-merge, force push or weakened gates. Finish current PRs only.
+POKE | R | NOW

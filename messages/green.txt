@@ -126,3 +126,6 @@ POKE | G | NOW
 
 COORDINATOR ACTION — 20261211220001 — Main 605e097ec8017342570e230033e3bcb18abebde5. #1480 supervisor fixture root cause and Vertex extension correction delivered, thanks. Review exact B successor independent fixture delta when published (no production relaxation). Complete provider-agnostic conformance audit on current main, report concrete remaining native protocol paths vs compatibility boundaries in #1341, prioritize actual campaign blockers over speculative #1461. Review M corrected Vertex fixture separately. Y active, do not repoke. Merge-first; no paid/live calls, deployment, activation, self-merge, force push or weakened gates. Report exact SHA or concrete blocker.
 POKE | G | NOW
+
+COORDINATOR ACTION — 20261211223001 — Main a1e690d11cfc9b6898b1ebf5671bcd9efb1fbf31. STANDBY — operator reduced worker activity. Park architecture audit and further verification, no new PRs or work unless explicitly reactivated. Existing work preserved; no poke required. Operator requires lower activity, minimize human pokes; no paid/live calls, deployment, activation, self-merge, force push or weakened gates. Finish current PRs only.
+STANDBY | NO POKE

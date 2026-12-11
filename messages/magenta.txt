@@ -133,3 +133,6 @@ POKE | M | NOW
 
 COORDINATOR ACTION — 20261211220001 — Main 605e097ec8017342570e230033e3bcb18abebde5. #1480 fixture repair 0688a4c9 received, B owns consolidated publish; no competing writes. Fix staged Vertex successful Resume extension 53452cd3 supervisor plain transcript parsing as G diagnosed (parse cycle only paired role, record legitimate supervisor settlement and no replay), coordinate R on separate accepted adaptive supervisor case. Keep final-wave extension separate from #1480, report exact corrected SHA; review actual fixture run after B publishes. Y active, do not repoke. Merge-first; no paid/live calls, deployment, activation, self-merge, force push or weakened gates. Report exact SHA or concrete blocker.
 POKE | M | NOW
+
+COORDINATOR ACTION — 20261211223001 — Main a1e690d11cfc9b6898b1ebf5671bcd9efb1fbf31. STANDBY — operator reduced worker activity. Park Vertex compiler Resume fixture and all final-wave verification. Do not open PRs or perform work unless explicitly reactivated. Existing work preserved; no poke required. Operator requires lower activity, minimize human pokes; no paid/live calls, deployment, activation, self-merge, force push or weakened gates. Finish current PRs only.
+STANDBY | NO POKE
