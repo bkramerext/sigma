@@ -13,8 +13,8 @@ import json
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 
-from sigma.inference_adapter import WireAdmission
-from sigma.provider_accounting import Tariff
+from sigma.inference_adapter import Limits, WireAdmission
+from sigma.provider_accounting import Tariff, maximum_liability
 from sigma.research_sessions import MODEL_OUTPUT_LIMITS, TOKEN_PRICES_PER_MILLION
 
 
@@ -49,6 +49,16 @@ def reviewed_openai_bounds(wire: WireAdmission) -> ReviewedBounds:
     input_bound = wire.body_bytes + 8192
     if binding.funding == "personal":
         return ReviewedBounds(input_bound, wire.output_limit, None, "subscription_unmetered")
+    estimate_kind = (
+        "sponsored_api_rate_equivalent_upper_estimate"
+        if binding.funding == "sponsored"
+        else "metered_upper_estimate"
+    )
+    tariff = _openai_tariff(prices, input_bound)
+    return ReviewedBounds(input_bound, wire.output_limit, tariff, estimate_kind)
+
+
+def _openai_tariff(prices: dict[str, float], input_bound: int) -> Tariff:
     with localcontext() as context:
         context.prec = 80
         long_context = input_bound > 272_000
@@ -60,20 +70,13 @@ def reviewed_openai_bounds(wire: WireAdmission) -> ReviewedBounds:
         )
         cached = Decimal(str(prices["cached_input"])) * input_multiplier
         output = Decimal(str(prices["output"])) * output_multiplier
-    estimate_kind = (
-        "sponsored_api_rate_equivalent_upper_estimate"
-        if binding.funding == "sponsored"
-        else "metered_upper_estimate"
-    )
-    tariff = Tariff(
+    return Tariff(
         "openai-reviewed-2026-10-23:upper:" + ("long" if long_context else "short"),
         uncached,
         output,
         cached,
         output,
     )
-    return ReviewedBounds(input_bound, wire.output_limit, tariff, estimate_kind)
-
 
 # Sources reviewed 2026-12-10:
 # https://cloud.google.com/model-garden/pricing (Gemini 3 / Standard / 3.5 Flash)
@@ -90,6 +93,35 @@ _VERTEX_TARIFF = Tariff(
 )
 _VERTEX_INPUT_MAX = 1_048_576
 _VERTEX_OUTPUT_MAX = 65_536
+
+
+def research_headroom_upper_bound(limits: Limits, *, vertex_enabled: bool) -> tuple[int, Decimal]:
+    """Worst single claim across registered route families, without selecting one.
+
+    Use server wire limits, the same pricing tiers and full Vertex capacity.
+    Personal may consume the same token envelope; its unknown subscription
+    dollars are not estimated. Reserve metered headroom for a future payer
+    switch. This is a ceiling, never entitlement or send permission.
+    """
+    input_bound = min(limits.max_request_bytes, 4_000_000) + 8192
+    candidates = []
+    for model, prices in TOKEN_PRICES_PER_MILLION.items():
+        output_bound = min(limits.output_tokens, MODEL_OUTPUT_LIMITS[model])
+        candidates.append(
+            (
+                input_bound + output_bound,
+                maximum_liability(_openai_tariff(prices, input_bound), input_bound, output_bound),
+            )
+        )
+    if vertex_enabled:
+        output_bound = min(limits.output_tokens, _VERTEX_OUTPUT_MAX)
+        candidates.append(
+            (
+                _VERTEX_INPUT_MAX + output_bound,
+                maximum_liability(_VERTEX_TARIFF, _VERTEX_INPUT_MAX, output_bound),
+            )
+        )
+    return max(item[0] for item in candidates), max(item[1] for item in candidates)
 
 
 def _unique_json_object(pairs):
