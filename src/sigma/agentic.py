@@ -414,7 +414,10 @@ async def _invoke_admitted(
                 binding, payload, limits, personal_worker=route.personal_worker
             )
             raw = await dispatch_openai(
-                prepared, limits=limits, authority=route.authority, on_observation=observations.append
+                prepared,
+                limits=limits,
+                authority=route.authority,
+                on_observation=observations.append,
             )
             result = _openai_role_result(raw, schema_type)
         if (

@@ -105,7 +105,9 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
                 )
 
             async def adapter(*args, **kwargs):
-                return await dispatch_openai(*args, **kwargs, transport=httpx.MockTransport(handler))
+                return await dispatch_openai(
+                    *args, **kwargs, transport=httpx.MockTransport(handler)
+                )
 
             with (
                 patch.object(agentic, "auth_context", side_effect=AssertionError("Legacy auth")),
