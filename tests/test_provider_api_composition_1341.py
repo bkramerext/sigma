@@ -549,7 +549,11 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     import test_provider_proposal_http_1341
+    import test_registered_modern_paired_http_1341
 
     suite = unittest.defaultTestLoader.loadTestsFromModule(test_provider_proposal_http_1341)
+    suite.addTests(
+        unittest.defaultTestLoader.loadTestsFromModule(test_registered_modern_paired_http_1341)
+    )
     suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(ProviderCompositionTests))
     unittest.main(defaultTest="suite")

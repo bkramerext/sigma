@@ -36,12 +36,24 @@ the returned components. No production grants or keys are shipped.
 
 ## Remaining boundaries
 
-Registered domain job lifecycles currently admit sponsored API-key funding
-only. The Vertex proof is plumbed into the actual registration resolver, but
-does not by itself enable Vertex or Personal jobs. Their selectable routes,
-job funding policy, and registered domain acceptance must be separately
-completed and reviewed. A signed observation authenticates the verifier's
-claim, not Google's independent attestation. No positive production evidence
-exists here. Until a complete exact generation-count contract is independently
-verified, Vertex reserves the entire reviewed input capacity plus output and
-the conservative reviewed tariff. No count-based reduction is installed.
+Vertex source proof is rechecked against the verified connection scope
+during catalog selection and against the exact SIGMA project before
+execution and at the lock-held preference fence. Global settings metadata
+does not authorize any project. An expired or absent proof cannot enable a
+Gemini connection. With a Vertex verifier configured, registered execution
+requires explicit selection; Auto cannot safely establish a competing
+credential's current health inside the selected credential's lock. The
+sponsor-only composition retains its existing Auto behavior.
+
+Neutral research and auxiliary job lifecycles and Vertex domain adapters
+are wired for offline acceptance. An independently reviewed signed observation
+is still required; no production verifier or live grant is supplied.
+Until complete generation-count coverage is independently verified, reserve
+the entire reviewed input capacity plus output and conservative tariff.
+No count-based reduction is installed.
+
+Personal remains unavailable: OpenAIAttemptAuthority rejects direct plan
+transport (wire parity) and remote personal-worker transport (broker-side
+atomic admission and disconnect fence). A personal_worker flag cannot supply
+those authorities. No fallback to sponsored credentials is allowed. The
+release gate remains closed.
