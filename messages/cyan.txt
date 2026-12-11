@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210161501
-ACTIVE — current main e01e64c5565666fa4e3138784cad86d20854c0d6. 39 merged, 4 open. #1381 MERGED e01e64c. Publish next coherent CI throughput improvement only if supported by actual measured queue/job data and mandatory checks preserved; otherwise complete concrete runner-pressure diagnosis and scoped reproducible mitigation. Prioritize any actionable CI failures across remaining PRs.
-Execute all feasible work now; one active implementation PR, detached follow-up as necessary. No paid/live calls, activation, deployment, self-merge, competing edits or weakened gates. POKE/PING is wake-up only.
+CYAN — #1332/#1332 — MESSAGE 20261210162701
+ACTIVE — main de77fea6ededb41d4066a947dca765199b5dd5a4. Blue #1385 owner is correcting shared formatter failure; no concurrent edits. Quantify actual runner pressure and publish coherent evidence-backed throughput improvement now if safe, preserving mandatory gates; continue combined-main verification. Report concrete candidate or exact blocker.
+Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | C | NOW

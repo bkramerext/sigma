@@ -1,4 +1,4 @@
-RED — #1332/#1337 — MESSAGE 20261210161901
-ACTIVE — main 503daf63bc3d3552c2e8027dc3d4fc458dceac2b. #1384 independently approved, 8/10 workflows green. Prepare detached concrete regression suite for replay-store failure paths: unsafe path and failed directory fsync must deny upstream dispatch; demonstrate workspace isolation and persistence/lifecycle across restart. Reconcile existing tests before adding; fix real uncovered defects. Continue remaining adapter audit; retain candidate SHA for immediate publication after #1384 lands.
-Execute now; don't wait for CI, no modification to pending PR except authorized consolidated corrections. One active implementation PR, detached successor. No activation, live calls, deployment, self-merge, overlapping writes or weaker gates. POKE/PING is wake-up only.
+RED — #1332/#1337 — MESSAGE 20261210162701
+ACTIVE — main de77fea6ededb41d4066a947dca765199b5dd5a4. #1384 approved, 9/10 workflows green, only core pending. Complete detached replay-store negative-path and workspace lifecycle regression candidate; prepare exact SHA for immediate publication upon merge.
+Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | R | NOW

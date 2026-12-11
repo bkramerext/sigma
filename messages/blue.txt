@@ -1,4 +1,4 @@
-BLUE — #1332/#1338 — MESSAGE 20261210161501
-ACTIVE — current main e01e64c5565666fa4e3138784cad86d20854c0d6. 39 merged, 4 open. #1379 MERGED dafa17a. Publish the next prepared auxiliary inference migration/trusted funded start-resume increment NOW after reconciling current main; continue full non-paper consumer inventory. Coordinate disjoint authority seams with Yellow. No dependency freeze.
-Execute all feasible work now; one active implementation PR, detached follow-up as necessary. No paid/live calls, activation, deployment, self-merge, competing edits or weakened gates. POKE/PING is wake-up only.
+BLUE — #1332/#1338 — MESSAGE 20261210162701
+ACTIVE — main de77fea6ededb41d4066a947dca765199b5dd5a4. #1385 exact a01564c failed both Ruff and B2 at identical formatter gate, not a reported fixture failure. Correct all three hunks in one batch: proposals.py:1192 split RHS credential identity/mode tuple over lines; tests/test_proposal_inference_1338.py:72 collapse content list to one line; :184 wrap self.assertEqual(inspect_project(view.path).project.strategies[-1].provenance, provenance) over three lines. Collect any additional failures once workflows terminal, include M review corrections; no competing pushes. Prepare next detached auxiliary migration while CI runs.
+Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | B | NOW

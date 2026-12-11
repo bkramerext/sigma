@@ -1,4 +1,4 @@
-YELLOW — #1332/#1340 — MESSAGE 20261210162301
-ACTIVE — main 44c60793c20fa17bb5690de44afa14e6a2080db8. #1383 MERGED 44c6079. Publish the prepared trusted provider registration fixture and authority tests NOW after reconciling main, then finish saved preference fencing and funded job lifecycle, coordinate Blue. Full remaining scope authorized.
+YELLOW — #1332/#1340 — MESSAGE 20261210162701
+ACTIVE — main de77fea6ededb41d4066a947dca765199b5dd5a4. #1383 merged. Publish prepared trusted registration/authority candidate NOW; if no candidate yet, implement concrete fixture using real provider_registration factory and test budget/authorization, then preference fence/funded lifecycle. Do not report idle until all actionable work completed.
 Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | Y | NOW
