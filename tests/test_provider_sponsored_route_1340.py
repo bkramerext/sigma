@@ -342,6 +342,69 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 db.execute("SELECT COUNT(*) FROM admitted_auxiliary_jobs_v1").fetchone()[0], 1
             )
 
+    async def test_agentic_run_intent_is_cumulative_and_never_reopened(self):
+        from sigma.agentic import AgenticAttempt
+        from sigma.provider_agentic_lifecycle import agentic_run_scope
+
+        await self.select()
+        path, project_id = self.view.path, self.view.project.id
+        run_id = uuid4().hex
+        budget = ExecutionBudget(2, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
+        scope = agentic_run_scope(self.browser, budget, self.resolver)
+        first = AgenticAttempt(path, project_id, run_id, "explore", uuid4().hex, 1)
+        second = AgenticAttempt(path, project_id, run_id, "challenge", uuid4().hex, 2)
+        with self.assertRaisesRegex(projects.ProjectError, "budget changed"):
+            async with scope(path, project_id, run_id, 3):
+                self.fail("Run budget cannot be raised")
+        async with scope(path, project_id, run_id, 2) as owned:
+            with self.assertRaisesRegex(projects.ProjectError, "not reserved"):
+                async with owned.lifecycle(first):
+                    self.fail("Missing domain intent")
+            with self.assertRaisesRegex(projects.ProjectError, "out of sequence"):
+                owned.record_intent(second)
+            owned.record_intent(first)
+            with self.assertRaisesRegex(projects.ProjectError, "out of sequence"):
+                owned.record_intent(second)
+            async with owned.lifecycle(first) as route:
+                lease = await route.authority.resolve(route.binding)
+                await route.authority.before_dispatch(self.wire(route.binding), lease, "agentic-one")
+                await route.authority.finish(
+                    route.binding,
+                    AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0)),
+                    "agentic-one",
+                )
+            with self.assertRaisesRegex(projects.ProjectError, "not reserved"):
+                async with owned.lifecycle(first):
+                    self.fail("Replay of first attempt")
+            owned.record_intent(second)
+            async with owned.lifecycle(second) as route:
+                lease = await route.authority.resolve(route.binding)
+                await route.authority.before_dispatch(self.wire(route.binding), lease, "agentic-two")
+                # Simulate cancellation after wire claim: finally must retain liability.
+        with cloud_research._transaction() as db:
+            row = db.execute(
+                "SELECT a.job_id,j.status FROM admitted_auxiliary_jobs_v1 a "
+                "JOIN jobs j ON a.job_id=j.session_id WHERE a.kind='agentic'"
+            ).fetchone()
+            self.assertEqual(row["status"], "terminal")
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM calls WHERE session_id=?", (row["job_id"],)
+                ).fetchone()[0],
+                2,
+            )
+            self.assertEqual(
+                db.execute(
+                    "SELECT status FROM calls WHERE call_id=?", (second.attempt_id,)
+                ).fetchone()[0],
+                "unknown",
+            )
+        with self.assertRaises(projects.ProjectError):
+            async with scope(path, project_id, run_id, 2):
+                self.fail("A terminal agentic run cannot be reopened")
+        with self.assertRaisesRegex(projects.ProjectError, "not active"):
+            owned.record_intent(second)
+
     async def test_registered_paper_continuation_preserves_budget_history_and_lifetime(self):
         await self.select()
         run_id = str(uuid4())
