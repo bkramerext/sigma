@@ -1062,7 +1062,8 @@ class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                 with cloud_research._transaction() as db:
                     row = db.execute(
-                        "SELECT state,wire_sha,funding FROM provider_attempts_v1 WHERE attempt_id=?",
+                        "SELECT state,wire_sha,funding FROM provider_attempts_v1 "
+                        "WHERE attempt_id=?",
                         (binding.attempt_id,),
                     ).fetchone()
                     self.assertEqual(tuple(row), ("intent", digest, "google_project"))
@@ -1104,7 +1105,6 @@ class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
         self.assertEqual((Path(self.path) / "project.json").read_bytes(), self.before)
-
 
     async def test_native_disconnect_preserves_unknown_receipt(self):
         entered, disconnect = asyncio.Event(), asyncio.Event()
@@ -1194,7 +1194,8 @@ class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
                 (self.sends[0],),
             ).fetchone()
             self.assertEqual(
-                tuple(row), (self.policy_calls[0], "terminal", "unknown", "google_project", "unknown")
+                tuple(row),
+                (self.policy_calls[0], "terminal", "unknown", "google_project", "unknown"),
             )
             self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
