@@ -22,6 +22,7 @@ from sigma import (
 from sigma import provider_settlement_proof as settlement
 from sigma.inference_adapter import AttemptReceipt, Limits, UsageObservation
 from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_pricing import research_headroom_upper_bound
 from sigma.provider_project_fence import ExecutionIdentity
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_research_auxiliary import (
@@ -55,9 +56,12 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
     select = sponsored_fixture.SponsoredRouteTests.select
     wire = sponsored_fixture.SponsoredRouteTests.wire
 
-    async def _prepare(self):
+    async def _prepare(self, budget=None):
         await self.select()
-        budget = ExecutionBudget(4, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
+        if budget is None:
+            budget = ExecutionBudget(
+                4, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50)
+            )
         jobs = self.registration.research_jobs(self.browser, budget=budget)
         record = {
             "id": self.run_id,
@@ -86,6 +90,77 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(projects.ProjectError):
             jobs.verified_budget(self.view.path, {**record, "idempotency_key": "wrong"})
         self.assertEqual(self._ledger_snapshot(), tampered)
+
+    async def test_registered_headroom_retains_unknown_and_preserves_next_pairs(self):
+        limits = Limits(10, 4096, 4096, 50)
+        tokens, dollars = research_headroom_upper_bound(limits, vertex_enabled=False)
+        self.assertEqual(tokens, 4096 + 8192 + 50)
+        self.assertEqual(dollars, Decimal("0.1561"))
+        vertex_tokens, vertex_dollars = research_headroom_upper_bound(
+            limits, vertex_enabled=True
+        )
+        self.assertGreater(vertex_tokens, tokens)
+        self.assertGreater(vertex_dollars, dollars)
+        budget = ExecutionBudget(
+            5, 5 * tokens, 3 * dollars + Decimal("0.001"), "metered", limits
+        )
+        _, jobs, record = await self._prepare(budget)
+
+        def headroom(required_calls=3):
+            return jobs.auxiliary_headroom(
+                self.view.path, record, required_calls=required_calls
+            )
+
+        before = self._ledger_snapshot()
+        self.assertTrue(headroom())
+        self.assertFalse(headroom(4))
+        self.assertFalse(headroom(True))
+        self.assertFalse(headroom(0))
+        self.assertEqual(self._ledger_snapshot(), before)
+        wrong = self.registration.research_jobs(self.browser, budget=replace(budget, call_limit=6))
+        self.assertFalse(wrong.auxiliary_headroom(self.view.path, record, required_calls=3))
+        self.assertFalse(
+            jobs.auxiliary_headroom(
+                self.view.path, {**record, "idempotency_key": "wrong"}, required_calls=3
+            )
+        )
+        with projects.project_write_lock(self.view.path, advance_revision=False):
+            self.assertFalse(headroom())
+
+        settled = self._intent("settled-headroom")
+        async with jobs.auxiliary_route(settled, verify_checkpoint=lambda: None) as route:
+            lease = await route.authority.resolve(route.binding)
+            await route.authority.before_dispatch(self.wire(route.binding), lease, "settled")
+            reserved = self._ledger_snapshot()
+            self.assertFalse(headroom())
+            self.assertEqual(self._ledger_snapshot(), reserved)
+            await route.authority.finish(
+                route.binding,
+                AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0), 200),
+                "settled",
+            )
+        known = self._ledger_snapshot()
+        self.assertTrue(headroom())
+        self.assertEqual(self._ledger_snapshot(), known)
+
+        unknown = replace(self._intent("unknown-headroom"), purpose="obligation_curation")
+        async with jobs.auxiliary_route(unknown, verify_checkpoint=lambda: None) as route:
+            lease = await route.authority.resolve(route.binding)
+            await route.authority.before_dispatch(self.wire(route.binding), lease, "unknown")
+        retained = self._ledger_snapshot()
+        self.assertFalse(headroom())
+        self.assertTrue(headroom(2))
+        self.assertEqual(self._ledger_snapshot(), retained)
+        with cloud_research._transaction() as db:
+            db.execute(
+                "UPDATE provider_attempts_v1 SET conflict=1 WHERE attempt_id=?",
+                (settled.attempt_id,),
+            )
+        conflicted = self._ledger_snapshot()
+        self.assertFalse(headroom(1))
+        self.assertEqual(self._ledger_snapshot(), conflicted)
+        jobs.finish(self.view.path, record)
+        self.assertFalse(headroom(1))
 
     def _intent(self, task):
         return ResearchAuxiliaryIntent(
