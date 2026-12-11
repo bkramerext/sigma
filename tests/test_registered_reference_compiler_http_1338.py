@@ -1,0 +1,336 @@
+"""Actual signed-in compiler-to-role worker; synthetic native transport only."""
+
+import asyncio
+import hashlib
+import json
+import os
+import unittest
+from decimal import Decimal
+from unittest.mock import patch
+from uuid import uuid4
+
+import httpx
+from fastapi import FastAPI
+from research_sessions_part1 import investigation, provider_response, skeptic
+from test_registered_gemini_paper_http_1341 import make_gemini_fixture
+
+from sigma import (
+    api,
+    chat,
+    cloud_auth,
+    cloud_research,
+    cloud_workspaces,
+    projects,
+    research_auxiliary_ingress,
+    research_role_ingress,
+    research_sessions,
+)
+from sigma.context_optimization import OptimizationConfig
+from sigma.inference_adapter import Limits, dispatch_openai
+from sigma.provider_inventory import opaque_connection_id
+from sigma.provider_registration import ExecutionBudget
+
+
+class RegisteredCompilerHTTP(unittest.IsolatedAsyncioTestCase):
+    async def test_compiler_then_roles_and_conflicting_proof_on_resume(self):
+        fixture = make_gemini_fixture()
+        await fixture.asyncSetUp()
+        self.addCleanup(fixture.doCleanups)
+        self.addCleanup(fixture.google.tmp.cleanup)
+        self.addAsyncCleanup(fixture.google.client.aclose)
+        await fixture.select_gemini()
+        workspace = cloud_workspaces.current()
+        assert workspace is not None
+        path, project_id = fixture.view.path, fixture.view.project.id
+        strategy = projects.create_strategy(
+            path, "Independent approach", "Check synthetic boundary conditions."
+        ).project.strategies[0]
+        rs = research_sessions
+        rs.save_limits(path, {**rs.DEFAULT_LIMITS, "research_rounds": 2, "model_calls": 4})
+        registration = fixture.registration
+        sponsored = opaque_connection_id(
+            fixture.owner, "chatgpt_sponsored", f"cloud_service_api_key:{workspace.subject_hash}"
+        )
+        app = FastAPI()
+        app.exception_handlers.update(api.app.exception_handlers)
+        app.router.routes.extend(api.app.router.routes)
+        app.include_router(registration.router())
+        app.state.provider_registration = registration
+        app.state.provider_registration_enabled = True
+        app.middleware("http")(cloud_auth.middleware)
+        budget = ExecutionBudget(
+            8, 20000000, Decimal(100), "all_provider", Limits(30, 500000, 1000000, 4000)
+        )
+
+        async def policy(browser, candidate_project, candidate_path, operation, operation_id):
+            self.assertEqual(browser, fixture.browser)
+            self.assertEqual((candidate_project, candidate_path), (project_id, path))
+            self.assertIn(operation, ("start", "resume"))
+            self.assertTrue(operation_id)
+            return budget
+
+        app.state.registered_execution_budget_policy = policy
+        excerpt = "Inspect assumptions, check base cases, and test counterexamples independently."
+        digest = hashlib.sha256(excerpt.encode()).hexdigest()
+        url = "https://example.org/proof"
+        catalog = {
+            "version": "methodology-catalog-v2",
+            "status": "selected",
+            "mode": "mathematical",
+            "branch": None,
+            "selection_key": "fixture-mathematics-guides",
+            "sources": [
+                {
+                    "id": "proof",
+                    "tier": "discipline",
+                    "title": "Mathematics proof methods",
+                    "url": url,
+                    "notes": "Check induction and boundary conditions.",
+                    "project_type_id": "mathematical",
+                    "retrieval": {
+                        "status": "retrieved",
+                        "url": url,
+                        "excerpt": excerpt,
+                        "excerpt_sha256": digest,
+                        "content_sha256": digest,
+                        "reason": None,
+                    },
+                }
+            ],
+        }
+        guidance = "Check the recurrence against base cases and counterexamples."
+        sends = []
+        identities = {}
+        reached_second_pair = asyncio.Event()
+        original = registration.research_resolver
+        resumed = False
+
+        def resolver(browser, trusted_budget):
+            resolve = original(browser, trusted_budget)
+
+            async def gated(identity):
+                if identity.role == "investigator" and identity.cycle == 2 and not resumed:
+                    reached_second_pair.set()
+                    await asyncio.Event().wait()
+                route = await resolve(identity)
+                identities[identity.attempt_id] = identity
+                return route
+
+            return gated
+
+        async def adapter(prepared, **kwargs):
+            binding = prepared.admission.binding
+
+            async def handler(request):
+                body = json.loads(request.content)
+                identity = identities.get(binding.attempt_id)
+                if identity is not None and identity.role == "supervisor":
+                    self.assertNotIn("text", body)
+                    self.assertIsInstance(body["input"], list)
+                    self.assertIn("Research Objective:", body["input"][0]["content"])
+                    name = "research_supervisor"
+                else:
+                    name = body["text"]["format"]["name"]
+                wire_sha = hashlib.sha256(request.content).hexdigest()
+                sends.append((binding.attempt_id, name, wire_sha))
+                with cloud_research._transaction() as db:
+                    row = db.execute(
+                        "SELECT state,funding,wire_sha FROM provider_attempts_v1 WHERE attempt_id=?",
+                        (binding.attempt_id,),
+                    ).fetchone()
+                    self.assertEqual(tuple(row), ("intent", "sponsored", wire_sha))
+                saved = rs._read(path, binding.operation_id)
+                stage = saved["reference_compilation"]
+                if name == "research_reference_compilation":
+                    self.assertEqual(len(sends), 1)
+                    self.assertEqual(stage["status"], "running")
+                    self.assertEqual(saved["steps"], [])
+                    self.assertIn(excerpt, body["input"])
+                    result = {
+                        "guidance": guidance,
+                        "selected_source_ids": ["proof"],
+                        "omitted_source_ids": [],
+                        "rationale": "Relevant independent method.",
+                    }
+                else:
+                    self.assertEqual(stage["status"], "completed")
+                    self.assertEqual(stage["guidance"], guidance)
+                    compiler_attempt = stage["admitted_attempt_id"]
+                    with cloud_research._transaction() as db:
+                        row = db.execute(
+                            "SELECT state FROM provider_attempts_v1 WHERE attempt_id=?",
+                            (compiler_attempt,),
+                        ).fetchone()
+                        self.assertEqual(tuple(row), ("settled",))
+                    # Supervisor has its own message envelope, not role context.
+                    # Use the registered resolver identity for the cycle and
+                    # check guidance only on the investigator/skeptic wire.
+                    if name in ("research_investigator", "research_skeptic"):
+                        context = json.loads(body["input"])
+                        cycle = context["cycle"]
+                        self.assertIn(guidance, body["input"])
+                        result = (
+                            investigation(cycle)
+                            if name == "research_investigator"
+                            else skeptic(cycle)
+                        )
+                    elif name == "research_supervisor":
+                        identity = identities[binding.attempt_id]
+                        self.assertEqual(identity.role, "supervisor")
+                        self.assertIn(
+                            investigation(identity.cycle)["claim"], body["input"][0]["content"]
+                        )
+                        result = {
+                            "assessment": "Independent review",
+                            "dimensions": {
+                                "objective_alignment": 6,
+                                "originality": 5,
+                                "substantive_advancement": 5,
+                                "evidence_validation": 4,
+                                "research_health": 7,
+                            },
+                            "action": "continue",
+                            "recipient": None,
+                            "guidance": "",
+                            "breakthrough_candidate": False,
+                            "breakthrough_detail": "",
+                        }
+                    else:
+                        self.fail(f"Unexpected schema: {name}")
+                response = provider_response(result)
+                return httpx.Response(200, json={**response, "model": binding.model})
+
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+
+        def ledger():
+            with cloud_research._transaction() as db:
+                return [
+                    tuple(row)
+                    for row in db.execute(
+                        "SELECT attempt_id,state,wire_sha,conflict FROM provider_attempts_v1 "
+                        "ORDER BY rowid"
+                    )
+                ]
+
+        task = None
+        with (
+            patch.dict(os.environ, {"SIGMA_REFERENCE_COMPILATION_ENABLED": "true"}),
+            patch.object(cloud_auth, "current_principal", fixture.real_principal),
+            patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+            patch.object(api, "_PROVIDER_RELEASE_READY", True),
+            patch.object(registration, "research_resolver", side_effect=resolver),
+            patch.object(rs, "select_method_sources", return_value=catalog),
+            patch.object(OptimizationConfig, "for_new_session", return_value=OptimizationConfig()),
+            patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
+            patch.object(rs, "configuration", side_effect=AssertionError("Legacy configuration")),
+            patch.object(chat, "respond", side_effect=AssertionError("Legacy supervisor")),
+            patch.object(research_auxiliary_ingress, "dispatch_openai", side_effect=adapter),
+            patch.object(research_role_ingress, "dispatch_openai", side_effect=adapter),
+            patch.object(chat, "dispatch_openai", side_effect=adapter),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://localhost:9999",
+                cookies={"sigma_session": fixture.raw},
+                headers={"Origin": "http://localhost:9999"},
+            ) as client:
+                prefix = "/api/ai/providers"
+                inventory = await client.get(prefix)
+                self.assertEqual(inventory.status_code, 200, inventory.text)
+                selected = await client.post(
+                    prefix + "/select",
+                    json={
+                        "operation_id": str(uuid4()),
+                        "expected_revision": inventory.json()["revision"],
+                        "connection_id": sponsored,
+                    },
+                )
+                self.assertEqual(selected.status_code, 200, selected.text)
+                models = await client.get(f"{prefix}/{sponsored}/models")
+                self.assertEqual(models.status_code, 200, models.text)
+                preference = await client.put(
+                    f"{prefix}/{sponsored}/preferences",
+                    json={
+                        "operation_id": str(uuid4()),
+                        "expected_revision": models.json()["revision"],
+                        "model_id": "gpt-6.1-sol",
+                        "thinking_id": "high",
+                    },
+                )
+                self.assertEqual(preference.status_code, 200, preference.text)
+                endpoint = "/api/projects/research-sessions"
+                payload = {
+                    "path": path,
+                    "strategy_id": strategy.id,
+                    "expected_project_id": project_id,
+                    "expected_binding": sponsored,
+                    "idempotency_key": str(uuid4()),
+                    "session_settings": {"turn_limit": 2, "supervisor_mode": "none"},
+                }
+                try:
+                    start = await client.post(endpoint + "/start", json=payload)
+                    self.assertEqual(start.status_code, 200, start.text)
+                    run_id = start.json()["id"]
+                    task = rs._tasks[run_id]
+                    await asyncio.wait_for(reached_second_pair.wait(), timeout=30)
+                    control = f"{endpoint}/{run_id}/control"
+                    stopped = await client.post(control, json={"path": path, "action": "stop"})
+                    self.assertEqual(stopped.status_code, 200, stopped.text)
+                    await asyncio.gather(task, return_exceptions=True)
+                    names = [name for _, name, _ in sends]
+                    self.assertEqual(names[0], "research_reference_compilation")
+                    self.assertEqual(names.count("research_reference_compilation"), 1)
+                    self.assertEqual(names.count("research_investigator"), 1)
+                    self.assertEqual(names.count("research_skeptic"), 1)
+                    self.assertEqual(names.count("research_supervisor"), 1)
+                    self.assertEqual(len(sends), 4)
+                    principal = cloud_auth.resolve_session(fixture.raw)
+                    assert principal is not None
+                    token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+                    try:
+                        saved = rs._read(path, run_id)
+                        stage = saved["reference_compilation"]
+                        self.assertEqual(stage["status"], "completed")
+                        self.assertEqual(len(saved["artifacts"]), 1)
+                        self.assertEqual(len(stage["attempts"]), 1)
+                        observation = stage["attempts"][0]["inference_observation"]
+                        self.assertEqual(observation["wire_sha256"], sends[0][2])
+                        self.assertEqual(observation["attempt_id"], sends[0][0])
+                    finally:
+                        cloud_auth._CURRENT_PRINCIPAL.reset(token)
+                    self.assertEqual(
+                        ledger(),
+                        [(attempt, "settled", wire, 0) for attempt, _, wire in sends],
+                    )
+                    with cloud_research._transaction() as db:
+                        db.execute(
+                            "UPDATE provider_attempts_v1 SET conflict=1 WHERE attempt_id=?",
+                            (sends[0][0],),
+                        )
+                    before = ledger()
+                    resumed = True
+                    denied = await client.post(control, json={"path": path, "action": "resume"})
+                    if denied.status_code == 200:
+                        task = rs._tasks.get(run_id)
+                        if task is not None:
+                            await asyncio.wait_for(task, timeout=30)
+                    else:
+                        self.assertIn(denied.status_code, (400, 409, 503), denied.text)
+                    self.assertEqual(ledger(), before)
+                    self.assertEqual([name for _, name, _ in sends], names)
+                    token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+                    try:
+                        final = rs._read(path, run_id)
+                        self.assertEqual(final["reference_compilation"], stage)
+                        self.assertEqual(final["artifacts"], saved["artifacts"])
+                        self.assertIn(final["status"], ("stopped", "paused", "failed"))
+                    finally:
+                        cloud_auth._CURRENT_PRINCIPAL.reset(token)
+                finally:
+                    if task is not None and not task.done():
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
