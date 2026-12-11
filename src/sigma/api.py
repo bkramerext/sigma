@@ -3535,8 +3535,88 @@ class ProposalRequest(OpenRequest):
     request_id: UUID | None = None
 
 
+async def _registered_proposal_preview(
+    body: ProposalRequest,
+    request: Request,
+    registration: "ProviderRegistration",
+    browser: "BrowserAuthority",
+    *,
+    suggestion_only: bool,
+):
+    from contextlib import asynccontextmanager
+
+    if not body.expected_binding or not body.expected_mode or not body.expected_project_id:
+        raise ProjectError("Proposal requires the current project and AI connection.")
+    if body.request_id is None:
+        raise ProjectError("Proposal request identifier is required; no request was sent.")
+    memory_guard.require_capacity()
+    request_id = str(body.request_id)
+
+    @asynccontextmanager
+    async def lifecycle(path: str, project_id: str, operation: str, owner: str):
+        selection = await _registered_research_selection(registration, browser, project_id, path)
+        if (
+            selection.connection_id != body.expected_binding
+            or body.expected_mode != _registered_expected_mode(selection)
+        ):
+            raise ProjectError("AI account or billing mode changed before admission.")
+        budget = await _registered_research_budget(
+            request, browser, project_id, path, "proposal", operation
+        )
+        if budget.call_limit != 1:
+            raise ProjectError("Proposal preview requires a single-call budget.")
+        await _require_unchanged_registered_selection(
+            registration, browser, project_id, path, selection
+        )
+        async with registration.proposal_lifecycle(browser, budget)(
+            path, project_id, operation, owner
+        ) as route:
+            binding = route.binding
+            if (
+                binding.connection_id != selection.connection_id
+                or binding.model != selection.model
+                or binding.effort != selection.effort
+            ):
+                raise ProjectError("AI account or model changed before proposal dispatch.")
+            yield route
+
+    async def disconnected():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    task = asyncio.create_task(
+        proposals.run_admitted_preview(
+            body.path,
+            body.expected_project_id,
+            request_id,
+            body.seed,
+            suggestion_only=suggestion_only,
+            lifecycle=lifecycle,
+        )
+    )
+    connection = asyncio.create_task(disconnected())
+    try:
+        done, _ = await asyncio.wait({task, connection}, return_when=asyncio.FIRST_COMPLETED)
+        if connection in done:
+            return JSONResponse({"error": "Proposal request cancelled."}, status_code=499)
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if memory_guard.is_critical():
+                return JSONResponse({"error": memory_guard.MESSAGE}, status_code=503)
+            return JSONResponse({"error": "Proposal request cancelled."}, status_code=499)
+    finally:
+        for pending in (task, connection):
+            if not pending.done():
+                pending.cancel()
+        await asyncio.gather(task, connection, return_exceptions=True)
+
+
 @app.post("/api/projects/strategy-suggestions")
-async def strategy_suggestion_view(body: ProposalRequest):
+async def strategy_suggestion_view(body: ProposalRequest, request: Request):
+    registered = _provider_execution_context(request)
+    if registered is not None:
+        return await _registered_proposal_preview(body, request, *registered, suggestion_only=True)
     await require_cloud_inference_binding(
         body.expected_binding, body.expected_project_id, body.path
     )
@@ -3749,6 +3829,9 @@ async def proposal_config(
 
 @app.post("/api/projects/proposals")
 async def proposal_view(body: ProposalRequest, request: Request):
+    registered = _provider_execution_context(request)
+    if registered is not None:
+        return await _registered_proposal_preview(body, request, *registered, suggestion_only=False)
     await require_cloud_inference_binding(
         body.expected_binding, body.expected_project_id, body.path
     )
