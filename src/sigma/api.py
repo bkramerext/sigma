@@ -101,6 +101,7 @@ from sigma.text_conversion import convert_text
 from sigma.text_views import inspect_text, save_source
 
 if TYPE_CHECKING:
+    from sigma.paper_inference import PaperAuxiliaryAdmission
     from sigma.provider_lifecycle import BrowserAuthority
     from sigma.provider_registration import ExecutionBudget, ProviderRegistration
     from sigma.research_role_scheduler import AdmittedSelection
@@ -1617,10 +1618,37 @@ class PaperScoreRequest(OpenRequest):
     force: bool = False
 
 
+def _registered_paper_auxiliary(
+    request: Request, registration: "ProviderRegistration", browser: "BrowserAuthority"
+) -> "PaperAuxiliaryAdmission":
+    from contextlib import asynccontextmanager
+
+    from sigma.paper_inference import PaperAuxiliaryAdmission, PaperAuxiliaryIdentity
+
+    @asynccontextmanager
+    async def lifecycle(identity: PaperAuxiliaryIdentity):
+        budget = await _registered_research_budget(
+            request, browser, identity.project_id, identity.path, identity.kind, identity.operation_id
+        )
+        async with registration.paper_auxiliary(browser, budget).lifecycle(identity) as resolver:
+            yield resolver
+
+    # Cache hits never enter this lifecycle. The domain owns the operation
+    # identity and durable attempt marker before asking for funding.
+    return PaperAuxiliaryAdmission(registration.paper_selection(browser), lifecycle)
+
+
 @app.post("/api/projects/papers/{paper_id}/score")
-async def paper_score_view(paper_id: str, body: PaperScoreRequest):
-    await require_cloud_inference_binding(
-        body.expected_binding, body.expected_project_id, body.path
+async def paper_score_view(paper_id: str, body: PaperScoreRequest, request: Request):
+    registered = _provider_execution_context(request)
+    if registered is None:
+        await require_cloud_inference_binding(
+            body.expected_binding, body.expected_project_id, body.path
+        )
+    else:
+        memory_guard.require_capacity()
+    auxiliary = (
+        _registered_paper_auxiliary(request, *registered) if registered is not None else None
     )
     try:
         score = await paper_scores.score_paper(
@@ -1629,6 +1657,7 @@ async def paper_score_view(paper_id: str, body: PaperScoreRequest):
             body.expected_binding,
             body.expected_project_id,
             force=body.force,
+            **({"auxiliary": auxiliary} if auxiliary is not None else {}),
         )
         papers.mark_scored_progress(body.path, paper_id)
         project_collaboration.note_artifact_author(body.path, "paper", paper_id)
@@ -1640,15 +1669,24 @@ async def paper_score_view(paper_id: str, body: PaperScoreRequest):
 
 
 @app.post("/api/projects/papers/{paper_id}/eli5")
-async def paper_eli5_view(paper_id: str, body: PaperScoreRequest):
+async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Request):
     from sigma.paper_eli5 import explain
 
-    await require_cloud_inference_binding(
-        body.expected_binding, body.expected_project_id, body.path
+    registered = _provider_execution_context(request)
+    if registered is None:
+        await require_cloud_inference_binding(
+            body.expected_binding, body.expected_project_id, body.path
+        )
+    auxiliary = (
+        _registered_paper_auxiliary(request, *registered) if registered is not None else None
     )
     try:
         markdown = await explain(
-            body.path, paper_id, body.expected_binding, body.expected_project_id
+            body.path,
+            paper_id,
+            body.expected_binding,
+            body.expected_project_id,
+            **({"auxiliary": auxiliary} if auxiliary is not None else {}),
         )
     except asyncio.CancelledError:
         if memory_guard.is_critical():
@@ -1745,10 +1783,35 @@ def paper_delete_view(paper_id: str, path: str):
 
 @app.post("/api/projects/papers")
 async def paper_generate_view(body: PaperGenerateRequest, request: Request):
+    from sigma import paper_inference
+
     admission_started = perf_counter()
-    verified_view = await require_cloud_inference_binding(
-        body.expected_binding, body.expected_project_id, body.path
-    )
+    memory_guard.require_capacity()
+
+    registered = _provider_execution_context(request)
+    verified_view = None
+    registered_config = None
+    if registered is None:
+        verified_view = await require_cloud_inference_binding(
+            body.expected_binding, body.expected_project_id, body.path
+        )
+    else:
+        registration, browser = registered
+        if not cloud_workspaces.current():
+            raise ProjectError("Registered paper requires a verified workspace.")
+        view = await run_in_threadpool(inspect_project, body.path)
+        if view.project.id != body.expected_project_id:
+            raise ProjectError("Project identity changed.")
+        selected = await registration.paper_selection(browser)(view.project.id, view.path)
+        if selected.connection_id != body.expected_binding:
+            raise ProjectError("AI connection changed. Reopen the paper and retry.")
+        body = body.model_copy(update={"path": view.path})
+        registered_config = {
+            "available": True,
+            "binding": selected.connection_id,
+            "model": selected.model,
+            "reasoning_effort": selected.effort,
+        }
 
     # This task belongs to the project, not the SSE subscriber. Sleeping
     # laptops and mobile browsers routinely drop streams; that must not turn
@@ -1777,6 +1840,7 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
     # creating a task. The generation entry point also rechecks direct callers.
     with papers.paper_run_scope(run_id) if run_id is not None else nullcontext():
         await run_in_threadpool(papers.require_publication_fonts, body.path, body.publication_style)
+    resume_stopped = False
     if shared:
         assert run_id is not None
         admission_view = (
@@ -1785,8 +1849,11 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             else await run_in_threadpool(inspect_project, body.path)
         )
         await run_in_threadpool(project_collaboration.register_owner, admission_view)
-        account = verified_view[1] if verified_view else await auth_context()
-        config = await papers.configuration(view=admission_view, context=account)
+        if registered_config is not None:
+            config = registered_config
+        else:
+            account = verified_view[1] if verified_view else await auth_context()
+            config = await papers.configuration(view=admission_view, context=account)
         if not config["available"]:
             raise ProjectError(config["message"])
         # Disk-backed sequence and SQLite admission are synchronous. Run them
@@ -1839,9 +1906,33 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
         if run_id is not None and reservation is not None
         else nullcontext()
     )
+
+    async def generate_registered(*args, **kwargs):
+        if registered is None:
+            return await papers.generate(*args, **kwargs)
+        registration, browser = registered
+        if run_id is None or reservation is None:
+            raise ProjectError("Registered paper reservation is unavailable.")
+        budget = await _registered_research_budget(
+            request, browser, body.expected_project_id, body.path, "paper", run_id
+        )
+        async with registration.paper_lifecycle(
+            browser,
+            project_id=body.expected_project_id,
+            project_path=body.path,
+            run_id=run_id,
+            budget=budget,
+            continue_paper=resume_stopped,
+        ) as resolver:
+            with (
+                paper_inference.use_selection(registration.paper_selection(browser)),
+                paper_inference.use_route(resolver),
+            ):
+                return await papers.generate(*args, **kwargs)
+
     with scope:
         task = asyncio.create_task(
-            papers.generate(
+            generate_registered(
                 body.path,
                 body.expected_binding,
                 body.expected_project_id,
@@ -3559,7 +3650,9 @@ async def strategy_inference_status(
 
 
 @app.post("/api/projects/proposals/agentic")
-async def agentic_proposal_view(body: ProposalRequest):
+async def agentic_proposal_view(body: ProposalRequest, request: Request):
+    if _provider_execution_context(request) is not None:
+        raise HTTPException(503, "Registered agentic execution is unavailable.")
     await require_cloud_inference_binding(
         body.expected_binding, body.expected_project_id, body.path
     )
