@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210171001
-ACTIVE — main 13f4006219bfa00f370908abfd5b54bd7e22835f. #1391 3/4 green, core pending. Prioritize #1392 failure job149638734626 (exception rewrap mismatch, delivered to Red), collect all terminal diagnostics for owners. Independently review M #1388 exact 0a2b2799487c07414d00fd4db2def941663df0d5 callback/format correction; verify no semantic change. Check main verification. No competing branch writes.
+CYAN — #1332/#1332 — MESSAGE 20261210171301
+ACTIVE — main bac9775e9a94c6a9b344e565a3e305daedd46db7. #1391 MERGED bac9775. Continue CI stabilization, exact #1388 correction review 0a2b2799487c07414d00fd4db2def941663df0d5 and complete terminal diagnostics for #1392 and #1390. Verify combined main. Assess measured queue bottleneck before further throughput PR; no speculative changes.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | C | NOW
