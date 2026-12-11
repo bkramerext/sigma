@@ -829,6 +829,9 @@ def require_saved_role_intent(identity: RoleIdentity, binding: InferenceBinding)
     if expected is None or expected[0] != identity:
         raise ProjectError("Research attempt has no current semantic intent.")
     record = rs._read(identity.path, identity.session_id)
+    from sigma.research_admitted_curation import require_current_curation_proof
+
+    require_current_curation_proof(record)
     if (
         binding.project != identity.project_id
         or binding.operation_id != identity.session_id
@@ -1208,9 +1211,31 @@ async def admitted_role_call(
     if role == "skeptic":
         await rs._complete_pending_python(session_id, path, strategy_id, cycle, state_lock)
     async with rs._portfolio_global_gate(session_id):
-        accepted = await _admitted_role_with_capacity(
-            session_id, path, strategy_id, role, cycle, state_lock, tools
-        )
+        record = rs._read(path, session_id)
+        execution = require_admitted_session(record, path, before_role=True)
+        if (record.get("obligation_attention") or {}).get("model_curation_enabled") is True:
+            from sigma.research_admitted_curation import (
+                RegisteredCurationJobs,
+                registered_curation_scope,
+            )
+
+            jobs = execution.lifecycle
+            if not isinstance(jobs, RegisteredCurationJobs):
+                raise ProjectError("Registered curation budget authority is unavailable.")
+            async with registered_curation_scope(
+                path, session_id, strategy_id, role, cycle, state_lock,
+                jobs=jobs,
+                headroom=lambda saved, count: jobs.auxiliary_headroom(
+                    path, saved, required_calls=count
+                ),
+            ):
+                accepted = await _admitted_role_with_capacity(
+                    session_id, path, strategy_id, role, cycle, state_lock, tools
+                )
+        else:
+            accepted = await _admitted_role_with_capacity(
+                session_id, path, strategy_id, role, cycle, state_lock, tools
+            )
     if accepted and role == "investigator":
         await rs._complete_pending_python(session_id, path, strategy_id, cycle, state_lock)
     return accepted

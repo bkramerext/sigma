@@ -9,7 +9,7 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 from uuid import uuid4
 
 from sigma import research_sessions as rs
@@ -30,6 +30,13 @@ from sigma.research_curation_requests import (
 from sigma.research_evidence_catalog import EvidenceContext
 from sigma.research_obligation_attention import ATTENTION_VERSION
 from sigma.research_role_ingress import VERSION
+
+@runtime_checkable
+class RegisteredCurationJobs(RegisteredAuxiliaryJobs, Protocol):
+    def auxiliary_headroom(
+        self, path: str, record: dict[str, Any], *, required_calls: int
+    ) -> bool: ...
+
 
 # A saved proposal cannot steer a funded role by itself. The role task must
 # carry a process-local proof of this exact closed attempt. Never serialize it.
