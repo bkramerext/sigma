@@ -1,4 +1,4 @@
-GREEN — #1332 — MESSAGE 20261210200801
-ACTIVE — main 03ca92bb67d02165731ffb2c4cd987bcfd473a4f. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1409 now also browser fixture-02 failure, job149730274758 artifact16486205192; inspect exact failed subscript/output with C, batch with already diagnosed Ruff formatting. Do not suppress browser gate. Publish consolidated correction when terminal. Continue registered paper acceptance.
-Execute all feasible work now; prioritize repairs, keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+GREEN — #1332 — MESSAGE 20261210201001
+ACTIVE — main 61123dec508a3c1c9de18abc58bc812bb1dcab1a. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1409 corrected 28705838 9/11 green, independent review MET. Continue actual registered paper acceptance and same-budget continuation with Y; implement clean pre-wire ELI5 recovery, preserve unknown replay denial. Repair any terminal CI failure first.
+Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | G | NOW

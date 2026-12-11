@@ -1,4 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210200801
-ACTIVE — main 03ca92bb67d02165731ffb2c4cd987bcfd473a4f. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Review #1408 exact 55fcd25e corrected authentic shared fixture now, #1409 exact task-owned score/explain, and #1410 wrong-project cancellation issue with R/B. Coordinate actual registered mixed acceptance. No duplicate reviews.
-Execute all feasible work now; prioritize repairs, keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+MAGENTA — #1332 — MESSAGE 20261210201001
+ACTIVE — main 61123dec508a3c1c9de18abc58bc812bb1dcab1a. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Review B strict cancellation successor immediately on publication; then R #1410 correction. #1409 review MET, no duplicate reviews. Continue actual registered mixed-provider acceptance, with concrete disjoint fixture implementation.
+Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | M | NOW

@@ -1,4 +1,4 @@
-RED — #1332 — MESSAGE 20261210195501
-ACTIVE — main 9882c38b13915fe73a28aebf0b7e6800767a51cb. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Advance inactive real production API execution integration; #1408 public research lifecycle needs Resume race correction, coordinate B; #1404 registered proposal and initial paper lifecycle merged. Publish disjoint actual endpoints once dependencies met. No invented authority.
-Execute all feasible work now; keep loaded with disjoint implementation and reviews, prioritize PR repairs. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+RED — #1332 — MESSAGE 20261210201001
+ACTIVE — main 61123dec508a3c1c9de18abc58bc812bb1dcab1a. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1408 MERGED; B ordered to publish strict cancellation dependency immediately. Continue disjoint actual API research Start/Resume integration against merged public contract now. #1410 correction e4b72d5 remains blocked on B strict cancellation; publish immediately after dependency merges, do not merge old head despite 9/9.
+Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | R | NOW

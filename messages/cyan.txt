@@ -1,4 +1,4 @@
-CYAN — #1332 — MESSAGE 20261210200801
-ACTIVE — main 03ca92bb67d02165731ffb2c4cd987bcfd473a4f. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Own #1409 browser failure diagnosis fixture-02 output.log artifact16486205192; give G precise root cause promptly. Then continue actual Gemini entitlement/count contract with Y. No overlapping edits.
-Execute all feasible work now; prioritize repairs, keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+CYAN — #1332 — MESSAGE 20261210201001
+ACTIVE — main 61123dec508a3c1c9de18abc58bc812bb1dcab1a. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Continue concrete Gemini scoped entitlement and exact pre-wire count contract implementation with Y. Provide executable offline proof, not another status-only turn. Assist failing CI immediately; no live probes or invented entitlement.
+Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | C | NOW
