@@ -185,11 +185,14 @@ class FundedResearchJobs:
                 not in ("queued", "running", "stopping", "paused", "terminal", "interrupted")
             ):
                 raise projects.ProjectError("Funded research worker ownership changed.")
-            if db.execute(
-                "SELECT 1 FROM calls WHERE session_id=? AND status='reserved' LIMIT 1",
-                (run_id,),
-            ).fetchone():
-                raise projects.ProjectError("Funded research settlement remains unresolved.")
+            # The caller has left provider I/O and holds the worker lock.
+            # An absent receipt is unknown, never a refund or a replay permit.
+            db.execute(
+                "UPDATE calls SET status='unknown',updated_at=? "
+                "WHERE session_id=? AND workspace_id=? AND status='reserved'",
+                (cloud_research._now(), run_id, owner),
+            )
+            cloud_research._reconcile_claimed_unknown(db)
             state = record.get("status")
             if state in ("ended", "completed", "failed"):
                 next_state = "terminal"
