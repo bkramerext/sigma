@@ -13,6 +13,8 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
+import httpx2
+import test_registered_gemini_paper_http_1341 as gemini_fixture
 from fastapi import FastAPI
 
 from sigma import (
@@ -29,6 +31,7 @@ from sigma import (
     research_sessions,
 )
 from sigma.inference_adapter import Limits, dispatch_openai
+from sigma.inference_vertex import dispatch_vertex, dispatch_vertex_raw
 from sigma.provider_inventory import make_snapshot_fence, opaque_connection_id
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
@@ -635,6 +638,243 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
             ).fetchone()
             self.assertEqual(tuple(row), (policy_calls[0], "terminal", "unknown"))
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
+
+
+class RegisteredVertexProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_strategy_inference_and_agentic_http_receipts(self):
+        fixture = gemini_fixture.make_gemini_fixture()
+        environment = dict(os.environ)
+        try:
+            await fixture.asyncSetUp()
+            await fixture.select_gemini()
+            path, project_id = fixture.view.path, fixture.view.project.id
+            workspace = cloud_workspaces.current()
+            assert workspace is not None
+            with cloud_research._transaction() as db:
+                db.execute("DELETE FROM jobs WHERE session_id=?", (fixture.run_id,))
+            application = FastAPI()
+            application.exception_handlers.update(api.app.exception_handlers)
+            application.router.routes.extend(api.app.router.routes)
+            application.state.provider_registration = fixture.registration
+            application.state.provider_registration_enabled = True
+            application.middleware("http")(cloud_auth.middleware)
+            call_limit = research_sessions.get_limits(path)["model_calls"]
+            policy_calls = []
+            sends = []
+            request_id = str(uuid4())
+            strategy = {
+                "title": "Test a construction",
+                "summary": "Check a specific construction.",
+                "approach": "Compare the boundary conditions.",
+            }
+            candidate = {
+                "title": "Synthetic independent mechanism",
+                "summary": "Test an independent mechanism.",
+                "approach": "Investigate the synthetic bridge.",
+                "first_tests": "Check the toy case.",
+                "assumptions": "Assume the fixture.",
+                "failure_modes": "Reject unsupported transfer.",
+                "mechanism": "A synthetic bridge with independent conditions.",
+                "evidence_boundary": "No real theorem is claimed.",
+                "prior_finding_ids": [],
+            }
+            review = {
+                "assessment": "distinct",
+                "public_summary": "The toy mechanism is distinct.",
+                "mechanism_comparison": "The candidate uses a different toy condition.",
+                "objections": ["Check the toy boundary."],
+                "missing_obligations": "No actual transfer has been established.",
+                "revision_needed": False,
+            }
+
+            async def policy(browser, candidate_id, candidate_path, operation, operation_id):
+                self.assertEqual(browser, fixture.browser)
+                self.assertEqual((candidate_id, candidate_path), (project_id, path))
+                self.assertIn(operation, ("proposal", "agentic"))
+                policy_calls.append((operation, operation_id))
+                return ExecutionBudget(
+                    1 if operation == "proposal" else call_limit,
+                    20000000,
+                    Decimal(100),
+                    "all_provider",
+                    Limits(30, 4000000, 2000000, 128000),
+                )
+
+            application.state.registered_execution_budget_policy = policy
+
+            def transport(binding, value):
+                async def handler(request):
+                    self.assertEqual(request.url.host, "aiplatform.googleapis.com")
+                    self.assertIn("/projects/first-project/locations/global/", request.url.path)
+                    self.assertIn("gemini-3.5-flash", request.url.path)
+                    self.assertEqual(request.headers["Authorization"], "Bearer fixture-access")
+                    digest = hashlib.sha256(request.content).hexdigest()
+                    self.assertIn((binding.attempt_id, digest), fixture.entitlements)
+                    with cloud_research._transaction() as db:
+                        row = db.execute(
+                            "SELECT p.state,p.wire_sha,p.funding,a.operation_id,a.kind "
+                            "FROM provider_attempts_v1 p "
+                            "JOIN admitted_auxiliary_jobs_v1 a ON a.job_id=p.job_id "
+                            "WHERE p.attempt_id=?",
+                            (binding.attempt_id,),
+                        ).fetchone()
+                        self.assertEqual(tuple(row)[:3], ("intent", digest, "google_project"))
+                        self.assertEqual(row[3], binding.operation_id)
+                    if value is review:
+                        self.assertIn(candidate["mechanism"], request.content.decode())
+                    sends.append((row[4], binding.attempt_id))
+                    return httpx2.Response(
+                        200,
+                        json={
+                            "responseId": binding.attempt_id,
+                            "modelVersion": binding.model,
+                            "candidates": [
+                                {
+                                    "content": {
+                                        "role": "model",
+                                        "parts": [{"text": json.dumps(value)}],
+                                    },
+                                    "finishReason": "STOP",
+                                }
+                            ],
+                            "usageMetadata": {
+                                "promptTokenCount": 100,
+                                "candidatesTokenCount": 50,
+                                "thoughtsTokenCount": 0,
+                                "cachedContentTokenCount": 0,
+                                "totalTokenCount": 150,
+                            },
+                        },
+                    )
+
+                return httpx2.MockTransport(handler)
+
+            async def proposal_adapter(binding, **kwargs):
+                return await dispatch_vertex_raw(
+                    binding, **kwargs, transport=transport(binding, strategy)
+                )
+
+            async def agentic_adapter(binding, **kwargs):
+                value = review if kwargs["schema"] is agentic.Review else candidate
+                return await dispatch_vertex(binding, **kwargs, transport=transport(binding, value))
+
+            payload = {
+                "path": path,
+                "expected_project_id": project_id,
+                "expected_binding": fixture.connection,
+                "expected_mode": "gemini",
+            }
+            inference_url = "/api/projects/strategy-inference"
+            agentic_url = "/api/projects/proposals/agentic"
+            with (
+                patch.object(api, "_PROVIDER_RELEASE_READY", True),
+                patch.object(cloud_auth, "current_principal", fixture.real_principal),
+                patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+                patch.object(proposals, "dispatch_vertex_raw", side_effect=proposal_adapter),
+                patch.object(agentic, "dispatch_vertex", side_effect=agentic_adapter),
+                patch.object(proposals, "dispatch_openai", side_effect=AssertionError("Fallback")),
+                patch.object(agentic, "dispatch_openai", side_effect=AssertionError("Fallback")),
+                patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
+                patch.object(agentic, "auth_context", side_effect=AssertionError("Legacy auth")),
+                patch.object(
+                    api,
+                    "require_cloud_inference_binding",
+                    side_effect=AssertionError("Legacy API"),
+                ),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=application),
+                    base_url="http://localhost:9999",
+                    cookies={"sigma_session": fixture.raw},
+                    headers={"Origin": "http://localhost:9999"},
+                ) as client:
+                    config = await client.get(
+                        "/api/projects/proposals/config", params={"path": path}
+                    )
+                    self.assertEqual(config.status_code, 200, config.text)
+                    self.assertEqual(config.json()["binding"], fixture.connection)
+                    self.assertEqual(config.json()["mode"], "gemini")
+                    self.assertEqual(config.json()["model"], "gemini-3.5-flash")
+                    denied = await client.post(
+                        inference_url,
+                        json={**payload, "request_id": request_id},
+                        headers={"Origin": "https://invalid.example"},
+                    )
+                    self.assertEqual(denied.status_code, 403, denied.text)
+                    self.assertEqual(policy_calls, [])
+                    self.assertEqual(sends, [])
+                    accepted = await client.post(
+                        inference_url, json={**payload, "request_id": request_id}
+                    )
+                    self.assertEqual(accepted.status_code, 200, accepted.text)
+                    self.assertEqual(accepted.json()["inference_status"], "completed")
+                    generated = await client.post(agentic_url, json=payload)
+                    self.assertEqual(generated.status_code, 200, generated.text)
+                    events = [
+                        json.loads(line.removeprefix("data: "))
+                        for line in generated.text.splitlines()
+                        if line.startswith("data: ")
+                    ]
+                    self.assertEqual(events[-1]["type"], "run.completed", events)
+                    run_id = events[-1]["run_id"]
+                    self.assertEqual(policy_calls, [("proposal", request_id), ("agentic", run_id)])
+                    self.assertEqual(
+                        [kind for kind, _ in sends], ["proposal", "agentic", "agentic"]
+                    )
+                    self.assertEqual(len({attempt for _, attempt in sends}), 3)
+                    saved = await client.get(
+                        f"{agentic_url}/runs", params={"path": path, "run_id": run_id}
+                    )
+                    self.assertEqual(saved.status_code, 200, saved.text)
+                    self.assertEqual(saved.json()["terminal"]["status"], "completed")
+                    self.assertEqual(
+                        [step["attempt_id"] for step in saved.json()["steps"]],
+                        [attempt for _, attempt in sends[1:]],
+                    )
+                    # Recompose registration from durable storage; terminal reads
+                    # and logical replay cannot acquire funding or reach the wire.
+                    fixture.configure_source()
+                    application.state.provider_registration = fixture.registration
+                    del application.state.registered_execution_budget_policy
+                    replay = await client.post(
+                        inference_url, json={**payload, "request_id": request_id}
+                    )
+                    self.assertEqual(replay.status_code, 200, replay.text)
+                    self.assertEqual(replay.json()["inference_status"], "completed")
+                    again = await client.get(
+                        f"{agentic_url}/runs", params={"path": path, "run_id": run_id}
+                    )
+                    self.assertEqual(again.json(), saved.json())
+                    self.assertEqual(len(sends), 3)
+            with cloud_research._transaction() as db:
+                rows = db.execute(
+                    "SELECT a.kind,a.operation_id,j.status,p.attempt_id,p.state,p.funding,"
+                    "r.input_tokens,r.output_tokens,c.amount_usd,c.maximum_liability_usd "
+                    "FROM admitted_auxiliary_jobs_v1 a JOIN jobs j ON a.job_id=j.session_id "
+                    "JOIN provider_attempts_v1 p ON p.job_id=a.job_id "
+                    "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
+                    "AND r.digest=p.receipt_digest JOIN calls c ON c.call_id=p.attempt_id "
+                    "WHERE a.project_id=?",
+                    (project_id,),
+                ).fetchall()
+                self.assertEqual(len(rows), 3)
+                self.assertEqual({row[3] for row in rows}, {attempt for _, attempt in sends})
+                self.assertEqual(
+                    {(row[0], row[1]) for row in rows},
+                    {("proposal", request_id), ("agentic", run_id)},
+                )
+                for row in rows:
+                    self.assertEqual(row[2], "terminal")
+                    self.assertEqual(tuple(row)[4:], ("settled", "google_project", 100, 50, 0, 0))
+        finally:
+            try:
+                if hasattr(fixture, "google"):
+                    await fixture.google.client.aclose()
+                    fixture.google.tmp.cleanup()
+            finally:
+                fixture.doCleanups()
+                os.environ.clear()
+                os.environ.update(environment)
 
 
 if __name__ == "__main__":
