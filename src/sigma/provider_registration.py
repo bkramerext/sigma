@@ -36,8 +36,8 @@ from sigma.provider_inventory import (
     reviewed_vertex_capability,
 )
 from sigma.provider_job_lifecycle import FundedResearchJobs
-from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
 from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
 from sigma.provider_project_fence import (
     ExecutionIdentity,
     execution_locator,

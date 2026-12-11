@@ -212,7 +212,9 @@ class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
         lease = await authority.resolve(stale)
         stale_wire = prepare_openai(stale, payload, budget.limits).admission
         now[0] = 1100
-        with self.assertRaisesRegex(projects.ProjectError, "Saved provider selection changed|output-bound evidence"):
+        with self.assertRaisesRegex(
+            projects.ProjectError, "Saved provider selection changed|output-bound evidence"
+        ):
             await authority.before_dispatch(stale_wire, lease, "expired-proof")
         now[0] = 1000
         malformed = prepare_openai(

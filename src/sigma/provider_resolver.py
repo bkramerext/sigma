@@ -182,7 +182,7 @@ class RouteResolver:
                 and saved.requested is None
                 and selected.kind != "chatgpt"
             ):
-                raise projects.ProjectError("Select an explicit provider pending Personal Auto fencing.")
+                raise projects.ProjectError("Explicit provider required for this Auto route.")
         if selected.kind == "chatgpt" and (
             self.personal_source is None
             or not self.personal_source.verifies_scope(
