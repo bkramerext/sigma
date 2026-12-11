@@ -1311,16 +1311,20 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         compiler = intent("reference_compiler", "compiler.1")
         curation = intent("obligation_curation", "branch.1")
         unsent = intent("obligation_curation", "branch.2")
-        with self.assertRaisesRegex(projects.ProjectError, "not durably registered|ownership changed"):
-            with scope(compiler):
-                self.fail("A legacy job cannot authorize auxiliary inference")
+        with (
+            self.assertRaisesRegex(projects.ProjectError, "not durably registered|ownership changed"),
+            scope(compiler),
+        ):
+            self.fail("A legacy job cannot authorize auxiliary inference")
         with cloud_research._transaction() as db:
             db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
         self.assertTrue(lifecycle.prepare_and_claim(path, record, 1))
         settle(claim(uuid4().hex))
-        with self.assertRaisesRegex(projects.ProjectError, "budget changed"):
-            with scope(compiler, replace(budget, call_limit=4)):
-                self.fail("New auxiliary budget must not replace the existing cap")
+        with (
+            self.assertRaisesRegex(projects.ProjectError, "budget changed"),
+            scope(compiler, replace(budget, call_limit=4)),
+        ):
+            self.fail("New auxiliary budget must not replace the existing cap")
         with self.assertRaisesRegex(projects.ProjectError, "not registered"):
             claim(compiler.attempt_id, compiler)
         with scope(compiler):
@@ -1338,11 +1342,14 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             settle(binding)
         with self.assertRaisesRegex(projects.ProjectError, "claim identity changed"):
             claim(compiler.attempt_id, compiler)
-        with self.assertRaisesRegex(projects.ProjectError, "task already registered"):
-            with scope(replace(compiler, attempt_id=uuid4().hex)):
-                self.fail("A logical task cannot be registered again")
-        with scope(curation):
+        with (
+            self.assertRaisesRegex(projects.ProjectError, "task already registered"),
+            scope(replace(compiler, attempt_id=uuid4().hex)),
+        ):
+            self.fail("A logical task cannot be registered again")
+        with self.assertRaises(asyncio.CancelledError), scope(curation):
             claim(curation.attempt_id, curation)
+            raise asyncio.CancelledError
         with scope(unsent):
             with self.assertRaisesRegex(
                 cloud_research.CloudResearchUnavailable, "call or token cap"
@@ -1350,9 +1357,11 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 claim(unsent.attempt_id, unsent)
         with self.assertRaisesRegex(projects.ProjectError, "claim identity changed"):
             claim(unsent.attempt_id, unsent)
-        with self.assertRaisesRegex(projects.ProjectError, "task already registered"):
-            with scope(replace(unsent, attempt_id=uuid4().hex)):
-                self.fail("An unsent task must not be recycled")
+        with (
+            self.assertRaisesRegex(projects.ProjectError, "task already registered"),
+            scope(replace(unsent, attempt_id=uuid4().hex)),
+        ):
+            self.fail("An unsent task must not be recycled")
         with cloud_research._transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
             self.assertEqual(
