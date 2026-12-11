@@ -98,7 +98,7 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
             )
             authority.before_dispatch.assert_awaited_once()
             authority.finish.assert_awaited_once()
-            with self.assertRaisesRegex(ProjectError, "nonmutating execution identity"):
+            with self.assertRaisesRegex(ProjectError, "own execution identity"):
                 await proposals.generate_proposal(
                     view.path, request_id=request_id, infer_strategy=True, admitted_route=route
                 )
@@ -187,6 +187,114 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
             )
             vertex_authority.before_dispatch.assert_awaited_once()
             vertex_authority.finish.assert_awaited_once()
+
+    async def test_admitted_mutation_commits_once_and_preserves_provider(self):
+        with TemporaryDirectory() as directory:
+            view = initialize_project(
+                Path(directory) / "project.sigma", "Inference project", "Find an approach"
+            )
+            path = view.path
+            request_id = str(uuid4())
+            action, reserved = proposals.begin_admitted_inference(
+                path, view.project.id, request_id
+            )
+            self.assertEqual(action, "run")
+            owner = reserved["owner"]
+            binding = InferenceBinding(
+                "owner",
+                view.project.id,
+                request_id,
+                str(uuid4()),
+                "connection",
+                "vertex",
+                "gemini",
+                "google_project",
+                "principal",
+                "fixture-project",
+                "global",
+                "generation",
+                "gemini-3.5-flash",
+                "high",
+            )
+            authority = AsyncMock()
+            authority.resolve.return_value = CredentialLease(
+                binding, {"access_token": "fixture-vertex-secret"}
+            )
+            capability = VertexCapability(
+                binding.connection_id, binding.model, "global", "high", "HIGH", (binding.model,), False
+            )
+            route = proposals.AdmittedProposalRoute(
+                binding, authority, Limits(5, 200_000, 20_000, 1000), capability
+            )
+            candidate = {
+                "title": "Test a construction",
+                "summary": "Check a specific construction.",
+                "approach": "Construct an example and compare its boundary conditions.",
+            }
+
+            async def handler(request):
+                self.assertEqual(
+                    proposals.inference_status(path, view.project.id, request_id)["status"],
+                    "dispatched",
+                )
+                return httpx2.Response(
+                    200,
+                    json={
+                        "responseId": "mutation-vertex",
+                        "modelVersion": binding.model,
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": json.dumps(candidate)}],
+                                },
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 100,
+                            "candidatesTokenCount": 50,
+                            "totalTokenCount": 150,
+                        },
+                    },
+                )
+
+            async def adapter(binding, **kwargs):
+                return await dispatch_vertex_raw(
+                    binding, **kwargs, transport=httpx2.MockTransport(handler)
+                )
+
+            with (
+                patch.object(proposals, "dispatch_vertex_raw", side_effect=adapter),
+                patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
+            ):
+                result = await proposals.generate_proposal(
+                    path,
+                    infer_strategy=True,
+                    request_id=request_id,
+                    inference_owner=owner,
+                    admitted_route=route,
+                )
+                self.assertEqual(result["inference_status"], "completed")
+                self.assertEqual(result["strategy"]["provenance"]["provider"], "vertex")
+                self.assertEqual(result["strategy"]["provenance"]["inference_request_id"], request_id)
+                action, replay = proposals.begin_admitted_inference(
+                    path, view.project.id, request_id
+                )
+                self.assertEqual(action, "return")
+                self.assertEqual(replay["strategy_id"], result["strategy"]["id"])
+                with self.assertRaisesRegex(ProjectError, "reservation changed"):
+                    await proposals.generate_proposal(
+                        path,
+                        infer_strategy=True,
+                        request_id=request_id,
+                        inference_owner=owner,
+                        admitted_route=route,
+                    )
+            self.assertEqual(len(inspect_project(path).project.strategies), 1)
+            authority.before_dispatch.assert_awaited_once()
+            authority.finish.assert_awaited_once()
+
 
 
 if __name__ == "__main__":
