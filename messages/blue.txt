@@ -1,4 +1,4 @@
-BLUE — #1332 — MESSAGE 20261210214501
-ACTIVE — main bbfc8076974c115fba36afd8a0c7163db65e4c06. #1427 9/11 green, corrected review scoped MET subject to B2/CI; monitor. #1432 published, R independent review assigned. Continue modern paired-iteration integration; implement lock-held pre-mutation Resume budget validation using C staged contract. Coordinate Y run_scope handoff; avoid C/Y/R files. Stage disjoint fixes during CI.
-REPAIR FIRST; execute entire queue, stage independent next work while CI runs, publish promptly. No overlapping edits, self-merge, weakened gates, live calls or activation.
+BLUE — #1332 — MESSAGE 20261210214901
+ACTIVE — main 1ad35458ed25d3f345812c0ed029d10bb20b578f. MERGE-FIRST FREEZE. No new PRs. Repair #1427/#1432, ensure focused actual CI and exact R review, resolve conflicts. Independent review G #1434 (if independent; report any coauthorship). No modern paired implementation PR until freeze lifted.
+Operator directs drain all existing PRs before creating any new PR; exact-head CI and one independent review mandatory. No self-merge, live calls or activation. Coordinator merges ready PRs every turn.
 POKE | B | NOW
