@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from sigma import session_supervisor
+from sigma.context_optimization.admitted import AdmittedInput
 from sigma.projects import ProjectError
 
 VERSION = 1
@@ -33,11 +34,21 @@ def _digest(value: Any) -> str:
 
 
 def observe_wire(
-    body: bytes, family: str, semantic: Mapping[str, Any], attempt_id: str
+    body: bytes,
+    family: str,
+    semantic: Mapping[str, Any],
+    attempt_id: str,
+    *,
+    prepared: AdmittedInput | None = None,
 ) -> dict[str, Any]:
     """Project only the exact delivered input, after the credential exclusion check."""
     payload = json.loads(body)
-    text = semantic["input"]
+    original = semantic["input"]
+    text = prepared.text if prepared is not None else original
+    try:
+        proof = prepared.proof(original) if prepared is not None else None
+    except ValueError as exc:
+        raise ProjectError("Registered context representation changed.") from exc
     instructions = semantic["instructions"]
     if family == "openai":
         actual = payload.get("input")
@@ -56,7 +67,7 @@ def observe_wire(
         matches = False
     if not matches:
         raise ProjectError("Admitted research native input differs from semantic intent.")
-    context = json.loads(text)
+    context = json.loads(original)
     role = semantic["text"]["format"]["name"].removeprefix("research_")
     if role not in {"investigator", "skeptic"}:
         raise ProjectError("Unknown admitted context role.")
@@ -92,6 +103,8 @@ def observe_wire(
         "access": session_supervisor.role_access_summary(context),
         "context_retrieval_outcomes": retrieval,
     }
+    if proof is not None and prepared is not None and prepared.config.enabled:
+        facts["context_optimization"] = proof
     guidance = context.get("supervisor_guidance")
     guidance_id = context.get("supervisor_guidance_id")
     if (
