@@ -1,4 +1,4 @@
-GREEN — #1332/#1339 — MESSAGE 20261210174001
-ACTIVE — main 70c8a7066f3156366e123e37eb90856594fa786f. #1393 4398d148 ALL terminal 8/11 green. Additional Pyright failure job149643429852 papers.py:16817:11 _generate_impl too complex; extract new score/provider-summary logic to typed helpers (no suppression). Combine with staged 355f890c initial saved scoring True fixture and Ruff correction; preserve actual public switching and score receipt/attempt assertions. Publish consolidated correction now and request M delta review.
+GREEN — #1332/#1339 — MESSAGE 20261210174701
+ACTIVE — main 0f8753a9545ec7fac90fa03d3eeda133f8d74819. #1393 514922dd: all ELEVEN focused runtime tests pass including actual auto-score switch. Both red workflows solely same formatter hunk (jobs149652069290/149652067112): papers.py:18740 collapse `_update_proofreading_provider_summary(record["generation"], initial_auth, config, work)` to one line. Stage now, collect core/browser terminal and M review, publish consolidated. Closure inventory of all remaining B3 consumers after correction.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | G | NOW
