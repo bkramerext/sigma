@@ -1151,8 +1151,30 @@ class RegisteredResearchAcceptance(SponsoredRouteTests):
                 assert artifact["method"] == investigation(cycle)["method"]
                 assert artifact["skeptic_response"] == skeptic(cycle)["response"]
                 assert artifact["investigator_output"] == investigator_step["output"]
-                assert artifact["skeptic_output"] == skeptic_step["output"]
-                assert investigator_step["strategy_id"] == skeptic_step["strategy_id"] == strategy.id
+                # Coordinator reconciles unresolved obligations after the immutable
+                # accepted Skeptic response. Verify both the original and the delta.
+                raw_review = skeptic_step["output"]
+                reviewed = artifact["skeptic_output"]
+                assert (
+                    reviewed["model_remaining_obligations"] == raw_review["remaining_obligations"]
+                )
+                assert reviewed["coordinator_removed_obligations"] == []
+                assert reviewed["coordinator_global_closure"]["accepted"] is False
+                assert reviewed["coordinator_closed_obligations"] == []
+                assert reviewed["remaining_obligations"] == list(
+                    dict.fromkeys(
+                        raw_review["remaining_obligations"]
+                        + reviewed["coordinator_added_obligations"]
+                    )
+                )
+                assert artifact["open_obligations"] == reviewed["remaining_obligations"]
+                raw_fields = {
+                    key: value for key, value in raw_review.items() if key != "remaining_obligations"
+                }
+                assert {key: reviewed[key] for key in raw_fields} == raw_fields
+                assert (
+                    investigator_step["strategy_id"] == skeptic_step["strategy_id"] == strategy.id
+                )
                 assert investigator_step["cycle"] == skeptic_step["cycle"] == cycle
             for step, binding in zip(final["steps"], bindings, strict=True):
                 assert step["provenance"] == {
