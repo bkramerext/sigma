@@ -178,8 +178,12 @@ def start_auxiliary(
                 elif has_calls:
                     raise projects.ProjectError("Auxiliary operation already admitted.")
                 else:
-                    db.execute("DELETE FROM admitted_auxiliary_budget_v1 WHERE job_id=?", (previous_id,))
-                    db.execute("DELETE FROM admitted_auxiliary_jobs_v1 WHERE job_id=?", (previous_id,))
+                    db.execute(
+                        "DELETE FROM admitted_auxiliary_budget_v1 WHERE job_id=?", (previous_id,)
+                    )
+                    db.execute(
+                        "DELETE FROM admitted_auxiliary_jobs_v1 WHERE job_id=?", (previous_id,)
+                    )
                     db.execute("DELETE FROM jobs WHERE session_id=?", (previous_id,))
             if (
                 quota.global_cap_units is None

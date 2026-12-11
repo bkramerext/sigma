@@ -48,7 +48,9 @@ class ExecutionBudget:
     cost_scope: Literal["all_provider", "metered"]
     limits: Limits
 
-    def auxiliary_budget(self) -> tuple[int, int, Literal["all_provider", "metered"], Decimal | None]:
+    def auxiliary_budget(
+        self,
+    ) -> tuple[int, int, Literal["all_provider", "metered"], Decimal | None]:
         return self.call_limit, self.token_limit, self.cost_scope, self.cost_limit
 
 
@@ -235,7 +237,9 @@ class ProviderRegistration:
 
                 async def resolve(project_id: str | None, path: str | None, schema: str):
                     expected = (
-                        "sigma_paper_score_v4" if identity.kind == "score" else "sigma_paper_eli5_v2"
+                        "sigma_paper_score_v4"
+                        if identity.kind == "score"
+                        else "sigma_paper_eli5_v2"
                     )
                     if (project_id, path, schema) != (identity.project_id, identity.path, expected):
                         raise projects.ProjectError("Paper auxiliary operation changed.")

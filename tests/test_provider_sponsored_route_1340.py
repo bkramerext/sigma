@@ -375,7 +375,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         with cloud_research._transaction() as db:
             job_id = db.execute("SELECT job_id FROM admitted_auxiliary_jobs_v1").fetchone()[0]
             lifetime = db.execute("SELECT lifetime FROM admitted_auxiliary_budget_v1").fetchone()[0]
-        with self.assertRaisesRegex(projects.ProjectError, "Paper continuation requires reconciliation"):
+        with self.assertRaisesRegex(
+            projects.ProjectError, "Paper continuation requires reconciliation"
+        ):
             async with lifecycle(replace(budget, call_limit=3), resume=True):
                 self.fail("Continuation must not increase its saved budget")
         async with lifecycle(resume=True) as resolver:
