@@ -11,7 +11,7 @@ from fastapi import FastAPI
 
 from paper_scores import project_judgment
 from papers_part1 import draft, mock_pdf_inspection
-from test_provider_sponsored_route_1340 import SponsoredRouteTests
+import test_provider_sponsored_route_1340 as sponsored_fixture
 
 from sigma import (
     api,
@@ -21,6 +21,7 @@ from sigma import (
     paper_inference,
     paper_scores,
     papers,
+    project_collaboration,
 )
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.projects import ProjectError
@@ -36,7 +37,9 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
 
     async def exercise_paper(self, *, recover_score):
         current_principal = cloud_auth.current_principal
-        fixture = SponsoredRouteTests("test_registered_paper_rejects_inflated_output_cap")
+        fixture = sponsored_fixture.SponsoredRouteTests(
+            "test_registered_paper_rejects_inflated_output_cap"
+        )
         try:
             await fixture.asyncSetUp()
             await fixture.select()
@@ -177,6 +180,18 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     with cloud_research._transaction() as db:
                         self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
 
+                    del app.state.registered_execution_budget_policy
+                    denied_funding = await client.post(url, json=generation)
+                    self.assertEqual(denied_funding.status_code, 503, denied_funding.text)
+                    self.assertIsNone(
+                        project_collaboration.execution_run(
+                            path, "paper", run_id, missing_ok=True
+                        )
+                    )
+                    with cloud_research._transaction() as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
+                    self.assertEqual(sends, [])
+                    app.state.registered_execution_budget_policy = policy
                     response = await client.post(url, json=generation)
                     self.assertEqual(response.status_code, 200, response.text)
                     events = [
@@ -234,10 +249,12 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
             with cloud_research._transaction() as db:
                 rows = db.execute(
                     "SELECT a.kind,a.operation_id,a.job_id,p.attempt_id,p.state,p.funding,"
-                    "p.observed_input,p.observed_output,j.status "
+                    "p.observed_input,p.observed_output,j.status,r.input_tokens,r.output_tokens "
                     "FROM admitted_auxiliary_jobs_v1 a "
                     "JOIN provider_attempts_v1 p ON p.job_id=a.job_id "
-                    "JOIN jobs j ON j.session_id=a.job_id WHERE a.project_id=?",
+                    "JOIN jobs j ON j.session_id=a.job_id "
+                    "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
+                    "AND r.digest=p.receipt_digest WHERE a.project_id=?",
                     (project_id,),
                 ).fetchall()
                 self.assertEqual(len(rows), len(sends))
@@ -245,7 +262,9 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len({r[2] for r in rows}), 3)
                 self.assertEqual(len({r[3] for r in rows}), len(rows))
                 for row in rows:
-                    self.assertEqual(tuple(row)[4:], ("settled", "sponsored", 100, 50, "terminal"))
+                    self.assertEqual(
+                        tuple(row)[4:], ("settled", "sponsored", 100, 50, "terminal", 100, 50)
+                    )
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], len(rows))
         finally:
             fixture.doCleanups()
