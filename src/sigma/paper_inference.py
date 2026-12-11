@@ -89,6 +89,31 @@ async def selection_for(project_id: str, project_path: str) -> PaperSelection | 
     return selection
 
 
+async def selected_preflight(
+    project_id: str, project_path: str
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Read trusted selection without resolving credentials or reserving attempts."""
+    selection = await selection_for(project_id, project_path)
+    if selection is None:
+        return None
+    if _resolver.get() is None:
+        raise ProjectError("Paper inference admission unavailable.")
+    # This is a credential-free identity for the checkpoint, not an auth lease.
+    return (
+        {
+            "identity": selection.connection_id,
+            "mode": "admitted",
+            "family": selection.family,
+        },
+        {
+            "available": True,
+            "binding": selection.connection_id,
+            "model": selection.model,
+            "reasoning_effort": selection.effort,
+        },
+    )
+
+
 Resolver = Callable[[str | None, str | None, str], Awaitable[PaperRoute]]
 _resolver: ContextVar[Resolver | None] = ContextVar("sigma_paper_route_resolver", default=None)
 
@@ -108,6 +133,8 @@ async def route_for(
 ) -> PaperRoute | None:
     resolver = _resolver.get()
     if resolver is None:
+        if _selection.get() is not None:
+            raise ProjectError("Paper inference admission unavailable.")
         return None
     route = await resolver(project_id, project_path, schema_name)
     if not isinstance(route, PaperRoute):

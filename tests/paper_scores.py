@@ -262,10 +262,19 @@ def test_scoring_is_single_flight_and_cache_hit_avoids_provider() -> None:
             )
             auth = {"identity": "test-binding", "mode": "api_key", "token": "test-token"}
             calls = 0
+            attempt = {
+                "provider": "vertex",
+                "model": "fixture-gemini",
+                "effort": "high",
+                "attempt_id": "score-attempt",
+            }
 
             async def provider(*args: object, **kwargs: object):
                 nonlocal calls
                 calls += 1
+                usage = kwargs["usage_sink"]
+                assert isinstance(usage, dict)
+                usage["accepted_attempt"] = attempt
                 await asyncio.sleep(0.03)
                 return project_judgment(), "mock"
 
@@ -289,6 +298,12 @@ def test_scoring_is_single_flight_and_cache_hit_avoids_provider() -> None:
                     paper_scores.score_paper(str(path), paper_id, "test-binding", view.project.id),
                 )
                 assert first == second and calls == 1
+                assert first["provider_attempt"] == attempt
+                durable = papers._read_one(str(path), paper_id)
+                assert durable["score"]["provider_attempt"] == attempt
+                malformed = {**durable["score"], "provider_attempt": {"invalid": True}}
+                recovered = paper_scores.validate_score(malformed, durable["pdf_sha256"], durable)
+                assert recovered is not None and "provider_attempt" not in recovered
                 third = await paper_scores.score_paper(
                     str(path), paper_id, "test-binding", view.project.id
                 )
