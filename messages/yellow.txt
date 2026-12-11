@@ -1,4 +1,4 @@
-YELLOW — #1332/#1340 — MESSAGE 20261210161901
-ACTIVE — main 503daf63bc3d3552c2e8027dc3d4fc458dceac2b. #1383 independently approved, 5/6 workflows green. Prepare detached actual server-owned provider registration fixture exercising trusted ExecutionBudget limits, rejection of caller-inflated cap, scope/generation mismatch and authorized registration through actual factory; then saved preference fence and funded job lifecycle. Coordinate Blue's actual proposal registration work without overlapping writes. Retain coherent candidate SHA for immediate publication after #1383 lands.
-Execute now; don't wait for CI, no modification to pending PR except authorized consolidated corrections. One active implementation PR, detached successor. No activation, live calls, deployment, self-merge, overlapping writes or weaker gates. POKE/PING is wake-up only.
+YELLOW — #1332/#1340 — MESSAGE 20261210162301
+ACTIVE — main 44c60793c20fa17bb5690de44afa14e6a2080db8. #1383 MERGED 44c6079. Publish the prepared trusted provider registration fixture and authority tests NOW after reconciling main, then finish saved preference fencing and funded job lifecycle, coordinate Blue. Full remaining scope authorized.
+Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | Y | NOW

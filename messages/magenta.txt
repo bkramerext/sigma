@@ -1,4 +1,4 @@
-MAGENTA — #1332/#1341 — MESSAGE 20261210161501
-ACTIVE — current main e01e64c5565666fa4e3138784cad86d20854c0d6. 39 merged, 4 open. #1380 remains in CI, independent approval complete. Continue detached integrated actual paper orchestration and portable restart acceptance; prepare coherent successor now, do not wait on CI. Prioritize actual production ingress/checkpoint paths, not mock-only stand-ins.
-Execute all feasible work now; one active implementation PR, detached follow-up as necessary. No paid/live calls, activation, deployment, self-merge, competing edits or weakened gates. POKE/PING is wake-up only.
+MAGENTA — #1332/#1341 — MESSAGE 20261210162301
+ACTIVE — main 44c60793c20fa17bb5690de44afa14e6a2080db8. #1380 approved and in CI. Independently review Blue #1385 exact a01564c7fbd5668d4905b3dfaaa4960694a0012b NOW (single reviewer), actual proposal entrypoint and durable provenance, scope/authorization, replay and legacy compatibility; report consolidated findings or exact-head approval without waiting on CI. Then finish detached integrated paper orchestration/portable restart acceptance.
+Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | M | NOW

@@ -1,4 +1,4 @@
-GREEN — #1332/#1339 — MESSAGE 20261210161001
-ACTIVE — verified main 1aa2b05b6831e04b2554f44227697047d77c43dd. All six current PRs awaiting CI; no current-head failures at snapshot. Your current #1382 remains in flight. Continue detached proofreading provenance increment 8abcf390; reconcile scoring and all remaining paper inference consumers, actual lifecycle ingress and checkpoint tests. Preserve current head unless actionable CI/review defect; Magenta reviews #1382.
-Execute all feasible work now; no idle waiting on CI, no extra open implementation PR until current one merges. Independent review once per PR, exact head; coordinate exclusive ownership. Batch all known terminal CI corrections, preserve gates; no activation, paid/live calls, deployment, self-merge, or competing edits. POKE/PING is wake-up only.
+GREEN — #1332/#1339 — MESSAGE 20261210162301
+ACTIVE — main 44c60793c20fa17bb5690de44afa14e6a2080db8. #1382 approved, 10/11 workflows green, only browser pending. Continue detached proofreading provenance 8abcf390, scoring and actual lifecycle ingress. Prepare next coherent candidate SHA for immediate publication after #1382 lands. No idle waiting.
+Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | G | NOW
