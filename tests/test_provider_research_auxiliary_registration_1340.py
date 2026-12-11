@@ -240,6 +240,49 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(read_research_auxiliary_settlement(intent, **kwargs), proof)
         self.assertIsNone(read_research_auxiliary_settlement(unknown, **unknown_kwargs))
 
+    async def test_funded_job_auxiliary_ports_use_original_registered_cap(self):
+        budget, jobs, record = await self._prepare()
+        intent = self._intent("funded-port")
+
+        def verify():
+            return None
+
+        async with jobs.auxiliary_route(intent, verify_checkpoint=verify) as route:
+            binding = route.binding
+            wire = self.wire(binding)
+            lease = await route.authority.resolve(binding)
+            await route.authority.before_dispatch(wire, lease, "funded-port")
+            receipt = AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0), 200)
+            await route.authority.finish(binding, receipt, "funded-port")
+
+            def read(authority, task):
+                return authority.auxiliary_settlement(
+                    task,
+                    claim_id="funded-port",
+                    wire_sha256=wire.body_sha256,
+                    family=binding.family,
+                    model=binding.model,
+                    effort=binding.effort,
+                )
+
+            self.assertIsNone(read(jobs, intent))
+        before = self._ledger_snapshot()
+        proof = read(jobs, intent)
+        assert proof is not None
+        self.assertEqual(proof.usage, receipt.usage)
+        self.assertEqual(proof.funding, binding.funding)
+        wrong = self.registration.research_jobs(
+            self.browser, budget=replace(budget, call_limit=5)
+        )
+        self.assertIsNone(read(wrong, intent))
+        self.assertIsNone(read(jobs, replace(intent, task_id="another-task")))
+        with self.assertRaisesRegex(projects.ProjectError, "budget changed"):
+            async with wrong.auxiliary_route(self._intent("wrong-cap"), verify_checkpoint=verify):
+                self.fail("Changed budget cannot enter the auxiliary lifecycle")
+        self.assertEqual(self._ledger_snapshot(), before)
+        jobs.finish(self.view.path, record)
+        self.assertEqual(read(jobs, intent), proof)
+
     async def test_worker_exit_closes_orphan_and_preserves_unknown(self):
         budget, jobs, record = await self._prepare()
         intent = self._intent("orphan")
