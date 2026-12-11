@@ -8,7 +8,7 @@ import json
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 from uuid import uuid4
 
 from sigma import research_reference_compiler as compiler
@@ -32,6 +32,7 @@ class AuxiliaryRoute(Protocol):
 SettlementReader = Callable[[ResearchAuxiliaryIntent, dict[str, Any]], bool]
 
 
+@runtime_checkable
 class RegisteredAuxiliaryJobs(Protocol):
     def auxiliary_route(
         self, intent: ResearchAuxiliaryIntent, *, verify_checkpoint: Callable[[], None]
