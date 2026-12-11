@@ -837,6 +837,7 @@ def _receipt(
     input_digest: str | None = None,
     *,
     provider: str = "openai",
+    expires: int | None = None,
 ) -> str:
     raw = json.dumps(
         {
@@ -845,7 +846,7 @@ def _receipt(
             "reasoning_effort": effort,
             "input_digest": input_digest,
             "provider": provider,
-            "expires": int(time.time()) + 86400,
+            "expires": int(time.time()) + 86400 if expires is None else expires,
         }
     ).encode()
     return (
@@ -1335,21 +1336,23 @@ async def run_admitted_strategy_inference(
 
 def _preview_source_digest(path: str, seed: str, suggestion_only: bool) -> str:
     _, context = suggestion_context_for(path) if suggestion_only else context_for(path, seed)
-    return hashlib.sha256(
-        (_project_input_digest(path) + "\n" + context).encode()
-    ).hexdigest()
+    return hashlib.sha256((_project_input_digest(path) + "\n" + context).encode()).hexdigest()
 
 
 def _preview_response(path: str, project_id: str, record: dict[str, Any]) -> dict[str, Any]:
     result = dict(record["preview_result"])
     if record["preview_kind"] == "draft":
         provenance = result["provenance"]
+        expires = record["preview_expires"]
+        if type(expires) is not int or expires < int(time.time()):
+            raise ProjectError("Proposal receipt expired; request a new draft explicitly.")
         result["receipt"] = _receipt(
             project_id,
             provenance["model"],
             provenance["reasoning_effort"],
             _project_input_digest(path),
             provider=provenance["provider"],
+            expires=expires,
         )
     return result
 
@@ -1396,12 +1399,16 @@ async def run_admitted_preview(
                 or record.get("seed_hash") != seed_hash
                 or record.get("source_digest") != source_digest
             ):
-                raise ProjectError("Proposal request identity or source changed; use a new request.")
+                raise ProjectError(
+                    "Proposal request identity or source changed; use a new request."
+                )
             status = record.get("status")
             if status == "preview_completed":
                 return _preview_response(path, project_id, record)
             if status != "reserved":
-                raise ProjectError("Proposal request cannot be repeated; use a new request explicitly.")
+                raise ProjectError(
+                    "Proposal request cannot be repeated; use a new request explicitly."
+                )
             previous_owner = record.get("owner")
             if not isinstance(previous_owner, str) or not previous_owner:
                 raise ProjectError("Proposal reservation is invalid.")
@@ -1444,6 +1451,7 @@ async def run_admitted_preview(
                 record.update(
                     status="preview_completed",
                     preview_result={k: v for k, v in result.items() if k != "receipt"},
+                    preview_expires=int(time.time()) + 86400,
                 )
                 ledger["requests"][key] = record
                 _write_inference_ledger_locked(path, ledger)
@@ -1476,7 +1484,6 @@ async def run_admitted_preview(
         fail_inference(path, request_id, owner, uncertain=True)
         if _admitted_requests.get(task_key) is task:
             _admitted_requests.pop(task_key, None)
-
 
 
 async def generate_proposal(
@@ -1598,7 +1605,9 @@ async def generate_proposal(
                     request_id,
                     inference_owner,
                     admitted_route.binding,
-                    preview_kind=None if infer_strategy else ("suggestion" if suggestion_only else "draft"),
+                    preview_kind=(
+                        None if infer_strategy else ("suggestion" if suggestion_only else "draft")
+                    ),
                 )
                 admitted_dispatched = True
             output_text = await _admitted_proposal_text(admitted_route, payload)
