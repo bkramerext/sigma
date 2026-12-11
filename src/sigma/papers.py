@@ -13037,9 +13037,7 @@ def _stage_section_attempt(
         candidate["section_attempts"] = attempts
 
 
-def _retain_evidence_attempt(
-    state: dict[str, Any], field: str, usage: Mapping[str, Any]
-) -> None:
+def _retain_evidence_attempt(state: dict[str, Any], field: str, usage: Mapping[str, Any]) -> None:
     attempt = usage.get("accepted_attempt")
     if isinstance(attempt, dict) and paper_inference.valid_attempt_metadata(attempt):
         # Extraction and reduction are sequential; the lifetime call index is
@@ -16744,7 +16742,6 @@ def _accepted_authoring_provenance(work: Mapping[str, Any]) -> dict[str, Any]:
     if editorial:
         result["editorial_completed_attempts"] = editorial
     return result
-
 
 
 async def _generate_impl(
