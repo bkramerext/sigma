@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from sigma import cloud_research, cloud_sponsor, projects
 from sigma.provider_inventory import _live_policy
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
+
+if TYPE_CHECKING:
+    from sigma.inference_adapter import InferenceBinding
+    from sigma.provider_admission import AdmissionPolicy
 
 
 @dataclass(frozen=True)
@@ -75,12 +80,35 @@ def start_auxiliary(
         )
         with cloud_research._transaction() as db:
             _schema(db)
-            if db.execute(
-                "SELECT 1 FROM admitted_auxiliary_jobs_v1 WHERE workspace_id=? "
-                "AND project_id=? AND kind=? AND operation_id=?",
+            previous = db.execute(
+                "SELECT a.job_id,a.owner,a.locator,j.status,j.workspace_id,j.project_id,"
+                "j.project_relpath,j.idempotency_key,j.job_kind,j.session_slot "
+                "FROM admitted_auxiliary_jobs_v1 a LEFT JOIN jobs j ON a.job_id=j.session_id "
+                "WHERE a.workspace_id=? AND a.project_id=? AND a.kind=? AND a.operation_id=?",
                 (workspace_id, project_id, kind, operation_id),
-            ).fetchone():
-                raise projects.ProjectError("Auxiliary operation already admitted.")
+            ).fetchone()
+            if previous is not None:
+                previous_id = previous["job_id"]
+                if (
+                    previous["owner"] != browser.owner
+                    or previous["locator"] != locator
+                    or previous["status"] != "terminal"
+                    or previous["workspace_id"] != workspace_id
+                    or previous["project_id"] != project_id
+                    or previous["project_relpath"] != locator
+                    or previous["idempotency_key"] != key
+                    or previous["job_kind"] != "auxiliary"
+                    or previous["session_slot"] != 0
+                    or db.execute(
+                        "SELECT 1 FROM calls WHERE session_id=?", (previous_id,)
+                    ).fetchone()
+                ):
+                    raise projects.ProjectError("Auxiliary operation already admitted.")
+                # Only a clean, terminal, never-claimed job may be replaced.
+                db.execute(
+                    "DELETE FROM admitted_auxiliary_jobs_v1 WHERE job_id=?", (previous_id,)
+                )
+                db.execute("DELETE FROM jobs WHERE session_id=?", (previous_id,))
             if (
                 quota.global_cap_units is None
                 or quota.user_cap_units is None
@@ -134,10 +162,21 @@ def start_auxiliary(
         return job
 
 
-def require_auxiliary_job(job: AuxiliaryJob) -> None:
-    """Check exact immutable identity; never adopt a legacy or foreign job."""
-    with cloud_research._transaction() as db:
-        _check(db, job, ("running",))
+def check_auxiliary_binding(
+    db, job: AuxiliaryJob, policy: AdmissionPolicy, binding: InferenceBinding
+) -> None:
+    """Called inside the exact reserve_intent transaction, never prechecked."""
+    if (
+        job.job_id != policy.job_id
+        or job.workspace_id != policy.workspace_id
+        or job.locator != policy.project_relpath
+        or policy.job_kind != "auxiliary"
+        or job.owner != binding.owner
+        or job.project_id != binding.project
+        or job.operation_id != binding.operation_id
+    ):
+        raise projects.ProjectError("Auxiliary attempt binding changed.")
+    _check(db, job, ("running",))
 
 
 def _check(db, job: AuxiliaryJob, states: tuple[str, ...]):
