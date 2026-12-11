@@ -377,10 +377,11 @@ def finish_funded_execution(path: str, session_id: str) -> None:
 async def prepare_admitted_resume(
     path: str, session_id: str, *, browser_presence_required: bool = False
 ) -> dict[str, Any]:
-    """Queue a clean stopped checkpoint without resolving historical credentials.
+    """Queue a clean stopped checkpoint, or recover an unowned clean queue.
 
-    Server-only: the caller must subsequently establish a fresh trusted job and
-    resolver. Ambiguous physical attempts require separate reconciliation.
+    A lease or task launch may fail after the durable Resume transition. A
+    later explicit Resume may launch that queue using fresh authority, without
+    extending its already-adjusted deadline or replaying any physical attempt.
     """
     from sigma import project_collaboration
     from sigma.memory_guard import require_capacity
@@ -390,17 +391,20 @@ async def prepare_admitted_resume(
         with (
             rs._project_manager_lock(path),
             rs._idle_worker_lock(path, session_id),
-            project_write_lock(path),
+            project_write_lock(path, advance_revision=False),
         ):
             record = rs._read(path, session_id)
             if record.get("inference_admission_version") != ingress.VERSION:
                 raise ProjectError("Admitted research checkpoint is required.")
             project_collaboration.require_execution_operator(
-                path, "session", session_id, "research"
+                path, "session", session_id, "Research session"
             )
             validate_admitted_configuration(record, path)
-            if record["status"] not in {"paused", "stopped"}:
-                raise ProjectError("Only a clean stopped or paused session can be resumed.")
+            queued = record["status"] == "queued"
+            if record["status"] not in {"paused", "stopped", "queued"}:
+                raise ProjectError(
+                    "Only a clean stopped, paused or unowned queued session can be resumed."
+                )
             task = rs._tasks.get(session_id)
             if task is not None and not task.done():
                 raise ProjectError("Research worker is still releasing resources.")
@@ -413,6 +417,9 @@ async def prepare_admitted_resume(
                 for branch in record["strategy_runs"]
             ):
                 raise ProjectError("No resumable research strategy remains.")
+            presence_changed = browser_presence_required and not record.get(
+                "browser_presence_required"
+            )
             if browser_presence_required:
                 record["browser_presence_required"] = True
             if record.get("browser_presence_required") and (
@@ -420,6 +427,22 @@ async def prepare_admitted_resume(
                 and not rs.research_presence.has_live_viewer(path)
             ):
                 raise ProjectError("Browser presence could not be confirmed.")
+            if queued:
+                if (
+                    record.get("stopped_at") is not None
+                    or record.get("stop_advisory")
+                    or any(
+                        branch["status"] in {"running", "paused", "stopped"}
+                        for branch in record["strategy_runs"]
+                    )
+                    or not any(branch["status"] == "queued" for branch in record["strategy_runs"])
+                    or rs._call_timeout_seconds(record) <= 0
+                ):
+                    raise ProjectError("Queued research requires explicit attempt reconciliation.")
+                if presence_changed:
+                    rs._save(path, record)
+                    project_collaboration.advance_checkpoint_revision(path)
+                return rs._public(record)
             # Preserve the original remaining active-time window; do not grant
             # more time or calls automatically. Missing pause time fails closed.
             now = datetime.now(UTC)
@@ -448,6 +471,7 @@ async def prepare_admitted_resume(
             )
             rs._event(record, "resumed", record["message"])
             rs._save(path, record)
+            project_collaboration.advance_checkpoint_revision(path)
             return rs._public(record)
 
 

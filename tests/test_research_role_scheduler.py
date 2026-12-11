@@ -172,6 +172,114 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             worker.assert_not_awaited()
             resolver.assert_not_awaited()
 
+    async def test_shared_resume_recovers_queue_after_lease_race(self):
+        from sigma import cloud_auth, cloud_workspaces
+        from sigma import project_collaboration as shared
+        from sigma.projects import inspect_project
+
+        path, session_id = await self._start_fixture()
+        await rs.control_session(path, session_id, "stop")
+        root = Path(path).parent
+        principal = cloud_auth.Principal(
+            subject="fixture-shared-owner", email="owner@example.org", role="member"
+        )
+        workspace = cloud_workspaces.Workspace(
+            workspace_id="owner-workspace",
+            subject_hash="owner-hash",
+            path=root,
+            email=principal.email,
+            verified_subject=principal.subject,
+        )
+        lifecycle = Mock(spec=scheduler.FundedLifecycle)
+        lifecycle.prepare_and_claim.return_value = True
+        entered = asyncio.Event()
+
+        async def resolve(_identity):
+            entered.set()
+            await asyncio.Event().wait()
+            raise AssertionError("Stopped worker must not dispatch")
+
+        launch = scheduler._launch_owned_worker
+        competing_lease = None
+
+        async def lose_lease_race(*args, **kwargs):
+            nonlocal competing_lease
+            competing_lease = shared.acquire_lease(path, "Paper generation")
+            self.assertIsNotNone(competing_lease)
+            return await launch(*args, **kwargs)
+
+        with (
+            patch.object(cloud_workspaces, "storage_root", return_value=root),
+            patch.object(cloud_workspaces, "current", return_value=workspace),
+            patch.object(cloud_auth, "current_principal", return_value=principal),
+            patch.object(rs.cloud_research, "billing_enabled", return_value=True),
+        ):
+            shared.register_owner(inspect_project(path))
+            with shared._db() as db:
+                db.execute(
+                    "INSERT INTO shared_collaborators(path,email) VALUES (?,?)",
+                    (path, "collaborator@example.org"),
+                )
+            try:
+                with patch.object(scheduler, "_launch_owned_worker", side_effect=lose_lease_race):
+                    with self.assertRaisesRegex(ProjectError, "being used"):
+                        await scheduler.control_admitted_session(
+                            path, session_id, "resume", resolver=resolve, lifecycle=lifecycle
+                        )
+                self.assertNotIn(session_id, rs._tasks)
+                before = rs._read(path, session_id)
+                self.assertEqual(before["status"], "queued")
+                lifecycle.prepare_and_claim.assert_not_called()
+            finally:
+                shared.release_lease(path, competing_lease)
+            recovered = await scheduler.control_admitted_session(
+                path, session_id, "resume", resolver=resolve, lifecycle=lifecycle
+            )
+            self.assertEqual(recovered["status"], "queued")
+            after = rs._read(path, session_id)
+            for field in (
+                "deadline_at",
+                "stopped_duration_seconds",
+                "call_limit",
+                "calls_used",
+                "steps",
+                "events",
+            ):
+                self.assertEqual(before.get(field), after.get(field))
+            worker = rs._tasks[session_id]
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=10)
+                with self.assertRaises(ProjectError):
+                    await scheduler.control_admitted_session(
+                        path, session_id, "resume", resolver=resolve, lifecycle=lifecycle
+                    )
+                self.assertIs(rs._tasks[session_id], worker)
+                lifecycle.prepare_and_claim.assert_called_once()
+                paused = await scheduler.control_admitted_session(path, session_id, "pause")
+                self.assertEqual(paused["status"], "paused")
+                self.assertTrue(worker.done())
+                lifecycle.finish.assert_called_once()
+            finally:
+                if not worker.done():
+                    worker.cancel()
+                    await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_public_pause_before_coroutine_starts(self):
+        path, session_id = await self._start_fixture()
+        resolver = AsyncMock()
+        lifecycle = Mock(spec=scheduler.FundedLifecycle)
+        with patch.object(rs, "_worker", new_callable=AsyncMock) as worker:
+            await scheduler._launch_owned_worker(path, session_id, resolver, lifecycle)
+            task = rs._tasks[session_id]
+            paused = await scheduler.control_admitted_session(path, session_id, "pause")
+            self.assertEqual(paused["status"], "paused")
+            self.assertTrue(task.done())
+            self.assertNotIn(session_id, rs._tasks)
+            self.assertNotIn(session_id, rs._control)
+            worker.assert_not_awaited()
+            resolver.assert_not_awaited()
+            lifecycle.prepare_and_claim.assert_not_called()
+
     async def test_clean_resume_preserves_budget_and_requires_fresh_authority(self):
         path, session_id = await self._start_fixture()
         stopped = await rs.control_session(path, session_id, "stop")
