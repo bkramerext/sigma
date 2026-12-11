@@ -19,6 +19,7 @@ from sigma import (
 from sigma.inference_adapter import Limits
 from sigma.provider_catalog_cache import CatalogCache
 from sigma.provider_inventory import make_snapshot_fence
+from sigma.provider_job_lifecycle import FundedResearchJobs
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_project_fence import ExecutionIdentity
 from sigma.provider_resolver import AttemptRequest, RouteResolver, reviewed_policy
@@ -61,6 +62,9 @@ class ProviderRegistration:
             make_snapshot_fence(browser, self.cache),
             lambda request, wire, principal: reviewed_policy(browser, request, wire, principal),
         )
+
+    def research_jobs(self, browser: BrowserAuthority) -> FundedResearchJobs:
+        return FundedResearchJobs(browser)
 
     def research_resolver(
         self, browser: BrowserAuthority, budget: ExecutionBudget
