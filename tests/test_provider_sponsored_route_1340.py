@@ -622,7 +622,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             4, 1000000, Decimal("0.25"), "metered", Limits(30, 500000, 1000000, 4000)
         )
         resolver = self.registration.research_resolver(self.browser, budget)
-        lifecycle = self.registration.research_jobs(self.browser)
+        lifecycle = self.registration.research_jobs(self.browser, budget=budget)
         actual_fence = provider_resolver.project_admission_fence
         stopped = False
 
@@ -707,7 +707,16 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, 401)
 
     async def test_funded_registered_queue_stop_and_no_legacy_adoption(self):
-        lifecycle = self.registration.research_jobs(self.browser)
+        lifecycle = self.registration.research_jobs(
+            self.browser,
+            budget=ExecutionBudget(
+                self.request.call_limit,
+                self.request.token_limit,
+                self.request.cost_limit,
+                self.request.cost_scope,
+                Limits(10, 4096, 4096, 50),
+            ),
+        )
         record = {
             "id": self.run_id,
             "idempotency_key": "funded-owned",
@@ -737,7 +746,16 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
 
     async def test_registered_funded_unknown_hold_on_worker_exit(self):
-        lifecycle = self.registration.research_jobs(self.browser)
+        lifecycle = self.registration.research_jobs(
+            self.browser,
+            budget=ExecutionBudget(
+                self.request.call_limit,
+                self.request.token_limit,
+                self.request.cost_limit,
+                self.request.cost_scope,
+                Limits(10, 4096, 4096, 50),
+            ),
+        )
         record = {
             "id": self.run_id,
             "idempotency_key": "funded-unknown",
