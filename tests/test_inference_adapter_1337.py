@@ -615,6 +615,43 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             await personal_inference._request(principal, "POST", "/v1/response", {})
         self.assertEqual(chunks, [b"{" * 8, b"x" * 9, b"closed"])
 
+    async def test_personal_rpc_compressed_reply_denied_before_read(self):
+        import gzip
+
+        from sigma import cloud_auth, personal_inference
+
+        principal = cloud_auth.Principal("fixture", "fixture@example.test", "member")
+        events = []
+        compressed = gzip.compress(b"x" * 100_000)
+
+        class CompressedReply(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                events.append("read")
+                yield compressed
+
+            async def aclose(self):
+                events.append("closed")
+
+        async def handle(request):
+            self.assertEqual(request.headers["accept-encoding"], "identity")
+            return httpx.Response(
+                200, headers={"content-encoding": "gzip"}, stream=CompressedReply()
+            )
+
+        with (
+            patch.object(personal_inference, "_socket", new=AsyncMock(return_value="unused.sock")),
+            patch.object(
+                personal_inference.personal_browser, "sign_in_preview_enabled", return_value=False
+            ),
+            patch.object(personal_inference, "_MAX_REPLY", 1024),
+            patch.object(httpx, "AsyncHTTPTransport", return_value=httpx.MockTransport(handle)),
+            self.assertRaisesRegex(
+                personal_inference.PersonalInferenceUnavailable, "Unexpected worker reply encoding"
+            ),
+        ):
+            await personal_inference._request(principal, "POST", "/v1/response", {})
+        self.assertEqual(events, ["closed"])
+
     async def test_personal_worker_actual_rpc_validation(self):
         from sigma import personal_inference
 
