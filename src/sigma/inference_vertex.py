@@ -301,6 +301,7 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
         usage = UNKNOWN_USAGE
         response_id = None
         usage_invalid = False
+        high_water: dict[str, int] = {}
         for event in events:
             if not isinstance(event, dict):
                 invalid_terminal = True
@@ -313,20 +314,21 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
                 current = vertex_usage(event)
                 # A later cumulative observation cannot erase an earlier
                 # contradiction or silently reduce already reported counts.
-                pairs = (
-                    (usage.input_tokens, current.input_tokens),
-                    (usage.output_tokens, current.output_tokens),
-                    (usage.cached_input_tokens, current.cached_input_tokens),
-                    (usage.reasoning_output_tokens, current.reasoning_output_tokens),
-                )
-                usage_invalid = (
-                    usage_invalid
-                    or current.invalid
-                    or any(
-                        prior is not None and new is not None and new < prior
-                        for prior, new in pairs
-                    )
-                )
+                counts = {
+                    "input": current.input_tokens,
+                    "output": current.output_tokens,
+                    "cached": current.cached_input_tokens,
+                    "reasoning": current.reasoning_output_tokens,
+                }
+                usage_invalid = usage_invalid or current.invalid
+                for field, count in counts.items():
+                    if count is not None:
+                        prior = high_water.get(field, count)
+                        if count < prior:
+                            usage_invalid = True
+                        high_water[field] = max(prior, count)
+                # Keep the latest observation's missing-field semantics;
+                # high-water marks detect contradictions, not invent usage.
                 usage = current
             if "responseId" in event:
                 observed_id = event["responseId"]
