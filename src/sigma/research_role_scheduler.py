@@ -109,12 +109,13 @@ def require_admitted_session(
     validate_admitted_configuration(record, path)
     if before_role:
         stage = record.get("reference_compilation") or {}
-        if stage.get("status") in {"pending", "completed"} or execution.compiler_checkpoint:
-            if (
-                stage.get("status") != "completed"
-                or execution.compiler_checkpoint != _compiler_checkpoint_digest(stage)
-            ):
-                raise ProjectError("Registered reference compilation proof is required.")
+        if (
+            stage.get("status") in {"pending", "completed"} or execution.compiler_checkpoint
+        ) and (
+            stage.get("status") != "completed"
+            or execution.compiler_checkpoint != _compiler_checkpoint_digest(stage)
+        ):
+            raise ProjectError("Registered reference compilation proof is required.")
     return execution
 
 

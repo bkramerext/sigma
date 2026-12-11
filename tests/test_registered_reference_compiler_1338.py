@@ -11,8 +11,14 @@ import test_provider_research_auxiliary_registration_1340 as auxiliary_fixture
 from sigma import (
     cloud_research,
     projects,
+)
+from sigma import (
     research_admitted_compiler as compiler_service,
+)
+from sigma import (
     research_reference_compiler as compiler,
+)
+from sigma import (
     research_sessions as rs,
 )
 from sigma.inference_adapter import dispatch_openai

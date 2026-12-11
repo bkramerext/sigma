@@ -167,16 +167,12 @@ def _observation(event: InferenceObservation) -> dict[str, Any]:
 
 def _usage_matches(entry: dict[str, Any], observation: dict[str, Any]) -> bool:
     usage = observation.get("usage")
-    return (
-        isinstance(usage, dict)
-        and entry.get("token_usage")
-        == {
-            "input_tokens": usage.get("input_tokens"),
-            "output_tokens": usage.get("output_tokens"),
-            "cached_input_tokens": usage.get("cached_input_tokens"),
-            "reasoning_tokens": usage.get("reasoning_output_tokens"),
-        }
-    )
+    return isinstance(usage, dict) and entry.get("token_usage") == {
+        "input_tokens": usage.get("input_tokens"),
+        "output_tokens": usage.get("output_tokens"),
+        "cached_input_tokens": usage.get("cached_input_tokens"),
+        "reasoning_tokens": usage.get("reasoning_output_tokens"),
+    }
 
 
 async def ensure_admitted_compilation(
