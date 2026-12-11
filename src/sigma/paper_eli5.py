@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import json
 import os
+import stat
 from collections.abc import Mapping
+from contextlib import asynccontextmanager
 from typing import Any
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -52,6 +56,7 @@ Do not invent findings, proofs, measurements, citations, or independent verifica
 
 
 _tasks: dict[tuple[str, str, str], asyncio.Task[str]] = {}
+_auxiliary_tasks: set[tuple[str, str, str]] = set()
 _lock = asyncio.Lock()
 
 
@@ -166,7 +171,70 @@ def paper_context(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def explain(path: str, paper_id: str, expected_binding: str, expected_project_id: str) -> str:
+@asynccontextmanager
+async def _auxiliary_lease(path: str, paper_id: str):
+    """Do not admit a second process while a registered explanation is active."""
+    from sigma import papers
+
+    filename = papers._paper_dir(path) / f".{papers._paper_id(paper_id)}.eli5.lock"
+    descriptor = os.open(filename, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ProjectError("Paper explanation lock is unsafe.")
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ProjectError("Another explanation is active; reopen the paper later.") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
+
+
+def _write_auxiliary_intent(identity: paper_inference.PaperAuxiliaryIdentity) -> None:
+    """Durable, bounded, create-only uncertainty fence before funded admission."""
+    from sigma import papers
+
+    directory = papers._paper_dir(identity.path)
+    file = directory / f".{papers._paper_id(identity.paper_id)}.eli5-attempt"
+    # Any surviving marker without a matching cached explanation is uncertain.
+    # Do not silently repeat a potentially billed request, including on restart.
+    if file.exists() or file.is_symlink():
+        raise ProjectError("A previous explanation may have been billed; retry is not automatic.")
+    data = json.dumps(
+        {
+            "version": 1,
+            "project_id": identity.project_id,
+            "paper_id": identity.paper_id,
+            "pdf_sha256": identity.pdf_sha256,
+            "operation_id": identity.operation_id,
+            "status": "started",
+        },
+        separators=(",", ":"),
+    ).encode()
+    staged = _stage(directory, data)
+    try:
+        os.link(staged, file, follow_symlinks=False)
+        descriptor = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+async def explain(
+    path: str,
+    paper_id: str,
+    expected_binding: str,
+    expected_project_id: str,
+    *,
+    auxiliary: paper_inference.PaperAuxiliaryAdmission | None = None,
+) -> str:
     from sigma import papers
     from sigma.openai_connection import auth_context
     from sigma.proposals import configuration
@@ -179,7 +247,11 @@ async def explain(path: str, paper_id: str, expected_binding: str, expected_proj
         return prior
     memory_guard.require_capacity()
 
-    admitted = await paper_inference.selected_preflight(expected_project_id, path)
+    admitted = (
+        await auxiliary.preflight(expected_project_id, path, expected_binding)
+        if auxiliary is not None
+        else await paper_inference.selected_preflight(expected_project_id, path)
+    )
     auth: Mapping[str, Any]
     if admitted is None:
         auth = await auth_context()
@@ -198,8 +270,8 @@ async def explain(path: str, paper_id: str, expected_binding: str, expected_proj
         task = _tasks.get(key)
         if task is None or task.done():
 
-            async def generate() -> str:
-                payload = paper_context(record)
+            async def invoke(latest: dict[str, Any]) -> str:
+                payload = paper_context(latest)
                 usage: dict[str, Any] = {}
                 result, _ = await papers._provider_structured(
                     payload,
@@ -221,9 +293,32 @@ async def explain(path: str, paper_id: str, expected_binding: str, expected_proj
                     usage.get("accepted_attempt"),
                 )
 
+            async def generate() -> str:
+                if auxiliary is None:
+                    return await invoke(record)
+                async with _auxiliary_lease(path, paper_id):
+                    latest = papers.get_paper(path, paper_id)
+                    if latest["project_id"] != expected_project_id or latest["pdf_sha256"] != sha:
+                        raise ProjectError("Paper identity changed during explanation.")
+                    existing = cached(latest)
+                    if existing is not None:
+                        return existing
+                    identity = paper_inference.PaperAuxiliaryIdentity(
+                        "eli5", expected_project_id, path, paper_id, sha, uuid4().hex
+                    )
+                    _write_auxiliary_intent(identity)
+                    async with auxiliary.scope(identity, expected_binding):
+                        return await invoke(latest)
+
             task = asyncio.create_task(generate())
             memory_guard.track_task(task)
             _tasks[key] = task
+            if auxiliary is not None:
+                _auxiliary_tasks.add(key)
+            else:
+                _auxiliary_tasks.discard(key)
+        elif (key in _auxiliary_tasks) != (auxiliary is not None):
+            raise ProjectError("Explanation is active under another execution.")
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
@@ -235,3 +330,4 @@ async def explain(path: str, paper_id: str, expected_binding: str, expected_proj
             async with _lock:
                 if _tasks.get(key) is task:
                     _tasks.pop(key, None)
+                    _auxiliary_tasks.discard(key)
