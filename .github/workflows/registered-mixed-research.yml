@@ -64,6 +64,14 @@ jobs:
             PATH="$PATH" HOME="$HOME" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
             SIGMA_REFERENCE_COMPILATION_ENABLED=false \
             "$PWD/.venv/bin/python" tests/test_registered_adaptive_admission_gate_1341.py
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+            PATH="$PATH" HOME="$HOME" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
+            SIGMA_REFERENCE_COMPILATION_ENABLED=false \
+            "$PWD/.venv/bin/python" tests/test_registered_adaptive_projection.py
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+            PATH="$PATH" HOME="$HOME" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
+            SIGMA_REFERENCE_COMPILATION_ENABLED=false \
+            "$PWD/.venv/bin/python" tests/test_registered_adaptive_research_http_1341.py
           echo "## Signed-in mixed-provider fixture executed" >> "$GITHUB_STEP_SUMMARY"
       - name: Record remaining integration gaps
         if: always()

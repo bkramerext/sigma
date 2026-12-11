@@ -290,5 +290,151 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rs._read(view.path, operation)["steps"][0]["output"], saved)
 
 
+class AdmittedCompiler(unittest.IsolatedAsyncioTestCase):
+    async def test_compiler_requires_settlement_and_does_not_replay(self):
+        for proof, late_failure in ((True, False), (False, False), (True, True)):
+            with self.subTest(proof=proof, late_failure=late_failure):
+                await self._exercise_compiler(proof, late_failure)
+
+    async def _exercise_compiler(self, proof, late_failure):
+        from contextlib import asynccontextmanager
+
+        from sigma import research_admitted_compiler as service
+        from sigma import research_reference_compiler as compiler
+
+        with TemporaryDirectory() as directory:
+            view = initialize_project(
+                Path(directory) / "compiler.json", "Compiler fixture", "Bounded question"
+            )
+            session_id = str(uuid4())
+            frozen = {"sources": [{"id": "method", "title": "Method"}], "sha256": "fixture"}
+            record = {
+                "id": session_id,
+                "session_number": 1,
+                "project_id": view.project.id,
+                "project_path": view.path,
+                "status": "queued",
+                "inference_admission_version": ingress.VERSION,
+                "research_method_sources": frozen,
+                "reference_compilation": {
+                    "version": compiler.VERSION,
+                    "status": "pending",
+                    "source_sha256": frozen["sha256"],
+                    "attempts": [],
+                },
+                "steps": [],
+            }
+            rs._save(view.path, record)
+            authority = AsyncMock()
+            sends = []
+
+            @asynccontextmanager
+            async def route(intent, *, verify_checkpoint):
+                verify_checkpoint()
+                binding = InferenceBinding(
+                    owner="owner",
+                    project=view.project.id,
+                    operation_id=session_id,
+                    attempt_id=intent.attempt_id,
+                    connection_id="fixture",
+                    family="openai",
+                    kind="api_key",
+                    funding="api_key",
+                    inference_principal="fixture-account",
+                    billing_project=None,
+                    location=None,
+                    authorization_generation="fixture-generation",
+                    model="gpt-6.1-sol",
+                    effort="high",
+                )
+                authority.resolve.return_value = CredentialLease(
+                    binding,
+                    {"mode": "api_key", "status": "connected", "token": "fixture-secret-value"},
+                )
+
+                async def claim(wire, lease, claim_id):
+                    verify_checkpoint()
+                    sends.append(wire.body_sha256)
+
+                authority.before_dispatch.side_effect = claim
+                yield ingress.ResearchRoleRoute(
+                    binding, authority, Limits(20, 500_000, 1_000_000, 1000)
+                )
+
+            async def adapter(prepared, **kwargs):
+                async def handler(request):
+                    self.assertEqual(request.content, prepared.admission.body)
+                    value = {
+                        "guidance": "Check boundary conditions.",
+                        "selected_source_ids": ["method"],
+                        "omitted_source_ids": [],
+                        "rationale": "Relevant.",
+                    }
+                    return httpx.Response(
+                        200,
+                        json={
+                            **provider_response(value),
+                            "model": prepared.admission.binding.model,
+                        },
+                    )
+
+                return await dispatch_openai(
+                    prepared, **kwargs, transport=httpx.MockTransport(handler)
+                )
+
+            def settled(intent, observation):
+                self.assertEqual(intent.attempt_id, observation["attempt_id"])
+                self.assertEqual(sends, [observation["wire_sha256"]])
+                self.assertEqual(observation["receipt_state"], "terminal")
+                return proof
+
+            validate = compiler.validate_result
+            validations = 0
+
+            def validate_result(raw, sources):
+                nonlocal validations
+                validations += 1
+                if late_failure and validations == 2:
+                    raise ProjectError("Fixture rejects full-source validation")
+                return validate(raw, sources)
+
+            accepted = proof and not late_failure
+
+            with (
+                patch.object(compiler, "validate_result", side_effect=validate_result),
+                patch.object(rs, "methodology_digest", return_value="fixture"),
+                patch.object(rs, "retrieval_readiness_errors", return_value=[]),
+                patch("sigma.research_auxiliary_ingress.dispatch_openai", side_effect=adapter),
+                patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
+            ):
+                result = await service.ensure_admitted_compilation(
+                    view.path, session_id, route=route, settled=settled
+                )
+                self.assertEqual(result, accepted)
+                saved = rs._read(view.path, session_id)
+                stage = saved["reference_compilation"]
+                self.assertEqual(stage["status"], "completed" if accepted else "interrupted")
+                self.assertEqual(len(stage["attempts"]), 1)
+                self.assertEqual(
+                    stage["attempts"][0]["usage_status"], "known" if proof else "unknown"
+                )
+                self.assertEqual("guidance" in stage, accepted)
+                self.assertEqual(saved["steps"], [])
+                self.assertEqual(
+                    await service.ensure_admitted_compilation(
+                        view.path, session_id, route=route, settled=settled
+                    ),
+                    accepted,
+                )
+                if accepted:
+                    proof = False
+                    with self.assertRaisesRegex(ProjectError, "proof changed"):
+                        await service.ensure_admitted_compilation(
+                            view.path, session_id, route=route, settled=settled
+                        )
+                authority.before_dispatch.assert_awaited_once()
+                authority.finish.assert_awaited_once()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-"""Signed-in negative gate for adaptive research not yet supported by registration."""
+"""Signed-in negative gate for unsupported registered adaptive verification policy."""
 
 import os
 import unittest
@@ -27,7 +27,7 @@ from sigma.provider_registration import ExecutionBudget
 
 
 class RegisteredAdaptiveAdmissionGate(unittest.IsolatedAsyncioTestCase):
-    async def test_adaptive_multistrategy_start_fails_before_physical_claim(self):
+    async def test_adaptive_verification_dependency_start_fails_before_physical_claim(self):
         fixture = make_gemini_fixture()
         await fixture.asyncSetUp()
         self.addCleanup(fixture.doCleanups)
@@ -90,6 +90,7 @@ class RegisteredAdaptiveAdmissionGate(unittest.IsolatedAsyncioTestCase):
             "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
             "SIGMA_RESEARCH_SCHEDULE_POLICY": "adaptive-schedule-v1",
             "SIGMA_RESEARCH_CONTEXT_POLICY": "targeted-v1",
+            "SIGMA_OBLIGATION_ATTENTION": "attention-v2",
         }
         key = str(uuid4())
         payload = {
