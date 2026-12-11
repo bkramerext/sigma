@@ -266,7 +266,7 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                     )
                     login_sessions.issue(db, raw, owner, email, cloud_auth._now(), persistent=True)
                 principal = cloud_auth.resolve_session(raw)
-                self.assertIsNotNone(principal)
+                assert principal is not None
                 with patch.object(cloud_workspaces, "storage_root", return_value=root):
                     workspace_token = cloud_workspaces.bind(principal)
                 try:
@@ -276,11 +276,13 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                         patch.object(cloud_auth, "_raw_session", return_value=raw),
                         patch.object(api, "_PROVIDER_RELEASE_READY", True),
                     ):
+                        workspace = cloud_workspaces.current()
+                        assert workspace is not None
                         first = projects.initialize_project(
-                            cloud_workspaces.current().path / "first.sigma", "First", "Question"
+                            workspace.path / "first.sigma", "First", "Question"
                         )
                         second = projects.initialize_project(
-                            cloud_workspaces.current().path / "second.sigma", "Second", "Question"
+                            workspace.path / "second.sigma", "Second", "Question"
                         )
                         project_collaboration.register_owner(first)
                         project_collaboration.register_owner(second)
