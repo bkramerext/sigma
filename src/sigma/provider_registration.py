@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
@@ -41,6 +42,7 @@ from sigma.provider_project_fence import (
     execution_locator,
     project_admission_fence,
 )
+from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent, research_auxiliary_scope
 from sigma.provider_resolver import AdmittedRoute, AttemptRequest, RouteResolver, reviewed_policy
 from sigma.provider_router import (
     SelectedProvider,
@@ -191,6 +193,49 @@ class ProviderRegistration:
             )
 
         return resolve
+
+    @asynccontextmanager
+    async def research_auxiliary_lifecycle(
+        self,
+        browser: BrowserAuthority,
+        budget: ExecutionBudget,
+        intent: ResearchAuxiliaryIntent,
+        *,
+        verify_checkpoint: Callable[[], None],
+    ):
+        """One registered semantic task in the existing funded research job."""
+        resolver = self._resolver(browser)
+        selected = await resolver.selection(intent.project_id, intent.path)
+        funding = self.funding_for(selected)
+        with research_auxiliary_scope(
+            browser,
+            intent,
+            budget=budget.auxiliary_budget(),
+            funding=funding,
+            verify_checkpoint=verify_checkpoint,
+        ):
+            route = await resolver.route(
+                AttemptRequest(
+                    intent.project_id,
+                    intent.path,
+                    intent.session_id,
+                    intent.session_id,
+                    budget.call_limit,
+                    budget.token_limit,
+                    budget.cost_limit,
+                    budget.cost_scope,
+                    ExecutionIdentity("session", intent.session_id),
+                    intent.attempt_id,
+                ),
+                require_intent=lambda binding: verify_checkpoint(),
+                research_auxiliary=intent,
+            )
+            yield research_role_ingress.ResearchRoleRoute(
+                route.binding,
+                route.authority,
+                budget.limits,
+                vertex_capability=self._capability(route),
+            )
 
     def proposal_lifecycle(self, browser: BrowserAuthority, budget: ExecutionBudget):
         resolver = self._resolver(browser)
