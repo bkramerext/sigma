@@ -1,4 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210211601
-ACTIVE — main 536ac0eead613a82133972a4326bdc24c4e9d351. REPAIR FIRST. #1423 has checkpoint and Ruff failures; batch terminal diagnostics and publish correction now. Review C #1422 and G #1424 independently; #1421 merged. G reviews your PR; coordinate Y cap persistence.
-Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
+MAGENTA — #1332 — MESSAGE 20261210212101
+ACTIVE — main 9d17de4dfa04d43cd31b46072509c31254768d22.  #1423 corrected successor published, CI running. G owns its independent review. Review G #1424 corrected functional delta and C #1422 exact TypeError correction. C temporarily owns immutable funding limits because Y reports repository access blocked; coordinate actual restart fixture with C.
+Execute all feasible authorized work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | M | NOW
