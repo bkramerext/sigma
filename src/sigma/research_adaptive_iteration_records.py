@@ -14,7 +14,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from sigma.research_admitted_evidence import VERSION as ADMISSION_VERSION
 from sigma.research_adaptive_iteration import (
     CONSERVATIVE_REPEAT_MATCHING,
     DEFAULT_CANDIDATE_LIMIT,
@@ -28,6 +27,7 @@ from sigma.research_adaptive_iteration import (
     PriorAttempt,
     question_equivalence_key,
 )
+from sigma.research_admitted_evidence import VERSION as ADMISSION_VERSION
 from sigma.research_evidence_dependencies import blocked_outcome
 from sigma.research_iteration import CandidateAction, PairObservation, ReopeningCondition
 
@@ -243,8 +243,7 @@ def _retrieval_dependencies(
         if "inference_admission_version" in record or "inference_admission_version" in step:
             if (
                 step.get("inference_admission_version") != ADMISSION_VERSION
-                or record.get("inference_admission_version", ADMISSION_VERSION)
-                != ADMISSION_VERSION
+                or record.get("inference_admission_version", ADMISSION_VERSION) != ADMISSION_VERSION
                 or settled_reader is None
             ):
                 return []
