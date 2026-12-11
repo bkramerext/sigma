@@ -186,7 +186,7 @@ def require_settled_preview(identity: PaperAuxiliaryIdentity, usage: Mapping[str
 
     attempt = usage.get("accepted_attempt")
     workspace = cloud_workspaces.current()
-    if not valid_attempt_metadata(attempt) or workspace is None:
+    if attempt is None or not valid_attempt_metadata(attempt) or workspace is None:
         raise ProjectError("Paper preview receipt requires reconciliation.")
     with cloud_research._transaction() as db:
         row = db.execute(
