@@ -24,7 +24,7 @@ from sigma.projects import ProjectError
 
 
 class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
-    async def _start_fixture(self, session_settings=None):
+    async def _start_fixture(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         view, strategy, credential, config = await setup(Path(directory.name) / "fixture.sigma")
@@ -50,7 +50,6 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                 key,
                 view.project.id,
                 credential["identity"],
-                session_settings=session_settings,
                 _admitted_selection=selection,
             )
             repeated = await rs.start_session(
@@ -59,7 +58,6 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                 key,
                 view.project.id,
                 credential["identity"],
-                session_settings=session_settings,
                 _admitted_selection=selection,
             )
             self.assertEqual(repeated["id"], started["id"])
@@ -577,7 +575,16 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(physical), 4)
 
     async def test_actual_supervisor_checkpoint_retains_usage_for_invalid_response(self):
-        path, session_id = await self._start_fixture({"supervisor_mode": "none", "turn_limit": 2})
+        path, session_id = await self._start_fixture()
+        # Explicit browser settings select the not-yet-migrated context-v3 path.
+        # Exercise the supported saved v2 scheduler checkpoint, not a relaxed gate.
+        record = rs._read(path, session_id)
+        record["session_settings"] = rs._requested_session_configuration(
+            {"supervisor_mode": "none", "turn_limit": 2}
+        )
+        record["supervisor_ceiling_calls"] = 2
+        record["call_limit"] = 6
+        rs._save(path, record)
         routes = []
         authorities = []
         physical = []

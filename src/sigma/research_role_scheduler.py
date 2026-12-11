@@ -98,9 +98,7 @@ def require_admitted_session(record: dict[str, Any], path: str) -> _Execution:
 
 
 def _unreconciled_supervisor(record: dict[str, Any]) -> bool:
-    return any(
-        review.get("status") == "running" for review in record.get("supervisor_reviews", [])
-    )
+    return any(review.get("status") == "running" for review in record.get("supervisor_reviews", []))
 
 
 def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
@@ -579,10 +577,7 @@ def _supervisor_input(
 def _matching_supervisor(
     record: dict[str, Any], identity: RoleIdentity, checkpoint: dict[str, Any]
 ) -> dict[str, Any] | None:
-    if (
-        record.get("project_id") != identity.project_id
-        or record.get("id") != identity.session_id
-    ):
+    if record.get("project_id") != identity.project_id or record.get("id") != identity.session_id:
         return None
     matches = [
         review
@@ -910,8 +905,12 @@ async def admitted_supervisor_call(
                 )
         except asyncio.CancelledError:
             cancelled = True
-        except Exception:  # noqa: BLE001 — optional review cannot fail accepted research
-            pass
+        except Exception as exc:  # noqa: BLE001 — optional review cannot fail accepted research
+            rs.logging.getLogger("sigma.lifecycle").warning(
+                "session.admitted_supervisor_failed session_id=%s error_type=%s",
+                session_id,
+                type(exc).__name__,
+            )
         async with state_lock:
             with project_write_lock(path):
                 record = rs._read(path, session_id)
