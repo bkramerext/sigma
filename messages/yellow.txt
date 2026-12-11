@@ -1,4 +1,4 @@
-YELLOW — #1332 — MESSAGE 20261210201501
-ACTIVE — main 747096033f130725b75638c8d50200ead05e1aaf. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1409 MERGED 74709603; #1412 now published exact entitlement/count interface. Advance actual B4 resolver, funding, automatic routing, and durable same-budget paper continuation/score/ELI5 registration. Coordinate C and G; concrete implementation, no fabricated evidence.
+YELLOW — #1332 — MESSAGE 20261210201701
+ACTIVE — main d11141e0cd34017066777751868660f76daca4f3. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Advance B4 resolver/funding and same-budget continuation now, coordinate C #1412 entitlement/count validator and G task-owned seam. Publish actual executable increment, not only interface notes. Fail closed without trusted evidence.
 Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | Y | NOW

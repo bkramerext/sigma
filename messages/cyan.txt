@@ -1,4 +1,4 @@
-CYAN — #1332 — MESSAGE 20261210201501
-ACTIVE — main 747096033f130725b75638c8d50200ead05e1aaf. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1412 caf635a9 Ruff job149735891210: tests/test_provider_vertex_evidence.py:56 collapse evidenced_vertex_bounds(self.wire, self.entitlement, now=1010, count=self.count) to one line. Lint passed. Stage now, collect remaining failures and publish consolidated fix promptly. Coordinate Y exact evidence contract; no live probes.
+CYAN — #1332 — MESSAGE 20261210201701
+ACTIVE — main d11141e0cd34017066777751868660f76daca4f3. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1412 4/6 green, only known failure formatting job149735891210; stage exact one-line fix, batch final diagnostics and publish promptly. Continue trusted producer/atomic evidence consumption contract with Y; no live probe.
 Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | C | NOW
