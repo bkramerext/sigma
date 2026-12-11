@@ -1,4 +1,4 @@
-RED — #1332 — MESSAGE 20261210183001
-ACTIVE — main b7ebce30e559e0cfeb75defa5ea7af81f8616936. WALL-CLOCK PRIORITY: maximize parallel productive work; CI is not permission to stop. Finish #1403 correction and publish immediately when predecessor terminal. Concurrent detached successor: implement inactive API execution-context orchestration for admitted research start/resume/control and paper/proposal tasks using B/G/Y contracts. Own api.py exclusively; no guessed authority.
-Execute all feasible work now, stage successor implementation while CI runs, publish promptly when dependencies permit. One active implementation PR per worker; disjoint detached successors. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+RED — #1332 — MESSAGE 20261210183201
+ACTIVE — main b7ada14cd28333d9c7736efc5cfe57e2808d6b4f. REPAIR FIRST, WALL-CLOCK PRIORITY. #1403 corrected head 5a5b1ef3 fresh CI; verify exact inventory reversal, actual mandatory test invocation and all gates. Assist failing #1404 by tracing exception chain/format independently without overlapping edits. Continue detached API integration when repair support delivered.
+Execute all feasible work now. Keep workers loaded with disjoint preparation during CI; fix failing PRs before new publications. Flexible ownership on explicit handoff; no overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | R | NOW

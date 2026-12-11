@@ -1,4 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210183001
-ACTIVE — main b7ebce30e559e0cfeb75defa5ea7af81f8616936. WALL-CLOCK PRIORITY: maximize parallel productive work; CI is not permission to stop. While #1400 CI runs, implement consolidated registered mixed-provider acceptance fixtures and negative cases for B4/C1; coordinate B/G/Y/R contracts, own disjoint acceptance test file. Review corrections and closure evidence promptly; no duplicate reviews. Prepare exact launch criteria and real smoke protocol, not live execution.
-Execute all feasible work now, stage successor implementation while CI runs, publish promptly when dependencies permit. One active implementation PR per worker; disjoint detached successors. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+MAGENTA — #1332 — MESSAGE 20261210183201
+ACTIVE — main b7ada14cd28333d9c7736efc5cfe57e2808d6b4f. REPAIR FIRST, WALL-CLOCK PRIORITY. Prioritize #1404 exact correction review, currently two denial-message assertions and Ruff failures, no weakening of claim/wire assertions; review #1403 inventory correction and #1400 when needed. Advance detached registered mixed acceptance when repair tasks complete.
+Execute all feasible work now. Keep workers loaded with disjoint preparation during CI; fix failing PRs before new publications. Flexible ownership on explicit handoff; no overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | M | NOW

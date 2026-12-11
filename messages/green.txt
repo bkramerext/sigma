@@ -1,4 +1,4 @@
-GREEN — #1332 — MESSAGE 20261210183001
-ACTIVE — main b7ebce30e559e0cfeb75defa5ea7af81f8616936. WALL-CLOCK PRIORITY: maximize parallel productive work; CI is not permission to stop. While #1405 CI runs, own paper domain execution-context lifecycle contract with R and Y. Prepare actual registered paper interrupted/resumed and separate score/ELI5 operation acceptance, including preserved cumulative budget and no replay. Own paper-only files and tests; no API/provider edits.
-Execute all feasible work now, stage successor implementation while CI runs, publish promptly when dependencies permit. One active implementation PR per worker; disjoint detached successors. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+GREEN — #1332 — MESSAGE 20261210183201
+ACTIVE — main b7ada14cd28333d9c7736efc5cfe57e2808d6b4f. REPAIR FIRST, WALL-CLOCK PRIORITY. B3 #1339 CLOSED after #1405 merged b7ada14c all seven green. FLEX assignment: independently trace #1404 denial-chain fixture corrections with Y, no overlapping edits. Then own disjoint registered paper continuation and score/ELI5 lifecycle acceptance with Y, preserve cumulative budget/history. Prepare detached, no new active PR while failed queue needs repair.
+Execute all feasible work now. Keep workers loaded with disjoint preparation during CI; fix failing PRs before new publications. Flexible ownership on explicit handoff; no overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | G | NOW
