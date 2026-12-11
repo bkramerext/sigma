@@ -6,7 +6,7 @@ import unittest
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -312,6 +312,44 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ProjectError, "explicit attempt reconciliation"):
             await scheduler.run_admitted_portfolio(path, session_id, resolve)
         self.assertEqual(len(physical), 4)
+
+    async def test_funded_queue_does_not_resolve_until_claim_and_finishes_on_stop(self):
+        path, session_id = await self._start_fixture()
+        lifecycle = Mock(spec=scheduler.FundedLifecycle)
+        waiting = asyncio.Event()
+        resolver = AsyncMock(side_effect=AssertionError("Provider resolved before funded claim"))
+
+        def defer(candidate_path, record, project_limit):
+            self.assertEqual(candidate_path, path)
+            self.assertEqual(record["id"], session_id)
+            self.assertEqual(record["status"], "queued")
+            self.assertGreaterEqual(project_limit, 1)
+            waiting.set()
+            return False
+
+        lifecycle.prepare_and_claim.side_effect = defer
+        with patch.object(rs.cloud_research, "billing_enabled", return_value=True):
+            with self.assertRaisesRegex(ProjectError, "trusted job lifecycle"):
+                await scheduler.run_admitted_portfolio(path, session_id, resolver)
+            worker = asyncio.create_task(
+                scheduler.run_admitted_portfolio(path, session_id, resolver, lifecycle=lifecycle)
+            )
+            try:
+                await asyncio.wait_for(waiting.wait(), timeout=10)
+                self.assertEqual(rs._read(path, session_id)["steps"], [])
+                resolver.assert_not_awaited()
+                await rs.control_session(path, session_id, "stop")
+                with self.assertRaises(asyncio.CancelledError):
+                    await worker
+            finally:
+                if not worker.done():
+                    worker.cancel()
+                    await asyncio.gather(worker, return_exceptions=True)
+
+        lifecycle.prepare_and_claim.assert_called_once()
+        lifecycle.finish.assert_called_once()
+        self.assertEqual(lifecycle.finish.call_args.args[1]["status"], "stopped")
+        resolver.assert_not_awaited()
 
     async def test_saved_intent_denies_stop_at_durable_claim_boundary(self):
         path, session_id = await self._start_fixture()
