@@ -615,6 +615,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     budget=caps,
                     funding="google_project",
                 )
+
             def paper_claim(job, funding: Literal["personal", "google_project"]):
                 binding = InferenceBinding(
                     self.owner,
@@ -654,7 +655,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     job,
                 )
                 with (
-                    project_admission_fence(self.browser, project_id, path, paper_execution, locator),
+                    project_admission_fence(
+                        self.browser, project_id, path, paper_execution, locator
+                    ),
                     role_fence(self.browser) as live,
                 ):
                     reserve_intent(
