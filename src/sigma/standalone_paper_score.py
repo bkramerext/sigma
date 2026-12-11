@@ -63,6 +63,7 @@ def format_score(score: dict, *, filename: str, model: str, effort: str) -> str:
 
 
 async def score_file(path: str) -> tuple[dict, str, str]:
+    paper_inference.require_projectless_legacy()
     pdf = read_pdf(path)
     memory_guard.require_capacity()
     binding = await auth_context()

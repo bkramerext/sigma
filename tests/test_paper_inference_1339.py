@@ -652,6 +652,144 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(ids), len(set(ids)))
             self.assertIsNone(papers._load_work(path))
 
+    async def test_long_form_native_plan_sections_and_resume(self):
+        from papers_part1 import fast_package
+
+        package, plan = fast_package(section_count=2)
+        project_id = package["project_id"]
+        state = papers._new_work("e" * 64, project_id, "f" * 64, OPENAI.model, OPENAI.effort)
+        attempts = []
+        authorities = []
+
+        async def resolve(candidate_id, _path, schema):
+            self.assertEqual(candidate_id, project_id)
+            self.assertIn(schema, {"sigma_long_paper_plan", "sigma_long_paper_section"})
+            is_plan = schema == "sigma_long_paper_plan"
+            binding = replace(
+                OPENAI if is_plan else VERTEX,
+                project=project_id,
+                attempt_id=f"long-{len(attempts) + 1}",
+            )
+            attempts.append(paper_inference.PaperAttempt.from_binding(binding).metadata())
+            authority = AsyncMock()
+            authorities.append(authority)
+            if is_plan:
+                authority.resolve.return_value = CredentialLease(
+                    binding,
+                    {"mode": "api_key", "status": "connected", "token": "fixture-long-plan-secret"},
+                )
+
+                async def transport(_request):
+                    return httpx.Response(
+                        200,
+                        json={
+                            "model": binding.model,
+                            "status": "completed",
+                            "output": [
+                                {
+                                    "type": "message",
+                                    "content": [
+                                        {"type": "output_text", "text": plan.model_dump_json()}
+                                    ],
+                                }
+                            ],
+                            "usage": {"input_tokens": 100, "output_tokens": 50},
+                        },
+                    )
+
+                return paper_inference.PaperRoute(
+                    binding, authority, openai_transport=httpx.MockTransport(transport)
+                )
+            authority.resolve.return_value = CredentialLease(
+                binding, {"access_token": "fixture-long-section-secret"}
+            )
+            section = papers.LongSectionDraft(paragraphs=["The saved record remains unverified."])
+
+            async def vertex(_request):
+                return httpx2.Response(
+                    200,
+                    json={
+                        "responseId": binding.attempt_id,
+                        "modelVersion": binding.model,
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": section.model_dump_json()}],
+                                },
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 100,
+                            "candidatesTokenCount": 20,
+                            "totalTokenCount": 120,
+                        },
+                    },
+                )
+
+            return paper_inference.PaperRoute(
+                binding, authority, CAPABILITY, vertex_transport=httpx2.MockTransport(vertex)
+            )
+
+        async def generate():
+            return await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "api_key", "token": "unused"},
+                {"model": OPENAI.model, "reasoning_effort": OPENAI.effort},
+                state,
+                lambda _value: None,
+                project_id=project_id,
+                structured_fast_path=True,
+            )
+
+        with (
+            paper_inference.use_route(resolve),
+            patch("sigma.papers.login_activity.require_execution_access"),
+            patch(
+                "sigma.papers._paper_connection_at_dispatch",
+                side_effect=AssertionError("legacy fallback"),
+            ),
+        ):
+            generated, calls, _ = await generate()
+        self.assertEqual(calls, 3)
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(state["plan_attempt"], attempts[0])
+        self.assertEqual(
+            {a["attempt_id"] for a in state["section_attempts"].values()},
+            {a["attempt_id"] for a in attempts[1:]},
+        )
+        self.assertEqual({a["provider"] for a in state["section_attempts"].values()}, {"vertex"})
+        for authority in authorities:
+            authority.before_dispatch.assert_awaited_once()
+            authority.finish.assert_awaited_once()
+        self.assertEqual(
+            [section.heading for section in generated.sections],
+            [section.heading for section in plan.sections],
+        )
+        forbidden = AsyncMock(side_effect=AssertionError("accepted work replayed"))
+        with paper_inference.use_route(forbidden):
+            resumed, resumed_calls, _ = await generate()
+        self.assertEqual(resumed_calls, calls)
+        self.assertEqual(resumed, generated)
+        forbidden.assert_not_awaited()
+
+    async def test_projectless_standalone_rejects_project_admission_before_auth(self):
+        from sigma import standalone_paper_score
+
+        resolver = AsyncMock(side_effect=AssertionError("projectless dispatch"))
+        selection = AsyncMock(side_effect=AssertionError("projectless selection"))
+        with (
+            paper_inference.use_route(resolver),
+            paper_inference.use_selection(selection),
+            patch.object(standalone_paper_score, "auth_context", new_callable=AsyncMock) as auth,
+            self.assertRaisesRegex(ProjectError, "no admitted project authority"),
+        ):
+            await standalone_paper_score.score_file("unbound.pdf")
+        auth.assert_not_awaited()
+        resolver.assert_not_awaited()
+        selection.assert_not_awaited()
+
     async def test_installed_resolver_fails_closed(self):
         resolver = AsyncMock(side_effect=ProjectError("admission denied"))
         with (

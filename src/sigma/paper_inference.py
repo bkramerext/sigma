@@ -128,6 +128,12 @@ def use_route(resolver: Resolver) -> Iterator[None]:
         _resolver.reset(token)
 
 
+def require_projectless_legacy() -> None:
+    """A standalone PDF has no project-scoped payer or admitted execution identity."""
+    if _resolver.get() is not None or _selection.get() is not None:
+        raise ProjectError("Projectless paper scoring has no admitted project authority.")
+
+
 async def route_for(
     project_id: str | None, project_path: str | None, schema_name: str
 ) -> PaperRoute | None:
