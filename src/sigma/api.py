@@ -2719,7 +2719,7 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
                 body.expected_binding,
                 selection=selection,
                 resolver=registration.research_resolver(browser, budget),
-                lifecycle=registration.research_jobs(browser),
+                lifecycle=registration.research_jobs(browser, budget=budget),
                 expected_limits=body.expected_limits,
                 strategy_ids=body.strategy_ids,
                 continue_using_saved_type_settings=body.continue_using_saved_type_settings,
@@ -2822,7 +2822,7 @@ async def research_control_view(session_id: str, body: ResearchControlRequest, r
                     request, browser, project_id, body.path, "resume", session_id
                 )
                 resolver = registration.research_resolver(browser, budget)
-                lifecycle = registration.research_jobs(browser)
+                lifecycle = registration.research_jobs(browser, budget=budget)
             result = await research_role_scheduler.control_admitted_session(
                 body.path,
                 session_id,

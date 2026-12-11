@@ -347,15 +347,22 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         from sigma.provider_project_fence import execution_locator
 
         await self.select()
-        run_id = str(uuid4())
+        run_id = uuid4().hex
         path, project_id = self.view.path, self.view.project.id
         locator = execution_locator(self.browser, path)
         budget = ExecutionBudget(2, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
 
-        def precheck(selected_budget=budget, *, selected_locator=locator, selected_run=run_id):
+        def precheck(
+            selected_budget=budget,
+            *,
+            selected_locator=locator,
+            selected_run=run_id,
+            selected_project=project_id,
+            selected_browser=self.browser,
+        ):
             validate_paper_continuation_budget(
-                self.browser,
-                project_id,
+                selected_browser,
+                selected_project,
                 selected_locator,
                 selected_run,
                 budget=selected_budget.auxiliary_budget(),
@@ -375,10 +382,32 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaisesRegex(projects.ProjectError, "requires reconciliation"):
                 precheck()
-        with cloud_research._transaction() as db:
-            before = tuple(db.execute("SELECT * FROM admitted_auxiliary_budget_v1").fetchone())
-            job_before = tuple(db.execute("SELECT * FROM jobs").fetchone())
+
+        def snapshot():
+            with cloud_research._transaction() as db:
+                job_id = db.execute(
+                    "SELECT job_id FROM admitted_auxiliary_jobs_v1 "
+                    "WHERE kind='paper' AND operation_id=?",
+                    (run_id,),
+                ).fetchone()[0]
+                return (
+                    tuple(
+                        db.execute(
+                            "SELECT * FROM admitted_auxiliary_budget_v1 WHERE job_id=?",
+                            (job_id,),
+                        ).fetchone()
+                    ),
+                    tuple(
+                        db.execute("SELECT * FROM jobs WHERE session_id=?", (job_id,)).fetchone()
+                    ),
+                    db.execute("SELECT COUNT(*) FROM admitted_auxiliary_jobs_v1").fetchone()[0],
+                    db.execute("SELECT COUNT(*) FROM admitted_auxiliary_budget_v1").fetchone()[0],
+                    db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0],
+                )
+
+        before = snapshot()
         precheck()
+        self.assertEqual(snapshot(), before)
         for changed in (
             replace(budget, call_limit=3),
             replace(budget, token_limit=100001),
@@ -387,16 +416,19 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaisesRegex(projects.ProjectError, "requires reconciliation"):
                 precheck(changed)
+            self.assertEqual(snapshot(), before)
         with self.assertRaisesRegex(projects.ProjectError, "requires reconciliation"):
             precheck(selected_locator=locator + "-other")
+        self.assertEqual(snapshot(), before)
         with self.assertRaisesRegex(projects.ProjectError, "existing funded job"):
-            precheck(selected_run=str(uuid4()))
-        with cloud_research._transaction() as db:
-            self.assertEqual(
-                tuple(db.execute("SELECT * FROM admitted_auxiliary_budget_v1").fetchone()),
-                before,
-            )
-            self.assertEqual(tuple(db.execute("SELECT * FROM jobs").fetchone()), job_before)
+            precheck(selected_run=uuid4().hex)
+        self.assertEqual(snapshot(), before)
+        with self.assertRaisesRegex(projects.ProjectError, "existing funded job"):
+            precheck(selected_project=uuid4().hex)
+        self.assertEqual(snapshot(), before)
+        with self.assertRaisesRegex(projects.ProjectError, "authorization changed"):
+            precheck(selected_browser=replace(self.browser, owner="different-owner"))
+        self.assertEqual(snapshot(), before)
 
     async def test_registered_paper_continuation_preserves_budget_history_and_lifetime(self):
         await self.select()
@@ -590,7 +622,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             4, 1000000, Decimal("0.25"), "metered", Limits(30, 500000, 1000000, 4000)
         )
         resolver = self.registration.research_resolver(self.browser, budget)
-        lifecycle = self.registration.research_jobs(self.browser)
+        lifecycle = self.registration.research_jobs(self.browser, budget=budget)
         actual_fence = provider_resolver.project_admission_fence
         stopped = False
 
@@ -675,7 +707,16 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, 401)
 
     async def test_funded_registered_queue_stop_and_no_legacy_adoption(self):
-        lifecycle = self.registration.research_jobs(self.browser)
+        lifecycle = self.registration.research_jobs(
+            self.browser,
+            budget=ExecutionBudget(
+                self.request.call_limit,
+                self.request.token_limit,
+                self.request.cost_limit,
+                self.request.cost_scope,
+                Limits(10, 4096, 4096, 50),
+            ),
+        )
         record = {
             "id": self.run_id,
             "idempotency_key": "funded-owned",
@@ -705,7 +746,16 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
 
     async def test_registered_funded_unknown_hold_on_worker_exit(self):
-        lifecycle = self.registration.research_jobs(self.browser)
+        lifecycle = self.registration.research_jobs(
+            self.browser,
+            budget=ExecutionBudget(
+                self.request.call_limit,
+                self.request.token_limit,
+                self.request.cost_limit,
+                self.request.cost_scope,
+                Limits(10, 4096, 4096, 50),
+            ),
+        )
         record = {
             "id": self.run_id,
             "idempotency_key": "funded-unknown",

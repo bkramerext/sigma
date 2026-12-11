@@ -79,8 +79,10 @@ class ProviderRegistration:
             lambda request, wire, principal: reviewed_policy(browser, request, wire, principal),
         )
 
-    def research_jobs(self, browser: BrowserAuthority) -> FundedResearchJobs:
-        return FundedResearchJobs(browser)
+    def research_jobs(
+        self, browser: BrowserAuthority, *, budget: ExecutionBudget
+    ) -> FundedResearchJobs:
+        return FundedResearchJobs(browser, budget.auxiliary_budget())
 
     def research_resolver(
         self, browser: BrowserAuthority, budget: ExecutionBudget
