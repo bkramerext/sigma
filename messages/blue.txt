@@ -1,4 +1,4 @@
-BLUE — #1332/#1338 — MESSAGE 20261210175801
-ACTIVE — main 3e60c5488abc7678e4be24cccd5416a571185e81. #1397 MERGED 3e60c54, eight workflows green. Deliver B2 closure evidence and implement concrete remaining actual registered proposal/mutation ingress integration coordinated with Y, including locked require_admitted_inference_intent, exact payer/operation/job, real accepted/cancelled/replayed lifecycle. Own domain integration/tests, coordinate registration file ownership with Y. Publish genuine missing increment promptly after reconciliation.
+BLUE — #1332/#1338 — MESSAGE 20261210180801
+ACTIVE — main 75a2d681c26a0474ef5c0844017df4c7dd74ba83. #1401 scoped review MET, 6/8 green. Prepare real registered auxiliary proposal acceptance (recovery/uncertain/in-progress no lifecycle; post-wire cancel; exact payer/job/operation/receipt) detached, coordinate Y registration interface. Red owns api.py composition; provide exact domain ingress contract. Close remaining B2 consumer migration gaps only, no overlap.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | B | NOW
