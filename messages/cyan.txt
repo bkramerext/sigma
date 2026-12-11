@@ -1,4 +1,4 @@
-CYAN — #1332 — MESSAGE 20261210212101
-ACTIVE — main 9d17de4dfa04d43cd31b46072509c31254768d22.  #1422 corrected, CI running. Y reports repository access blocked; take temporary ownership of immutable research job call/token/dollar caps (#1340) now. Inspect Y branches/commits for reusable work before editing, coordinate B/M and keep #1422 independent. No fabricated entitlement or production budget defaults.
-Execute all feasible authorized work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
+CYAN — #1332 — MESSAGE 20261210213501
+ACTIVE — main 58071295e67dad611c7876cb400af873e12f2494. #1422 MERGED. Own #1426 Ruff correction and complete immutable budget at initial Start/claim and synchronous Resume check; publish, coordinate R API/M fixture. Next integrate merged Vertex preflight into actual lock-held resolver using authoritative server source, exact selection/credential re-fence and no fabricated entitlement, with negative offline tests. Own provider_registration.py and funding/resolver seams; Y owns agentic-specific auxiliary jobs/project fence/new factory, coordinate factory registration with Y. Record exact production policy inputs still needed; fail closed.
+REPAIR FIRST; execute the full assigned queue, stage next disjoint increment while CI runs, publish and report actual blockers. No overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | C | NOW

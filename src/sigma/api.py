@@ -1628,7 +1628,12 @@ def _registered_paper_auxiliary(
     @asynccontextmanager
     async def lifecycle(identity: PaperAuxiliaryIdentity):
         budget = await _registered_research_budget(
-            request, browser, identity.project_id, identity.path, identity.kind, identity.operation_id
+            request,
+            browser,
+            identity.project_id,
+            identity.path,
+            identity.kind,
+            identity.operation_id,
         )
         async with registration.paper_auxiliary(browser, budget).lifecycle(identity) as resolver:
             yield resolver
@@ -1657,7 +1662,7 @@ async def paper_score_view(paper_id: str, body: PaperScoreRequest, request: Requ
             body.expected_binding,
             body.expected_project_id,
             force=body.force,
-            **({"auxiliary": auxiliary} if auxiliary is not None else {}),
+            auxiliary=auxiliary,
         )
         papers.mark_scored_progress(body.path, paper_id)
         project_collaboration.note_artifact_author(body.path, "paper", paper_id)
@@ -1686,13 +1691,13 @@ async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Reque
             paper_id,
             body.expected_binding,
             body.expected_project_id,
-            **({"auxiliary": auxiliary} if auxiliary is not None else {}),
+            auxiliary=auxiliary,
         )
     except asyncio.CancelledError:
         if memory_guard.is_critical():
             return JSONResponse({"error": memory_guard.MESSAGE}, status_code=503)
         raise
-    except ProjectError:
+    except (ProjectError, HTTPException):
         raise
     except Exception:
         logging.getLogger(__name__).exception("Unexpected ELI5 explanation failure")
@@ -1840,6 +1845,16 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
     # creating a task. The generation entry point also rechecks direct callers.
     with papers.paper_run_scope(run_id) if run_id is not None else nullcontext():
         await run_in_threadpool(papers.require_publication_fonts, body.path, body.publication_style)
+    registered_budget: ExecutionBudget | None = None
+    if registered is not None:
+        if run_id is None:
+            raise ProjectError("Registered paper reservation is unavailable.")
+        _, browser = registered
+        # Missing trusted funding must fail before any durable reservation,
+        # queue receipt, or provider task. The lifecycle revalidates the cap.
+        registered_budget = await _registered_research_budget(
+            request, browser, body.expected_project_id, body.path, "paper", run_id
+        )
     resume_stopped = False
     if shared:
         assert run_id is not None
@@ -1876,6 +1891,22 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
         resume_stopped = bool(
             previous and previous.get("status") in {"cancelled", "failed", "interrupted", "stopped"}
         )
+        if registered is not None and existing is not None and resume_stopped:
+            from sigma.provider_auxiliary_jobs import validate_paper_continuation_budget
+            from sigma.provider_project_fence import execution_locator
+
+            _, browser = registered
+            assert registered_budget is not None
+            try:
+                validate_paper_continuation_budget(
+                    browser,
+                    body.expected_project_id,
+                    execution_locator(browser, body.path),
+                    run_id,
+                    budget=registered_budget.auxiliary_budget(),
+                )
+            except ProjectError as exc:
+                raise HTTPException(409, "Paper continuation requires reconciliation.") from exc
         reservation = await run_in_threadpool(
             project_collaboration.reserve_execution_run,
             body.path,
@@ -1911,17 +1942,14 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
         if registered is None:
             return await papers.generate(*args, **kwargs)
         registration, browser = registered
-        if run_id is None or reservation is None:
+        if run_id is None or reservation is None or registered_budget is None:
             raise ProjectError("Registered paper reservation is unavailable.")
-        budget = await _registered_research_budget(
-            request, browser, body.expected_project_id, body.path, "paper", run_id
-        )
         async with registration.paper_lifecycle(
             browser,
             project_id=body.expected_project_id,
             project_path=body.path,
             run_id=run_id,
-            budget=budget,
+            budget=registered_budget,
             continue_paper=resume_stopped,
         ) as resolver:
             with (
