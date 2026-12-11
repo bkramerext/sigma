@@ -1,7 +1,10 @@
 """B3 actual paper-stage dispatch over offline B1 adapters."""
 
+import json
+import tempfile
 import unittest
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -10,7 +13,7 @@ import httpx2
 from pydantic import BaseModel
 
 from sigma import paper_inference, papers
-from sigma.inference_adapter import CredentialLease, InferenceBinding
+from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits
 from sigma.inference_vertex import VertexCapability
 from sigma.projects import ProjectError
 
@@ -303,6 +306,84 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ProjectError, "selection unavailable"):
                 await paper_inference.selection_for("other", "/other")
         self.assertIsNone(await paper_inference.selection_for("project", "/project"))
+
+    def test_optional_section_history_cannot_hide_paid_draft(self):
+        from papers_part1 import draft as valid_draft
+
+        draft = valid_draft(ref="project:project").model_dump()
+        attempt = paper_inference.PaperAttempt.from_binding(OPENAI).metadata()
+        work = papers._new_work("a" * 64, "project", "b" * 64, OPENAI.model, OPENAI.effort)
+        work["validated_draft"] = draft
+        work["section_attempts"] = {
+            "1": attempt,
+            "01": attempt,
+            "²": attempt,
+            "9" * 5000: attempt,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "checkpoint.json"
+            file.write_text(json.dumps(work), encoding="utf-8")
+            with (
+                patch("sigma.papers._read_reset_ledger", return_value=None),
+                patch("sigma.papers._work_file", return_value=file),
+            ):
+                recovered = papers._load_work(directory)
+        assert recovered is not None
+        self.assertEqual(recovered["validated_draft"], draft)
+        self.assertEqual(recovered["section_attempts"], {"1": attempt})
+        candidate = dict(recovered)
+        papers._stage_section_attempt(candidate, "1", {})
+        self.assertEqual(candidate["section_attempts"], {})
+        self.assertEqual(recovered["section_attempts"], {"1": attempt})
+
+    async def test_trusted_route_caps_reject_before_claim_and_tighten_deadline(self):
+        authority = AsyncMock()
+        trusted = Limits(0.5, 20_000, 8_000, 100)
+        route = paper_inference.PaperRoute(OPENAI, authority, limits=trusted)
+        resolver = AsyncMock(return_value=route)
+        raw = {
+            "output": [
+                {
+                    "type": "message",
+                    "content": [{"type": "output_text", "text": '{"result":"accepted"}'}],
+                }
+            ]
+        }
+        with (
+            paper_inference.use_route(resolver),
+            patch("sigma.papers.login_activity.require_execution_access"),
+            patch("sigma.paper_inference.dispatch_openai", new_callable=AsyncMock) as dispatch,
+        ):
+            dispatch.return_value = raw
+            with self.assertRaisesRegex(ProjectError, "trusted admission limit"):
+                await papers._provider_structured(
+                    {},
+                    {},
+                    {},
+                    instructions="Review",
+                    schema_name="sigma_fixture_review",
+                    response_model=Answer,
+                    project_id="project",
+                    max_output_tokens=101,
+                )
+            dispatch.assert_not_awaited()
+            authority.resolve.assert_not_awaited()
+            authority.before_dispatch.assert_not_awaited()
+            result, _ = await papers._provider_structured(
+                {},
+                {},
+                {},
+                instructions="Review",
+                schema_name="sigma_fixture_review",
+                response_model=Answer,
+                project_id="project",
+                max_output_tokens=100,
+            )
+            self.assertEqual(result.model_dump(), {"result": "accepted"})
+            dispatch.assert_awaited_once()
+            call = dispatch.await_args
+            assert call is not None
+            self.assertEqual(call.kwargs["limits"], trusted)
 
     async def test_installed_resolver_fails_closed(self):
         resolver = AsyncMock(side_effect=ProjectError("admission denied"))

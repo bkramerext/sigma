@@ -43,6 +43,7 @@ class PaperRoute:
     stream: bool = False
     openai_transport: httpx.AsyncBaseTransport | None = None
     vertex_transport: httpx2.AsyncBaseTransport | None = None
+    limits: Limits | None = None
 
     def configuration(self, previous: Mapping[str, Any]) -> dict[str, Any]:
         return {
@@ -212,6 +213,23 @@ def _wire_model(model: type[BaseModel], schema: dict[str, Any]) -> type[BaseMode
     )
 
 
+def _effective_limits(
+    route: PaperRoute, payload: Mapping[str, Any], timeout_seconds: float, max_response_bytes: int
+) -> Limits:
+    requested = Limits(timeout_seconds, 4_000_000, max_response_bytes, payload["max_output_tokens"])
+    trusted = route.limits
+    if trusted is None:
+        return requested
+    if requested.output_tokens > trusted.output_tokens:
+        raise ProjectError("Paper output bound exceeds trusted admission limit.")
+    return Limits(
+        min(requested.timeout_seconds, trusted.timeout_seconds),
+        min(requested.max_request_bytes, trusted.max_request_bytes),
+        min(requested.max_response_bytes, trusted.max_response_bytes),
+        requested.output_tokens,
+    )
+
+
 async def dispatch(
     route: PaperRoute,
     payload: dict[str, Any],
@@ -226,7 +244,7 @@ async def dispatch(
     binding = route.binding
     if payload["model"] != binding.model or payload["reasoning"]["effort"] != binding.effort:
         raise ProjectError("Paper model binding changed.")
-    limits = Limits(timeout_seconds, 4_000_000, max_response_bytes, payload["max_output_tokens"])
+    limits = _effective_limits(route, payload, timeout_seconds, max_response_bytes)
     observer = _ObserveReceipt(route.authority)
     activity = asyncio.Event()
 

@@ -5436,6 +5436,20 @@ def _validate_editorial_checkpoint(
     return attempts_total
 
 
+def _valid_section_attempts(work: Mapping[str, Any], sections: Mapping[str, Any]) -> dict[str, Any]:
+    attempts = work.get("section_attempts")
+    if not isinstance(attempts, dict):
+        return {}
+    canonical_keys = {str(number) for number in range(1, MAX_LONG_PAPER_SECTIONS + 1)}
+    return {
+        key: attempt
+        for key, attempt in attempts.items()
+        if key in canonical_keys
+        and (key in sections or work.get("validated_draft") is not None)
+        and paper_inference.valid_attempt_metadata(attempt)
+    }
+
+
 def _load_work(path: str) -> dict[str, Any] | None:
     # The reset receipt is authoritative until another Play is accepted;
     # stale disk checkpoints must not resurrect the previous generation.
@@ -5487,6 +5501,8 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "evidence_strategy",
         "one_shot_draft",
         "one_shot_attempt",
+        "plan_attempt",
+        "section_attempts",
         "editorial_restart_draft",
         "editorial_stage_version",
         "editorial_revision",
@@ -5970,6 +5986,12 @@ def _load_work(path: str) -> dict[str, Any] | None:
     ):
         # Optional historical metadata must not hide an otherwise valid paid draft.
         value.pop("one_shot_attempt")
+    if "plan_attempt" in value and not (
+        value.get("plan") and paper_inference.valid_attempt_metadata(value["plan_attempt"])
+    ):
+        value.pop("plan_attempt")
+    if "section_attempts" in value:
+        value["section_attempts"] = _valid_section_attempts(value, sections)
     proofreading = value.get("proofreading")
     if proofreading is not None:
         if (
@@ -7861,6 +7883,8 @@ async def restart_unfinished_step(
             if not isinstance(work.get("plan"), dict):
                 raise ProjectError("Writing plan checkpoint is unavailable.")
             next_work["plan"] = work["plan"]
+            if paper_inference.valid_attempt_metadata(work.get("plan_attempt")):
+                next_work["plan_attempt"] = dict(work["plan_attempt"])
             next_work.update(_planning_provenance(work))
             if isinstance(work.get("visual_selection"), dict):
                 next_work["visual_selection"] = {
@@ -7892,6 +7916,9 @@ async def restart_unfinished_step(
                     next_work[field] = work[field]
             if paper_inference.valid_attempt_metadata(work.get("one_shot_attempt")):
                 next_work["one_shot_attempt"] = dict(work["one_shot_attempt"])
+            # Preserve provenance for retained authored sections, not for a writing rewind.
+            if work.get("section_attempts"):
+                next_work["section_attempts"] = dict(work["section_attempts"])
             next_work["validated_draft"] = work["validated_draft"]
             next_work["validated_warnings"] = list(work.get("validated_warnings", []))
             if isinstance(work.get("visual_selection"), dict):
@@ -12971,6 +12998,18 @@ def _provider_input_text(input_value: Any, schema_name: str, max_input_bytes: in
     return input_text
 
 
+def _stage_section_attempt(
+    candidate: dict[str, Any], section_key: str, usage: Mapping[str, Any]
+) -> None:
+    attempt = usage.get("accepted_attempt")
+    attempts = dict(candidate.get("section_attempts", {}))
+    attempts.pop(section_key, None)
+    if isinstance(attempt, dict) and paper_inference.valid_attempt_metadata(attempt):
+        attempts[section_key] = dict(attempt)
+    if attempts or "section_attempts" in candidate:
+        candidate["section_attempts"] = attempts
+
+
 async def _generate_long_draft(
     package: dict[str, Any],
     binding: Mapping[str, Any],
@@ -13099,6 +13138,7 @@ async def _generate_long_draft(
         max_input_bytes: int,
         legacy: bool = False,
         section_stall_recovery: bool = False,
+        usage_sink: dict[str, Any] | None = None,
     ) -> tuple[BaseModel, str]:
         """Retry only definite pre-generation failures, at most three attempts.
 
@@ -13211,6 +13251,7 @@ async def _generate_long_draft(
                             and schema_name in {"sigma_long_paper_plan", "sigma_long_paper_section"}
                         ),
                         section_stall_recovery=section_stall_recovery,
+                        usage_sink=usage_sink,
                     )
             except TimeoutError as exc:
                 log.warning(
@@ -13737,12 +13778,14 @@ Return the complete plan JSON matching the schema."""
                     "to protect completed paper work."
                 ) from None
             state.pop("plan", None)
+            state.pop("plan_attempt", None)
             state.pop("planning_origin", None)
             state.pop("planning_fallback_reason", None)
             long_plan = None
             save_state(state)
     if long_plan is None:
         used_fallback = False
+        plan_usage: dict[str, Any] = {}
         fallback_reason: str | None = None
         if previous_planning_failed or (
             isinstance(state.get("rewind_origin"), dict)
@@ -13797,6 +13840,7 @@ Return the complete plan JSON matching the schema."""
                     response_model=FastLongPaperPlan if fast_path else LongPaperPlan,
                     max_input_bytes=220_000,
                     legacy=not fast_path,
+                    usage_sink=plan_usage,
                 )
                 validating_plan = True
                 if progress:
@@ -13867,6 +13911,11 @@ Return the complete plan JSON matching the schema."""
             }
         )
         state.pop("planning_fallback_pending", None)
+        state.pop("plan_attempt", None)
+        if not used_fallback and paper_inference.valid_attempt_metadata(
+            plan_usage.get("accepted_attempt")
+        ):
+            state["plan_attempt"] = dict(plan_usage["accepted_attempt"])
         if not used_fallback:
             state.pop("planning_fallback_reason", None)
         save_state(state)
@@ -14176,6 +14225,7 @@ or document markup."""
             section_number in (authorized_recovery_sections or ())
             or section_number == authorized_recovery_section
         ) and any(issue.startswith(stall_issue) for issue in state.get("generation_issues", []))
+        section_usage: dict[str, Any] = {}
         try:
             body, _ = await call_with_safe_retry(
                 section_input,
@@ -14190,6 +14240,7 @@ or document markup."""
                 max_input_bytes=220_000,
                 legacy=not fast_path,
                 section_stall_recovery=stalled_recovery,
+                usage_sink=section_usage,
             )
             raw_section = LongSectionDraft.model_validate(body)
             section_draft = sanitize_section_tables(section, raw_section)
@@ -14247,6 +14298,7 @@ or document markup."""
             "section_drafts": {**saved_sections, section_key: payload},
             "provider_calls": calls,
         }
+        _stage_section_attempt(candidate, section_key, section_usage)
         try:
             save_state(candidate)
         except (OSError, ProjectError) as exc:
@@ -14267,7 +14319,12 @@ or document markup."""
                     ):
                         checkpoint_uncertain = True
                     elif durable["section_drafts"] == candidate["section_drafts"]:
-                        saved_sections[section_key] = payload
+                        if durable.get("section_attempts") != candidate.get("section_attempts"):
+                            checkpoint_uncertain = True
+                        else:
+                            saved_sections[section_key] = payload
+                            if "section_attempts" in candidate:
+                                state["section_attempts"] = candidate["section_attempts"]
                     elif durable["section_drafts"] != saved_sections:
                         checkpoint_uncertain = True
                 except (OSError, ProjectError, ValidationError):
@@ -14280,6 +14337,8 @@ or document markup."""
                 "inspect the checkpoint before authorizing any paid recovery."
             ) from exc
         saved_sections[section_key] = payload
+        if "section_attempts" in candidate:
+            state["section_attempts"] = candidate["section_attempts"]
         state["provider_calls"] = calls
         if "frozen_package_ref" in candidate:
             state["frozen_package_ref"] = candidate["frozen_package_ref"]
@@ -16595,6 +16654,14 @@ def _save_one_shot_attempt(work: dict[str, Any], accepted_attempt: dict[str, str
         work["one_shot_attempt"] = dict(accepted_attempt)
 
 
+def _accepted_authoring_provenance(work: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        key: work[key]
+        for key in ("one_shot_attempt", "plan_attempt", "section_attempts")
+        if work.get(key)
+    }
+
+
 async def _generate_impl(
     path: str,
     expected_binding: str | None = None,
@@ -18089,6 +18156,7 @@ async def _generate_impl(
                 "progress_run_id": run_id,
                 "rewind_origin": work.get("rewind_origin"),
                 **_planning_provenance(work),
+                **_accepted_authoring_provenance(work),
                 "generation_elapsed_seconds": whole_elapsed(),
                 "long_form": long_form,
                 "include_research_details": include_research_details,
