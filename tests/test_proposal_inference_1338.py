@@ -196,9 +196,7 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
             )
             path = view.path
             request_id = str(uuid4())
-            action, reserved = proposals.begin_admitted_inference(
-                path, view.project.id, request_id
-            )
+            action, reserved = proposals.begin_admitted_inference(path, view.project.id, request_id)
             self.assertEqual(action, "run")
             owner = reserved["owner"]
             binding = InferenceBinding(
@@ -222,7 +220,13 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
                 binding, {"access_token": "fixture-vertex-secret"}
             )
             capability = VertexCapability(
-                binding.connection_id, binding.model, "global", "high", "HIGH", (binding.model,), False
+                binding.connection_id,
+                binding.model,
+                "global",
+                "high",
+                "HIGH",
+                (binding.model,),
+                False,
             )
             route = proposals.AdmittedProposalRoute(
                 binding, authority, Limits(5, 200_000, 20_000, 1000), capability
@@ -292,7 +296,9 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(result["inference_status"], "completed")
                 self.assertEqual(result["strategy"]["provenance"]["provider"], "vertex")
-                self.assertEqual(result["strategy"]["provenance"]["inference_request_id"], request_id)
+                self.assertEqual(
+                    result["strategy"]["provenance"]["inference_request_id"], request_id
+                )
                 action, replay = proposals.begin_admitted_inference(
                     path, view.project.id, request_id
                 )
@@ -374,15 +380,15 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
             with (
                 patch.object(proposals, "dispatch_openai", side_effect=adapter),
                 patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
+                self.assertRaisesRegex(ProjectError, "reservation changed or was cancelled"),
             ):
-                with self.assertRaisesRegex(ProjectError, "reservation changed or was cancelled"):
-                    await proposals.generate_proposal(
-                        path,
-                        infer_strategy=True,
-                        request_id=request_id,
-                        inference_owner=owner,
-                        admitted_route=route,
-                    )
+                await proposals.generate_proposal(
+                    path,
+                    infer_strategy=True,
+                    request_id=request_id,
+                    inference_owner=owner,
+                    admitted_route=route,
+                )
             self.assertFalse(inspect_project(path).project.strategies)
             action, record = proposals.begin_admitted_inference(path, view.project.id, request_id)
             self.assertEqual(action, "uncertain")
@@ -471,7 +477,9 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(result["inference_status"], "no_strategy")
                 self.assertIsNone(result["strategy"])
-                action, saved = proposals.begin_admitted_inference(path, view.project.id, request_id)
+                action, saved = proposals.begin_admitted_inference(
+                    path, view.project.id, request_id
+                )
                 self.assertEqual(action, "return")
                 self.assertEqual(saved["status"], "no_strategy")
                 self.assertNotIn("candidate", saved)
@@ -494,7 +502,9 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            view = initialize_project(root / "project.sigma", "Inference project", "Find an approach")
+            view = initialize_project(
+                root / "project.sigma", "Inference project", "Find an approach"
+            )
             path = view.path
             request_id = str(uuid4())
             principal = cloud_auth.Principal(
@@ -525,7 +535,7 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
                         "INSERT INTO shared_collaborators(path,email) VALUES (?,?)",
                         (path, "collaborator@example.org"),
                     )
-                lease = shared.acquire_lease(path, "Strategy inference")
+                lease = shared.acquire_lease(path, "Research session")
                 self.assertIsNotNone(lease)
                 try:
                     with shared.bind_lease(path, lease):

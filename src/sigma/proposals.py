@@ -465,22 +465,25 @@ async def cancel_inference(path: str, project_id: str, request_id: str) -> dict[
                 record["status"] = "cancelled"
             elif status == "dispatched":
                 record["cancel_requested"] = True
-            elif status == "provider_completed" and record.get("mode") == _ADMITTED_MODE:
+            elif (
+                status == "provider_completed"
+                and record.get("mode") == _ADMITTED_MODE
+                and _strategy_for_request(path, request_id) is None
+            ):
                 # The provider may be settled but its candidate is not a
                 # committed strategy yet. A lock-winning cancellation must
                 # prevent a later recovery from accepting that candidate.
-                if _strategy_for_request(path, request_id) is None:
-                    record.update(status="cancelled", cancel_requested=True)
-                    for field in (
-                        "candidate",
-                        "returned_model",
-                        "returned_provider",
-                        "returned_effort",
-                        "context_hash",
-                        "strategy_snapshot",
-                        "project_settings",
-                    ):
-                        record.pop(field, None)
+                record.update(status="cancelled", cancel_requested=True)
+                for field in (
+                    "candidate",
+                    "returned_model",
+                    "returned_provider",
+                    "returned_effort",
+                    "context_hash",
+                    "strategy_snapshot",
+                    "project_settings",
+                ):
+                    record.pop(field, None)
             ledger["requests"][key] = record
             _write_inference_ledger_locked(path, ledger)
     if status == "not_found":
@@ -1290,9 +1293,7 @@ async def generate_proposal(
         if admitted_route is not None:
             if infer_strategy:
                 assert request_id is not None and inference_owner is not None
-                _mark_admitted_dispatched(
-                    path, request_id, inference_owner, admitted_route.binding
-                )
+                _mark_admitted_dispatched(path, request_id, inference_owner, admitted_route.binding)
                 admitted_dispatched = True
             output_text = await _admitted_proposal_text(admitted_route, payload)
             returned_model = admitted_route.binding.model
