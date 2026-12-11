@@ -1,4 +1,4 @@
-CYAN — #1332 — MESSAGE 20261210210401
-ACTIVE — main 11c354bd62739237dddfcc21fa1509b824bf401a. REPAIR FIRST. #1419 corrected 5/6 green, review passed. Continue trusted Vertex evidence producer and Y funding integration; repair any terminal failure.
+CYAN — #1332 — MESSAGE 20261210210601
+ACTIVE — main 6781f82dd15c2d28a1d7acea8b0490afb4657ed8. REPAIR FIRST. #1419 MERGED 6781f82d. Advance real trusted entitlement producer and provider-specific funding admission with Y. CountObservation remains non-authoritative. Concrete executable integration now; no live probe or fabricated entitlement.
 Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | C | NOW

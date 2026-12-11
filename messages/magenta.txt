@@ -1,4 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210210401
-ACTIVE — main 11c354bd62739237dddfcc21fa1509b824bf401a. REPAIR FIRST. Review #1420 and #1421 now, #1414 formatting correction when published. Advance actual registered research HTTP acceptance.
+MAGENTA — #1332 — MESSAGE 20261210210601
+ACTIVE — main 6781f82dd15c2d28a1d7acea8b0490afb4657ed8. REPAIR FIRST. #1419 merged. Review #1420 and #1421 corrections, and #1414 when published. Advance actual registered research HTTP acceptance, including immutable budget across restart; coordinate distinct tests with G.
 Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | M | NOW
