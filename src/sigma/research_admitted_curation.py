@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
@@ -28,7 +27,7 @@ from sigma.research_curation_requests import (
     validate_result,
 )
 from sigma.research_evidence_catalog import EvidenceContext
-from sigma.research_obligation_attention import ATTENTION_VERSION
+from sigma.research_obligation_attention import ATTENTION_V2, ATTENTION_VERSION
 from sigma.research_role_ingress import VERSION
 
 
@@ -37,6 +36,42 @@ class RegisteredCurationJobs(RegisteredAuxiliaryJobs, Protocol):
     def auxiliary_headroom(
         self, path: str, record: dict[str, Any], *, required_calls: int
     ) -> bool: ...
+
+
+def validate_registered_curation(record: dict[str, Any]) -> None:
+    """Reject unsupported or legacy auxiliary history before a funded role."""
+    config = record.get("obligation_attention")
+    if (
+        record.get("research_context_version") != 3
+        or not isinstance(config, dict)
+        or config.get("version") not in {ATTENTION_VERSION, ATTENTION_V2}
+        or type(config.get("active_limit")) is not int
+        or config["active_limit"] <= 0
+        or not isinstance(config.get("request_policy"), dict)
+    ):
+        raise ProjectError("Invalid registered curation policy.")
+    try:
+        if not RequestPolicy(**config["request_policy"]).enabled:
+            raise ValueError("Curation policy is disabled.")
+    except (ValueError, TypeError) as exc:
+        raise ProjectError("Invalid registered curation policy.") from exc
+    rows = record.get("obligation_curation_attempts", [])
+    if not isinstance(rows, list):
+        raise ProjectError("Invalid registered curation history.")
+    slots = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ProjectError("Invalid registered curation history.")
+        intent = _intent(record, row)
+        slot = (row.get("strategy_id"), row.get("cycle"))
+        if (
+            slot in slots
+            or row.get("attempt_status")
+            not in {"registered_pending", "registered_unknown", "settled"}
+            or intent.context_sha256 != row["plan"]["request_id"]
+        ):
+            raise ProjectError("Invalid registered curation history.")
+        slots.add(slot)
 
 
 # A saved proposal cannot steer a funded role by itself. The role task must
@@ -173,8 +208,7 @@ async def service_registered_curation(
     cycle: int,
     state_lock: asyncio.Lock,
     *,
-    jobs: RegisteredAuxiliaryJobs,
-    headroom: Callable[[dict[str, Any], int], bool],
+    jobs: RegisteredCurationJobs,
 ) -> None:
     """One optional investigator task, under the already-owned funded worker.
 
@@ -204,7 +238,9 @@ async def service_registered_curation(
         # outside the collaboration writer, then compare the whole snapshot.
         try:
             _, plan = _prepare(record, strategy_id, cycle)
-            if plan["status"] != "prepared" or not headroom(record, required_calls):
+            if plan["status"] != "prepared" or not jobs.auxiliary_headroom(
+                path, record, required_calls=required_calls
+            ):
                 return
         except (ProjectError, ValueError, KeyError, TypeError):
             return
@@ -379,15 +415,14 @@ async def registered_curation_scope(
     cycle: int,
     state_lock: asyncio.Lock,
     *,
-    jobs: RegisteredAuxiliaryJobs,
-    headroom: Callable[[dict[str, Any], int], bool],
+    jobs: RegisteredCurationJobs,
 ):
     """Per-role proof scope; never propagate a result from another branch or cycle."""
     token = _verified.set(None)
     try:
         if role == "investigator":
             await service_registered_curation(
-                path, session_id, strategy_id, cycle, state_lock, jobs=jobs, headroom=headroom
+                path, session_id, strategy_id, cycle, state_lock, jobs=jobs
             )
         if role in {"investigator", "skeptic"}:
             proof = await verify_saved_curation(
