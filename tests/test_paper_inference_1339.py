@@ -1435,7 +1435,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         from papers_part1 import draft, mock_pdf_inspection
         from test_provider_sponsored_route_1340 import SponsoredRouteTests
 
-        from sigma import cloud_research, paper_scores, project_collaboration
+        from sigma import cloud_research, paper_eli5, paper_scores, project_collaboration
         from sigma.inference_adapter import dispatch_openai
         from sigma.provider_registration import ExecutionBudget
 
@@ -1456,6 +1456,13 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             )
             authored = draft(ref=f"project:{project_id}")
             sends = []
+            explanation = (
+                "## The question\nWhat does the saved evidence establish?\n\n"
+                "## What the research found\nThe saved record contains an objective.\n\n"
+                "## What's cool about it\nThe paper preserves its source.\n\n"
+                "## What we still don't know\nNo formal proof was established.\n\n"
+                "*AI-generated explanation, not an independent check of the research.*"
+            )
 
             async def handler(request):
                 payload = json.loads(request.content)
@@ -1467,14 +1474,17 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                     answer = '{"corrections":[]}'
                 elif stage == "sigma_paper_score_v4":
                     identity = paper_inference.current_automatic_score()
-                    assert identity is not None
-                    self.assertEqual(
-                        (identity.project_id, identity.path, identity.run_id),
-                        (project_id, path, run_id),
-                    )
-                    published = papers.get_paper(path, identity.paper_id)
-                    self.assertEqual(published["pdf_sha256"], identity.pdf_sha256)
+                    if identity is not None:
+                        self.assertEqual(
+                            (identity.project_id, identity.path, identity.run_id),
+                            (project_id, path, run_id),
+                        )
+                        published = papers.get_paper(path, identity.paper_id)
+                        self.assertEqual(published["pdf_sha256"], identity.pdf_sha256)
                     answer = project_judgment().model_dump_json()
+                elif stage == "sigma_paper_eli5_v2":
+                    self.assertIsNone(paper_inference.current_automatic_score())
+                    answer = json.dumps({"markdown": explanation})
                 else:
                     raise AssertionError(stage)
                 return httpx.Response(
@@ -1595,13 +1605,12 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(row["observed_output"], 50)
                 self.assertGreater(row["charged_units"], 0)
             self.assertEqual(
-                record["score"]["provider_attempt"]["attempt_id"],
-                next(
-                    row["attempt_id"]
-                    for row in after
-                    if row["attempt_id"] == record["score"]["provider_attempt"]["attempt_id"]
-                ),
+                len({row["attempt_id"] for row in after}),
+                len(after),
             )
+            score_attempt = record["score"]["provider_attempt"]["attempt_id"]
+            self.assertIn(score_attempt, {row["attempt_id"] for row in after})
+            self.assertNotEqual(score_attempt, before[0]["attempt_id"])
             with cloud_research._transaction() as db:
                 self.assertEqual(
                     db.execute(
@@ -1609,6 +1618,69 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                     ).fetchone()[0],
                     len(after),
                 )
+                self.assertEqual(
+                    db.execute(
+                        "SELECT status FROM jobs WHERE session_id=?", (before[0]["job_id"],)
+                    ).fetchone()[0],
+                    "terminal",
+                )
+            auxiliary = fixture.registration.paper_auxiliary(fixture.browser, budget)
+            paper_id = result["paper_id"]
+            with (
+                patch.object(paper_inference, "dispatch_openai", side_effect=adapter),
+                patch.object(paper_scores, "_context", return_value={"pdf": "fixture"}),
+                mock_pdf_inspection(),
+            ):
+                manual = await paper_scores.score_paper(
+                    path,
+                    paper_id,
+                    fixture.connection,
+                    project_id,
+                    force=True,
+                    auxiliary=auxiliary,
+                )
+                cached_score = await paper_scores.score_paper(
+                    path, paper_id, fixture.connection, project_id, auxiliary=auxiliary
+                )
+                self.assertEqual(manual, cached_score)
+                first = await paper_eli5.explain(
+                    path, paper_id, fixture.connection, project_id, auxiliary=auxiliary
+                )
+                second = await paper_eli5.explain(
+                    path, paper_id, fixture.connection, project_id, auxiliary=auxiliary
+                )
+            self.assertEqual((first, second), (explanation, explanation))
+            self.assertEqual(sends.count("sigma_paper_score_v4"), 2)
+            self.assertEqual(sends.count("sigma_paper_eli5_v2"), 1)
+            self.assertEqual(ledger(), after)
+            with cloud_research._transaction() as db:
+                separate = [
+                    dict(row)
+                    for row in db.execute(
+                        "SELECT a.kind,a.operation_id,a.job_id,p.attempt_id,p.state,p.funding,"
+                        "p.charged_units,j.status FROM admitted_auxiliary_jobs_v1 a "
+                        "JOIN provider_attempts_v1 p ON p.job_id=a.job_id "
+                        "JOIN jobs j ON j.session_id=a.job_id "
+                        "WHERE a.project_id=? AND a.kind IN ('score','eli5')",
+                        (project_id,),
+                    )
+                ]
+            self.assertEqual(len(separate), 2)
+            self.assertEqual({row["kind"] for row in separate}, {"score", "eli5"})
+            self.assertEqual(len({row["operation_id"] for row in separate}), 2)
+            self.assertEqual(len({row["job_id"] for row in separate}), 2)
+            saved = papers._read_one(path, paper_id)
+            expected = {
+                "score": manual["provider_attempt"]["attempt_id"],
+                "eli5": saved["eli5"]["provider_attempt"]["attempt_id"],
+            }
+            for row in separate:
+                self.assertEqual(row["attempt_id"], expected[row["kind"]])
+                self.assertEqual(row["state"], "settled")
+                self.assertEqual(row["funding"], "sponsored")
+                self.assertEqual(row["status"], "terminal")
+                self.assertGreater(row["charged_units"], 0)
+                self.assertNotEqual(row["job_id"], before[0]["job_id"])
         finally:
             fixture.doCleanups()
 
