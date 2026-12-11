@@ -89,12 +89,15 @@ class _Execution:
     session_id: str
     resolver: RouteResolver
     lifecycle: FundedLifecycle | None = None
+    compiler_checkpoint: str | None = None
 
 
 _execution: ContextVar[_Execution | None] = ContextVar("admitted_research_execution", default=None)
 
 
-def require_admitted_session(record: dict[str, Any], path: str) -> _Execution:
+def require_admitted_session(
+    record: dict[str, Any], path: str, *, before_role: bool = False
+) -> _Execution:
     execution = _execution.get()
     if (
         execution is None
@@ -109,7 +112,63 @@ def require_admitted_session(record: dict[str, Any], path: str) -> _Execution:
         and execution.lifecycle is None
     ):
         raise ProjectError("Adaptive research requires a trusted funded lifecycle.")
+    if (record.get("obligation_attention") or {}).get("model_curation_enabled") is True:
+        from sigma.research_admitted_curation import RegisteredCurationJobs
+
+        if not isinstance(execution.lifecycle, RegisteredCurationJobs):
+            raise ProjectError("Registered curation budget authority is unavailable.")
+    if before_role:
+        _require_compiler_checkpoint(record, execution)
     return execution
+
+
+def _require_compiler_checkpoint(record: dict[str, Any], execution: _Execution) -> None:
+    # Pure saved-state comparison: also called inside the physical claim fence.
+    stage = record.get("reference_compilation") or {}
+    if (stage.get("status") in {"pending", "completed"} or execution.compiler_checkpoint) and (
+        stage.get("status") != "completed"
+        or execution.compiler_checkpoint != _compiler_checkpoint_digest(stage)
+    ):
+        raise ProjectError("Registered reference compilation proof is required.")
+
+
+def _compiler_checkpoint_digest(stage: dict[str, Any]) -> str:
+    return hashlib.sha256(
+        json.dumps(stage, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+async def prepare_funded_compilation(path: str, session_id: str) -> bool:
+    """Called by the OS-lock-owning worker after its registered job claim."""
+    from sigma.research_admitted_compiler import (
+        RegisteredAuxiliaryJobs,
+        ensure_registered_compilation,
+    )
+
+    async with rs._session_state_lock(session_id):
+        record = rs._read(path, session_id)
+        execution = require_admitted_session(record, path)
+        if record["status"] in TERMINAL:
+            return False
+        stage = record.get("reference_compilation") or {}
+        if stage.get("status") in {None, "disabled", "not_needed"}:
+            return True
+        jobs = execution.lifecycle
+        if not isinstance(jobs, RegisteredAuxiliaryJobs):
+            raise ProjectError("Registered reference compilation authority is unavailable.")
+    checkpoint = await ensure_registered_compilation(path, session_id, jobs=jobs)
+    if checkpoint is None:
+        return False
+    async with rs._session_state_lock(session_id):
+        latest = rs._read(path, session_id)
+        require_admitted_session(latest, path)
+        if latest["status"] in TERMINAL:
+            return False
+        stage = latest.get("reference_compilation") or {}
+        if stage.get("status") != "completed" or _compiler_checkpoint_digest(stage) != checkpoint:
+            raise ProjectError("Registered reference compilation did not settle.")
+        _execution.set(replace(execution, compiler_checkpoint=checkpoint))
+    return True
 
 
 def adaptive_settlement_reader(
@@ -174,11 +233,15 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
         or record.get("maximum_input_tokens_per_session") is not None
         or record.get("pending_source_material")
         or settings.get("unlimited_turns")
-        or attention.get("model_curation_enabled")
-        or compiler.get("status") not in {None, "disabled", "not_needed", "completed"}
+        or attention.get("model_curation_enabled") not in {None, False, True}
+        or compiler.get("status") not in {None, "disabled", "not_needed", "pending", "completed"}
         or rs.rq_bounded_admission.KEY in record
     ):
         raise ProjectError("This research configuration requires its existing execution path.")
+    if attention.get("model_curation_enabled") is True:
+        from sigma.research_admitted_curation import validate_registered_curation
+
+        validate_registered_curation(record)
     ingress.frozen_optimization_config(record)
     adaptive = record.get("iteration_policy_version") == rs.ADAPTIVE_POLICY_VERSION
     if adaptive:
@@ -198,6 +261,18 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
             raise ProjectError("Invalid registered adaptive research policy.") from exc
     elif record.get("adaptive_schedule_version") is not None:
         raise ProjectError("Adaptive scheduling requires the registered adaptive policy.")
+    if compiler.get("status") == "pending":
+        from sigma.research_reference_compiler import VERSION as COMPILER_VERSION
+
+        if (
+            compiler.get("version") != COMPILER_VERSION
+            or compiler.get("attempts")
+            or compiler.get("admitted_attempt_id")
+            or compiler.get("admitted_task_id")
+            or record.get("steps")
+            or record.get("supervisor_reviews")
+        ):
+            raise ProjectError("Reference compilation requires a fresh pending checkpoint.")
     if context_version == 3:
         if record.get("scheduler_version") != 2 or (
             record.get("uploaded_project_evidence")
@@ -205,7 +280,7 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
         ):
             raise ProjectError("Paired research requires settled source and scheduler checkpoints.")
         reason = rs._strict_compilation_block_reason(record)
-        if reason:
+        if reason and compiler.get("status") != "pending":
             raise ProjectError(reason)
         frozen = record.get("research_method_sources")
         if (
@@ -794,6 +869,16 @@ def require_saved_role_intent(identity: RoleIdentity, binding: InferenceBinding)
     if expected is None or expected[0] != identity:
         raise ProjectError("Research attempt has no current semantic intent.")
     record = rs._read(identity.path, identity.session_id)
+    execution = _execution.get()
+    if execution is None or (execution.path, execution.session_id) != (
+        identity.path,
+        identity.session_id,
+    ):
+        raise ProjectError("Research attempt has no current execution authority.")
+    _require_compiler_checkpoint(record, execution)
+    from sigma.research_admitted_curation import require_current_curation_proof
+
+    require_current_curation_proof(record)
     if (
         binding.project != identity.project_id
         or binding.operation_id != identity.session_id
@@ -857,7 +942,7 @@ class _SchedulerAuthority:
         # Never hold this lock across provider I/O or credential resolution.
         async with self.state_lock:
             record = rs._read(self.identity.path, self.identity.session_id)
-            require_admitted_session(record, self.identity.path)
+            require_admitted_session(record, self.identity.path, before_role=True)
             running = (
                 _running_supervisor(record, self.identity, self.checkpoint)
                 if self.identity.role == "supervisor"
@@ -957,7 +1042,7 @@ async def admitted_supervisor_call(
         async with state_lock:
             with project_write_lock(path):
                 record = rs._read(path, session_id)
-                execution = require_admitted_session(record, path)
+                execution = require_admitted_session(record, path, before_role=True)
                 if not _supervisor_slot_ready(record, strategy_id, cycle):
                     return
                 if rs._stop_advisory_requested(record, path):
@@ -984,7 +1069,7 @@ async def admitted_supervisor_call(
         async with state_lock:
             with project_write_lock(path):
                 record = rs._read(path, session_id)
-                require_admitted_session(record, path)
+                require_admitted_session(record, path, before_role=True)
                 if (
                     not _supervisor_slot_ready(record, strategy_id, cycle)
                     or rs._stop_advisory_requested(record, path)
@@ -1173,9 +1258,33 @@ async def admitted_role_call(
     if role == "skeptic":
         await rs._complete_pending_python(session_id, path, strategy_id, cycle, state_lock)
     async with rs._portfolio_global_gate(session_id):
-        accepted = await _admitted_role_with_capacity(
-            session_id, path, strategy_id, role, cycle, state_lock, tools
-        )
+        record = rs._read(path, session_id)
+        execution = require_admitted_session(record, path, before_role=True)
+        if (record.get("obligation_attention") or {}).get("model_curation_enabled") is True:
+            from sigma.research_admitted_curation import (
+                RegisteredCurationJobs,
+                registered_curation_scope,
+            )
+
+            jobs = execution.lifecycle
+            if not isinstance(jobs, RegisteredCurationJobs):
+                raise ProjectError("Registered curation budget authority is unavailable.")
+            async with registered_curation_scope(
+                path,
+                session_id,
+                strategy_id,
+                role,
+                cycle,
+                state_lock,
+                jobs=jobs,
+            ):
+                accepted = await _admitted_role_with_capacity(
+                    session_id, path, strategy_id, role, cycle, state_lock, tools
+                )
+        else:
+            accepted = await _admitted_role_with_capacity(
+                session_id, path, strategy_id, role, cycle, state_lock, tools
+            )
     if accepted and role == "investigator":
         await rs._complete_pending_python(session_id, path, strategy_id, cycle, state_lock)
     return accepted
@@ -1194,7 +1303,7 @@ async def _admitted_role_with_capacity(
     async with state_lock:
         with project_write_lock(path):
             record = rs._read(path, session_id)
-            execution = require_admitted_session(record, path)
+            execution = require_admitted_session(record, path, before_role=True)
             branch = _branch(record, strategy_id)
             if rs._call_timeout_seconds(record) <= 0 and record["status"] not in TERMINAL:
                 branch.update(
@@ -1224,7 +1333,7 @@ async def _admitted_role_with_capacity(
         # project lock used by Stop/Pause; no await inside the transaction.
         with project_write_lock(path):
             record = rs._read(path, session_id)
-            require_admitted_session(record, path)
+            require_admitted_session(record, path, before_role=True)
             branch = _branch(record, strategy_id)
             if not _slot_ready(record, branch, role, cycle):
                 return False
