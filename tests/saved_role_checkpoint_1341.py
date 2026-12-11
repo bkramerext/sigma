@@ -1377,7 +1377,6 @@ class RegisteredResearchHTTPAcceptance(SponsoredRouteTests):
                         task.cancel()
                         await asyncio.gather(task, return_exceptions=True)
 
-
     async def _verify_registered_http_restart_budget(self, *, pre_first_call: bool):
         from sigma import api
 
@@ -1419,8 +1418,9 @@ class RegisteredResearchHTTPAcceptance(SponsoredRouteTests):
                 return await resolve(identity)
 
             return gated
+
         key = str(uuid4())
-        app = FastAPI()
+        app = FastAPI(exception_handlers=api.app.exception_handlers)
         app.router.routes.extend(api.app.router.routes)
         app.state.provider_registration = self.registration
         app.state.provider_registration_enabled = True
@@ -1510,11 +1510,9 @@ class RegisteredResearchHTTPAcceptance(SponsoredRouteTests):
                             return {
                                 table: [
                                     tuple(row)
-                                    for row in db.execute(
-                                        f"SELECT * FROM {table} ORDER BY rowid"
-                                    )
+                                    for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")
                                 ]
-                                for table in ("jobs", "calls", "provider_attempts_v1")
+                                for table in ("jobs", "calls", "provider_attempts_v1", "provider_job_caps_v1")
                                 if db.execute(
                                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                                     (table,),
@@ -1529,10 +1527,9 @@ class RegisteredResearchHTTPAcceptance(SponsoredRouteTests):
                         replace(budget, cost_scope="all_provider"),
                     ):
                         selected_budget = altered
-                        denied = await client.post(
-                            control, json={"path": path, "action": "resume"}
-                        )
-                        assert denied.status_code in {400, 409, 503}, denied.text
+                        denied = await client.post(control, json={"path": path, "action": "resume"})
+                        assert denied.status_code == 400, denied.text
+                        assert "Existing research budget changed" in denied.json()["error"]
                         assert rs._read(path, run_id) == before
                         assert run_id not in rs._tasks
                         assert len(sends) == accepted
@@ -1540,9 +1537,7 @@ class RegisteredResearchHTTPAcceptance(SponsoredRouteTests):
 
                     selected_budget = budget
                     resumed = True
-                    response = await client.post(
-                        control, json={"path": path, "action": "resume"}
-                    )
+                    response = await client.post(control, json={"path": path, "action": "resume"})
                     assert response.status_code == 200, response.text
                     task = rs._tasks[run_id]
                     await asyncio.wait_for(task, timeout=30)
