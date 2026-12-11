@@ -1188,6 +1188,12 @@ def test_tex_proofreader_three_passes_with_early_convergence() -> None:
         async def provider(_payload, *_args, **_kwargs):
             nonlocal calls
             calls += 1
+            _kwargs["usage_sink"]["accepted_attempt"] = {
+                "provider": "vertex" if calls % 2 else "openai",
+                "model": "fixture",
+                "effort": "high",
+                "attempt_id": f"proofread-{calls}",
+            }
             corrections = []
             if calls <= 2:
                 symbol = "alpha" if calls == 1 else "beta"
@@ -1226,9 +1232,21 @@ def test_tex_proofreader_three_passes_with_early_convergence() -> None:
         assert checkpoint["status"] == "complete"
         assert r"$\alpha+\beta=3$" in result
         assert calls == 3
+        durable = papers._load_work(str(path))
+        assert durable is not None
+        receipts = durable["proofreading_completed_attempts"]
+        assert set(receipts) == {"1", "2", "3"}
+        assert [receipts[str(i)]["provider"] for i in range(1, 4)] == [
+            "vertex",
+            "openai",
+            "vertex",
+        ]
+        state.clear()
+        state.update(durable)
         again, _ = asyncio.run(run())
         assert again == result
         assert calls == 3
+        assert state["proofreading_completed_attempts"] == receipts
 
 
 def _assert_proofreading_resume_after_revised_pass(legacy_revision: int) -> None:
