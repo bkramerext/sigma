@@ -10,6 +10,7 @@ No ambient API key fallback and no external requests inside lifecycle locks.
 from __future__ import annotations
 
 import hmac
+import json
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, nullcontext
@@ -165,6 +166,7 @@ class OpenAIAttemptAuthority:
         preference_fence: ProjectFence = nullcontext,
         selection_fence: SelectionFence | None = None,
         require_competing_vertex_vault: bool = False,
+        allow_bounded_direct_personal: bool = False,
     ) -> None:
         self.browser = browser
         self.policy = policy
@@ -172,6 +174,7 @@ class OpenAIAttemptAuthority:
         self.preference_fence = preference_fence
         self.selection_fence = selection_fence
         self.require_competing_vertex_vault = require_competing_vertex_vault
+        self.allow_bounded_direct_personal = allow_bounded_direct_personal
 
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         workspace = _verified_workspace(self.browser)
@@ -187,9 +190,21 @@ class OpenAIAttemptAuthority:
             context = await cloud_personal.auth_context(workspace.subject_hash)
             if context.get("transport") == "personal_worker":
                 raise ProjectError("Personal worker atomic admission is not available.")
-            # Direct legacy ChatGPT transport still requires B1 wire parity;
-            # the canonical adapter currently targets /v1/responses.
-            raise ProjectError("Direct ChatGPT plan transport awaits adapter parity.")
+            if (
+                not self.allow_bounded_direct_personal
+                or binding.effective_openai_mode() != "chatgpt"
+                or context["mode"] != "chatgpt"
+                or context["status"] != "connected"
+            ):
+                raise ProjectError("Direct ChatGPT plan transport awaits adapter parity.")
+            # Resolve from the same exact local account store used by disconnect.
+            # Do not expose this detached authority via the registered router yet.
+            async with credential_fence(self.browser, kind) as fresh:
+                if context_scope(self.browser, kind, context) != context_scope(
+                    self.browser, kind, fresh
+                ):
+                    raise ProjectError("Personal ChatGPT authorization changed.")
+                context = fresh
         if not _matches(binding, context_scope(self.browser, kind, context)):
             raise ProjectError("Provider credential binding changed.")
         return CredentialLease(
@@ -204,9 +219,27 @@ class OpenAIAttemptAuthority:
         if lease.binding != binding:
             raise ProjectError("Provider credential binding changed.")
         kind = _kind(binding)
-        if (
-            kind != "chatgpt_sponsored"
-            or binding.effective_openai_mode() != "api_key"
+        if kind == "chatgpt":
+            if not self.allow_bounded_direct_personal or binding.effective_openai_mode() != "chatgpt":
+                raise ProjectError("Selected plan transport awaits adapter parity.")
+            # Do not trust a caller's declared output limit without inspecting
+            # the exact frozen native request body before acquiring any lock.
+            try:
+                payload = json.loads(wire.body)
+            except (ValueError, UnicodeError):
+                raise ProjectError("Invalid bounded Personal request.") from None
+            if (
+                not isinstance(payload, dict)
+                or payload.get("model") != binding.model
+                or payload.get("store") is not False
+                or payload.get("stream") is not True
+                or type(payload.get("max_output_tokens")) is not int
+                or payload["max_output_tokens"] != wire.output_limit
+                or payload.get("reasoning") != {"effort": binding.effort}
+            ):
+                raise ProjectError("Invalid bounded Personal request.")
+        elif (
+            binding.effective_openai_mode() != "api_key"
             or cloud_sponsor.inference_provider() != "api_key"
         ):
             raise ProjectError("Selected plan transport awaits adapter parity.")
