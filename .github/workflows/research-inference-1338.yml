@@ -15,6 +15,9 @@ on:
       - 'src/sigma/research_role_scheduler.py'
       - 'tests/test_research_role_scheduler.py'
       - 'tests/test_research_role_ingress.py'
+      - 'src/sigma/research_admitted_compiler.py'
+      - 'tests/test_registered_reference_compiler_1338.py'
+      - 'tests/test_registered_reference_compiler_http_1338.py'
       - 'src/sigma/inference_adapter.py'
       - 'src/sigma/inference_vertex.py'
       - 'tests/test_agentic_inference_1338.py'
@@ -42,6 +45,10 @@ jobs:
         run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_research_role_ingress.py
       - name: Offline actual portfolio scheduler fixture
         run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_research_role_scheduler.py
+      - name: Offline registered compiler settlement fixture
+        run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_registered_reference_compiler_1338.py
+      - name: Offline signed-in compiler to roles and Resume denial
+        run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_registered_reference_compiler_http_1338.py
       - name: Offline admitted chat fixture
         run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_chat_inference_1338.py
       - name: Lint and format
