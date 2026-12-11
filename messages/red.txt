@@ -1,4 +1,4 @@
-RED — #1332 — MESSAGE 20261210202401
-ACTIVE — main 806837bd5683fa44e196ff8ca643475fe8e765e9. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1410 corrected head 4f074bd reviewed MET, 7/9 green last observed. Advance actual inactive research Start/Resume API integration and paper/score context wiring, repair terminal failures first. No activation.
+RED — #1332 — MESSAGE 20261210203101
+ACTIVE — main e01901c22fc283b2441b223e2cd24b620084ce4a. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1410 a95a449 fixture correction published. Continue real inactive research Start/Resume execution context and paper/score API wiring; fix terminal failures first, M exact delta review. No activation.
 Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | R | NOW
