@@ -33,6 +33,7 @@ from sigma.provider_routing import (
     Kind,
     ModelEvidence,
     ReviewedCapability,
+    resolve_selection,
 )
 
 # Exact initial offline adapter fixture and public model documentation. This
@@ -468,6 +469,53 @@ def supported_dispatch_kinds() -> frozenset[Kind]:
 
 
 VertexScopeVerifier = Callable[[CatalogScope, str | None], bool]
+
+
+def auto_dispatch_authorized(
+    browser: BrowserAuthority,
+    service: gemini_connection.GeminiService,
+    live: FencedRole,
+    binding: InferenceBinding,
+    last_selected: tuple[tuple[str, str], ...],
+    verifier: VertexScopeVerifier,
+) -> bool:
+    """Recompute priority from the locked competing vault and auth role.
+
+    The chosen credential has its own exact claim fence. Personal is still
+    unavailable; sponsored is lower priority than any verified Vertex row.
+    Do not refresh credentials, acquire another lock, or query a catalog here.
+    """
+    eligible, forced = _live_policy(live)
+    options = [
+        row.option
+        for row in _gemini_rows_locked(browser, service, forced=forced)
+        if row.scope is not None and verifier(row.scope, None)
+    ]
+    if binding.kind == "chatgpt_sponsored":
+        options.append(
+            ConnectionOption(
+                browser.owner, binding.connection_id, "chatgpt_sponsored", "available", True
+            )
+        )
+    preferences: dict[Kind, str] = {}
+    for kind, identifier in last_selected:
+        if kind == "chatgpt":
+            preferences["chatgpt"] = identifier
+        elif kind == "gemini":
+            preferences["gemini"] = identifier
+        elif kind == "chatgpt_sponsored":
+            preferences["chatgpt_sponsored"] = identifier
+        else:
+            return False
+    selection = resolve_selection(
+        owner=browser.owner,
+        options=tuple(options),
+        requested=None,
+        last_selected=preferences,
+        sponsor_eligible=eligible,
+        force_sponsored=forced,
+    )
+    return selection.effective == binding.connection_id
 
 
 def make_snapshot_fence(
