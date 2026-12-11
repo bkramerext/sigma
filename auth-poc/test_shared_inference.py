@@ -140,6 +140,17 @@ async def verify() -> None:
             assert result["response"]["model"] == MODEL
             assert len(upstream_calls) == 1
 
+            duplicate = await client.post("/v1/response", json=payload(), headers=headers(A))
+            assert duplicate.status_code == 409, duplicate.text
+            assert len(upstream_calls) == 1
+            # The same ID cannot bypass the fence by changing the wire or
+            # dropping the cap. Existing legacy requests still accept new IDs.
+            changed = payload()
+            del changed["payload"]["max_output_tokens"]
+            duplicate = await client.post("/v1/response", json=changed, headers=headers(A))
+            assert duplicate.status_code == 409, duplicate.text
+            assert len(upstream_calls) == 1
+
             wrong_scope = await client.post(
                 "/v1/response", json=payload(), headers=headers(B)
             )
@@ -172,15 +183,28 @@ async def verify() -> None:
             assert len(upstream_calls) == 1
 
             rotated = True
-            denied = await client.post("/v1/response", json=payload(), headers=headers(A))
+            denied = await client.post(
+                "/v1/response", json={**payload(), "request_id": "a" * 32}, headers=headers(A)
+            )
             assert denied.status_code == 409, denied.text
             assert len(upstream_calls) == 1
 
             rotated = False
             for expiry_override in (float("nan"), float("inf"), float("-inf"), True, False, 0):
-                denied = await client.post("/v1/response", json=payload(), headers=headers(A))
+                denied = await client.post(
+                    "/v1/response", json={**payload(), "request_id": "a" * 32}, headers=headers(A)
+                )
                 assert denied.status_code == 409, denied.text
                 assert len(upstream_calls) == 1
+
+            expiry_override = None
+            same = {**payload(), "request_id": "b" * 32}
+            replies = await asyncio.gather(
+                client.post("/v1/response", json=same, headers=headers(A)),
+                client.post("/v1/response", json=same, headers=headers(A)),
+            )
+            assert sorted(reply.status_code for reply in replies) == [200, 409]
+            assert len(upstream_calls) == 2
 
     print("PASS scoped Personal model RPC, provider endpoint, no cross-user fallback")
 

@@ -384,6 +384,30 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             BINDING, AttemptReceipt("terminal", openai_usage(RAW), 200), ANY
         )
 
+    async def test_over_cap_terminal_settles_actual_usage_without_acceptance(self):
+        payload = {**PAYLOAD, "max_output_tokens": 3}
+        prepared = prepare_openai(BINDING, payload, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+        observed = []
+
+        async def handle(request):
+            self.assertEqual(json.loads(request.content)["max_output_tokens"], 3)
+            return httpx.Response(200, json=RAW)
+
+        with self.assertRaisesRegex(ProjectError, "exceeded the requested output bound"):
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+                on_observation=observed.append,
+            )
+        authority.finish.assert_awaited_once_with(
+            BINDING, AttemptReceipt("terminal", openai_usage(RAW), 200), ANY
+        )
+        self.assertEqual(observed[0].receipt.usage.output_tokens, 5)
+
     async def test_ambiguous_loss(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
         authority = AsyncMock()
