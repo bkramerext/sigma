@@ -347,11 +347,23 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                 with project_write_lock(path):
                     scheduler.require_saved_role_intent(identity, wire.binding)
                     saved = rs._read(path, session_id)
+                    checkpoint = saved["steps"][-1]["semantic_checkpoint"]
+                    original = checkpoint["sha256"]
+                    checkpoint["sha256"] = "0" * 64
+                    rs._save(path, saved)
+                    with self.assertRaisesRegex(ProjectError, "before durable intent"):
+                        scheduler.require_saved_role_intent(identity, wire.binding)
+                    checkpoint["sha256"] = original
+                    rs._save(path, saved)
+                    scheduler.require_saved_role_intent(identity, wire.binding)
                     saved["status"] = "stopped"
                     saved["stopped_at"] = rs._now()
                     rs._save(path, saved)
-                with self.assertRaisesRegex(ProjectError, "before durable intent"):
-                    scheduler.require_saved_role_intent(identity, wire.binding)
+                from sigma.projects import project_read_lock
+
+                with project_read_lock(path):
+                    with self.assertRaisesRegex(ProjectError, "before durable intent"):
+                        scheduler.require_saved_role_intent(identity, wire.binding)
                 raise ProjectError("Research attempt changed before durable intent.")
 
             authority.before_dispatch.side_effect = claim
