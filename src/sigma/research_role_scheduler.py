@@ -147,8 +147,11 @@ async def run_admitted_portfolio(
             record = rs._read(path, session_id)
             require_admitted_session(record, path)
             existing = rs._tasks.get(session_id)
-            if existing is not None and not existing.done():
+            if existing is not None and existing is not task and not existing.done():
                 raise ProjectError("Research worker already owns this session.")
+            if existing is task and record["status"] in TERMINAL:
+                # Stop may win between public task registration and execution.
+                return
             if record["status"] not in {"queued", "running"} or any(
                 step.get("status") != "completed" for step in record["steps"]
             ):
@@ -158,7 +161,150 @@ async def run_admitted_portfolio(
     finally:
         if rs._tasks.get(session_id) is task:
             rs._tasks.pop(session_id, None)
+            rs._control.pop(session_id, None)
         _execution.reset(token)
+
+
+async def _launch_owned_worker(
+    path: str, session_id: str, resolver: RouteResolver, lifecycle: FundedLifecycle
+) -> dict[str, Any]:
+    """Register the worker before yielding; a viewer never owns execution."""
+    from sigma import project_collaboration
+
+    async with rs._session_state_lock(session_id):
+        record = rs._read(path, session_id)
+        project_collaboration.require_execution_operator(
+            path, "session", session_id, "Research session"
+        )
+        if record.get("inference_admission_version") != ingress.VERSION:
+            raise ProjectError("Admitted research checkpoint is required.")
+        existing = rs._tasks.get(session_id)
+        if existing is not None and not existing.done():
+            return rs._public(record)
+        if record["status"] in TERMINAL:
+            return rs._public(record)
+        if record["status"] != "queued" or any(
+            step.get("status") != "completed" for step in record["steps"]
+        ):
+            raise ProjectError("Research restart requires explicit attempt reconciliation.")
+        validate_admitted_configuration(record, path)
+        # Shared research uses its existing renewable, project-scoped lease.
+        # Capture the token in the actual worker context, never in a viewer.
+        lease = project_collaboration.acquire_lease(path, "Research session")
+        try:
+            with project_collaboration.bind_lease(path, lease):
+                task = asyncio.create_task(
+                    run_admitted_portfolio(path, session_id, resolver, lifecycle=lifecycle)
+                )
+        except BaseException:
+            project_collaboration.release_lease(path, lease)
+            raise
+        rs._tasks[session_id] = task
+        rs._control[session_id] = asyncio.Event()
+        project_collaboration.watch_lease(path, lease, task)
+
+        def finished(done: asyncio.Task[None]) -> None:
+            # Also handles cancellation before the coroutine's first instruction.
+            # Release the exact token before another local Resume can acquire
+            # a fresh lease. The renewal monitor may also release it; token-
+            # scoped deletion is idempotent and cannot remove a new lease.
+            try:
+                project_collaboration.release_lease(path, lease)
+            finally:
+                if rs._tasks.get(session_id) is done:
+                    rs._tasks.pop(session_id, None)
+                    rs._control.pop(session_id, None)
+            if not done.cancelled() and done.exception() is not None:
+                rs.logging.getLogger("sigma.lifecycle").warning(
+                    "session.admitted_worker_failed session_id=%s error_type=%s",
+                    session_id,
+                    type(done.exception()).__name__,
+                )
+
+        task.add_done_callback(finished)
+        return rs._public(record)
+
+
+async def start_admitted_session(
+    path: str,
+    strategy_id: str,
+    idempotency_key: str,
+    expected_project_id: str,
+    expected_binding: str,
+    *,
+    selection: AdmittedSelection,
+    resolver: RouteResolver,
+    lifecycle: FundedLifecycle,
+    expected_limits: dict[str, Any] | None = None,
+    strategy_ids: list[str] | None = None,
+    continue_using_saved_type_settings: bool = False,
+    browser_presence_required: bool = False,
+    session_settings: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Trusted server admission plus exactly one owned asynchronous worker.
+
+    Selection, resolver and funded lifecycle are supplied by registration, never
+    by a browser DTO. The durable queued record is returned without waiting for
+    research completion; retrying the same idempotency key cannot duplicate it.
+    """
+    if lifecycle is None:
+        raise ProjectError("Admitted research requires a trusted job lifecycle.")
+    if selection.connection_id != expected_binding:
+        raise ProjectError("AI account or billing mode changed before admission.")
+    started = await rs.start_session(
+        path,
+        strategy_id,
+        idempotency_key,
+        expected_project_id,
+        expected_binding,
+        expected_limits,
+        strategy_ids,
+        continue_using_saved_type_settings,
+        browser_presence_required,
+        session_settings,
+        _admitted_selection=selection,
+    )
+    canonical = inspect_project(path).path
+    return await _launch_owned_worker(canonical, started["id"], resolver, lifecycle)
+
+
+async def control_admitted_session(
+    path: str,
+    session_id: str,
+    action: str,
+    *,
+    resolver: RouteResolver | None = None,
+    lifecycle: FundedLifecycle | None = None,
+    additional_calls: int = 0,
+    browser_presence_required: bool = False,
+    acknowledge_only: bool = False,
+) -> dict[str, Any]:
+    """Control the actual owned worker; never resume with archived authority."""
+    from sigma import project_collaboration
+
+    path = inspect_project(path).path
+    project_collaboration.require_execution_operator(
+        path, "session", session_id, "Research session"
+    )
+    if rs._read(path, session_id).get("inference_admission_version") != ingress.VERSION:
+        raise ProjectError("Admitted research checkpoint is required.")
+    if type(additional_calls) is not int or additional_calls:
+        raise ProjectError("Admitted research cannot extend an unreconciled call budget.")
+    if type(browser_presence_required) is not bool or type(acknowledge_only) is not bool:
+        raise ProjectError("Research control flags must be boolean.")
+    if action in {"stop", "pause"}:
+        # A separately authenticated control request may borrow only its own
+        # active execution lease; creator authorization was checked above.
+        with project_collaboration.bind_session_control_lease(path, "Research session"):
+            return await rs.control_session(
+                path, session_id, action, acknowledge_only=acknowledge_only
+            )
+    if action != "resume" or resolver is None or lifecycle is None:
+        raise ProjectError("Resume requires fresh admitted research execution authority.")
+    await prepare_admitted_resume(
+        path, session_id, browser_presence_required=browser_presence_required
+    )
+    return await _launch_owned_worker(path, session_id, resolver, lifecycle)
 
 
 async def claim_funded_execution(path: str, session_id: str) -> bool:
@@ -228,7 +374,9 @@ def finish_funded_execution(path: str, session_id: str) -> None:
         execution.lifecycle.finish(path, record)
 
 
-async def prepare_admitted_resume(path: str, session_id: str) -> dict[str, Any]:
+async def prepare_admitted_resume(
+    path: str, session_id: str, *, browser_presence_required: bool = False
+) -> dict[str, Any]:
     """Queue a clean stopped checkpoint without resolving historical credentials.
 
     Server-only: the caller must subsequently establish a fresh trusted job and
@@ -265,6 +413,8 @@ async def prepare_admitted_resume(path: str, session_id: str) -> dict[str, Any]:
                 for branch in record["strategy_runs"]
             ):
                 raise ProjectError("No resumable research strategy remains.")
+            if browser_presence_required:
+                record["browser_presence_required"] = True
             if record.get("browser_presence_required") and (
                 not rs.research_preferences.allow_unattended_background_execution()
                 and not rs.research_presence.has_live_viewer(path)

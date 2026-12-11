@@ -70,6 +70,108 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(started["id"], rs._tasks)
         return path, started["id"]
 
+    async def test_public_admitted_start_and_control_own_one_worker(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        view, strategy, credential, config = await setup(Path(directory.name) / "fixture.sigma")
+        path = view.path
+        rs.save_limits(path, {**rs.DEFAULT_LIMITS, "research_rounds": 2, "model_calls": 4})
+        selection = scheduler.AdmittedSelection(
+            credential["identity"], config["model"], config["reasoning_effort"]
+        )
+        resolver = AsyncMock()
+        lifecycle = Mock(spec=scheduler.FundedLifecycle)
+        entered = asyncio.Event()
+        owners = []
+
+        async def worker(session_id, project_path):
+            self.assertEqual(project_path, path)
+            self.assertIs(rs._tasks[session_id], asyncio.current_task())
+            self.assertIn(session_id, rs._control)
+            owners.append(asyncio.current_task())
+            entered.set()
+            await asyncio.Event().wait()
+
+        with (
+            patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
+            patch.object(rs, "configuration", side_effect=AssertionError("Legacy model")),
+            patch.object(rs, "_worker", side_effect=worker),
+            patch.object(
+                OptimizationConfig,
+                "for_new_session",
+                return_value=OptimizationConfig(),
+            ),
+        ):
+            key = str(uuid4())
+            started = await scheduler.start_admitted_session(
+                path,
+                strategy.id,
+                key,
+                view.project.id,
+                credential["identity"],
+                selection=selection,
+                resolver=resolver,
+                lifecycle=lifecycle,
+            )
+            session_id = started["id"]
+            try:
+                first = rs._tasks[session_id]
+                await asyncio.wait_for(entered.wait(), timeout=5)
+                repeated = await scheduler.start_admitted_session(
+                    path,
+                    strategy.id,
+                    key,
+                    view.project.id,
+                    credential["identity"],
+                    selection=selection,
+                    resolver=resolver,
+                    lifecycle=lifecycle,
+                )
+                self.assertEqual(repeated["id"], session_id)
+                self.assertIs(rs._tasks[session_id], first)
+                self.assertEqual(owners, [first])
+                paused = await scheduler.control_admitted_session(path, session_id, "pause")
+                self.assertEqual(paused["status"], "paused")
+                self.assertTrue(first.done())
+                self.assertNotIn(session_id, rs._tasks)
+                with self.assertRaisesRegex(ProjectError, "fresh admitted"):
+                    await scheduler.control_admitted_session(path, session_id, "resume")
+                entered.clear()
+                resumed = await scheduler.control_admitted_session(
+                    path, session_id, "resume", resolver=resolver, lifecycle=lifecycle
+                )
+                self.assertEqual(resumed["status"], "queued")
+                second = rs._tasks[session_id]
+                self.assertIsNot(first, second)
+                await asyncio.wait_for(entered.wait(), timeout=5)
+                stopped = await scheduler.control_admitted_session(path, session_id, "stop")
+                self.assertEqual(stopped["status"], "stopped")
+                self.assertTrue(second.done())
+                self.assertEqual(owners, [first, second])
+                self.assertNotIn(session_id, rs._tasks)
+                self.assertNotIn(session_id, rs._control)
+                resolver.assert_not_awaited()
+            finally:
+                task = rs._tasks.get(session_id)
+                if task is not None:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+    async def test_public_launch_stop_before_coroutine_starts(self):
+        path, session_id = await self._start_fixture()
+        resolver = AsyncMock()
+        lifecycle = Mock(spec=scheduler.FundedLifecycle)
+        with patch.object(rs, "_worker", new_callable=AsyncMock) as worker:
+            await scheduler._launch_owned_worker(path, session_id, resolver, lifecycle)
+            task = rs._tasks[session_id]
+            stopped = await scheduler.control_admitted_session(path, session_id, "stop")
+            self.assertEqual(stopped["status"], "stopped")
+            self.assertTrue(task.done())
+            self.assertNotIn(session_id, rs._tasks)
+            self.assertNotIn(session_id, rs._control)
+            worker.assert_not_awaited()
+            resolver.assert_not_awaited()
+
     async def test_clean_resume_preserves_budget_and_requires_fresh_authority(self):
         path, session_id = await self._start_fixture()
         stopped = await rs.control_session(path, session_id, "stop")
