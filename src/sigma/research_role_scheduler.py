@@ -30,6 +30,8 @@ from sigma.inference_adapter import (
     WireAdmission,
 )
 from sigma.projects import ProjectError, inspect_project, project_write_lock
+from sigma.research_iteration import CONTRACT_VERSION, LEGACY_VERSION, Scope
+from sigma.research_iteration_checkpoints import dispatch_checkpoint
 
 TERMINAL = {"paused", "stopped", "ended", "completed", "failed"}
 
@@ -109,10 +111,14 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
     settings = record.get("session_settings") or {}
     compiler = record.get("reference_compilation") or {}
     attention = record.get("obligation_attention") or {}
+    context_version = record.get("research_context_version")
+    contract = record.get("iteration_contract_version")
     if (
         not record.get("strategy_runs")
-        or record.get("research_context_version") == 3
-        or record.get("iteration_contract_version") is not None
+        or context_version not in {None, 1, 2, 3}
+        or (context_version != 3 and contract is not None)
+        or (context_version == 3 and contract not in {CONTRACT_VERSION, LEGACY_VERSION})
+        or record.get("iteration_policy_version", LEGACY_VERSION) != LEGACY_VERSION
         or record.get("adaptive_schedule_version") is not None
         or record.get("hard_budget_ledger") is not None
         or record.get("cloud_sponsored") is True
@@ -130,9 +136,56 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
 
         if OptimizationConfig.from_snapshot(record["context_optimization_config"]).enabled:
             raise ProjectError("This research configuration requires its existing optimized path.")
+    if context_version == 3:
+        if record.get("scheduler_version") != 2 or (
+            record.get("uploaded_project_evidence")
+            and rs.research_source_versions.FIELD not in record
+        ):
+            raise ProjectError("Paired research requires settled source and scheduler checkpoints.")
+        reason = rs._strict_compilation_block_reason(record)
+        if reason:
+            raise ProjectError(reason)
+        frozen = record.get("research_method_sources")
+        if (
+            not isinstance(frozen, dict)
+            or compiler.get("source_sha256") != frozen.get("sha256")
+            or rs.methodology_digest(frozen) != frozen.get("sha256")
+            or rs.retrieval_readiness_errors(frozen)
+        ):
+            raise ProjectError("Paired research reference checkpoint failed integrity checks.")
+        if contract == CONTRACT_VERSION:
+            for step in record.get("steps", []):
+                if step.get("role") in {"investigator", "skeptic"}:
+                    saved = step.get("iteration_dispatch")
+                    if not _valid_iteration_dispatch(record, step, saved):
+                        raise ProjectError("Paired research dispatch checkpoint changed.")
     rs._verify_active_source_material(path, record)
     if compiler.get("status") == "completed" and not record.get("research_method_sources"):
         raise ProjectError("Research reference checkpoint is unavailable.")
+
+
+def _valid_iteration_dispatch(record: dict[str, Any], step: dict[str, Any], saved: Any) -> bool:
+    """Validate durable role/action identity without reconstructing historical context."""
+    if not isinstance(saved, dict):
+        return False
+    try:
+        if step["iteration_question_sha256"] != _iteration_question_digest(saved["question"]):
+            return False
+        return saved == dispatch_checkpoint(
+            Scope(record["id"], step["strategy_id"], step["cycle"]),
+            step["role"],
+            saved["question"],
+            step["context_artifact_ids"],
+            policy_version=record.get("iteration_policy_version", LEGACY_VERSION),
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _iteration_question_digest(question: str) -> str:
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("Invalid paired dispatch question")
+    return hashlib.sha256(question.encode("utf-8")).hexdigest()
 
 
 async def run_admitted_portfolio(
@@ -622,7 +675,10 @@ def _running_supervisor(
 
 
 def _running_step(
-    record: dict[str, Any], identity: RoleIdentity, checkpoint: dict[str, Any]
+    record: dict[str, Any],
+    identity: RoleIdentity,
+    checkpoint: dict[str, Any],
+    iteration: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     if (
         record.get("project_id") != identity.project_id
@@ -640,6 +696,8 @@ def _running_step(
         and step.get("role") == identity.role
         and step.get("cycle") == identity.cycle
         and step.get("semantic_checkpoint") == checkpoint
+        and step.get("iteration_dispatch") == iteration
+        and (iteration is None or _valid_iteration_dispatch(record, step, iteration))
     ]
     branch = _branch(record, identity.strategy_id)
     if len(matches) != 1 or branch["status"] != "running" or branch["cycle"] != identity.cycle:
@@ -649,8 +707,8 @@ def _running_step(
 
 # This expectation belongs to the task performing the physical claim. The
 # registered B4 fence must execute synchronously within that same claim.
-_expected_intent: ContextVar[tuple[RoleIdentity, dict[str, Any]] | None] = ContextVar(
-    "research_expected_intent", default=None
+_expected_intent: ContextVar[tuple[RoleIdentity, dict[str, Any], dict[str, Any] | None] | None] = (
+    ContextVar("research_expected_intent", default=None)
 )
 
 
@@ -703,7 +761,7 @@ def require_saved_role_intent(identity: RoleIdentity, binding: InferenceBinding)
             branch.get("strategy_id") == identity.strategy_id
             for branch in record.get("strategy_runs", [])
         )
-        or _running_step(record, identity, checkpoint) is None
+        or _running_step(record, identity, checkpoint, expected[2]) is None
         or rs._stop_advisory_requested(record, identity.path)
         or rs._call_timeout_seconds(record) <= 0
     ):
@@ -716,6 +774,7 @@ class _SchedulerAuthority:
     identity: RoleIdentity
     checkpoint: dict[str, Any]
     state_lock: asyncio.Lock
+    iteration: dict[str, Any] | None = None
 
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         return await self.inner.resolve(binding)
@@ -731,7 +790,7 @@ class _SchedulerAuthority:
             running = (
                 _running_supervisor(record, self.identity, self.checkpoint)
                 if self.identity.role == "supervisor"
-                else _running_step(record, self.identity, self.checkpoint)
+                else _running_step(record, self.identity, self.checkpoint, self.iteration)
             )
             if (
                 running is None
@@ -740,7 +799,7 @@ class _SchedulerAuthority:
                 or inspect_project(self.identity.path).project.id != self.identity.project_id
             ):
                 raise ProjectError("Research attempt changed before dispatch.")
-            token = _expected_intent.set((self.identity, dict(self.checkpoint)))
+            token = _expected_intent.set((self.identity, dict(self.checkpoint), self.iteration))
             try:
                 await self.inner.before_dispatch(wire, lease, claim_id)
             finally:
@@ -1107,6 +1166,17 @@ async def _admitted_role_with_capacity(
                 record, branch, role, cycle, strategy_id, None, tools
             )
             checkpoint = ingress.semantic_checkpoint(record, role, context)
+            iteration = (
+                dispatch_checkpoint(
+                    Scope(session_id, strategy_id, cycle),
+                    role,
+                    context["question"],
+                    context["context_artifact_ids"],
+                    policy_version=record.get("iteration_policy_version", LEGACY_VERSION),
+                )
+                if record.get("iteration_contract_version") == CONTRACT_VERSION
+                else None
+            )
             record["calls_used"] += 1
             branch["calls_used"] += 1
             branch.update(status="running", current_action=role.title(), cycle=cycle)
@@ -1122,6 +1192,16 @@ async def _admitted_role_with_capacity(
                 "attempt_id": identity.attempt_id,
                 "inference_admission_version": ingress.VERSION,
                 "semantic_checkpoint": checkpoint,
+                **(
+                    {
+                        "iteration_dispatch": iteration,
+                        "iteration_question_sha256": _iteration_question_digest(
+                            context["question"]
+                        ),
+                    }
+                    if iteration is not None
+                    else {}
+                ),
                 "backend_build_commit": rs.build_commit(),
                 "execution_settings": rs._steering_execution_settings(record),
                 "resume_sequence": rs.session_observability.resume_sequence(record),
@@ -1168,7 +1248,9 @@ async def _admitted_role_with_capacity(
             context,
             replace(
                 route,
-                authority=_SchedulerAuthority(route.authority, identity, checkpoint, state_lock),
+                authority=_SchedulerAuthority(
+                    route.authority, identity, checkpoint, state_lock, iteration
+                ),
             ),
             on_observation=observations.append,
         )
@@ -1216,7 +1298,7 @@ async def _admitted_role_with_capacity(
     async with state_lock:
         with project_write_lock(path):
             record = rs._read(path, session_id)
-            saved = _running_step(record, identity, checkpoint)
+            saved = _running_step(record, identity, checkpoint, iteration)
             if (
                 saved is None
                 or inspect_project(path).project.id != identity.project_id

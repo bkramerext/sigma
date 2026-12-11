@@ -24,7 +24,7 @@ from sigma.projects import ProjectError
 
 
 class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
-    async def _start_fixture(self):
+    async def _start_fixture(self, session_settings=None):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         view, strategy, credential, config = await setup(Path(directory.name) / "fixture.sigma")
@@ -50,6 +50,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                 key,
                 view.project.id,
                 credential["identity"],
+                session_settings=session_settings,
                 _admitted_selection=selection,
             )
             repeated = await rs.start_session(
@@ -58,6 +59,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                 key,
                 view.project.id,
                 credential["identity"],
+                session_settings=session_settings,
                 _admitted_selection=selection,
             )
             self.assertEqual(repeated["id"], started["id"])
@@ -595,16 +597,51 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(physical), 4)
 
     async def test_actual_supervisor_checkpoint_retains_usage_for_invalid_response(self):
-        path, session_id = await self._start_fixture()
-        # Explicit browser settings select the not-yet-migrated context-v3 path.
-        # Exercise the supported saved v2 scheduler checkpoint, not a relaxed gate.
+        await self._exercise_supervisor_checkpoint(modern=False)
+
+    async def test_modern_paired_start_and_supervisor(self):
+        await self._exercise_supervisor_checkpoint(modern=True)
+
+    async def test_modern_dispatch_checkpoint_rejects_tampered_action(self):
+        path, session_id = await self._start_fixture({"supervisor_mode": "none", "turn_limit": 2})
         record = rs._read(path, session_id)
-        record["session_settings"] = rs._requested_session_configuration(
-            {"supervisor_mode": "none", "turn_limit": 2}
-        )
-        record["supervisor_ceiling_calls"] = 2
-        record["call_limit"] = 6
-        rs._save(path, record)
+        strategy_id = record["strategy_runs"][0]["strategy_id"]
+        step = {
+            "role": "investigator",
+            "strategy_id": strategy_id,
+            "cycle": 1,
+            "context_artifact_ids": [],
+            "iteration_question_sha256": scheduler._iteration_question_digest(
+                record["strategy_runs"][0]["current_question"]
+            ),
+            "iteration_dispatch": {
+                "contract_version": rs.CONTRACT_VERSION,
+                "policy_version": rs.LEGACY_VERSION,
+                "action_id": "foreign:1:investigator",
+                "action_cycle": 1,
+                "question": record["strategy_runs"][0]["current_question"],
+                "basis_artifact_ids": [],
+            },
+        }
+        record["steps"].append(step)
+        with self.assertRaisesRegex(ProjectError, "dispatch checkpoint changed"):
+            scheduler.validate_admitted_configuration(record, path)
+
+    async def _exercise_supervisor_checkpoint(self, *, modern):
+        settings = {"supervisor_mode": "none", "turn_limit": 2}
+        if modern:
+            path, session_id = await self._start_fixture(settings)
+            record = rs._read(path, session_id)
+            self.assertEqual(record["research_context_version"], 3)
+            self.assertEqual(record["iteration_contract_version"], rs.CONTRACT_VERSION)
+            self.assertEqual(record["call_limit"], 6)
+        else:
+            path, session_id = await self._start_fixture()
+            record = rs._read(path, session_id)
+            record["session_settings"] = rs._requested_session_configuration(settings)
+            record["supervisor_ceiling_calls"] = 2
+            record["call_limit"] = 6
+            rs._save(path, record)
         routes = []
         authorities = []
         physical = []
@@ -625,26 +662,32 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         }
 
         async def resolve(identity):
+            vertex = modern and identity.role == "skeptic" and identity.cycle == 1
             binding = InferenceBinding(
                 "fixture-owner",
                 identity.project_id,
                 identity.session_id,
                 identity.attempt_id,
-                "connection",
-                "openai",
-                "api_key",
-                "api_key",
-                "principal",
-                None,
-                None,
-                "generation",
-                "gpt-6.1-sol",
-                "low",
+                f"connection-{len(routes)}",
+                "vertex" if vertex else "openai",
+                "gemini" if vertex else "api_key",
+                "google_project" if vertex else "api_key",
+                f"principal-{len(routes)}",
+                "fixture-project" if vertex else None,
+                "global" if vertex else None,
+                f"generation-{len(routes)}",
+                "gemini-3.5-flash" if vertex else "gpt-6.1-sol",
+                "high" if vertex else "low",
             )
             authority = AsyncMock()
             authority.resolve.return_value = CredentialLease(
-                binding, {"mode": "api_key", "status": "connected", "token": "fixture-secret"}
+                binding,
+                {"access_token": "fixture-vertex-opaque-4fa"}
+                if vertex
+                else {"mode": "api_key", "status": "connected", "token": "fixture-secret"},
             )
+            if modern and authorities:
+                authorities[-1].resolve.side_effect = ProjectError("Prior provider disconnected")
 
             async def before_dispatch(wire, lease, claim_id):
                 scheduler.require_saved_role_intent(identity, binding)
@@ -652,8 +695,24 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             authority.before_dispatch.side_effect = before_dispatch
             routes.append(identity)
             authorities.append(authority)
+            capability = (
+                VertexCapability(
+                    binding.connection_id,
+                    binding.model,
+                    "global",
+                    "high",
+                    "HIGH",
+                    (binding.model,),
+                    False,
+                )
+                if vertex
+                else None
+            )
             return ingress.ResearchRoleRoute(
-                binding, authority, Limits(30, 500_000, 1_000_000, 4000)
+                binding,
+                authority,
+                Limits(30, 500_000, 1_000_000, 4000),
+                vertex_capability=capability,
             )
 
         async def adapter(prepared, **kwargs):
@@ -686,8 +745,42 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
 
             return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
 
+        async def vertex_fixture(binding, **kwargs):
+            async def handler(request):
+                identity = next(item for item in routes if item.attempt_id == binding.attempt_id)
+                self.assertEqual((identity.role, identity.cycle), ("skeptic", 1))
+                self.assertIn(investigation(1)["claim"], request.content.decode())
+                physical.append(identity.attempt_id)
+                return httpx2.Response(
+                    200,
+                    json={
+                        "modelVersion": binding.model,
+                        "responseId": "fixture-modern-review",
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": json.dumps(skeptic(1))}],
+                                },
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 120,
+                            "candidatesTokenCount": 80,
+                            "thoughtsTokenCount": 0,
+                            "totalTokenCount": 200,
+                        },
+                    },
+                )
+
+            return await dispatch_vertex_raw(
+                binding, **kwargs, transport=httpx2.MockTransport(handler)
+            )
+
         with (
             patch.object(ingress, "dispatch_openai", side_effect=adapter),
+            patch.object(ingress, "dispatch_vertex_raw", side_effect=vertex_fixture),
             patch.object(chat, "dispatch_openai", side_effect=adapter),
             patch.object(chat, "respond", side_effect=AssertionError("Legacy Supervisor")),
             patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
@@ -703,6 +796,33 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(set(physical)), 6)
         self.assertEqual(record["calls_used"], 6)
         self.assertEqual(record["tokens_used"], 1200)
+        if modern:
+            self.assertEqual(
+                [step["provenance"]["provider"] for step in record["steps"]],
+                ["openai", "vertex", "openai", "openai"],
+            )
+            for artifact in record["artifacts"]:
+                checkpoint = artifact["iteration_checkpoint"]
+                for role in ("investigator", "skeptic"):
+                    step = next(
+                        row for row in record["steps"] if row["id"] == checkpoint[f"{role}_step_id"]
+                    )
+                    self.assertEqual(step["iteration_dispatch"]["action_cycle"], step["cycle"])
+            scheduler.validate_admitted_configuration(record, path)
+            first = record["steps"][0]
+            first["iteration_dispatch"]["question"] += " changed"
+            with self.assertRaisesRegex(ProjectError, "dispatch checkpoint changed"):
+                scheduler.validate_admitted_configuration(record, path)
+            with self.assertRaisesRegex(ProjectError, "dispatch checkpoint cannot change"):
+                rs._save(path, record)
+            # Neither a stale caller nor a rewritten digest can mutate the
+            # original durable intent through the domain persistence path.
+            first["iteration_question_sha256"] = scheduler._iteration_question_digest(
+                first["iteration_dispatch"]["question"]
+            )
+            with self.assertRaisesRegex(ProjectError, "dispatch checkpoint cannot change"):
+                rs._save(path, record)
+            record = rs._read(path, session_id)
         reviews = record["supervisor_reviews"]
         self.assertEqual([review["status"] for review in reviews], ["completed", "failed"])
         for review in reviews:
