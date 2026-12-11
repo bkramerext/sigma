@@ -16,7 +16,7 @@ from sigma import cloud_research, research_role_ingress
 from sigma.inference_adapter import Limits, dispatch_openai, prepare_openai
 from sigma.provider_registration import ExecutionBudget
 from sigma.provider_settlement_proof import read_research_settlement
-from sigma.research_admitted_evidence import FIELD, accepted_evidence
+from sigma.research_admitted_evidence import FIELD, accepted_evidence, settled_evidence
 
 
 class AdmittedAdaptiveEvidenceTests(unittest.IsolatedAsyncioTestCase):
@@ -212,12 +212,21 @@ class AdmittedAdaptiveEvidenceTests(unittest.IsolatedAsyncioTestCase):
             step = {
                 "id": binding.attempt_id,
                 "role": "investigator",
+                "reasoning_effort": binding.effort,
+                "token_usage_status": "reported" if proof is not None else "unavailable",
+                "token_usage": {
+                    "input_tokens": observation.receipt.usage.input_tokens,
+                    "output_tokens": observation.receipt.usage.output_tokens,
+                    "cached_input_tokens": observation.receipt.usage.cached_input_tokens,
+                    "reasoning_tokens": observation.receipt.usage.reasoning_output_tokens,
+                },
                 "status": "interrupted" if ambiguous else "completed",
                 "inference_admission_version": research_role_ingress.VERSION,
                 "semantic_checkpoint": research_role_ingress._checkpoint("investigator", semantic),
                 "provenance": {
                     "provider": binding.family,
                     "model": binding.model,
+                    "reasoning_effort": binding.effort,
                     "attempt_id": binding.attempt_id,
                 },
                 "inference_observation": {
@@ -231,6 +240,26 @@ class AdmittedAdaptiveEvidenceTests(unittest.IsolatedAsyncioTestCase):
                 },
                 FIELD: projection,
             }
+            scope = {
+                "path": self.view.path,
+                "project_id": binding.project,
+                "session_id": self.run_id,
+                "budget": budget.auxiliary_budget(),
+            }
+            if proof is None:
+                self.assertIsNone(settled_evidence(step, **scope))
+            else:
+                self.assertEqual(settled_evidence(step, **scope), projection)
+                for field, replacement in (
+                    ("claim_id", "different-claim"),
+                    ("usage", {**step["inference_observation"]["usage"], "input_tokens": 41}),
+                ):
+                    receipt = step["inference_observation"]
+                    original = receipt[field]
+                    receipt[field] = replacement
+                    self.assertIsNone(settled_evidence(step, **scope))
+                    receipt[field] = original
+                self.assertEqual(settled_evidence(step, **scope), projection)
             if ambiguous:
                 self.assertIsNone(accepted_evidence(step))
             else:
