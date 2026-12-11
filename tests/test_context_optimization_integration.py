@@ -13,13 +13,14 @@ from threading import Event
 from unittest.mock import patch
 from uuid import uuid4
 
-from sigma import research_metrics
+from sigma import research_admitted_evidence, research_metrics
 from sigma import research_sessions as sessions
 from sigma.context_optimization import (
     Measurement,
     OptimizationConfig,
     PreparedContext,
     TokenCounter,
+    admitted,
     diagnostics,
     pipeline,
     wire_context,
@@ -1007,6 +1008,64 @@ class AdmissionPreparationTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(len(delivery["attempts"]), 1)
                         self.assertEqual(delivery["attempts"][0]["step_id"], step["id"])
                         self.assertEqual(delivery["attempts"][0]["status"], "acknowledged")
+
+
+class RegisteredContextPreparationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_default_preparation_with_test_counter_and_native_proof(self):
+        original = json.dumps({"objective": "Preserve  λ  and evidence", "rows": list(range(30))})
+        config = OptimizationConfig.for_new_session()
+        # Synthetic local selector only; this test does not claim provider token usage.
+        counter = TokenCounter("test-only", len)
+        with patch.object(wire_context, "counter_for_model", return_value=counter):
+            prepared = await admitted.prepare(original, config, "gpt-6.1-sol")
+        self.assertEqual(prepared.status, "applied")
+        wire_context.verify_context(original, prepared.text, config)
+        self.assertEqual(wire_context.decode_context(prepared.text), json.loads(original))
+        semantic = {
+            "input": original,
+            "instructions": "Keep source values as evidence.",
+            "text": {"format": {"name": "research_investigator"}},
+        }
+        body = json.dumps(
+            {"input": prepared.text, "instructions": semantic["instructions"]}
+        ).encode()
+        proof = research_admitted_evidence.observe_wire(
+            body, "openai", semantic, "attempt", prepared=prepared
+        )
+        self.assertEqual(proof["context_optimization"], prepared.proof(original))
+        self.assertEqual(proof["wire_sha256"], hashlib.sha256(body).hexdigest())
+        self.assertEqual(
+            proof["semantic_sha256"],
+            hashlib.sha256(sessions._serialized_role_request(semantic)).hexdigest(),
+        )
+        # A different native wire must not establish semantic delivery.
+        with self.assertRaises(ProjectError):
+            research_admitted_evidence.observe_wire(
+                json.dumps({"input": original, "instructions": semantic["instructions"]}).encode(),
+                "openai",
+                semantic,
+                "attempt",
+                prepared=prepared,
+            )
+
+    async def test_corrupt_candidate_or_saturated_executor_keeps_source(self):
+        original = json.dumps({"claim": "Keep  exact  source"})
+        config = OptimizationConfig(compact_json=True)
+        with patch.object(
+            wire_context,
+            "prepare_input",
+            return_value=('{"claim":"different"}', {"status": "applied"}),
+        ):
+            prepared = await admitted.prepare(original, config, "gpt-6.1-sol")
+        self.assertEqual(prepared.status, "fallback")
+        self.assertEqual(prepared.text, original)
+        with patch.object(admitted, "prepare_bounded", return_value=None):
+            saturated = await admitted.prepare(original, config, "gemini-3.5-flash")
+        self.assertEqual(saturated, prepared)
+        with self.assertRaises(ProjectError):
+            admitted.AdmittedInput('{"claim":"different"}', config, "applied").proof(original)
+        with self.assertRaises(ProjectError):
+            admitted.frozen_config({"context_optimization_config": {"version": 99}})
 
 
 if __name__ == "__main__":
