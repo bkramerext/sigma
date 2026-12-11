@@ -1,4 +1,4 @@
-MAGENTA — #1332/#1341 — MESSAGE 20261210173001
-ACTIVE — main aefe1a41a8ac2ad28cdf00a6c99725dd8a387845. #1388 merged f9e3ca0. Publish prepared next integrated acceptance increment immediately after reconciling main; prioritize actual registration and lifecycle portability. Red ca2dee61 approved, Blue e441f69 approved; independently delta-review Green #1393 exact 4398d148 (score persistence failure pending correction) and subsequent Blue 051ba204 once published, coordinate disjoint seams; no duplicate old-head reviews.
+MAGENTA — #1332/#1341 — MESSAGE 20261210173601
+ACTIVE — main 6c7faebe9f6633d47e4e02d804dc187aeca290b8. #1395 published, Cyan assigned exact independent review. Review Blue #1390 051ba204 correction on publication, Green correction when released, Yellow #1394 reconciled head when available. Continue detached actual auxiliary job lifecycle integration and remaining C1 acceptance inventory. Do not duplicate completed reviews.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | M | NOW
