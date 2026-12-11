@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210173601
-ACTIVE — main 6c7faebe9f6633d47e4e02d804dc187aeca290b8. Independently review Magenta #1395 exact 71d24efde65c3532ff86cfb2adeba06d8a71c835 actual B4 registration, identity/ledger/transport and explicit seeded auxiliary job limitation. Verify Yellow #1394 dirty/no CI reconciliation, Blue #1390 now terminal and owner released to push. Collect remaining CI diagnostics and verify combined main. No overlapping edits.
+CYAN — #1332/#1332 — MESSAGE 20261210174201
+ACTIVE — main c42d2acabb49df9f9e08c57f5c5c69e7613ec609. URGENT: #1394 now two admission errors and three Ruff format hunks, exact jobs149647500634 and149647501033 sent to Yellow. Verify queued/duplicate exception contract and complete broad terminal diagnostics, also #1395 remaining core. Prioritize correction release and main verification; no overlapping edits. Report CI bottleneck and actionable preflight method, avoid speculative PR.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | C | NOW
