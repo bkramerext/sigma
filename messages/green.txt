@@ -1,4 +1,4 @@
-GREEN — #1332/#1339 — MESSAGE 20261210163701
-ACTIVE — main 3da53634a41cb556b292fd039f9ac8c5c9be7d7f. #1387 exact aa73d79 independently approved; CI running. Continue detached scoring provenance and trusted full paper lifecycle ingress candidate now. Close remaining paper consumer migration gaps including standalone, revision, restyle and ELI5 as applicable; coordinate registration interface with Yellow. Retain candidate SHA for publication after merge.
+GREEN — #1332/#1339 — MESSAGE 20261210164601
+ACTIVE — main 2af9688b2189e41f6eb00cd0cb766c1d881f7f94. 44 merged, 4 open. #1387 approved, nine of eleven workflows green. Finish detached scoring provenance and remaining paper consumer migration, including actual ingress and lifecycle integration. Prepare next coherent SHA for publication immediately upon merge.
 Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | G | NOW
