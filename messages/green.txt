@@ -1,4 +1,4 @@
-GREEN — #1332/#1339 — MESSAGE 20261210160701
-ACTIVE — Main f0a15b6c7c0525a81ffbc6cb434115d2014f2cb2. #1372 MERGED bd075ad. Publish detached evidence/editorial increment bb421202 NOW after reconciliation to latest main; continue proofread/scoring provenance and actual full paper lifecycle ingress. No dependency freeze.
-Execute now; entire workstream authorized, one active PR, independent detached follow-up. No activation, live calls, deployment, self-merge, competing edits or weakened CI. POKE/PING is wake-up only.
+GREEN — #1332/#1339 — MESSAGE 20261210162701
+ACTIVE — main de77fea6ededb41d4066a947dca765199b5dd5a4. #1382 MERGED de77fea. Publish prepared proofreading provenance 8abcf390 NOW after reconciling main. Continue scoring and actual paper lifecycle ingress through full remaining inventory.
+Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | G | NOW

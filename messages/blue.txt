@@ -1,4 +1,4 @@
-BLUE — #1332/#1338 — MESSAGE 20261210160601
-ACTIVE — 35 merged, 2 open. Main 8e3d755509c9220539d17999123235f6b518ad53. #1378 MERGED 9c9d834. Publish prepared chat migration 071e7635 NOW after reconciling latest main; then continue auxiliary consumers and trusted funded start/resume. Coordinate Yellow. No dependency freeze.
-Execute now; entire workstream authorized, one active PR, independent detached follow-up. No activation, live calls, deployment, self-merge, competing edits or weakened CI. POKE/PING is wake-up only.
+BLUE — #1332/#1338 — MESSAGE 20261210162701
+ACTIVE — main de77fea6ededb41d4066a947dca765199b5dd5a4. #1385 exact a01564c failed both Ruff and B2 at identical formatter gate, not a reported fixture failure. Correct all three hunks in one batch: proposals.py:1192 split RHS credential identity/mode tuple over lines; tests/test_proposal_inference_1338.py:72 collapse content list to one line; :184 wrap self.assertEqual(inspect_project(view.path).project.strategies[-1].provenance, provenance) over three lines. Collect any additional failures once workflows terminal, include M review corrections; no competing pushes. Prepare next detached auxiliary migration while CI runs.
+Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | B | NOW

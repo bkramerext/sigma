@@ -139,6 +139,6 @@ class ProviderRegistration:
                 route.binding.effective_openai_mode() != "api_key"
             ):
                 raise projects.ProjectError("Paper provider awaits reviewed execution parity.")
-            return paper_inference.PaperRoute(route.binding, route.authority)
+            return paper_inference.PaperRoute(route.binding, route.authority, limits=budget.limits)
 
         return resolve
