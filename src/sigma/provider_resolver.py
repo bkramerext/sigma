@@ -23,7 +23,12 @@ from sigma.provider_inventory import (
     auto_dispatch_authorized,
     supported_dispatch_kinds,
 )
-from sigma.provider_lifecycle import BrowserAuthority, FencedRole, GeminiAttemptAuthority
+from sigma.provider_lifecycle import (
+    BrowserAuthority,
+    FencedRole,
+    GeminiAttemptAuthority,
+    PersonalCompetitionFence,
+)
 from sigma.provider_openai_authority import OpenAIAttemptAuthority, competing_personal_store
 from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
 from sigma.provider_pricing import reviewed_openai_bounds
@@ -231,14 +236,17 @@ class RouteResolver:
             raise projects.ProjectError("Saved provider selection changed.")
         auto = saved.requested is None and self.vertex_scope_verifier is not None
         personal_source = self.personal_source
-        personal_competition = None
+        personal_competition: PersonalCompetitionFence | None = None
         if (
             saved.requested is None
             and personal_source is not None
             and binding.kind != "chatgpt"
         ):
-            def personal_competition():
+
+            def compete():
                 return competing_personal_store(self.browser, personal_source)
+
+            personal_competition = compete
 
         execution = request.execution
         if execution.kind == "session" and (

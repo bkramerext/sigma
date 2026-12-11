@@ -24,6 +24,7 @@ from sigma import (
     research_role_ingress,
 )
 from sigma.inference_adapter import Limits, dispatch_openai, prepare_openai
+from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_openai_authority import context_scope
 from sigma.provider_personal_evidence import (
@@ -32,7 +33,6 @@ from sigma.provider_personal_evidence import (
     VerifiedPersonalBoundSource,
 )
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
-from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_resolver import AttemptRequest
 from sigma.provider_router import VerifiedSession, _authorized
 

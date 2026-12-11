@@ -10,7 +10,12 @@ import os
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
-from contextlib import AbstractAsyncContextManager, AbstractContextManager, contextmanager, nullcontext
+from contextlib import (
+    AbstractAsyncContextManager,
+    AbstractContextManager,
+    contextmanager,
+    nullcontext,
+)
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -26,7 +31,7 @@ from sigma.provider_vertex_preflight import (
 )
 
 ProjectFence = Callable[[], AbstractContextManager[None]]
-PersonalCompetitionFence = Callable[[], AbstractAsyncContextManager[bool]]
+PersonalCompetitionFence = Callable[[], AbstractAsyncContextManager[Callable[[], bool]]]
 
 
 @dataclass(frozen=True, repr=False)
@@ -284,7 +289,7 @@ class GeminiAttemptAuthority:
         async with (
             self._personal_competition()
             if self._personal_competition is not None
-            else nullcontext(False)
+            else nullcontext(lambda: False)
         ) as competing_personal:
             async with gemini_connection.service_for_verified_principal(
                 principal, browser_binding=self._browser.proof
@@ -299,7 +304,7 @@ class GeminiAttemptAuthority:
                         else self._preference_fence()
                     ),
                 ):
-                    reject_personal_competition(live, competing_personal)
+                    reject_personal_competition(live, competing_personal())
                     if not _matches(binding, fresh):
                         raise ProjectError("Gemini credential binding changed.")
                     bounds = prepared.bounds(wire, now=int(time.time()))

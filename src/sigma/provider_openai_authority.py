@@ -153,14 +153,14 @@ async def credential_fence(browser: BrowserAuthority, kind: Kind) -> AsyncIterat
 @asynccontextmanager
 async def competing_personal_store(
     browser: BrowserAuthority, source: VerifiedPersonalBoundSource
-) -> AsyncIterator[bool]:
+) -> AsyncIterator[Callable[[], bool]]:
     """Hold the real local writer lock across a lower-priority Auto claim."""
     from sigma import personal_browser
 
     workspace = _verified_workspace(browser)
     if not cloud_auth.config().local or personal_browser.enabled():
         # Hosted/worker Personal is intentionally not a registered candidate.
-        yield False
+        yield lambda: False
         return
     path = ai_store.personal_directory_for_subject(browser.owner)
     denial: ProjectError | None = None
@@ -174,7 +174,7 @@ async def competing_personal_store(
         else:
             scope = context_scope(browser, "chatgpt", context)
         try:
-            yield scope is not None and source.verifies_scope(scope)
+            yield lambda: scope is not None and source.verifies_scope(scope)
         except ProjectError as exc:
             denial = exc
     if denial is not None:
@@ -329,10 +329,11 @@ class OpenAIAttemptAuthority:
         ):
             raise ProjectError("Selected plan transport awaits adapter parity.")
         async with (
-            self.personal_competition()
-            if self.personal_competition is not None
-            else nullcontext(False)
-        ) as competing_personal, (
+            (
+                self.personal_competition()
+                if self.personal_competition is not None
+                else nullcontext(lambda: False)
+            ) as competing_personal,
             competing_vertex_vault(self.browser, self.require_competing_vertex_vault) as service,
             credential_fence(self.browser, kind) as fresh,
         ):
@@ -345,7 +346,7 @@ class OpenAIAttemptAuthority:
                     else self.preference_fence()
                 ),
             ):
-                reject_personal_competition(live, competing_personal)
+                reject_personal_competition(live, competing_personal())
                 token = lease.credential.get("token")
                 if (
                     not isinstance(token, str)
