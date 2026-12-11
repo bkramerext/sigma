@@ -373,9 +373,12 @@ async def run(*, interrupt: bool = False, clean_resume: bool = False) -> None:
                                 for _, binding in routes
                             }
                             with ledger.transaction() as db:
-                                assert db.execute(
-                                    "SELECT COUNT(*) FROM provider_attempts_v1"
-                                ).fetchone()[0] == 2
+                                assert (
+                                    db.execute(
+                                        "SELECT COUNT(*) FROM provider_attempts_v1"
+                                    ).fetchone()[0]
+                                    == 2
+                                )
                             queued = await scheduler.prepare_admitted_resume(view.path, operation)
                             assert queued["status"] == "queued"
                             after = rs._read(view.path, operation)
