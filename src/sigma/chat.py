@@ -286,9 +286,19 @@ class AdmittedChatRoute:
     personal_worker: bool = False
 
 
-async def _respond_admitted(
-    route: AdmittedChatRoute, conversation_id: str, payload: dict[str, Any]
-) -> str:
+@dataclass(frozen=True)
+class AdmittedChatResult:
+    text: str
+    observation: InferenceObservation
+
+
+async def _respond_admitted_result(
+    route: AdmittedChatRoute,
+    conversation_id: str,
+    payload: dict[str, Any],
+    *,
+    on_observation: Callable[[InferenceObservation], None] | None = None,
+) -> AdmittedChatResult:
     binding = route.binding
     if binding.operation_id != conversation_id:
         raise ProjectError("Chat execution identity changed.")
@@ -299,6 +309,12 @@ async def _respond_admitted(
         min(route.limits.output_tokens, MAX_OUTPUT_TOKENS),
     )
     observations: list[InferenceObservation] = []
+
+    def observe(event: InferenceObservation) -> None:
+        observations.append(event)
+        if on_observation is not None:
+            on_observation(event)
+
     if binding.family == "vertex":
         if route.capability is None or route.personal_worker:
             raise ProjectError("Vertex chat capability unavailable.")
@@ -310,7 +326,7 @@ async def _respond_admitted(
             schema=None,
             limits=limits,
             authority=route.authority,
-            on_observation=observations.append,
+            on_observation=observe,
         )
     else:
         if route.capability is not None:
@@ -322,7 +338,7 @@ async def _respond_admitted(
             prepared,
             limits=limits,
             authority=route.authority,
-            on_observation=observations.append,
+            on_observation=observe,
         )
         text = _response_text(raw, binding.model)
     if (
@@ -334,7 +350,71 @@ async def _respond_admitted(
     text = text.strip()
     if not text or len(text.encode("utf-8")) > limits.max_response_bytes:
         raise ProjectError("The AI returned an empty or oversized message.")
-    return text
+    return AdmittedChatResult(text, observations[0])
+
+
+async def _respond_admitted(
+    route: AdmittedChatRoute, conversation_id: str, payload: dict[str, Any]
+) -> str:
+    result = await _respond_admitted_result(route, conversation_id, payload)
+    return result.text
+
+
+@dataclass(frozen=True)
+class AdmittedSupervisorResult:
+    assessment: dict[str, Any]
+    observation: InferenceObservation
+
+
+async def respond_admitted_supervisor(
+    *,
+    route: AdmittedChatRoute,
+    project_id: str,
+    session_id: str,
+    attempt_id: str,
+    messages: list[dict[str, Any]],
+    research_objective: str,
+    repeated_text: str,
+    process_guidance_codes: bool,
+    on_observation: Callable[[InferenceObservation], None] | None = None,
+) -> AdmittedSupervisorResult:
+    """One independently admitted process review; the scheduler owns its checkpoint.
+
+    The caller must reserve a distinct attempt and fence the saved pair through
+    the authority. Never consult the legacy connection or legacy billing.
+    """
+    binding = route.binding
+    if (
+        binding.project != project_id
+        or binding.operation_id != session_id
+        or binding.attempt_id != attempt_id
+    ):
+        raise ProjectError("Supervisor execution identity changed.")
+    if not messages or len(messages) > MAX_MESSAGES or any(
+        item.get("speaker") not in {"human", "ai_1", "ai_2", "supervisor"}
+        or not isinstance(item.get("text"), str)
+        or not item["text"].strip()
+        for item in messages
+    ):
+        raise ProjectError("Supervisor pair context is invalid.")
+    payload = build_response_payload(
+        speaker="supervisor",
+        messages=messages,
+        model=binding.model,
+        reasoning_effort=binding.effort,
+        mode="api_key",
+        research_objective=research_objective,
+        repeated_text=repeated_text,
+        session_supervision=True,
+        process_guidance_codes=process_guidance_codes,
+        output_cap=min(route.limits.output_tokens, MAX_OUTPUT_TOKENS),
+    )
+    result = await _respond_admitted_result(
+        route, session_id, payload, on_observation=on_observation
+    )
+    return AdmittedSupervisorResult(
+        session_supervisor.parse_assessment(result.text), result.observation
+    )
 
 
 @overload
