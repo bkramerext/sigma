@@ -22,6 +22,7 @@ from sigma.provider_accounting import Tariff, maximum_liability, usage_cost
 
 if TYPE_CHECKING:
     from sigma.provider_auxiliary_jobs import AuxiliaryJob
+    from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
 
 _ERROR = cloud_research.CloudResearchUnavailable
 
@@ -50,6 +51,7 @@ class AdmissionPolicy:
     project_relpath: str | None = None
     job_kind: Literal["research", "auxiliary"] | None = None
     auxiliary_job: AuxiliaryJob | None = None
+    research_auxiliary: ResearchAuxiliaryIntent | None = None
 
 
 def _binding_json(binding: InferenceBinding) -> str:
@@ -273,6 +275,9 @@ def reserve_intent(
             ).fetchone()
         ):
             raise _ERROR("Auxiliary job requires exact registered authority.")
+        from sigma.provider_research_auxiliary import check_research_auxiliary_claim
+
+        check_research_auxiliary_claim(db, policy, binding)
         if (
             db.execute("SELECT 1 FROM calls WHERE call_id=?", (binding.attempt_id,)).fetchone()
             or db.execute(
