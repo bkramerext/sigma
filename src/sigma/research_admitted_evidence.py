@@ -40,6 +40,7 @@ def observe_wire(
     attempt_id: str,
     *,
     prepared: AdmittedInput | None = None,
+    peer_lineage: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Project only the exact delivered input, after the credential exclusion check."""
     payload = json.loads(body)
@@ -105,6 +106,8 @@ def observe_wire(
     }
     if proof is not None and prepared is not None and prepared.config.enabled:
         facts["context_optimization"] = proof
+    if peer_lineage is not None:
+        facts["adaptive_history"] = adaptive_history_projection(context, peer_lineage)
     guidance = context.get("supervisor_guidance")
     guidance_id = context.get("supervisor_guidance_id")
     if (
@@ -149,6 +152,8 @@ def _valid_projection(evidence: Mapping[str, Any]) -> bool:
                     return False
             elif value is not None and not isinstance(value, str):
                 return False
+    if "adaptive_history" in evidence and not valid_adaptive_history(evidence["adaptive_history"]):
+        return False
     status = evidence.get("guidance_receipt")
     if status == "accepted_response_not_acknowledgment":
         identifier = evidence.get("guidance_id")
@@ -263,3 +268,110 @@ def settled_evidence(
     }:
         return None
     return evidence
+
+
+# This projection is deliberately narrower than the native request. It cannot
+# authorize passage restoration, recreate a provider message or stand in for
+# financial settlement. Consumers must use the trusted settled reader.
+_HISTORY_FIELDS = frozenset(_RETRIEVAL_FIELDS) | {
+    "requested_by",
+    "origin_cycle",
+    "destination_role",
+    "destination_cycle",
+    "target",
+    "artifact_id",
+    "source_session_id",
+    "source_strategy_id",
+}
+_HISTORY_CYCLES = {"origin_cycle", "destination_cycle"}
+
+
+def _valid_history_string(value: Any) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= 256
+
+
+def _valid_history_sha(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(char in "0123456789abcdef" for char in value)
+    )
+
+
+def valid_adaptive_history(value: Any) -> bool:
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"retrieval", "peer_lineage", "delivered_peer_ids"}
+        or not isinstance(value["retrieval"], list)
+        or not isinstance(value["peer_lineage"], dict)
+        or not isinstance(value["delivered_peer_ids"], list)
+        or len(value["retrieval"]) > 128
+        or len(value["peer_lineage"]) > 128
+    ):
+        return False
+    for row in value["retrieval"]:
+        if not isinstance(row, dict) or not row.keys() <= _HISTORY_FIELDS:
+            return False
+        for key, item in row.items():
+            if key in _HISTORY_CYCLES:
+                if type(item) is not int or item < 1:
+                    return False
+            elif key == "passage_ids":
+                if not isinstance(item, list) or not all(map(_valid_history_string, item)):
+                    return False
+            elif item is not None and not _valid_history_string(item):
+                return False
+    for identifier, lineage in value["peer_lineage"].items():
+        if (
+            not _valid_history_string(identifier)
+            or not isinstance(lineage, dict)
+            or set(lineage) != {"session_id", "strategy_id", "project_id", "digest"}
+            or not all(
+                _valid_history_string(lineage[key])
+                for key in ("session_id", "strategy_id", "project_id")
+            )
+            or (lineage["digest"] is not None and not _valid_history_sha(lineage["digest"]))
+        ):
+            return False
+    delivered = value["delivered_peer_ids"]
+    return (
+        all(_valid_history_string(identifier) for identifier in delivered)
+        and len(delivered) == len(set(delivered))
+        and set(delivered) <= value["peer_lineage"].keys()
+    )
+
+
+def adaptive_history_projection(
+    context: Mapping[str, Any], lineage: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Intersect server-authorized original identities with exact wire visibility."""
+    rows = context.get("other_strategy_evidence", [])
+    delivered = {
+        row["artifact_id"]
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("artifact_id"), str)
+        and row.get("artifact_id") in lineage
+        and row.get("strategy_id") == lineage[row["artifact_id"]]["strategy_id"]
+        and row.get("source_session_id") == lineage[row["artifact_id"]]["session_id"]
+        and row.get("evidence_availability") != "pointer_only_original_not_supplied"
+        and sum(item.get("artifact_id") == row["artifact_id"] for item in rows if isinstance(item, dict)) == 1
+    }
+    visible = delivered | {
+        row["artifact_id"]
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("artifact_id"), str)
+    }
+    omitted = context.get("context_manifest", {}).get("omitted_peer_evidence", {})
+    visible.update(omitted.get("artifact_ids", []))
+    result = {
+        "retrieval": [
+            {key: item for key, item in row.items() if key in _HISTORY_FIELDS}
+            for row in context.get("context_retrieval_results", [])
+        ],
+        "peer_lineage": {key: row for key, row in lineage.items() if key in visible},
+        "delivered_peer_ids": sorted(delivered),
+    }
+    if not valid_adaptive_history(result):
+        raise ProjectError("Invalid registered adaptive history projection.")
+    return result

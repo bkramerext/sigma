@@ -115,6 +115,7 @@ class _RoleAuthority:
     semantic: dict[str, Any]
     wire_evidence: list[dict[str, Any]]
     prepared: optimization.AdmittedInput
+    peer_lineage: dict[str, Any] | None = None
 
     def _check(self, lease: CredentialLease, body: bytes | None = None) -> None:
         source = json.loads(self.semantic["input"])
@@ -144,6 +145,7 @@ class _RoleAuthority:
             self.semantic,
             wire.binding.attempt_id,
             prepared=self.prepared,
+            peer_lineage=self.peer_lineage,
         )
         await self.inner.before_dispatch(wire, lease, claim_id)
         self.wire_evidence.append(projection)
@@ -281,7 +283,12 @@ async def dispatch_saved_role(
             on_observation(event)
 
     wire_evidence: list[dict[str, Any]] = []
-    authority = _RoleAuthority(route.authority, semantic, wire_evidence, prepared_input)
+    lineage = None
+    if record.get("iteration_policy_version") == rs.ADAPTIVE_POLICY_VERSION:
+        lineage = rs.peer_retrieval_lineage(
+            record, step["strategy_id"], record.get("artifacts", [])
+        )
+    authority = _RoleAuthority(route.authority, semantic, wire_evidence, prepared_input, lineage)
     transcript_digest = None
     try:
         if binding.family == "vertex":
