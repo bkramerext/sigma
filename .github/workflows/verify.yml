@@ -120,6 +120,10 @@ jobs:
             echo "::warning title=SIGMA timing unavailable::Test timing JSON was not produced"
           fi
           exit "$status"
+      - name: Mandatory offline provider API composition
+        if: ${{ always() && matrix.shard == '8' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-offline-provider-api-composition {0}
+        run: uv run --locked --no-sync python tests/test_provider_api_composition_1341.py
       - name: Mandatory auxiliary funding portability
         if: ${{ always() && matrix.shard == '4' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-auxiliary-funding-portability {0}
