@@ -33,9 +33,13 @@ class _CredentialGuard:
     def _check(self, lease: CredentialLease, wire: bytes | None = None) -> None:
         for key in ("token", "access_token"):
             secret = lease.credential.get(key)
-            if isinstance(secret, str) and secret and (
-                _contains_secret(self.semantic, secret)
-                or (wire is not None and _contains_secret(json.loads(wire), secret))
+            if (
+                isinstance(secret, str)
+                and secret
+                and (
+                    _contains_secret(self.semantic, secret)
+                    or (wire is not None and _contains_secret(json.loads(wire), secret))
+                )
             ):
                 raise ProjectError("Research auxiliary input contains credential material.")
 

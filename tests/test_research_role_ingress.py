@@ -292,11 +292,11 @@ class PersistentRoleIngress(unittest.IsolatedAsyncioTestCase):
 
 class AdmittedCompiler(unittest.IsolatedAsyncioTestCase):
     async def test_compiler_requires_settlement_and_does_not_replay(self):
-        for proof in (True, False):
-            with self.subTest(proof=proof):
-                await self._exercise_compiler(proof)
+        for proof, late_failure in ((True, False), (False, False), (True, True)):
+            with self.subTest(proof=proof, late_failure=late_failure):
+                await self._exercise_compiler(proof, late_failure)
 
-    async def _exercise_compiler(self, proof):
+    async def _exercise_compiler(self, proof, late_failure):
         from contextlib import asynccontextmanager
 
         from sigma import research_admitted_compiler as service
@@ -382,13 +382,26 @@ class AdmittedCompiler(unittest.IsolatedAsyncioTestCase):
                     prepared, **kwargs, transport=httpx.MockTransport(handler)
                 )
 
-            def settled(intent, event):
-                self.assertEqual(intent.attempt_id, event.binding.attempt_id)
-                self.assertEqual(sends, [event.request_sha256])
-                self.assertEqual(event.receipt.state, "terminal")
+            def settled(intent, observation):
+                self.assertEqual(intent.attempt_id, observation["attempt_id"])
+                self.assertEqual(sends, [observation["wire_sha256"]])
+                self.assertEqual(observation["receipt_state"], "terminal")
                 return proof
 
+            validate = compiler.validate_result
+            validations = 0
+
+            def validate_result(raw, sources):
+                nonlocal validations
+                validations += 1
+                if late_failure and validations == 2:
+                    raise ProjectError("Fixture rejects full-source validation")
+                return validate(raw, sources)
+
+            accepted = proof and not late_failure
+
             with (
+                patch.object(compiler, "validate_result", side_effect=validate_result),
                 patch.object(rs, "methodology_digest", return_value="fixture"),
                 patch.object(rs, "retrieval_readiness_errors", return_value=[]),
                 patch("sigma.research_auxiliary_ingress.dispatch_openai", side_effect=adapter),
@@ -397,22 +410,28 @@ class AdmittedCompiler(unittest.IsolatedAsyncioTestCase):
                 result = await service.ensure_admitted_compilation(
                     view.path, session_id, route=route, settled=settled
                 )
-                self.assertEqual(result, proof)
+                self.assertEqual(result, accepted)
                 saved = rs._read(view.path, session_id)
                 stage = saved["reference_compilation"]
-                self.assertEqual(stage["status"], "completed" if proof else "interrupted")
+                self.assertEqual(stage["status"], "completed" if accepted else "interrupted")
                 self.assertEqual(len(stage["attempts"]), 1)
                 self.assertEqual(
                     stage["attempts"][0]["usage_status"], "known" if proof else "unknown"
                 )
-                self.assertEqual("guidance" in stage, proof)
+                self.assertEqual("guidance" in stage, accepted)
                 self.assertEqual(saved["steps"], [])
                 self.assertEqual(
                     await service.ensure_admitted_compilation(
                         view.path, session_id, route=route, settled=settled
                     ),
-                    proof,
+                    accepted,
                 )
+                if accepted:
+                    proof = False
+                    with self.assertRaisesRegex(ProjectError, "proof changed"):
+                        await service.ensure_admitted_compilation(
+                            view.path, session_id, route=route, settled=settled
+                        )
                 authority.before_dispatch.assert_awaited_once()
                 authority.finish.assert_awaited_once()
 

@@ -28,7 +28,13 @@ class AuxiliaryRoute(Protocol):
     ) -> AbstractAsyncContextManager[ResearchRoleRoute]: ...
 
 
-SettlementReader = Callable[[ResearchAuxiliaryIntent, InferenceObservation], bool]
+SettlementReader = Callable[[ResearchAuxiliaryIntent, dict[str, Any]], bool]
+
+
+def _result_digest(result: dict[str, Any]) -> str:
+    return hashlib.sha256(
+        json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
 def _semantic(record: dict[str, Any]) -> tuple[str, str]:
@@ -115,8 +121,40 @@ async def ensure_admitted_compilation(
                 valid = compiler.validate_result(
                     stage, record["research_method_sources"]["sources"]
                 )
-                if valid["guidance_sha256"] != stage.get("guidance_sha256"):
-                    raise ProjectError("Saved reference compilation guidance changed.")
+                intent = ResearchAuxiliaryIntent(
+                    path,
+                    record["project_id"],
+                    session_id,
+                    stage.get("admitted_task_id"),
+                    stage.get("admitted_attempt_id"),
+                    "reference_compiler",
+                    digest,
+                )
+                entries = stage.get("attempts")
+                if (
+                    not _checkpoint(record, intent)
+                    or not isinstance(entries, list)
+                    or len(entries) != 1
+                    or not isinstance(entries[0], dict)
+                ):
+                    raise ProjectError("Saved reference compilation identity changed.")
+                entry = entries[0]
+                observation = entry.get("inference_observation")
+                # validate_result may normalize a previously compacted guide.
+                # Bind all original accepted fields, not the re-normalized copy.
+                accepted_fields = {key: stage.get(key) for key in valid}
+                if (
+                    valid["guidance_sha256"] != stage.get("guidance_sha256")
+                    or entry.get("attempt_id") != intent.attempt_id
+                    or entry.get("status") != "completed"
+                    or entry.get("usage_status") != "known"
+                    or entry.get("result_sha256") != _result_digest(accepted_fields)
+                    or not isinstance(observation, dict)
+                    or observation.get("attempt_id") != intent.attempt_id
+                    or observation.get("receipt_state") != "terminal"
+                    or not settled(intent, observation)
+                ):
+                    raise ProjectError("Saved reference compilation proof changed.")
                 return True
             if state in {"running", "interrupted"} or stage.get("admitted_attempt_id"):
                 raise ProjectError("Reference compilation attempt requires reconciliation.")
@@ -180,17 +218,18 @@ async def ensure_admitted_compilation(
             )
         if len(observations) != 1 or observations[0].binding != binding:
             raise ProjectError("Reference compilation receipt missing.")
-        proved = settled(intent, observations[0])
+        proved = settled(intent, _observation(observations[0]))
         if not proved:
             raise ProjectError("Reference compilation settlement is unknown.")
         sources = record["research_method_sources"]["sources"]
         eligible = compiler.compilation_eligible_sources(sources)
-        result = compiler.validate_result(output, eligible)
+        candidate = compiler.validate_result(output, eligible)
         eligible_ids = {item["id"] for item in eligible}
-        result["omitted_source_ids"] += [
+        candidate["omitted_source_ids"] += [
             item["id"] for item in sources if item["id"] not in eligible_ids
         ]
-        compiler.validate_result(result, sources)
+        compiler.validate_result(candidate, sources)
+        result = candidate
     except asyncio.CancelledError:
         cancelled = True
         failure = "cancelled"
@@ -206,7 +245,7 @@ async def ensure_admitted_compilation(
             if stage.get("status") != "running":
                 raise ProjectError("Reference compilation attempt already closed.")
             stopped = saved["status"] in _TERMINAL or rs._stop_advisory_requested(saved, path)
-            accepted = result is not None and proved and not stopped and not cancelled
+            accepted = result is not None and proved and failure is None and not stopped
             entry: dict[str, Any] = {
                 "number": 1,
                 "attempt_id": intent.attempt_id,
@@ -232,6 +271,7 @@ async def ensure_admitted_compilation(
             stage["status"] = "completed" if accepted else "interrupted"
             if accepted:
                 assert result is not None
+                entry["result_sha256"] = _result_digest(result)
                 stage.update(result)
             elif not stopped:
                 saved["status"] = "paused"
