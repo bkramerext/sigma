@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import httpx2
@@ -126,6 +126,75 @@ def use_route(resolver: Resolver) -> Iterator[None]:
         yield
     finally:
         _resolver.reset(token)
+
+
+@dataclass(frozen=True)
+class PaperAuxiliaryIdentity:
+    """An immutable PDF operation, never a generation run or a payer identity."""
+
+    kind: Literal["score", "eli5"]
+    project_id: str
+    path: str
+    paper_id: str
+    pdf_sha256: str
+    operation_id: str
+
+
+AuxiliaryLifecycle = Callable[[PaperAuxiliaryIdentity], AbstractAsyncContextManager[Resolver]]
+
+
+@dataclass(frozen=True)
+class PaperAuxiliaryAdmission:
+    """Server-owned selection and lifecycle installed by the actual task owner."""
+
+    selection: SelectionResolver
+    lifecycle: AuxiliaryLifecycle
+
+    async def preflight(
+        self, project_id: str, path: str, expected_binding: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        with use_selection(self.selection):
+            selected = await selection_for(project_id, path)
+        if selected is None or selected.connection_id != expected_binding:
+            raise ProjectError("AI connection changed. Reopen the paper and retry.")
+        return {
+            "identity": selected.connection_id,
+            "mode": "admitted",
+            "family": selected.family,
+        }, {
+            "available": True,
+            "binding": selected.connection_id,
+            "model": selected.model,
+            "reasoning_effort": selected.effort,
+        }
+
+    @asynccontextmanager
+    async def scope(self, identity: PaperAuxiliaryIdentity, expected_binding: str):
+        async with self.lifecycle(identity) as resolve:
+            async def exact_route(project_id, path, schema):
+                expected_schema = (
+                    "sigma_paper_score_v4" if identity.kind == "score" else "sigma_paper_eli5_v2"
+                )
+                if (project_id, path, schema) != (
+                    identity.project_id, identity.path, expected_schema
+                ):
+                    raise ProjectError("Paper auxiliary operation changed.")
+                route = await resolve(project_id, path, schema)
+                if (
+                    not isinstance(route, PaperRoute)
+                    or route.binding.project != identity.project_id
+                    or route.binding.operation_id != identity.operation_id
+                    or route.binding.connection_id != expected_binding
+                ):
+                    raise ProjectError("Paper auxiliary execution binding changed.")
+                return route
+
+            with use_selection(self.selection), use_route(exact_route):
+                yield
+
+
+def has_admitted_route() -> bool:
+    return _resolver.get() is not None
 
 
 def require_projectless_legacy() -> None:
