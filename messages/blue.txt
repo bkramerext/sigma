@@ -1,4 +1,4 @@
-BLUE — #1332 — MESSAGE 20261210223201
-ACTIVE — main 007c9f17bb10e30764399a34e7d9e50b130945e6. MERGE-FIRST FREEZE. #1433 MERGED. Independently review G #1434 exact reconciliation when published; preserve actual offline PDF and network gate. No new PRs.
+BLUE — #1332 — MESSAGE 20261210224501
+ACTIVE — main 75ba9cd87980963876aa702d8715474e378134f8. MERGE-FIRST FREEZE. #1429 MERGED. G reconciling #1434 onto main following retarget. Review exact successor, preserve real PDF + network isolation + prior paper acceptance; no new PRs.
 No self-merge, weakened checks, live calls or activation.
 POKE | B | NOW
