@@ -1420,7 +1420,8 @@ class RegisteredResearchHTTPAcceptance(SponsoredRouteTests):
             return gated
 
         key = str(uuid4())
-        app = FastAPI(exception_handlers=api.app.exception_handlers)
+        app = FastAPI()
+        app.exception_handlers.update(api.app.exception_handlers)
         app.router.routes.extend(api.app.router.routes)
         app.state.provider_registration = self.registration
         app.state.provider_registration_enabled = True
@@ -1512,7 +1513,12 @@ class RegisteredResearchHTTPAcceptance(SponsoredRouteTests):
                                     tuple(row)
                                     for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")
                                 ]
-                                for table in ("jobs", "calls", "provider_attempts_v1", "provider_job_caps_v1")
+                                for table in (
+                                    "jobs",
+                                    "calls",
+                                    "provider_attempts_v1",
+                                    "provider_job_caps_v1",
+                                )
                                 if db.execute(
                                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                                     (table,),
@@ -1548,6 +1554,7 @@ class RegisteredResearchHTTPAcceptance(SponsoredRouteTests):
                     assert final["steps"][:accepted] == before["steps"]
                     assert final["artifacts"][: len(before["artifacts"])] == before["artifacts"]
                     after = ledger()
+                    assert after["provider_job_caps_v1"] == history["provider_job_caps_v1"]
                     for table in ("calls", "provider_attempts_v1"):
                         for row in history.get(table, []):
                             assert row in after[table]
