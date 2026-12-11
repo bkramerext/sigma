@@ -158,6 +158,8 @@ async def _request(
                         )
                     reply.extend(chunk)
                 data = json.loads(reply)
+    except PersonalInferenceUnavailable:
+        raise
     except (httpx.HTTPError, OSError, ValueError, TypeError) as exc:
         raise PersonalInferenceUnavailable("Personal model worker is unavailable.") from exc
     if not isinstance(data, dict):

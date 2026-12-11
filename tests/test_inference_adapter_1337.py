@@ -608,11 +608,11 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(personal_inference, "_MAX_REPLY", 16),
             patch.object(httpx, "AsyncHTTPTransport", return_value=httpx.MockTransport(handle)),
-        ):
-            with self.assertRaisesRegex(
+            self.assertRaisesRegex(
                 personal_inference.PersonalInferenceUnavailable, "reply is too large"
-            ):
-                await personal_inference._request(principal, "POST", "/v1/response", {})
+            ),
+        ):
+            await personal_inference._request(principal, "POST", "/v1/response", {})
         self.assertEqual(chunks, [b"{" * 8, b"x" * 9, b"closed"])
 
     async def test_personal_worker_actual_rpc_validation(self):

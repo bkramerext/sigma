@@ -49,6 +49,12 @@ on:
 permissions:
   contents: read
 
+# Only supersede obsolete heads of the same PR. Preserve independent main
+# verification and manually dispatched runs, including their evidence.
+concurrency:
+  group: saved-role-checkpoint-1341-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
+
 jobs:
   saved-role-checkpoint:
     runs-on: ubuntu-24.04
