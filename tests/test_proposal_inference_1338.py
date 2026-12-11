@@ -2,16 +2,19 @@
 
 import json
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
+import httpx2
 
 from sigma import proposals
 from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits, dispatch_openai
-from sigma.projects import ProjectError, initialize_project
+from sigma.inference_vertex import VertexCapability, dispatch_vertex_raw
+from sigma.projects import ProjectError, create_strategy, initialize_project, inspect_project
 
 
 class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
@@ -103,10 +106,87 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
                 )
             authority.before_dispatch.assert_awaited_once()
 
-            receipt = proposals._receipt(
-                view.project.id, "gemini-3.5-flash", "high", provider="vertex"
+            vertex = replace(
+                binding,
+                attempt_id=str(uuid4()),
+                operation_id=str(uuid4()),
+                connection_id="vertex-connection",
+                family="vertex",
+                kind="gemini",
+                funding="google_project",
+                inference_principal="vertex-principal",
+                billing_project="fixture-project",
+                location="global",
+                model="gemini-3.5-flash",
+                effort="high",
             )
-            self.assertEqual(proposals.accepted_provenance(receipt, view.path).provider, "vertex")
+            vertex_authority = AsyncMock()
+            vertex_authority.resolve.return_value = CredentialLease(
+                vertex, {"access_token": "fixture-vertex-secret"}
+            )
+            capability = VertexCapability(
+                vertex.connection_id, vertex.model, "global", "high", "HIGH", (vertex.model,), False
+            )
+
+            async def vertex_handler(request):
+                payload = json.loads(request.content)
+                self.assertIn("Test a research question", str(payload["contents"]))
+                self.assertEqual(
+                    vertex_authority.before_dispatch.await_args.args[0].body, request.content
+                )
+                self.assertNotIn("fixture-vertex-secret", request.content.decode())
+                return httpx2.Response(
+                    200,
+                    json={
+                        "responseId": "proposal-vertex",
+                        "modelVersion": vertex.model,
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": json.dumps(candidate)}],
+                                },
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 100,
+                            "candidatesTokenCount": 50,
+                            "totalTokenCount": 150,
+                        },
+                    },
+                )
+
+            async def vertex_adapter(binding, **kwargs):
+                return await dispatch_vertex_raw(
+                    binding, **kwargs, transport=httpx2.MockTransport(vertex_handler)
+                )
+
+            with (
+                patch.object(proposals, "dispatch_vertex_raw", side_effect=vertex_adapter),
+                patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
+            ):
+                result = await proposals.generate_proposal(
+                    view.path,
+                    request_id=vertex.operation_id,
+                    admitted_route=proposals.AdmittedProposalRoute(
+                        vertex, vertex_authority, route.limits, capability
+                    ),
+                )
+            self.assertEqual(result["draft"], candidate)
+            self.assertEqual(result["provenance"]["provider"], "vertex")
+            provenance = proposals.accepted_provenance(result["receipt"], view.path)
+            self.assertEqual(provenance.provider, "vertex")
+            create_strategy(
+                view.path,
+                candidate["title"],
+                candidate["approach"],
+                candidate["summary"],
+                provenance,
+            )
+            self.assertEqual(inspect_project(view.path).project.strategies[-1].provenance, provenance)
+            vertex_authority.before_dispatch.assert_awaited_once()
+            vertex_authority.finish.assert_awaited_once()
 
 
 if __name__ == "__main__":
