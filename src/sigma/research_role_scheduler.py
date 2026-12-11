@@ -120,9 +120,7 @@ def require_admitted_session(
 def _require_compiler_checkpoint(record: dict[str, Any], execution: _Execution) -> None:
     # Pure saved-state comparison: also called inside the physical claim fence.
     stage = record.get("reference_compilation") or {}
-    if (
-        stage.get("status") in {"pending", "completed"} or execution.compiler_checkpoint
-    ) and (
+    if (stage.get("status") in {"pending", "completed"} or execution.compiler_checkpoint) and (
         stage.get("status") != "completed"
         or execution.compiler_checkpoint != _compiler_checkpoint_digest(stage)
     ):
