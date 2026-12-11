@@ -60,6 +60,87 @@ def _budget_schema(db):
     """)
 
 
+def _budget_values(
+    budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
+) -> tuple[int, int, str, int]:
+    call_limit, token_limit, cost_scope, cost_limit = budget
+    if (
+        type(call_limit) is not int
+        or call_limit < 1
+        or type(token_limit) is not int
+        or token_limit < 1
+        or cost_scope not in ("all_provider", "metered")
+        or not isinstance(cost_limit, Decimal)
+        or not cost_limit.is_finite()
+        or cost_limit <= 0
+    ):
+        raise projects.ProjectError("Auxiliary budget unavailable.")
+    from sigma.provider_admission import _units
+
+    return call_limit, token_limit, cost_scope, _units(cost_limit)
+
+
+def validate_paper_continuation_budget(
+    browser: BrowserAuthority,
+    project_id: str,
+    locator: str,
+    run_id: str,
+    *,
+    budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
+) -> None:
+    """Read-only cap precheck before reopening the domain reservation.
+
+    Caller verifies the canonical project locator and continuation intent.
+    This is not dispatch authority: start_auxiliary rechecks all ownership,
+    history and immutable caps atomically when claiming the funded job.
+    """
+    if not all((project_id, locator, run_id)):
+        raise projects.ProjectError("Auxiliary execution identity unavailable.")
+    budget_row = _budget_values(budget)
+    with role_fence(browser) as live:
+        eligible, _ = _live_policy(live)
+        if not eligible or cloud_sponsor.inference_provider() != "api_key":
+            raise projects.ProjectError("Auxiliary funding authorization unavailable.")
+        quota = locked_job_quota(live, browser.owner, "sponsored")
+        workspace_id = quota.workspace.workspace_id
+        key = hashlib.sha256(repr((workspace_id, project_id, "paper", run_id)).encode()).hexdigest()
+        with cloud_research._transaction() as db:
+            tables = db.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN "
+                "('admitted_auxiliary_jobs_v1','admitted_auxiliary_budget_v1')"
+            ).fetchone()[0]
+            if tables != 2:
+                raise projects.ProjectError("Paper continuation requires an existing funded job.")
+            previous = db.execute(
+                "SELECT a.owner,a.locator,a.reservation_owner,j.status,j.workspace_id,"
+                "j.project_id,j.project_relpath,j.idempotency_key,j.job_kind,j.session_slot,"
+                "b.call_limit,b.token_limit,b.cost_scope,b.cost_limit_units "
+                "FROM admitted_auxiliary_jobs_v1 a LEFT JOIN jobs j ON a.job_id=j.session_id "
+                "LEFT JOIN admitted_auxiliary_budget_v1 b ON a.job_id=b.job_id "
+                "WHERE a.workspace_id=? AND a.project_id=? AND a.kind='paper' AND a.operation_id=?",
+                (workspace_id, project_id, run_id),
+            ).fetchone()
+            if previous is None:
+                raise projects.ProjectError("Paper continuation requires an existing funded job.")
+            if (
+                tuple(previous)[:10]
+                != (
+                    browser.owner,
+                    locator,
+                    browser.owner,
+                    "terminal",
+                    workspace_id,
+                    project_id,
+                    locator,
+                    key,
+                    "auxiliary",
+                    0,
+                )
+                or tuple(previous)[10:] != budget_row
+            ):
+                raise projects.ProjectError("Paper continuation requires reconciliation.")
+
+
 def start_auxiliary(
     browser: BrowserAuthority,
     project_id: str,
@@ -76,22 +157,9 @@ def start_auxiliary(
         (project_id, locator, operation_id, reservation_owner)
     ):
         raise projects.ProjectError("Auxiliary execution identity unavailable.")
-    call_limit, token_limit, cost_scope, cost_limit = budget
-    if (
-        type(call_limit) is not int
-        or call_limit < 1
-        or type(token_limit) is not int
-        or token_limit < 1
-        or cost_scope not in ("all_provider", "metered")
-        or cost_limit is None
-        or not cost_limit.is_finite()
-        or cost_limit <= 0
-        or (continue_paper and kind != "paper")
-    ):
+    if continue_paper and kind != "paper":
         raise projects.ProjectError("Auxiliary budget unavailable.")
-    from sigma.provider_admission import _units
-
-    budget_row = (call_limit, token_limit, cost_scope, _units(cost_limit))
+    budget_row = _budget_values(budget)
     with role_fence(browser) as live:
         eligible, _ = _live_policy(live)
         if not eligible or cloud_sponsor.inference_provider() != "api_key":

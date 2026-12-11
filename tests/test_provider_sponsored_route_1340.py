@@ -342,6 +342,94 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 db.execute("SELECT COUNT(*) FROM admitted_auxiliary_jobs_v1").fetchone()[0], 1
             )
 
+    async def test_paper_continuation_precheck_is_exact_and_nonmutating(self):
+        from sigma.provider_auxiliary_jobs import validate_paper_continuation_budget
+        from sigma.provider_project_fence import execution_locator
+
+        await self.select()
+        run_id = uuid4().hex
+        path, project_id = self.view.path, self.view.project.id
+        locator = execution_locator(self.browser, path)
+        budget = ExecutionBudget(2, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
+
+        def precheck(
+            selected_budget=budget,
+            *,
+            selected_locator=locator,
+            selected_run=run_id,
+            selected_project=project_id,
+            selected_browser=self.browser,
+        ):
+            validate_paper_continuation_budget(
+                selected_browser,
+                selected_project,
+                selected_locator,
+                selected_run,
+                budget=selected_budget.auxiliary_budget(),
+            )
+
+        with self.assertRaisesRegex(projects.ProjectError, "existing funded job"):
+            precheck()
+        project_collaboration.reserve_execution_run(
+            path, "paper", run_id, 0, model="gpt-6.1-sol", thinking="high"
+        )
+        async with self.registration.paper_lifecycle(
+            self.browser,
+            project_id=project_id,
+            project_path=path,
+            run_id=run_id,
+            budget=budget,
+        ):
+            with self.assertRaisesRegex(projects.ProjectError, "requires reconciliation"):
+                precheck()
+
+        def snapshot():
+            with cloud_research._transaction() as db:
+                job_id = db.execute(
+                    "SELECT job_id FROM admitted_auxiliary_jobs_v1 "
+                    "WHERE kind='paper' AND operation_id=?",
+                    (run_id,),
+                ).fetchone()[0]
+                return (
+                    tuple(
+                        db.execute(
+                            "SELECT * FROM admitted_auxiliary_budget_v1 WHERE job_id=?",
+                            (job_id,),
+                        ).fetchone()
+                    ),
+                    tuple(
+                        db.execute("SELECT * FROM jobs WHERE session_id=?", (job_id,)).fetchone()
+                    ),
+                    db.execute("SELECT COUNT(*) FROM admitted_auxiliary_jobs_v1").fetchone()[0],
+                    db.execute("SELECT COUNT(*) FROM admitted_auxiliary_budget_v1").fetchone()[0],
+                    db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0],
+                )
+
+        before = snapshot()
+        precheck()
+        self.assertEqual(snapshot(), before)
+        for changed in (
+            replace(budget, call_limit=3),
+            replace(budget, token_limit=100001),
+            replace(budget, cost_limit=Decimal("0.26")),
+            replace(budget, cost_scope="all_provider"),
+        ):
+            with self.assertRaisesRegex(projects.ProjectError, "requires reconciliation"):
+                precheck(changed)
+            self.assertEqual(snapshot(), before)
+        with self.assertRaisesRegex(projects.ProjectError, "requires reconciliation"):
+            precheck(selected_locator=locator + "-other")
+        self.assertEqual(snapshot(), before)
+        with self.assertRaisesRegex(projects.ProjectError, "existing funded job"):
+            precheck(selected_run=uuid4().hex)
+        self.assertEqual(snapshot(), before)
+        with self.assertRaisesRegex(projects.ProjectError, "existing funded job"):
+            precheck(selected_project=uuid4().hex)
+        self.assertEqual(snapshot(), before)
+        with self.assertRaisesRegex(projects.ProjectError, "authorization changed"):
+            precheck(selected_browser=replace(self.browser, owner="different-owner"))
+        self.assertEqual(snapshot(), before)
+
     async def test_registered_paper_continuation_preserves_budget_history_and_lifetime(self):
         await self.select()
         run_id = str(uuid4())
