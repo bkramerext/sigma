@@ -1274,6 +1274,9 @@ class RegisteredResearchHTTPAcceptance(SponsoredRouteTests):
         app.router.routes.extend(api.app.router.routes)
         app.state.provider_registration = self.registration
         app.state.provider_registration_enabled = True
+        app.middleware("http")(cloud_auth.middleware)
+        workspace = cloud_workspaces.current()
+        assert workspace is not None
         payload = {
             "path": path,
             "strategy_id": strategy.id,
@@ -1323,14 +1326,17 @@ class RegisteredResearchHTTPAcceptance(SponsoredRouteTests):
         task: asyncio.Task[None] | None = None
         with (
             patch.object(api, "_PROVIDER_RELEASE_READY", True),
-            patch.object(cloud_auth, "_raw_session", return_value=self.raw),
+            patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
             patch.object(OptimizationConfig, "for_new_session", return_value=OptimizationConfig()),
             patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
             patch.object(rs, "configuration", side_effect=AssertionError("Legacy model")),
             patch.object(research_role_ingress, "dispatch_openai", side_effect=fixture),
         ):
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://localhost:9999"
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://localhost:9999",
+                cookies={"sigma_session": self.raw},
+                headers={"Origin": "http://localhost:9999"},
             ) as client:
                 url = "/api/projects/research-sessions/start"
                 missing = await client.post(url, json=payload)
@@ -1359,7 +1365,11 @@ class RegisteredResearchHTTPAcceptance(SponsoredRouteTests):
                     assert cloud_research.job_status(run_id) == "terminal"
                     with cloud_research._transaction() as db:
                         assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
-                        for table in ("calls", "provider_attempts_v1", "provider_receipt_evidence_v1"):
+                        for table in (
+                            "calls",
+                            "provider_attempts_v1",
+                            "provider_receipt_evidence_v1",
+                        ):
                             assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 2
                 finally:
                     release.set()
