@@ -13,6 +13,8 @@ import hmac
 import json
 import os
 import re
+import sqlite3
+import stat
 import time
 from typing import Any
 
@@ -143,7 +145,48 @@ async def _verified_account() -> tuple[dict[str, Any], str | None]:
     }, token
 
 
-async def _authorize_dispatch(expected_binding: str, token: str) -> None:
+def _claim_rpc(request_id: str) -> None:
+    """Consume a worker request ID durably, while the credential mutex is held.
+
+    Store only opaque random IDs, not payloads, account identifiers or secrets.
+    Never age out an ambiguous attempt or replay a previously consumed ID.
+    The private workspace volume persists across worker restarts.
+    """
+    path = ai_store.directory() / "model-attempts.sqlite"
+    if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        raise HTTPException(422, "Invalid Personal request identity.")
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o600
+            ):
+                raise OSError("Unsafe attempt ledger")
+        finally:
+            os.close(fd)
+        db = sqlite3.connect(path, timeout=0)
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("CREATE TABLE IF NOT EXISTS attempts (id BLOB PRIMARY KEY) WITHOUT ROWID")
+            with db:
+                db.execute("INSERT INTO attempts VALUES (?)", (bytes.fromhex(request_id),))
+        finally:
+            db.close()
+        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(409, "Personal request was already dispatched or reserved.") from exc
+    except (OSError, sqlite3.Error) as exc:
+        raise HTTPException(503, "Personal request authorization storage is unavailable.") from exc
+
+
+async def _authorize_dispatch(expected_binding: str, token: str, request_id: str) -> None:
     """Linearize worker authorization against the actual credential-store mutex.
 
     Catalog discovery may refresh credentials or await the provider, so recheck
@@ -168,6 +211,7 @@ async def _authorize_dispatch(expected_binding: str, token: str) -> None:
             or not time.time() < expiry < float("inf")
         ):
             raise HTTPException(409, "The selected ChatGPT account or credential changed.")
+        _claim_rpc(request_id)
 
 
 @app.get("/v1/account")
@@ -278,7 +322,7 @@ async def response(request: Request) -> dict[str, Any]:
                 raise HTTPException(409, "The selected ChatGPT account or model changed.")
             wire = _provider_body(body.payload)
             _assert_credential_absent(wire, token)
-            await _authorize_dispatch(body.expected_binding, token)
+            await _authorize_dispatch(body.expected_binding, token, body.request_id)
             bounded = "max_output_tokens" in body.payload
             async with (
                 httpx.AsyncClient(

@@ -634,6 +634,12 @@ async def dispatch_openai(
                 retry_after_seconds,
             )
     # Settlement precedes domain acceptance, even for malformed output.
+    # A provider that reports exceeding the requested ceiling must not have
+    # its output accepted or its measured liability silently clamped.
+    cap = payload["max_output_tokens"]
+    measured = receipt.usage.output_tokens
+    if receipt.state == "terminal" and measured is not None and measured > cap:
+        raise ProjectError("Inference provider exceeded the requested output bound.")
     if receipt.state == "terminal" and raw.get("status") == "incomplete":
         details = _mapping(raw.get("incomplete_details"))
         reason = details.get("reason")

@@ -87,7 +87,8 @@ async def bounded_gateway() -> None:
             transport=httpx.ASGITransport(app=model_gateway.app),
             base_url="http://private-worker",
         ) as client:
-            for status in ("completed", "incomplete"):
+            for index, status in enumerate(("completed", "incomplete"), start=1):
+                request["request_id"] = str(index) * 32
                 upstream = httpx.AsyncClient(transport=httpx.MockTransport(reply))
                 with (
                     patch.object(model_gateway, "_valid_rpc_key", return_value=True),
@@ -102,6 +103,7 @@ async def bounded_gateway() -> None:
                     assert token not in result.text
             assert len(sent) == 2
 
+            request["request_id"] = "3" * 32
             # Revoke/rotate after catalog verification, before the final
             # worker authorization. The real store transaction must win.
             async with ai_store.transaction() as state:
