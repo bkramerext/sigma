@@ -86,11 +86,10 @@ def registered_auxiliary_settled(
     return (
         proof is not None
         and isinstance(usage, dict)
-        and all(type(value) is int for value in usage.values())
         and (proof.attempt_id, proof.claim_id, proof.wire_sha256)
         == (intent.attempt_id, claim_id, wire_sha256)
         and (proof.family, proof.model, proof.effort) == (family, model, effort)
-        and asdict(proof.usage) == usage
+        and _result_digest(asdict(proof.usage)) == _result_digest(usage)
     )
 
 
