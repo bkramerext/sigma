@@ -232,6 +232,20 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
                 "approach": "Construct an example and compare its boundary conditions.",
             }
 
+            async def claim(wire, _lease, _claim_id):
+                from sigma.projects import project_read_lock
+
+                with project_read_lock(path):
+                    proposals.require_admitted_inference_intent(
+                        path, request_id, owner, wire.binding
+                    )
+                    with self.assertRaisesRegex(ProjectError, "attempt identity changed"):
+                        proposals.require_admitted_inference_intent(
+                            path, request_id, owner, replace(wire.binding, attempt_id="other")
+                        )
+
+            authority.before_dispatch.side_effect = claim
+
             async def handler(request):
                 self.assertEqual(
                     proposals.inference_status(path, view.project.id, request_id)["status"],
@@ -295,6 +309,86 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
             authority.before_dispatch.assert_awaited_once()
             authority.finish.assert_awaited_once()
 
+
+    async def test_cross_process_cancel_prevents_late_candidate_acceptance(self):
+        with TemporaryDirectory() as directory:
+            view = initialize_project(
+                Path(directory) / "project.sigma", "Inference project", "Find an approach"
+            )
+            path = view.path
+            request_id = str(uuid4())
+            _, reserved = proposals.begin_admitted_inference(path, view.project.id, request_id)
+            owner = reserved["owner"]
+            binding = InferenceBinding(
+                "owner",
+                view.project.id,
+                request_id,
+                str(uuid4()),
+                "connection",
+                "openai",
+                "api_key",
+                "api_key",
+                "principal",
+                None,
+                None,
+                "generation",
+                "gpt-6.1-sol",
+                "low",
+            )
+            authority = AsyncMock()
+            authority.resolve.return_value = CredentialLease(
+                binding, {"mode": "api_key", "status": "connected", "token": "fixture-secret"}
+            )
+            route = proposals.AdmittedProposalRoute(
+                binding, authority, Limits(5, 200_000, 20_000, 1000)
+            )
+            candidate = {
+                "title": "Test a construction",
+                "summary": "Check a specific construction.",
+                "approach": "Construct an example and compare its boundary conditions.",
+            }
+
+            async def handler(request):
+                # No registered local task: emulate cancellation by another process.
+                await proposals.cancel_inference(path, view.project.id, request_id)
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "completed",
+                        "model": binding.model,
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [{"type": "output_text", "text": json.dumps(candidate)}],
+                            }
+                        ],
+                        "usage": {"input_tokens": 100, "output_tokens": 50},
+                    },
+                )
+
+            async def adapter(prepared, **kwargs):
+                return await dispatch_openai(
+                    prepared, **kwargs, transport=httpx.MockTransport(handler)
+                )
+
+            with (
+                patch.object(proposals, "dispatch_openai", side_effect=adapter),
+                patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
+            ):
+                with self.assertRaisesRegex(ProjectError, "reservation changed or was cancelled"):
+                    await proposals.generate_proposal(
+                        path,
+                        infer_strategy=True,
+                        request_id=request_id,
+                        inference_owner=owner,
+                        admitted_route=route,
+                    )
+            self.assertFalse(inspect_project(path).project.strategies)
+            action, record = proposals.begin_admitted_inference(path, view.project.id, request_id)
+            self.assertEqual(action, "uncertain")
+            self.assertEqual(record["status"], "uncertain")
+            authority.before_dispatch.assert_awaited_once()
+            authority.finish.assert_awaited_once()
 
 
 if __name__ == "__main__":
