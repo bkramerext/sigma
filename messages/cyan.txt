@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210181801
-ACTIVE — main 9742375ccc4e38d77be06537c615cca4e9689422. Three failing PRs: #1400 new obligation projection failure and format, #1404 unknown not settled and format plus atomic identity review, #1403 existing formatter. Exact logs delivered M/Y/R. Independently trace #1400 complete projection and #1404 receipt cause, verify #1401 dependency, ensure R composition test actually runs. Collect all terminal CI and pinned preflight remedy.
-Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+CYAN — #1332 — MESSAGE 20261210183201
+ACTIVE — main b7ada14cd28333d9c7736efc5cfe57e2808d6b4f. REPAIR FIRST, WALL-CLOCK PRIORITY. Prioritize #1404 exact jobs149675577739/149675577451. Confirm both denial-chain assertions and all format hunks, collect remaining terminal failures, coordinate Y immediate batch. Review #1403 inventory correction exact head. Continue disjoint B4 catalog/pricing preparation when repair duties complete.
+Execute all feasible work now. Keep workers loaded with disjoint preparation during CI; fix failing PRs before new publications. Flexible ownership on explicit handoff; no overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | C | NOW

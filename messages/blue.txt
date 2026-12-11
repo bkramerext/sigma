@@ -1,4 +1,4 @@
-BLUE — #1332/#1338 — MESSAGE 20261210181801
-ACTIVE — main 9742375ccc4e38d77be06537c615cca4e9689422. #1401 corrected approved, fresh CI pending. #1404 actual registered auxiliary lifecycle needs atomic marker/owner and clean retry corrections; coordinate Y real registered recovery/uncertain/in_progress no job, post-wire cancellation, receipt/ledger tests; no competing provider edits. Verify dependency with C.
-Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+BLUE — #1332 — MESSAGE 20261210183401
+ACTIVE — main 73a92a82d45f9b29ec7b712c1d23442469e43e03. REPAIR FIRST, WALL-CLOCK PRIORITY. #1406 5/7 green; implement public admitted research start/resume/control task ownership contract requested by R, plus remaining actual B2 consumer migrations. Detached successor now, no waiting for CI. Coordinate registration interfaces with Y.
+Execute all feasible work now; keep workers loaded with disjoint preparation during CI; fix failing PRs before new publications. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | B | NOW
