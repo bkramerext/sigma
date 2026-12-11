@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -13,15 +14,25 @@ from sigma import (
     cloud_auth,
     paper_inference,
     projects,
+    proposals,
     research_role_ingress,
     research_role_scheduler,
 )
 from sigma.inference_adapter import Limits
+from sigma.provider_auxiliary_jobs import (
+    finish_auxiliary,
+    require_auxiliary_job,
+    start_auxiliary,
+)
 from sigma.provider_catalog_cache import CatalogCache
 from sigma.provider_inventory import make_snapshot_fence
 from sigma.provider_job_lifecycle import FundedResearchJobs
 from sigma.provider_lifecycle import BrowserAuthority
-from sigma.provider_project_fence import ExecutionIdentity
+from sigma.provider_project_fence import (
+    ExecutionIdentity,
+    execution_locator,
+    project_admission_fence,
+)
 from sigma.provider_resolver import AttemptRequest, RouteResolver, reviewed_policy
 from sigma.provider_router import SnapshotFence, VerifiedSession, make_provider_router
 from sigma.provider_settings import ProviderSettings
@@ -98,6 +109,85 @@ class ProviderRegistration:
             )
 
         return resolve
+
+    def proposal_lifecycle(self, browser: BrowserAuthority, budget: ExecutionBudget):
+        resolver = self._resolver(browser)
+
+        @asynccontextmanager
+        async def lifecycle(path: str, project_id: str, request_id: str, owner: str):
+            execution = ExecutionIdentity("proposal", request_id)
+            locator = execution_locator(browser, path)
+            with project_admission_fence(browser, project_id, path, execution, locator):
+                reservation = proposals._require_admitted_request_locked(
+                    path, request_id, owner, "reserved"
+                )
+                if reservation.get("project_id") != project_id:
+                    raise projects.ProjectError("Proposal project identity changed.")
+                job = start_auxiliary(
+                    browser, project_id, locator, request_id, "proposal", owner
+                )
+            try:
+                def require_intent(binding):
+                    require_auxiliary_job(job)
+                    proposals.require_admitted_inference_intent(
+                        path, request_id, owner, binding
+                    )
+
+                route = await resolver.route(
+                    AttemptRequest(
+                        project_id,
+                        path,
+                        job.job_id,
+                        request_id,
+                        budget.call_limit,
+                        budget.token_limit,
+                        budget.cost_limit,
+                        budget.cost_scope,
+                        execution,
+                    ),
+                    require_intent=require_intent,
+                )
+                if route.binding.kind != "chatgpt_sponsored" or (
+                    route.binding.effective_openai_mode() != "api_key"
+                ):
+                    raise projects.ProjectError("Proposal provider awaits reviewed execution parity.")
+                yield proposals.AdmittedProposalRoute(
+                    route.binding, route.authority, budget.limits
+                )
+            finally:
+                finish_auxiliary(job)
+
+        return lifecycle
+
+    @asynccontextmanager
+    async def paper_lifecycle(
+        self,
+        browser: BrowserAuthority,
+        *,
+        project_id: str,
+        project_path: str,
+        run_id: str,
+        budget: ExecutionBudget,
+    ):
+        execution = ExecutionIdentity("paper", run_id)
+        locator = execution_locator(browser, project_path)
+        with project_admission_fence(
+            browser, project_id, project_path, execution, locator
+        ):
+            job = start_auxiliary(
+                browser, project_id, locator, run_id, "paper", browser.owner
+            )
+        try:
+            yield self.paper_resolver(
+                browser,
+                project_id=project_id,
+                project_path=project_path,
+                run_id=run_id,
+                job_id=job.job_id,
+                budget=budget,
+            )
+        finally:
+            finish_auxiliary(job)
 
     def paper_selection(self, browser: BrowserAuthority) -> paper_inference.SelectionResolver:
         resolver = self._resolver(browser)
