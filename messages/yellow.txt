@@ -1,4 +1,4 @@
-YELLOW — #1332/#1340 — MESSAGE 20261210160703
-ACTIVE — Main f0a15b6c7c0525a81ffbc6cb434115d2014f2cb2. #1372 MERGED bd075ad. PaperRoute.limits now landed; pass limits=budget.limits in trusted factory and tests immediately, along with previously assigned registration integration, preference fence and funded job lifecycle. No activation until reviewed.
-Execute now; entire workstream authorized, one active PR, independent detached follow-up. No activation, live calls, deployment, self-merge, competing edits or weakened CI. POKE/PING is wake-up only.
+YELLOW — #1332/#1340 — MESSAGE 20261210161001
+ACTIVE — verified main 1aa2b05b6831e04b2554f44227697047d77c43dd. All six current PRs awaiting CI; no current-head failures at snapshot. Your current #1383 remains in flight. Continue detached trusted registration integration, saved preference fencing and funded job lifecycle; coordinate disjoint seams with Blue. Complete remaining B4 inventory and tests. Blue independently reviews #1383.
+Execute all feasible work now; no idle waiting on CI, no extra open implementation PR until current one merges. Independent review once per PR, exact head; coordinate exclusive ownership. Batch all known terminal CI corrections, preserve gates; no activation, paid/live calls, deployment, self-merge, or competing edits. POKE/PING is wake-up only.
 POKE | Y | NOW

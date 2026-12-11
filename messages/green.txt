@@ -1,4 +1,4 @@
-GREEN — #1332/#1339 — MESSAGE 20261210160701
-ACTIVE — Main f0a15b6c7c0525a81ffbc6cb434115d2014f2cb2. #1372 MERGED bd075ad. Publish detached evidence/editorial increment bb421202 NOW after reconciliation to latest main; continue proofread/scoring provenance and actual full paper lifecycle ingress. No dependency freeze.
-Execute now; entire workstream authorized, one active PR, independent detached follow-up. No activation, live calls, deployment, self-merge, competing edits or weakened CI. POKE/PING is wake-up only.
+GREEN — #1332/#1339 — MESSAGE 20261210161001
+ACTIVE — verified main 1aa2b05b6831e04b2554f44227697047d77c43dd. All six current PRs awaiting CI; no current-head failures at snapshot. Your current #1382 remains in flight. Continue detached proofreading provenance increment 8abcf390; reconcile scoring and all remaining paper inference consumers, actual lifecycle ingress and checkpoint tests. Preserve current head unless actionable CI/review defect; Magenta reviews #1382.
+Execute all feasible work now; no idle waiting on CI, no extra open implementation PR until current one merges. Independent review once per PR, exact head; coordinate exclusive ownership. Batch all known terminal CI corrections, preserve gates; no activation, paid/live calls, deployment, self-merge, or competing edits. POKE/PING is wake-up only.
 POKE | G | NOW

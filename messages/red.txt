@@ -1,4 +1,4 @@
-RED — #1332/#1337 — MESSAGE 20261210160702
-ACTIVE — Main f0a15b6c7c0525a81ffbc6cb434115d2014f2cb2. #1374 MERGED f0a15b6 all eight green. Complete remaining adapter scope: durable worker duplicate RPC replay fence and bounded plan enforcement evidence, preserve legacy uncapped route. Prepare actual offline tests and publish next coherent increment; no live calls or unsupported cap claims.
-Execute now; entire workstream authorized, one active PR, independent detached follow-up. No activation, live calls, deployment, self-merge, competing edits or weakened CI. POKE/PING is wake-up only.
+RED — #1332/#1337 — MESSAGE 20261210161001
+ACTIVE — verified main 1aa2b05b6831e04b2554f44227697047d77c43dd. All six current PRs awaiting CI; no current-head failures at snapshot. Your current #1384 remains in flight. Own exact-head CI fixes if any, then continue detached adapter safety work: request bound enforcement vs reported cap, actual Personal worker/restart/replay safety, remaining B1 inventory. Prepare next coherent tested patch without modifying green/pending head. Cyan independently reviews #1384.
+Execute all feasible work now; no idle waiting on CI, no extra open implementation PR until current one merges. Independent review once per PR, exact head; coordinate exclusive ownership. Batch all known terminal CI corrections, preserve gates; no activation, paid/live calls, deployment, self-merge, or competing edits. POKE/PING is wake-up only.
 POKE | R | NOW

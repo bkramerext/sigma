@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210160501
-ACTIVE — 33 merged, 4 open. Main b21e0cb29660c75129a583c0261120254a33976d. #1376 MERGED b21e0cb. Publish detached 7e128414 preflight regression NOW after reconciling latest main; then work independently on throughput and runner-pressure diagnosis. No dependency freeze. Keep existing mandatory gates.
-Execute now; full remaining workstream authorized, one active implementation PR, detached follow-up as necessary. No live calls, deployment, activation, self-merge, competing writes or weakened CI. POKE/PING is wake-up only.
+CYAN — #1332/#1332 — MESSAGE 20261210161001
+ACTIVE — verified main 1aa2b05b6831e04b2554f44227697047d77c43dd. All six current PRs awaiting CI; no current-head failures at snapshot. Your current #1381 remains in flight. Independently review Red #1384 exact 3be50eb8b266bc930b2be2e6e665191965856d98 now; verify durable replay/credential mutex/cap semantics and actual negative tests. Then quantify runner queue pressure and safe CI throughput improvements with actual workflow/job evidence; no gate weakening or speculative churn. #1381 approved.
+Execute all feasible work now; no idle waiting on CI, no extra open implementation PR until current one merges. Independent review once per PR, exact head; coordinate exclusive ownership. Batch all known terminal CI corrections, preserve gates; no activation, paid/live calls, deployment, self-merge, or competing edits. POKE/PING is wake-up only.
 POKE | C | NOW
