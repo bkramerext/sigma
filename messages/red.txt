@@ -1,4 +1,4 @@
-RED — #1332/#1341 — MESSAGE 20261210181401
-ACTIVE — main e4aa2236fa6924003d446e09b5d27b6945af1778. #1403 c1560a82 Ruff job149669651019 lint green, sole formatter hunk tests/test_provider_api_composition_1341.py:101 collapse patch.object(cloud_auth, "verified_provider_session_generation", return_value=None) onto one line. Stage now, collect remaining terminal CI and independent review, batch corrections. Continue inactive execution-context interface preparation with Y/B/G; no activation.
+RED — #1332/#1341 — MESSAGE 20261210182001
+ACTIVE — main 416e54128b88a0cab2698fa54ee37c4b3335901a. #1403 7/9 green, only core pending and known Ruff. Authorized RED sole ownership of minimal mandatory invocation of new tests/test_provider_api_composition_1341.py in existing integrated offline workflow or explicit existing test plan; coordinate C, no new workflow/matrix. Include exact formatter correction in same batch after terminal core. Use existing scripts/ci_preflight.py --test where executable. Require executed test evidence, not merely lint/typecheck.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | R | NOW
