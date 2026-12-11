@@ -1418,20 +1418,21 @@ class RegisteredPaperAcceptance(SponsoredRouteTests):
             ).fetchone()[0] == "terminal"
 
 
-
 class RegisteredProviderBoundaryTests(SponsoredRouteTests):
     async def test_explicit_unavailable_history_never_falls_back_to_sponsor(self):
         old_route = await self.select()
         old_lease = await old_route.authority.resolve(old_route.binding)
         app = FastAPI()
         app.include_router(self.registration.router())
-        budget = ExecutionBudget(4, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
+        budget = ExecutionBudget(
+            4, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50)
+        )
         research = self.registration.research_resolver(self.browser, budget)
         paper = self.registration.paper_selection(self.browser)
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://localhost:9999"
-        ) as client:
-            with patch.object(cloud_auth, "_raw_session", return_value=self.raw):
+        with patch.object(cloud_auth, "_raw_session", return_value=self.raw):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://localhost:9999"
+            ) as client:
                 historical: tuple[tuple[Literal["gemini", "chatgpt"], str], ...] = (
                     ("gemini", "formerly-authorized-gemini"),
                     ("chatgpt", "formerly-authorized-personal"),
@@ -1512,7 +1513,6 @@ class RegisteredProviderBoundaryTests(SponsoredRouteTests):
                     self.assertEqual(fresh.binding.attempt_id, identity.attempt_id)
                     with cloud_research._transaction() as db:
                         self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
-
 
 
 async def _denied(resolve, binding) -> bool:
