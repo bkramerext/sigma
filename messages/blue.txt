@@ -1,4 +1,4 @@
-BLUE — #1332 — MESSAGE 20261210183801
-ACTIVE — main 228a0be6698842c4ff7c7467192e826d99f630ac. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1406 6/7 green final core pending, approved. Continue detached remaining B2 implementation and public admitted research task start/resume/control contract with R. Prioritize actual missing consumer migration, no second active PR while queue failing.
+BLUE — #1332 — MESSAGE 20261210184001
+ACTIVE — main f624dc8f0543215ee58a601e18811674e0dae6ee. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1406 MERGED f624dc8 all seven green. Advance actual public admitted research start/resume/control ownership and outstanding B2 consumers; coordinate R API contract. Reconcile detached registered strategy acceptance with Y #1404 when available. Keep fully loaded.
 Execute all feasible work now; prioritize repairs, parallel disjoint detached successors during CI. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | B | NOW
