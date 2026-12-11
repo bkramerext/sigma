@@ -304,6 +304,92 @@ class AdmissionTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
         reserve_intent(next_wire, "next", self.policy)
 
+    def test_unknown_vertex_hold_blocks_next_sponsor_at_unchanged_cap(self):
+        # Each physical request holds 700,000 nano-dollars and 150 tokens.
+        # The new payer alone fits, but the old unknown hold must not vanish
+        # on a provider switch or be re-priced at the new payer's tariff.
+        policy = replace(self.policy, cost_limit=Decimal("0.001399999"))
+        reserve_intent(self.wire(), "original", policy)
+        finish_intent(self.binding, AttemptReceipt("unknown"), "original")
+        historical, projection = self.rows()
+        self.assertEqual(historical["held_units"], 700000)
+        self.assertIsNone(historical["charged_units"])
+        self.assertEqual(projection["token_reservation"], 150)
+        self.assertEqual(projection["amount_usd"], 0)
+        sponsor = replace(
+            self.binding,
+            attempt_id="sponsor",
+            connection_id="sponsor-connection",
+            family="openai",
+            kind="chatgpt_sponsored",
+            funding="sponsored",
+            billing_project=None,
+            location=None,
+        )
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "Project dollar cap"):
+            reserve_intent(self.wire(sponsor), "sponsor-claim", policy)
+        self.assertEqual(self.rows(), (historical, projection))
+        with self.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
+            cap = tuple(db.execute("SELECT * FROM provider_job_caps_v1").fetchone())
+        receipt = AttemptReceipt("terminal", UsageObservation(40, 20, 0, 10), 200)
+        finish_intent(self.binding, receipt, "sponsor-claim")
+        self.assertEqual(self.rows(), (historical, projection))
+        finish_intent(self.binding, receipt, "original")
+        settled, settled_projection = self.rows()
+        self.assertEqual(settled["charged_units"], 280000)
+        self.assertEqual(settled["held_units"], historical["held_units"])
+        self.assertEqual(settled["tariff"], historical["tariff"])
+        self.assertEqual(settled_projection["amount_usd"], 0)
+        self.assertEqual(settled_projection["token_reservation"], 60)
+        reserve_intent(self.wire(sponsor), "sponsor-claim", policy)
+        self.assertEqual(self.rows(), (settled, settled_projection))
+        detail, projected = self.rows("sponsor")
+        self.assertEqual(detail["held_units"], 700000)
+        self.assertEqual(projected["amount_usd"], 0.0007)
+        with self.transaction() as db:
+            self.assertEqual(
+                tuple(db.execute("SELECT * FROM provider_job_caps_v1").fetchone()), cap
+            )
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 2)
+
+    def test_unknown_vertex_tokens_block_personal_even_under_metered_scope(self):
+        policy = replace(self.policy, token_limit=299, cost_scope="metered")
+        reserve_intent(self.wire(), "vertex-claim", policy)
+        finish_intent(self.binding, AttemptReceipt("unknown"), "vertex-claim")
+        original = self.rows()
+        personal = replace(
+            self.binding,
+            attempt_id="personal",
+            connection_id="personal-connection",
+            family="openai",
+            kind="chatgpt",
+            funding="personal",
+            billing_project=None,
+            location=None,
+        )
+        personal_policy = replace(policy, tariff=None)
+        with self.assertRaisesRegex(
+            cloud_research.CloudResearchUnavailable, "Project call or token cap"
+        ):
+            reserve_intent(self.wire(personal), "personal-claim", personal_policy)
+        self.assertEqual(self.rows(), original)
+        with self.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
+        finish_intent(
+            self.binding,
+            AttemptReceipt("terminal", UsageObservation(40, 20, 0, 10)),
+            "vertex-claim",
+        )
+        settled = self.rows()
+        reserve_intent(self.wire(personal), "personal-claim", personal_policy)
+        self.assertEqual(self.rows(), settled)
+        detail, projected = self.rows("personal")
+        self.assertIsNone(detail["held_units"])
+        self.assertIsNone(detail["charged_units"])
+        self.assertEqual(projected["token_reservation"], 150)
+        self.assertEqual(projected["amount_usd"], 0)
+
     def test_incomplete_legacy_cap_does_not_adopt_new_limits(self):
         reserve_intent(self.wire(), "first", self.policy)
         with self.transaction() as db:
