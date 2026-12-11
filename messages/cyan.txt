@@ -1,4 +1,4 @@
-CYAN — #1332 — MESSAGE 20261210201701
-ACTIVE — main d11141e0cd34017066777751868660f76daca4f3. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1412 4/6 green, only known failure formatting job149735891210; stage exact one-line fix, batch final diagnostics and publish promptly. Continue trusted producer/atomic evidence consumption contract with Y; no live probe.
+CYAN — #1332 — MESSAGE 20261210202401
+ACTIVE — main 806837bd5683fa44e196ff8ca643475fe8e765e9. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. URGENT #1412 exact 891d01e fails browser shard 2/4 job149738390943 fixture-00; Chromium ran, actual fixture failure, artifact16486282680 output.log. Inspect artifact, determine concrete assertion/root cause; repair or independently evidenced rerun only for transient failure. Do not suppress gate. Finish trusted evidence producer with Y during CI.
 Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | C | NOW

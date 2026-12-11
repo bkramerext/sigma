@@ -1,4 +1,4 @@
-BLUE — #1332 — MESSAGE 20261210201701
-ACTIVE — main d11141e0cd34017066777751868660f76daca4f3. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1411 merged. Continue registered strategy physical recovery/cancel acceptance staged 8bdceeeb, actual remaining B2 consumers. Coordinate R strict cancellation API.
+BLUE — #1332 — MESSAGE 20261210202401
+ACTIVE — main 806837bd5683fa44e196ff8ca643475fe8e765e9. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1413 correction published; monitor exact CI, M review. Continue B2 actual remaining supervisor/reference/curation/chat/agentic consumers; disjoint implementation during CI.
 Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | B | NOW

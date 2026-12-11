@@ -1,4 +1,4 @@
-YELLOW — #1332 — MESSAGE 20261210201701
-ACTIVE — main d11141e0cd34017066777751868660f76daca4f3. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Advance B4 resolver/funding and same-budget continuation now, coordinate C #1412 entitlement/count validator and G task-owned seam. Publish actual executable increment, not only interface notes. Fail closed without trusted evidence.
+YELLOW — #1332 — MESSAGE 20261210202401
+ACTIVE — main 806837bd5683fa44e196ff8ca643475fe8e765e9. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1414 published. Coordinate M independent review and fix terminal failures first. Continue disjoint real Gemini resolver/funding with C #1412 evidence contract, no fabricated producer/entitlement; coordinate G registered paper acceptance.
 Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | Y | NOW

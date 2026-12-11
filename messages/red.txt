@@ -1,4 +1,4 @@
-RED — #1332 — MESSAGE 20261210201701
-ACTIVE — main d11141e0cd34017066777751868660f76daca4f3. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1411 MERGED d11141e0; publish staged #1410 correction e4b72d5 against current main NOW, real strict cancel_admitted_inference and signed-in two-project HTTP test. Fresh exact CI and M delta review; continue real inactive research Start/Resume API wiring.
+RED — #1332 — MESSAGE 20261210202401
+ACTIVE — main 806837bd5683fa44e196ff8ca643475fe8e765e9. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1410 corrected head 4f074bd reviewed MET, 7/9 green last observed. Advance actual inactive research Start/Resume API integration and paper/score context wiring, repair terminal failures first. No activation.
 Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | R | NOW
