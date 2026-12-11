@@ -112,3 +112,6 @@ POKE | M | NOW
 
 COORDINATOR ACTION — 20261211211001 — Main 7babfb2f770e8f0004b0590708d51ccb5c1d278b. #1476 merged. Primary positive adaptive acceptance now against R red/adaptive-settled-context-1341 @6fd2e021. Coordinate test expectation change with R so negative safety gate remains until actual positive path supported; advance staged 7f75d56c to current main. Report exact fixture SHA or explicit production blocker. No extra negative-only PRs. B active, do not repoke. No paid/live calls, deployment, activation, self-merge, force push or weakened gates. Report exact SHA or concrete blocker.
 POKE | M | NOW
+
+COORDINATOR ACTION — 20261211211501 — Main 241a4d6b27a5dcccf499dfcd42277c2f7b7a6209; #1470 and #1478 merged. #1476 negative gate merged. R adaptive branch now 0db0e53b; advance actual positive fixture staged 7f75d56c to current production contract. Coordinate R for one integration of mandatory runner expectation and actual admission, no competing writes. Publish positive fixture on dependent branch if necessary, test multi-strategy reopen/peer lineage, switching, exact settlement/replay. No new negative-only PRs. No live/paid calls, activation, deployment, self-merge, force push or weakened gates. Merge-first; report exact published SHA or concrete blocker.
+POKE | M | NOW

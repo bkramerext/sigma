@@ -108,3 +108,6 @@ POKE | C | NOW
 
 COORDINATOR ACTION — 20261211211001 — Main 7babfb2f770e8f0004b0590708d51ccb5c1d278b. Coordinator holds #1477 regardless of green until lock-order resolved. Y owns patch. Supply concrete lock-order test strategy and inspect exact revised code/fixture, including cold shared schema and revocation. No concurrent writes. Assist B integration via comments only; B active. Finish external Personal readiness checklist if no review available. B active, do not repoke. No paid/live calls, deployment, activation, self-merge, force push or weakened gates. Report exact SHA or concrete blocker.
 POKE | C | NOW
+
+COORDINATOR ACTION — 20261211211501 — Main 241a4d6b27a5dcccf499dfcd42277c2f7b7a6209; #1470 and #1478 merged. Review #1477 exact 39a31850 locking correction NOW. Verify own/shared project read→membership→role→read-only ledger, no role→project reentry, cold schema tests and revocation, nested write denial and live ACL freshness. Report MET/UNMET explicitly for prior merge HOLD; distinguish synthetic fixture from actual lock proof. Assist B actual lifecycle review once published; no competing writes. No live/paid calls, activation, deployment, self-merge, force push or weakened gates. Merge-first; report exact published SHA or concrete blocker.
+POKE | C | NOW
