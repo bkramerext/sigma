@@ -343,9 +343,7 @@ class RegisteredPaperUnknownCharge(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(len(fixture.entitlements), 1)
                         self.assertEqual(policy_calls, [("paper", run_id)] * 4)
                         with papers.paper_run_scope(run_id):
-                            self.assertEqual(
-                                read_as_owner(papers._load_work, path), restarted_work
-                            )
+                            self.assertEqual(read_as_owner(papers._load_work, path), restarted_work)
                         self.assertEqual(read_as_owner(papers.list_papers, path), before_papers)
         finally:
             try:
