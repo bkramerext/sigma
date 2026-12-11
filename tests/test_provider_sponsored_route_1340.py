@@ -5,6 +5,7 @@ import os
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
 from decimal import Decimal, localcontext
 from pathlib import Path
@@ -26,6 +27,8 @@ from sigma import (
     projects,
     provider_resolver,
     research_role_ingress,
+    research_role_scheduler,
+    research_sessions,
 )
 from sigma.inference_adapter import (
     AttemptReceipt,
@@ -33,7 +36,9 @@ from sigma.inference_adapter import (
     Limits,
     UsageObservation,
     WireAdmission,
+    dispatch_openai,
 )
+from sigma.context_optimization import OptimizationConfig
 from sigma.provider_admission import _binding_json, _units, historical_binding
 from sigma.provider_inventory import make_snapshot_fence, opaque_connection_id
 from sigma.provider_lifecycle import BrowserAuthority
@@ -198,6 +203,72 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         body = b'{"model":"gpt-6.1-sol","max_output_tokens":50}'
         return WireAdmission(binding, hashlib.sha256(body).hexdigest(), len(body), 50, body)
 
+    async def test_registered_scheduler_stop_wins_at_project_fence(self):
+        await self.select()
+        strategy = projects.create_strategy(
+            self.view.path, "Saved approach", "Check the boundary conditions."
+        ).project.strategies[0]
+        research_sessions.save_limits(
+            self.view.path,
+            {**research_sessions.DEFAULT_LIMITS, "research_rounds": 2, "model_calls": 4},
+        )
+        selection = research_role_scheduler.AdmittedSelection(
+            self.connection, "gpt-6.1-sol", "high"
+        )
+        with patch.object(
+            OptimizationConfig, "for_new_session", return_value=OptimizationConfig()
+        ):
+            started = await research_sessions.start_session(
+                self.view.path,
+                strategy.id,
+                str(uuid4()),
+                self.view.project.id,
+                self.connection,
+                _admitted_selection=selection,
+            )
+        run_id = started["id"]
+        # Remove the isolated legacy fixture to leave the real funded job alone.
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
+        budget = ExecutionBudget(
+            4, 1000000, Decimal("0.25"), "metered", Limits(30, 500000, 1000000, 4000)
+        )
+        resolver = self.registration.research_resolver(self.browser, budget)
+        lifecycle = self.registration.research_jobs(self.browser)
+        actual_fence = provider_resolver.project_admission_fence
+        stopped = False
+
+        @contextmanager
+        def stop_before_fence(*args):
+            nonlocal stopped
+            # Competing process wins the real project lock after scheduler precheck.
+            with projects.project_write_lock(self.view.path):
+                record = research_sessions._read(self.view.path, run_id)
+                record["status"] = "stopped"
+                record["stopped_at"] = research_sessions._now()
+                research_sessions._save(self.view.path, record)
+            stopped = True
+            with actual_fence(*args):
+                yield
+
+        async def fixture(prepared, **kwargs):
+            async def handler(_request):
+                raise AssertionError("Stopped intent reached transport")
+
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+
+        with (
+            patch.object(provider_resolver, "project_admission_fence", stop_before_fence),
+            patch.object(research_role_ingress, "dispatch_openai", side_effect=fixture),
+        ):
+            await research_role_scheduler.run_admitted_portfolio(
+                self.view.path, run_id, resolver, lifecycle=lifecycle
+            )
+        self.assertTrue(stopped)
+        self.assertEqual(cloud_research.job_status(run_id), "paused")
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
     async def test_registered_router_and_research_claim(self):
         app = FastAPI()
         app.include_router(self.registration.router())
@@ -346,8 +417,6 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         cloud_research.prepare_job(record)
         self.assertEqual(cloud_research.job_status(self.run_id), "queued")
         await self.select()
-        budget = ExecutionBudget(10, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
-        resolver = self.registration.research_resolver(self.browser, budget)
         identity = RoleIdentity(
             self.view.path,
             self.view.project.id,
@@ -357,7 +426,8 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             1,
             "funded-attempt",
         )
-        route = await resolver(identity)
+        # Exercise the ledger in isolation; registered dispatch requires a scheduler checkpoint.
+        route = await self.resolver.route(replace(self.request, attempt_id=identity.attempt_id))
         lease = await route.authority.resolve(route.binding)
         with self.assertRaisesRegex(
             cloud_research.CloudResearchUnavailable, "Provider attempt has no active authorized job"
@@ -368,7 +438,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         await route.authority.before_dispatch(self.wire(route.binding), lease, "running-claim")
         cloud_research.sync_job({**record, "status": "stopped"})
         self.assertEqual(cloud_research.job_status(self.run_id), "stopping")
-        successor = await resolver(replace(identity, attempt_id="stopped-attempt"))
+        successor = await self.resolver.route(replace(self.request, attempt_id="stopped-attempt"))
         successor_lease = await successor.authority.resolve(successor.binding)
         with self.assertRaisesRegex(
             cloud_research.CloudResearchUnavailable, "Provider attempt has no active authorized job"
