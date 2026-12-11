@@ -26,23 +26,31 @@ async def verify() -> None:
             async with ai_store.transaction() as state:
                 if state["welcome_seen"] != marker:
                     raise AssertionError("Encrypted state was not preserved through restart")
-    with ai_store.use_directory(base / A):
-        # Reuse the exact consumed request after process restart; even a
-        # refreshed valid credential cannot authorize the same physical ID.
-        async with ai_store.transaction() as state:
-            state["active"] = ACCOUNT_ID
-            state["accounts"][ACCOUNT_ID] = {
-                "access_token": "post-restart-fixture",
-                "plan_authorized": True,
-                "scopes": sorted(chatgpt_auth.PLAN_SCOPES),
-                "expires_at": time.time() + 3600,
-            }
-        try:
-            await _authorize_dispatch(BINDING, "post-restart-fixture", "e" * 32)
-        except HTTPException as exc:
-            assert exc.status_code == 409 and "already" in str(exc.detail)
-        else:
-            raise AssertionError("Previously consumed RPC became eligible after restart")
+    for workspace, consumed in ((A, "ebc"), (B, "b")):
+        with ai_store.use_directory(base / workspace):
+            # Disconnect/rebind the account without touching the durable
+            # replay namespace. The fixture has no refresh token, so the
+            # real disconnect path cannot initiate remote revocation.
+            await chatgpt_auth.disconnect()
+            async with ai_store.transaction() as state:
+                assert not state["accounts"].get(ACCOUNT_ID, {}).get("access_token")
+                state["active"] = ACCOUNT_ID
+                state["accounts"][ACCOUNT_ID] = {
+                    "access_token": "post-restart-fixture",
+                    "plan_authorized": True,
+                    "scopes": sorted(chatgpt_auth.PLAN_SCOPES),
+                    "expires_at": time.time() + 3600,
+                }
+            for character in consumed:
+                try:
+                    await _authorize_dispatch(BINDING, "post-restart-fixture", character * 32)
+                except HTTPException as exc:
+                    assert exc.status_code == 409 and "already" in str(exc.detail)
+                else:
+                    raise AssertionError("Previously consumed RPC became eligible after restart")
+            # The same fresh ID is independently admissible in each
+            # workspace, including after a real disconnect.
+            await _authorize_dispatch(BINDING, "post-restart-fixture", "d" * 32)
     print("PASS two users' encrypted state and request replay fence survived restart")
 
 
