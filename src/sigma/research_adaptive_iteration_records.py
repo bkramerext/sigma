@@ -433,6 +433,28 @@ def _has_pending_priority(record: Mapping[str, Any], pair: PairObservation) -> b
     )
 
 
+def require_settled_pair(
+    record: Mapping[str, Any], pair: PairObservation, settled_reader: EvidenceReader | None
+) -> None:
+    if "inference_admission_version" in record:
+        for role, identifier in (
+            ("investigator", pair.investigator.step_id),
+            ("skeptic", pair.skeptic.step_id),
+        ):
+            matches = [step for step in record.get("steps", []) if step.get("id") == identifier]
+            if (
+                len(matches) != 1
+                or record.get("inference_admission_version") != ADMISSION_VERSION
+                or matches[0].get("inference_admission_version") != ADMISSION_VERSION
+                or matches[0].get("role") != role
+                or matches[0].get("strategy_id") != pair.scope.strategy_id
+                or matches[0].get("cycle") != pair.scope.cycle
+                or settled_reader is None
+                or settled_reader(matches[0]) is None
+            ):
+                raise ValueError("Adaptive pair lacks exact settled role evidence")
+
+
 def build_checkpoint(
     record: Mapping[str, Any],
     branch: Mapping[str, Any],
@@ -453,23 +475,7 @@ def build_checkpoint(
     policy = AdaptivePolicy(**config)
     revised = policy.repeat_matching == CONSERVATIVE_REPEAT_MATCHING
     longitudinal = _longitudinal_enabled(record)
-    if "inference_admission_version" in record:
-        for role, identifier in (
-            ("investigator", pair.investigator.step_id),
-            ("skeptic", pair.skeptic.step_id),
-        ):
-            matches = [step for step in record.get("steps", []) if step.get("id") == identifier]
-            if (
-                len(matches) != 1
-                or record.get("inference_admission_version") != ADMISSION_VERSION
-                or matches[0].get("inference_admission_version") != ADMISSION_VERSION
-                or matches[0].get("role") != role
-                or matches[0].get("strategy_id") != pair.scope.strategy_id
-                or matches[0].get("cycle") != pair.scope.cycle
-                or settled_reader is None
-                or settled_reader(matches[0]) is None
-            ):
-                raise ValueError("Adaptive pair lacks exact settled role evidence")
+    require_settled_pair(record, pair, settled_reader)
     history = _committed_pairs(record, pair, settled_reader=settled_reader) if longitudinal else []
     known, blocked, evidence = _retrieval_dependencies(
         record,
