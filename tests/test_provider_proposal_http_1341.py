@@ -987,14 +987,13 @@ class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
                     self.url, json={**self.payload, "expected_binding": "obsolete-binding"}
                 )
                 self.assertEqual(wrong.status_code, 400, wrong.text)
-                self.fixture.denial = "expired"
-                self.fixture.configure_source()
+                with patch.object(self.fixture, "denial", "expired"):
+                    self.fixture.configure_source()
                 self.application.state.provider_registration = self.fixture.registration
                 denied = await client.post(self.url, json=self.payload)
                 self.assertEqual(denied.status_code, 400, denied.text)
                 self.assertEqual(self.policy_calls, [])
                 self.assert_no_claim()
-                self.fixture.denial = None
                 self.fixture.configure_source()
                 self.application.state.provider_registration = self.fixture.registration
                 self.budget = ExecutionBudget(
@@ -1028,10 +1027,12 @@ class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(entered.wait(), timeout=5)
                     inventory = await client.get("/api/ai/providers")
                     self.assertEqual(inventory.status_code, 200, inventory.text)
+                    workspace = self.workspace
+                    assert workspace is not None
                     sponsored = opaque_connection_id(
                         self.fixture.owner,
                         "chatgpt_sponsored",
-                        f"cloud_service_api_key:{self.workspace.subject_hash}",
+                        f"cloud_service_api_key:{workspace.subject_hash}",
                     )
                     chosen = await client.post(
                         "/api/ai/providers/select",
@@ -1043,6 +1044,30 @@ class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(chosen.status_code, 200, chosen.text)
                     self.assertEqual(chosen.json()["status"], "applied")
+                    catalog = await client.get(f"/api/ai/providers/{sponsored}/models")
+                    self.assertEqual(catalog.status_code, 200, catalog.text)
+                    model = next(
+                        row for row in catalog.json()["models"] if row["id"] == "gpt-6.1-sol"
+                    )
+                    self.assertEqual(model["availability"], "available")
+                    self.assertIn("high", [effort["id"] for effort in model["efforts"]])
+                    preference = await client.put(
+                        f"/api/ai/providers/{sponsored}/preferences",
+                        json={
+                            "operation_id": str(uuid4()),
+                            "expected_revision": catalog.json()["revision"],
+                            "model_id": "gpt-6.1-sol",
+                            "thinking_id": "high",
+                        },
+                    )
+                    self.assertEqual(preference.status_code, 200, preference.text)
+                    self.assertEqual(preference.json()["status"], "applied")
+                    config = await client.get(
+                        "/api/projects/proposals/config", params={"path": self.path}
+                    )
+                    self.assertEqual(config.status_code, 200, config.text)
+                    self.assertEqual(config.json()["binding"], sponsored)
+                    self.assertEqual(config.json()["model"], "gpt-6.1-sol")
                     release.set()
                     failed = self.terminal(await asyncio.wait_for(task, timeout=5))
                     self.assertIn("changed before admission", failed["summary"])
