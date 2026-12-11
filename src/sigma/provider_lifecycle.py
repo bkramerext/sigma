@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
@@ -18,6 +19,11 @@ from sigma import cloud_auth, cloud_research, cloud_workspaces, gemini_connectio
 from sigma.inference_adapter import AttemptReceipt, CredentialLease, InferenceBinding, WireAdmission
 from sigma.projects import ProjectError
 from sigma.provider_admission import AdmissionPolicy, FencedQuota, finish_intent, reserve_intent
+from sigma.provider_vertex_preflight import (
+    EntitlementSource,
+    PreparedVertexEvidence,
+    prepare_vertex_evidence,
+)
 
 ProjectFence = Callable[[], AbstractContextManager[None]]
 
@@ -180,13 +186,17 @@ class GeminiAttemptAuthority:
     def __init__(
         self,
         browser: BrowserAuthority,
-        policy: Callable[[WireAdmission, cloud_auth.Principal], AdmissionPolicy],
+        policy: Callable[
+            [WireAdmission, cloud_auth.Principal, PreparedVertexEvidence], AdmissionPolicy
+        ],
         *,
+        entitlement_source: EntitlementSource | None,
         project_fence: ProjectFence = nullcontext,
         preference_fence: ProjectFence = nullcontext,
     ) -> None:
         self._browser = browser
         self._policy = policy
+        self._entitlement_source = entitlement_source
         self._project_fence = project_fence
         self._preference_fence = preference_fence
 
@@ -237,6 +247,11 @@ class GeminiAttemptAuthority:
             or binding.location is None
         ):
             raise ProjectError("Gemini credential lease unavailable.")
+        prepared = await prepare_vertex_evidence(
+            wire, lease, source=self._entitlement_source, clock=lambda: int(time.time())
+        )
+        # The source may await. All authorization must be re-fenced after it.
+        principal = self._principal(binding)
         expected = gemini_connection.GeminiAccess(
             connection_id=binding.connection_id,
             credential_generation=binding.authorization_generation,
@@ -257,7 +272,14 @@ class GeminiAttemptAuthority:
             ):
                 if not _matches(binding, fresh):
                     raise ProjectError("Gemini credential binding changed.")
-                policy = self._policy(wire, live.principal)
+                bounds = prepared.bounds(wire, now=int(time.time()))
+                policy = self._policy(wire, live.principal, prepared)
+                if (
+                    policy.input_bound != bounds.input_tokens
+                    or policy.output_bound != bounds.output_tokens
+                    or policy.tariff != bounds.tariff
+                ):
+                    raise ProjectError("Vertex funding bounds changed.")
                 if policy.session_generation != self._browser.generation:
                     raise ProjectError("Provider session generation changed.")
                 reserve_intent(wire, claim_id, policy, quota=locked_quota(live, binding))

@@ -7,6 +7,7 @@ held through intent commit. No selection from archived project history.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
@@ -33,6 +34,7 @@ from sigma.provider_router import (
     read_selection,
 )
 from sigma.provider_settings import ProviderSettings
+from sigma.provider_vertex_preflight import EntitlementSource, PreparedVertexEvidence
 
 if TYPE_CHECKING:
     from sigma.provider_auxiliary_jobs import AuxiliaryJob
@@ -133,11 +135,14 @@ class RouteResolver:
         policy_factory: Callable[
             [AttemptRequest, WireAdmission, cloud_auth.Principal], AdmissionPolicy
         ],
+        *,
+        vertex_source: EntitlementSource | None = None,
     ) -> None:
         self.browser = browser
         self.store = store
         self.snapshot = snapshot
         self.policy_factory = policy_factory
+        self.vertex_source = vertex_source
 
     async def selection(self, project_id: str, project_path: str) -> SelectedProvider:
         # Read-only preflight, same verified project identity; no attempt ID.
@@ -192,10 +197,9 @@ class RouteResolver:
                     require_intent(binding)
                 yield
 
-        def policy(wire: WireAdmission, principal: cloud_auth.Principal) -> AdmissionPolicy:
+        def checked_policy(wire: WireAdmission, result: AdmissionPolicy) -> AdmissionPolicy:
             if wire.binding != binding:
                 raise projects.ProjectError("Inference binding changed.")
-            result = self.policy_factory(request, wire, principal)
             if (
                 result.job_id != request.job_id
                 or result.call_limit != request.call_limit
@@ -210,6 +214,23 @@ class RouteResolver:
                 job_kind="research" if execution.kind == "session" else "auxiliary",
                 auxiliary_job=auxiliary_job,
             )
+
+        def policy(wire: WireAdmission, principal: cloud_auth.Principal) -> AdmissionPolicy:
+            if wire.binding != binding:
+                raise projects.ProjectError("Inference binding changed.")
+            return checked_policy(wire, self.policy_factory(request, wire, principal))
+
+        def vertex_policy(
+            wire: WireAdmission,
+            principal: cloud_auth.Principal,
+            prepared: PreparedVertexEvidence,
+        ) -> AdmissionPolicy:
+            if wire.binding != binding:
+                raise projects.ProjectError("Inference binding changed.")
+            result = reviewed_policy(
+                self.browser, request, wire, principal, vertex_evidence=prepared
+            )
+            return checked_policy(wire, result)
 
         @contextmanager
         def preference_fence():
@@ -236,7 +257,11 @@ class RouteResolver:
         authority: AttemptAuthority
         if binding.family == "vertex":
             authority = GeminiAttemptAuthority(
-                self.browser, policy, project_fence=project_fence, preference_fence=preference_fence
+                self.browser,
+                vertex_policy,
+                entitlement_source=self.vertex_source,
+                project_fence=project_fence,
+                preference_fence=preference_fence,
             )
         else:
             authority = OpenAIAttemptAuthority(
@@ -250,11 +275,12 @@ def reviewed_policy(
     request: AttemptRequest,
     wire: WireAdmission,
     principal: cloud_auth.Principal,
+    *,
+    vertex_evidence: PreparedVertexEvidence | None = None,
 ) -> AdmissionPolicy:
     """Pure quota policy after independent project/execution authorization.
 
-    Only reviewed OpenAI exact-wire bounds are implemented. Vertex is
-    unavailable pending reviewed complete billing and capability evidence.
+    Vertex requires exact preflight evidence and retains full-capacity bounds.
     """
     workspace = cloud_workspaces.current()
     if (
@@ -265,7 +291,12 @@ def reviewed_policy(
         or wire.binding.operation_id != request.operation_id
     ):
         raise projects.ProjectError("Provider project authority changed.")
-    bounds = reviewed_openai_bounds(wire)
+    if wire.binding.family == "vertex":
+        if vertex_evidence is None:
+            raise projects.ProjectError("No reviewed Vertex entitlement evidence.")
+        bounds = vertex_evidence.bounds(wire, now=int(time.time()))
+    else:
+        bounds = reviewed_openai_bounds(wire)
     return AdmissionPolicy(
         request.job_id,
         workspace.workspace_id,
