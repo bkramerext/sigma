@@ -602,6 +602,121 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
     async def test_modern_paired_start_and_supervisor(self):
         await self._exercise_supervisor_checkpoint(modern=True)
 
+    def test_admitted_history_requires_exact_terminal_wire_and_dependency_identity(self):
+        from sigma.research_adaptive_iteration_records import (
+            _committed_pairs,
+            _retrieval_dependencies,
+        )
+        from sigma.research_admitted_evidence import FIELD, accepted_evidence, observe_wire
+        from sigma.research_iteration import AcceptedRole, PairObservation, Scope
+
+        scope = Scope("session", "strategy", 2)
+        earlier_scope = Scope("session", "strategy", 1)
+        steps = []
+        rows = [
+            {
+                "request_id": "request",
+                "dependency_key": "source",
+                "condition_fingerprint": "condition",
+                "dependency_outcome": "unavailable",
+                "kind": "source_passage",
+                "status": "unavailable",
+                "target": "must not persist in minimized projection",
+            }
+        ]
+        for index, role in enumerate(("investigator", "skeptic")):
+            identifier = f"step-{index}"
+            semantic = {
+                "instructions": "Fixture role",
+                "input": json.dumps({"context_retrieval_results": rows}),
+                "text": {"format": {"name": f"research_{role}"}},
+            }
+            family = "openai" if index == 0 else "vertex"
+            payload = (
+                {"input": semantic["input"], "instructions": semantic["instructions"]}
+                if index == 0
+                else {
+                    "contents": [{"role": "user", "parts": [{"text": semantic["input"]}]}],
+                    "systemInstruction": {"parts": [{"text": semantic["instructions"]}]},
+                }
+            )
+            evidence = observe_wire(json.dumps(payload).encode(), family, semantic, identifier)
+            step = {
+                "id": identifier,
+                "role": role,
+                "strategy_id": earlier_scope.strategy_id,
+                "cycle": earlier_scope.cycle,
+                "status": "completed",
+                "inference_admission_version": 1,
+                "semantic_checkpoint": ingress._checkpoint(role, semantic),
+                "provenance": {"provider": family, "attempt_id": identifier, "model": "model"},
+                "inference_observation": {
+                    "attempt_id": identifier,
+                    "claim_id": f"claim-{index}",
+                    "provider": family,
+                    "model": "model",
+                    "receipt_state": "terminal",
+                    "request_sha256": evidence["wire_sha256"],
+                },
+                FIELD: evidence,
+            }
+            self.assertIsNotNone(accepted_evidence(step))
+            self.assertNotIn("target", evidence["context_retrieval_outcomes"][0])
+            steps.append(step)
+        record = {
+            "id": scope.session_id,
+            "project_id": "project",
+            "steps": steps,
+            "artifacts": [
+                {
+                    "strategy_cycle": 1,
+                    "session_id": scope.session_id,
+                    "project_id": "project",
+                    "strategy_id": scope.strategy_id,
+                    "iteration_checkpoint": {
+                        "investigator_step_id": "step-0",
+                        "skeptic_step_id": "step-1",
+                    },
+                }
+            ],
+        }
+        pair = PairObservation(
+            scope,
+            AcceptedRole(scope, "investigator", "next-investigator"),
+            AcceptedRole(scope, "skeptic", "next-skeptic"),
+        )
+        self.assertEqual(_committed_pairs(record, pair), [])
+        # Unit-test the projection reader seam; registered acceptance separately
+        # proves the real durable ledger, not this synthetic fixture.
+        history = _committed_pairs(record, pair, settled_reader=accepted_evidence)
+        self.assertEqual(len(history), 1)
+        _, blocked, _ = _retrieval_dependencies(
+            record, pair, history=history, settled_reader=accepted_evidence
+        )
+        self.assertEqual([item.dependency_id for item in blocked], ["source"])
+        steps[1]["inference_observation"]["receipt_state"] = "unknown"
+        self.assertIsNone(accepted_evidence(steps[1]))
+        self.assertEqual(_committed_pairs(record, pair, settled_reader=accepted_evidence), [])
+        steps[1]["inference_observation"]["receipt_state"] = "terminal"
+        steps[1]["semantic_checkpoint"]["sha256"] = "0" * 64
+        self.assertIsNone(accepted_evidence(steps[1]))
+        self.assertEqual(_committed_pairs(record, pair, settled_reader=accepted_evidence), [])
+        steps[1]["semantic_checkpoint"]["sha256"] = steps[1][FIELD]["semantic_sha256"]
+        from sigma.research_admitted_evidence import _digest
+
+        evidence = steps[1][FIELD]
+        evidence["guidance_receipt"] = "accepted_response_not_acknowledgment"
+        evidence["projection_sha256"] = _digest(
+            {key: value for key, value in evidence.items() if key != "projection_sha256"}
+        )
+        self.assertIsNone(accepted_evidence(steps[1]))
+        evidence["guidance_receipt"] = "unknown"
+        evidence["context_retrieval_outcomes"] = [{"passage_ids": [123]}]
+        evidence["projection_sha256"] = _digest(
+            {key: value for key, value in evidence.items() if key != "projection_sha256"}
+        )
+        self.assertIsNone(accepted_evidence(steps[1]))
+
     async def test_modern_dispatch_checkpoint_rejects_tampered_action(self):
         path, session_id = await self._start_fixture({"supervisor_mode": "none", "turn_limit": 2})
         record = rs._read(path, session_id)
@@ -808,7 +923,28 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                         row for row in record["steps"] if row["id"] == checkpoint[f"{role}_step_id"]
                     )
                     self.assertEqual(step["iteration_dispatch"]["action_cycle"], step["cycle"])
+            from sigma.research_admitted_evidence import FIELD, accepted_evidence
+
+            for step in record["steps"]:
+                evidence = accepted_evidence(step)
+                assert evidence is not None
+                self.assertNotIn("provider_input_audit", step)
+                self.assertEqual(
+                    evidence["wire_sha256"], step["inference_observation"]["request_sha256"]
+                )
+                self.assertEqual(
+                    evidence["semantic_sha256"], step["semantic_checkpoint"]["sha256"]
+                )
+                observation = rs._supervisor_role_observation(step)
+                self.assertEqual(observation["access_status"], "accepted_response_to_saved_request")
+                self.assertEqual(observation["access"], evidence["access"])
             scheduler.validate_admitted_configuration(record, path)
+            first = record["steps"][0]
+            first[FIELD]["wire_sha256"] = "0" * 64
+            self.assertIsNone(accepted_evidence(first))
+            with self.assertRaisesRegex(ProjectError, "context evidence cannot change"):
+                rs._save(path, record)
+            record = rs._read(path, session_id)
             first = record["steps"][0]
             first["iteration_dispatch"]["question"] += " changed"
             with self.assertRaisesRegex(ProjectError, "dispatch checkpoint changed"):
