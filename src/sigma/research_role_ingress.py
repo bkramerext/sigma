@@ -48,6 +48,13 @@ class ResearchRoleRoute:
     vertex_capability: VertexCapability | None = None
 
 
+def frozen_optimization_config(record: dict[str, Any]) -> optimization.OptimizationConfig:
+    try:
+        return optimization.frozen_config(record)
+    except ValueError as exc:
+        raise ProjectError("Invalid frozen context optimization configuration.") from exc
+
+
 def _semantic_request(record: dict[str, Any], role: str, context: dict[str, Any]) -> dict[str, Any]:
     """Assemble provider-neutral instructions, exact semantic input and domain schema.
 
@@ -60,7 +67,7 @@ def _semantic_request(record: dict[str, Any], role: str, context: dict[str, Any]
         raise ProjectError("Unknown research role.")
     if rs.rq_bounded_admission.KEY in record:
         raise ProjectError("This research checkpoint requires its existing bounded transport.")
-    optimization.frozen_config(record)
+    frozen_optimization_config(record)
     semantic = rs._role_request_payload(record, role, context, semantic_only=True)
     rs._assert_safe_role_request(semantic)
     return semantic
@@ -260,7 +267,7 @@ async def dispatch_saved_role(
         max_request_bytes=min(rs._agent_wire_guard_bytes(record), route.limits.max_request_bytes),
         max_response_bytes=min(rs.MAX_RESEARCH_RESPONSE_BYTES, route.limits.max_response_bytes),
     )
-    config = optimization.frozen_config(record)
+    config = frozen_optimization_config(record)
     prepared_input = await optimization.prepare(semantic["input"], config, binding.model)
     remaining = rs._call_timeout_seconds(record)
     if remaining <= 0:
@@ -353,7 +360,7 @@ async def dispatch_saved_role(
     if (
         current_step != step
         or semantic_checkpoint(latest, role, context) != checkpoint
-        or optimization.frozen_config(latest) != config
+        or frozen_optimization_config(latest) != config
     ):
         raise ProjectError("Research semantic checkpoint changed during dispatch.")
     try:

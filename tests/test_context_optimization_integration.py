@@ -1062,9 +1062,9 @@ class RegisteredContextPreparationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(admitted, "prepare_bounded", return_value=None):
             saturated = await admitted.prepare(original, config, "gemini-3.5-flash")
         self.assertEqual(saturated, prepared)
-        with self.assertRaises(ProjectError):
+        with self.assertRaises(ValueError):
             admitted.AdmittedInput('{"claim":"different"}', config, "applied").proof(original)
-        with self.assertRaises(ProjectError):
+        with self.assertRaises(ValueError):
             admitted.frozen_config({"context_optimization_config": {"version": 99}})
 
 

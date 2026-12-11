@@ -45,7 +45,10 @@ def observe_wire(
     payload = json.loads(body)
     original = semantic["input"]
     text = prepared.text if prepared is not None else original
-    proof = prepared.proof(original) if prepared is not None else None
+    try:
+        proof = prepared.proof(original) if prepared is not None else None
+    except ValueError as exc:
+        raise ProjectError("Registered context representation changed.") from exc
     instructions = semantic["instructions"]
     if family == "openai":
         actual = payload.get("input")

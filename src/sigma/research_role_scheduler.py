@@ -172,9 +172,7 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
         or rs.rq_bounded_admission.KEY in record
     ):
         raise ProjectError("This research configuration requires its existing execution path.")
-    from sigma.context_optimization.admitted import frozen_config
-
-    frozen_config(record)
+    ingress.frozen_optimization_config(record)
     if context_version == 3:
         if record.get("scheduler_version") != 2 or (
             record.get("uploaded_project_evidence")
