@@ -918,11 +918,15 @@ class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
         for target, name, replacement in (
             (api, "_PROVIDER_RELEASE_READY", True),
             (cloud_auth, "current_principal", self.fixture.real_principal),
-            (cloud_workspaces, "workspace_for_subject", lambda *_: self.workspace),
         ):
             context = patch.object(target, name, replacement)
             context.start()
             self.addCleanup(context.stop)
+        workspace_patch = patch.object(
+            cloud_workspaces, "workspace_for_subject", return_value=self.workspace
+        )
+        workspace_patch.start()
+        self.addCleanup(workspace_patch.stop)
         for target, name in (
             (agentic, "dispatch_openai"),
             (agentic, "auth_context"),
@@ -1096,6 +1100,101 @@ class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
             ).fetchone()
             self.assertEqual(
                 tuple(row), (run_id, "terminal", "unknown", "google_project", "unknown", None)
+            )
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
+        self.assertEqual((Path(self.path) / "project.json").read_bytes(), self.before)
+
+
+    async def test_native_disconnect_preserves_unknown_receipt(self):
+        entered, disconnect = asyncio.Event(), asyncio.Event()
+
+        async def adapter(binding, **kwargs):
+            async def handler(request):
+                digest = hashlib.sha256(request.content).hexdigest()
+                self.assertIn((binding.attempt_id, digest), self.fixture.entitlements)
+                self.sends.append(binding.attempt_id)
+                entered.set()
+                await asyncio.Event().wait()
+                raise AssertionError("Disconnected wire continued")
+
+            return await dispatch_vertex(binding, **kwargs, transport=httpx2.MockTransport(handler))
+
+        body = json.dumps(self.payload).encode()
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": self.url,
+            "raw_path": self.url.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [
+                (b"host", b"localhost:9999"),
+                (b"origin", b"http://localhost:9999"),
+                (b"cookie", f"sigma_session={self.fixture.raw}".encode()),
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+            ],
+            "client": ("127.0.0.1", 12345),
+            "server": ("localhost", 9999),
+        }
+        received = False
+        messages = []
+
+        async def receive():
+            nonlocal received
+            if not received:
+                received = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            await disconnect.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            messages.append(message)
+
+        with patch.object(agentic, "dispatch_vertex", side_effect=adapter):
+            task = asyncio.create_task(self.application(scope, receive, send))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5)
+                disconnect.set()
+                await asyncio.wait_for(task, timeout=5)
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            self.assertEqual(len(self.policy_calls), 1)
+            self.assertEqual(len(self.sends), 1)
+            self.assertTrue(
+                any(
+                    row["type"] == "http.response.start" and row["status"] == 200
+                    for row in messages
+                )
+            )
+            self.fixture.configure_source()
+            self.application.state.provider_registration = self.fixture.registration
+            del self.application.state.registered_execution_budget_policy
+            async with self.client() as client:
+                query = {"path": self.path, "run_id": self.policy_calls[0]}
+                saved = await client.get(f"{self.url}/runs", params=query)
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual(saved.json()["terminal"]["status"], "cancelled")
+                self.assertEqual(saved.json()["steps"][0]["attempt_id"], self.sends[0])
+                again = await client.get(f"{self.url}/runs", params=query)
+                self.assertEqual(again.json(), saved.json())
+                self.assertEqual(len(self.sends), 1)
+        with cloud_research._transaction() as db:
+            row = db.execute(
+                "SELECT a.operation_id,j.status,p.state,p.funding,c.status "
+                "FROM admitted_auxiliary_jobs_v1 a JOIN jobs j ON a.job_id=j.session_id "
+                "JOIN provider_attempts_v1 p ON p.job_id=a.job_id "
+                "JOIN calls c ON c.call_id=p.attempt_id WHERE p.attempt_id=?",
+                (self.sends[0],),
+            ).fetchone()
+            self.assertEqual(
+                tuple(row), (self.policy_calls[0], "terminal", "unknown", "google_project", "unknown")
             )
             self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
