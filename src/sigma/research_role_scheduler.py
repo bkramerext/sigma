@@ -1195,7 +1195,9 @@ async def _admitted_role_with_capacity(
                 **(
                     {
                         "iteration_dispatch": iteration,
-                        "iteration_question_sha256": _iteration_question_digest(context["question"]),
+                        "iteration_question_sha256": _iteration_question_digest(
+                            context["question"]
+                        ),
                     }
                     if iteration is not None
                     else {}
