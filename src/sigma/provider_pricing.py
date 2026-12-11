@@ -109,9 +109,7 @@ def _text_parts(content: object) -> bool:
         isinstance(parts, list)
         and bool(parts)
         and all(
-            isinstance(part, dict)
-            and set(part) == {"text"}
-            and isinstance(part["text"], str)
+            isinstance(part, dict) and set(part) == {"text"} and isinstance(part["text"], str)
             for part in parts
         )
     )

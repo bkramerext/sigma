@@ -146,7 +146,8 @@ class VertexCatalogTests(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertEqual(request.url.params["pageToken"], "next")
             return httpx.Response(
-                200, json={"publisherModels": [{"name": "publishers/google/models/gemini-3.5-flash"}]}
+                200,
+                json={"publisherModels": [{"name": "publishers/google/models/gemini-3.5-flash"}]},
             )
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -188,7 +189,9 @@ class VertexCatalogTests(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertFalse(evidence.access_verified)
             self.assertEqual(
-                model_availability(capability, evidence, scope=VERTEX_SCOPE, require_streaming=True),
+                model_availability(
+                    capability, evidence, scope=VERTEX_SCOPE, require_streaming=True
+                ),
                 expected,
             )
 
@@ -205,7 +208,9 @@ class VertexPricingTests(unittest.TestCase):
                 **extra,
             }
         ).encode()
-        return WireAdmission(VERTEX_BINDING, hashlib.sha256(body).hexdigest(), len(body), 1000, body)
+        return WireAdmission(
+            VERTEX_BINDING, hashlib.sha256(body).hexdigest(), len(body), 1000, body
+        )
 
     def test_documented_inclusive_tariff_and_conservative_bound(self):
         bounds = reviewed_vertex_bounds(self.wire())

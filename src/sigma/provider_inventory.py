@@ -34,7 +34,6 @@ from sigma.provider_routing import (
     ReviewedCapability,
 )
 
-
 # Exact initial offline adapter fixture and public model documentation. This
 # catalog revision is compatibility evidence, not account access or approval
 # to dispatch. Other models/efforts/locations require independent review.
@@ -286,7 +285,9 @@ async def _vertex_catalog_rows(
     params = {"pageSize": "100"}
     try:
         for _ in range(8):
-            page = await service._json("GET", _VERTEX_LIST, token=access.access_token, params=params)
+            page = await service._json(
+                "GET", _VERTEX_LIST, token=access.access_token, params=params
+            )
             if page is None:
                 raise ValueError("Invalid Vertex catalog response.")
             models = page.get("publisherModels", [])
@@ -294,7 +295,7 @@ async def _vertex_catalog_rows(
                 raise ValueError("Invalid Vertex catalog response.")
             for model in models:
                 if not isinstance(model, dict) or not isinstance(model.get("name"), str):
-                    raise ValueError("Invalid Vertex catalog response.")
+                    raise TypeError("Invalid Vertex catalog response.")
                 if model["name"] == _VERTEX_RESOURCE:
                     advertised = True
             cursor = page.get("nextPageToken", "")
@@ -307,6 +308,8 @@ async def _vertex_catalog_rows(
             pages.add(cursor)
             params["pageToken"] = cursor
         raise ValueError("Vertex catalog pagination limit exceeded.")
+    except TypeError:
+        raise ValueError("Invalid Vertex catalog response.") from None
     except gemini_connection.GeminiConnectionError as exc:
         if exc.code == "temporary":
             return _vertex_evidence(scope, False, "temporarily_throttled")
