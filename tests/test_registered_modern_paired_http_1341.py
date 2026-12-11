@@ -167,6 +167,86 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
 
         self.application.middleware("http")(cloud_auth.middleware)
 
+    async def test_signed_in_start_rejects_revoked_selection_during_budget(self):
+        path = self.view.path
+        token = cloud_auth._CURRENT_PRINCIPAL.set(self.principal)
+        try:
+            strategy = projects.create_strategy(
+                path, "Independent approach", "Check synthetic boundary conditions."
+            ).project.strategies[0]
+        finally:
+            cloud_auth._CURRENT_PRINCIPAL.reset(token)
+
+        budget = ExecutionBudget(
+            6, 1000000, Decimal("2.00"), "metered", Limits(30, 500000, 1000000, 4000)
+        )
+        calls = []
+
+        async def policy(browser, project_id, candidate_path, operation, operation_id):
+            self.assertEqual(browser, self.browser)
+            self.assertEqual((project_id, candidate_path), (self.view.project.id, path))
+            calls.append((operation, operation_id))
+            # Revoke the actual sponsor eligibility while the server-owned
+            # budget policy is awaiting. The registry must recheck its fence.
+            os.environ["SIGMA_CLOUD_SPONSORED_ENABLED"] = "0"
+            await asyncio.sleep(0)
+            return budget
+
+        def ledger():
+            with cloud_research._transaction() as db:
+                names = {
+                    row[0]
+                    for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                }
+                return {
+                    name: [
+                        tuple(row) for row in db.execute(f"SELECT * FROM {name} ORDER BY rowid")
+                    ]
+                    if name in names
+                    else []
+                    for name in ("jobs", "calls", "provider_attempts_v1", "provider_job_caps_v1")
+                }
+
+        key = str(uuid4())
+        payload = {
+            "path": path,
+            "strategy_id": strategy.id,
+            "expected_project_id": self.view.project.id,
+            "expected_binding": self.connection,
+            "idempotency_key": key,
+            "session_settings": {"turn_limit": 2, "supervisor_mode": "none"},
+        }
+        self.application.state.registered_execution_budget_policy = policy
+        with (
+            patch.object(
+                research_role_ingress, "dispatch_openai", side_effect=AssertionError("No wire")
+            ) as wire,
+            patch.object(
+                research_sessions, "auth_context", side_effect=AssertionError("Legacy auth")
+            ),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=self.application),
+                base_url="http://localhost:9999",
+                cookies={"sigma_session": self.raw},
+                headers={"Origin": "http://localhost:9999"},
+            ) as client:
+                config = await client.get("/api/projects/proposals/config", params={"path": path})
+                self.assertEqual(config.status_code, 200, config.text)
+                self.assertEqual(config.json()["binding"], self.connection)
+                self.assertEqual(config.json()["mode"], "api_key")
+                before = ledger()
+                denied = await client.post("/api/projects/research-sessions/start", json=payload)
+                self.assertEqual(denied.status_code, 409, denied.text)
+                self.assertEqual(calls, [("start", key)])
+                self.assertEqual(ledger(), before)
+                wire.assert_not_called()
+                token = cloud_auth._CURRENT_PRINCIPAL.set(self.principal)
+                try:
+                    self.assertEqual(research_sessions._all(path), [])
+                finally:
+                    cloud_auth._CURRENT_PRINCIPAL.reset(token)
+
     async def test_registered_modern_paired_http_start_resume(self):
         rs = research_sessions
         path = self.view.path
