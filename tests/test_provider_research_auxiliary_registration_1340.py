@@ -186,9 +186,11 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(jobs.prepare_and_claim(self.view.path, record, 1))
         with cloud_research._transaction() as db:
             self.assertEqual(
-                tuple(db.execute(
-                    "SELECT held_units,token_hold,binding_digest FROM provider_attempts_v1"
-                ).fetchone()),
+                tuple(
+                    db.execute(
+                        "SELECT held_units,token_hold,binding_digest FROM provider_attempts_v1"
+                    ).fetchone()
+                ),
                 hold,
             )
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
