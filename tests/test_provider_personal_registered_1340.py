@@ -177,6 +177,7 @@ class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
         sponsor_payload = {
             "model": observation.model,
             "store": False,
+            "reasoning": {"effort": observation.effort},
             "max_output_tokens": 50,
             "input": [{"role": "user", "content": "Fixture"}],
         }
@@ -185,9 +186,13 @@ class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
         ).admission
         now[0] = 1000
         with self.assertRaisesRegex(projects.ProjectError, "Saved provider selection changed"):
-            await stale_sponsor.authority.before_dispatch(sponsor_wire, sponsor_lease, "stale-sponsor")
+            await stale_sponsor.authority.before_dispatch(
+                sponsor_wire, sponsor_lease, "stale-sponsor"
+            )
         with cloud_research._transaction() as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_attempts_v1").fetchone()[0], 0)
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM provider_attempts_v1").fetchone()[0], 0
+            )
         route = await resolver.route(request)
         authority = route.authority
         self.assertEqual(route.binding.connection_id, scope.connection_id)
