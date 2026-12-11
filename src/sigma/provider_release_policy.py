@@ -63,7 +63,12 @@ class ExplicitBudgetPolicy:
         self._grants = tuple(grants)
 
     async def __call__(
-        self, browser: BrowserAuthority, project_id: str, path: str, operation: str, operation_id: str
+        self,
+        browser: BrowserAuthority,
+        project_id: str,
+        path: str,
+        operation: str,
+        operation_id: str,
     ) -> ExecutionBudget:
         if not operation_id or projects.inspect_project(path).project.id != project_id:
             raise projects.ProjectError("Registered operation identity changed.")
@@ -207,6 +212,7 @@ class VerifiedVertexGrantSource:
             raise ValueError("No unique current verified Vertex generation observation.")
         observation = matches[0]
         return VertexEntitlement(binding, observation.observed_at, observation.expires_at)
+
 
 @dataclass(frozen=True)
 class ReleaseComponents:

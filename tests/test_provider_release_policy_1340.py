@@ -105,7 +105,9 @@ class ReleasePolicyTests(unittest.IsolatedAsyncioTestCase):
     async def test_registry_source_full_capacity_and_scope_isolation(self):
         source = self.source(self.signed(self.observation))
         prepared = await self.prepare(source)
-        self.assertEqual(prepared.bounds(self.wire(self.binding), now=self.now).input_tokens, 1048576)
+        self.assertEqual(
+            prepared.bounds(self.wire(self.binding), now=self.now).input_tokens, 1048576
+        )
         for changes in (
             {"owner": "other"},
             {"project": "other"},
@@ -152,9 +154,8 @@ class ReleasePolicyTests(unittest.IsolatedAsyncioTestCase):
             ExplicitBudgetPolicy((self.grant, self.grant))
 
     def test_bootstrap_requires_explicit_quota(self):
-        with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaises(ValueError):
-                require_explicit_quota_configuration()
+        with patch.dict(os.environ, {}, clear=True), self.assertRaises(ValueError):
+            require_explicit_quota_configuration()
         with (
             patch.dict(
                 os.environ,
