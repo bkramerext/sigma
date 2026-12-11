@@ -210,9 +210,10 @@ def _provider_execution_context(
 ) -> "tuple[ProviderRegistration, BrowserAuthority] | None":
     """Server-only seam for later funded domain orchestration; never a DTO."""
     registration = getattr(request.app.state, "provider_registration", None)
-    if registration is None:
+    enabled = getattr(request.app.state, "provider_registration_enabled", False)
+    if registration is None and enabled is False:
         return None
-    if not _PROVIDER_RELEASE_READY:
+    if enabled is not True or not _PROVIDER_RELEASE_READY:
         raise HTTPException(503, "Registered provider execution is unavailable.")
     from sigma.provider_lifecycle import BrowserAuthority
     from sigma.provider_registration import ProviderRegistration
@@ -248,13 +249,17 @@ def _compose_provider_registration(application: FastAPI) -> None:
         return
     if requested != "1" or not _PROVIDER_RELEASE_READY:
         raise RuntimeError("Registered provider release has not been approved.")
-    if getattr(application.state, "provider_registration", None) is not None:
+    if (
+        getattr(application.state, "provider_registration_enabled", False)
+        or getattr(application.state, "provider_registration", None) is not None
+    ):
         raise RuntimeError("Provider registration is already composed.")
     registration = _prepare_provider_registration()
     application.include_router(
         registration.router(), dependencies=[Depends(_require_provider_execution_context)]
     )
     application.state.provider_registration = registration
+    application.state.provider_registration_enabled = True
 
 
 app = FastAPI(title="SIGMA", docs_url=None, redoc_url=None)

@@ -13,6 +13,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 
 from sigma import api, cloud_auth, cloud_workspaces
+from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_registration import ProviderRegistration
 
 
@@ -25,6 +26,9 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
             return {"legacy": True}
 
         before = tuple(application.routes)
+        self.assertNotIn(
+            "/api/ai/providers", [getattr(route, "path", None) for route in api.app.routes]
+        )
         with (
             patch.dict(os.environ, {"SIGMA_PROVIDER_REGISTRATION_ENABLED": "0"}),
             patch.object(api, "_prepare_provider_registration") as prepare,
@@ -86,10 +90,12 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as temporary:
             application = FastAPI()
             registration = ProviderRegistration(Path(temporary))
+            cfg = cloud_auth.Config(False, None, None, None, None, None, None)
             with (
                 patch.dict(os.environ, {"SIGMA_PROVIDER_REGISTRATION_ENABLED": "1"}),
                 patch.object(api, "_PROVIDER_RELEASE_READY", True),
                 patch.object(api, "_prepare_provider_registration", return_value=registration),
+                patch.object(cloud_auth, "config", return_value=cfg),
                 patch.object(cloud_auth, "current_principal", return_value=None),
                 patch.object(cloud_workspaces, "current", return_value=None),
                 patch.object(
@@ -110,6 +116,31 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException) as denied:
                 api._provider_execution_context(request)
             self.assertEqual(denied.exception.status_code, 503)
+
+            principal = cloud_auth.Principal("owner", "member@example.invalid", "member")
+            browser = BrowserAuthority("owner", "generation", "synthetic-proof")
+            workspace = cloud_workspaces.Workspace(
+                "workspace", "hash", Path(temporary), verified_subject="other-owner"
+            )
+            with (
+                patch.object(api, "_PROVIDER_RELEASE_READY", True),
+                patch.object(cloud_auth, "config", return_value=cfg),
+                patch.object(cloud_auth, "_raw_session", return_value="synthetic-proof"),
+                patch.object(cloud_auth, "current_principal", return_value=principal),
+                patch.object(BrowserAuthority, "verify", return_value=browser),
+                patch.object(cloud_workspaces, "current", return_value=workspace),
+                self.assertRaises(HTTPException) as mismatch,
+            ):
+                api._provider_execution_context(request)
+            self.assertEqual(mismatch.exception.status_code, 401)
+
+            del application.state.provider_registration
+            with (
+                patch.object(api, "_PROVIDER_RELEASE_READY", True),
+                self.assertRaises(HTTPException) as missing,
+            ):
+                api._provider_execution_context(request)
+            self.assertEqual(missing.exception.status_code, 503)
 
 
 if __name__ == "__main__":

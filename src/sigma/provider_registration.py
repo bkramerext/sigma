@@ -84,7 +84,10 @@ class ProviderRegistration:
                     budget.cost_scope,
                     ExecutionIdentity("session", identity.session_id),
                     identity.attempt_id,
-                )
+                ),
+                require_intent=lambda binding: research_role_scheduler.require_saved_role_intent(
+                    identity, binding
+                ),
             )
             if route.binding.kind != "chatgpt_sponsored" or (
                 route.binding.effective_openai_mode() != "api_key"
