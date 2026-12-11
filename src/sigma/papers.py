@@ -16829,7 +16829,7 @@ def _generation_provider_summary(
     }
     if initial_auth["mode"] == "admitted":
         author = work.get("one_shot_attempt") or work.get("plan_attempt")
-        if paper_inference.valid_attempt_metadata(author):
+        if isinstance(author, dict) and paper_inference.valid_attempt_metadata(author):
             summary.update(
                 provider=author["provider"],
                 model=author["model"],
@@ -18737,9 +18737,7 @@ async def _generate_impl(
                 "model": work.get("model", config["model"]),
                 "reasoning_effort": work.get("reasoning_effort", config["reasoning_effort"]),
             }
-            _update_proofreading_provider_summary(
-                record["generation"], initial_auth, config, work
-            )
+            _update_proofreading_provider_summary(record["generation"], initial_auth, config, work)
             record["generation"]["model_change_history"] = list(
                 work.get("model_change_history", [])
             )
