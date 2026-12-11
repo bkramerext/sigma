@@ -2,7 +2,7 @@ name: Registered paper real PDF acceptance
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, green/paper-http-acceptance-1341]
     paths:
       - 'Dockerfile'
       - 'src/sigma/api.py'
