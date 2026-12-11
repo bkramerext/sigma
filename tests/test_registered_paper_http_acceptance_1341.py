@@ -1,7 +1,10 @@
 """Actual signed-in paper HTTP acceptance with offline registered provider transport."""
 
+import hashlib
 import json
+import os
 import unittest
+from contextlib import nullcontext
 from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import AsyncMock, patch
@@ -38,13 +41,23 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
     async def test_changed_cap_cannot_mutate_interrupted_paper(self):
         await self.exercise_paper(recover_score=False, interrupt=True)
 
-    async def exercise_paper(self, *, recover_score, interrupt=False):
+    async def exercise_paper(self, *, recover_score, interrupt=False, real_pdf=False):
+        compiler_environment = {
+            name: os.environ[name]
+            for name in ("SIGMA_TECTONIC", "SIGMA_STATE_DIR")
+            if name in os.environ
+        }
+        real_score_context = paper_scores._context
         current_principal = cloud_auth.current_principal
         fixture = sponsored_fixture.SponsoredRouteTests(
             "test_registered_paper_rejects_inflated_output_cap"
         )
         try:
             await fixture.asyncSetUp()
+            if real_pdf:
+                self.assertIn("SIGMA_TECTONIC", compiler_environment)
+                self.assertIn("SIGMA_STATE_DIR", compiler_environment)
+                os.environ.update(compiler_environment)
             await fixture.select()
             path, project_id = fixture.view.path, fixture.view.project.id
             workspace = cloud_workspaces.current()
@@ -174,6 +187,8 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(published["pdf_sha256"], identity.pdf_sha256)
                     automatic_failure.append(identity.pdf_sha256)
                     raise ProjectError("Fixture interruption before automatic score wire")
+                if real_pdf:
+                    return real_score_context(*args, **kwargs)
                 return {"pdf": "fixture"}
 
             payload = {
@@ -199,7 +214,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                 patch.object(
                     papers, "configuration", side_effect=AssertionError("Legacy configuration")
                 ),
-                patch.object(papers, "require_publication_fonts"),
+                nullcontext() if real_pdf else patch.object(papers, "require_publication_fonts"),
                 patch.object(papers, "generate", side_effect=generate),
                 patch.object(paper_inference, "dispatch_openai", side_effect=adapter),
                 patch.object(
@@ -207,9 +222,11 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     "select",
                     new=AsyncMock(return_value=([], "unavailable")),
                 ),
-                patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+                nullcontext()
+                if real_pdf
+                else patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
                 patch.object(paper_scores, "_context", side_effect=score_context),
-                mock_pdf_inspection(),
+                nullcontext() if real_pdf else mock_pdf_inspection(),
             ):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app),
@@ -295,6 +312,13 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(sends.count("sigma_paper_score_v4"), 0 if recover_score else 1)
                     published = read_as_owner(papers.get_paper, path, paper_id)
                     pdf_sha = published["pdf_sha256"]
+                    if real_pdf:
+                        pdf = read_as_owner(papers.get_pdf, path, paper_id)
+                        self.assertTrue(pdf.startswith(b"%PDF-"))
+                        self.assertEqual(hashlib.sha256(pdf).hexdigest(), pdf_sha)
+                        pages, warnings = papers._pdf_text_bounds_diagnostics(pdf)
+                        self.assertGreater(pages, 0)
+                        self.assertFalse(warnings, warnings)
                     if recover_score:
                         self.assertEqual(automatic_failure, [pdf_sha])
                         self.assertIsNone(published["score"])
