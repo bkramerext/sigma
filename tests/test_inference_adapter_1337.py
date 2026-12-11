@@ -234,7 +234,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
 
         # A terminal-like frame with corrupt JSON or conflicting trailing
         # bytes cannot establish a proven incomplete response.
-        for invalid in (body[:-10], body + b"data: {bad}\n\n", body + b"data: {"):
+        for invalid in (body[:-2], body[:-10], body + b"data: {bad}\n\n", body + b"data: {"):
             with self.subTest(invalid=invalid[-20:]):
                 authority.reset_mock()
                 observed.clear()
@@ -254,6 +254,32 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                     )
                 self.assertNotIsInstance(failure.exception, IncompleteInference)
                 self.assertEqual(observed[0].receipt.state, "unknown")
+
+    async def test_stream_diagnostic_excludes_untrusted_event_fields(self):
+        prepared = prepare_openai(BINDING, {**PAYLOAD, "stream": True}, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+        secret = "fixture-private-diagnostic-text"
+        events = [
+            {"type": "response.created", "sequence_number": 0, "response": {"id": "r1"}},
+            {"type": secret, "sequence_number": 0},
+        ]
+        body = "".join("data: " + json.dumps(event) + "\n\n" for event in events).encode()
+
+        async def handle(_request):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+        with self.assertRaises(ValueError) as caught:
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+            )
+        self.assertNotIn(secret, str(caught.exception))
+        authority.finish.assert_awaited_once_with(
+            BINDING, AttemptReceipt("unknown", http_status=200), ANY
+        )
 
     async def test_observer_only_after_confirmed_claim(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)

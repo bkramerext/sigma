@@ -486,9 +486,9 @@ def prepare_openai(
 async def _read_response(response: httpx.Response, limit: int) -> bytes:
     content = bytearray()
     async for chunk in response.aiter_bytes():
-        content.extend(chunk)
-        if len(content) > limit:
+        if len(chunk) > limit - len(content):
             raise ProjectError("Inference response exceeds configured limit.")
+        content.extend(chunk)
     return bytes(content)
 
 
