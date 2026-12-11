@@ -13,7 +13,15 @@ from paper_scores import project_judgment
 from papers_part1 import draft, mock_pdf_inspection
 from test_provider_sponsored_route_1340 import SponsoredRouteTests
 
-from sigma import api, cloud_auth, cloud_research, cloud_workspaces, paper_inference, paper_scores, papers
+from sigma import (
+    api,
+    cloud_auth,
+    cloud_research,
+    cloud_workspaces,
+    paper_inference,
+    paper_scores,
+    papers,
+)
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.provider_registration import ExecutionBudget
 
@@ -116,9 +124,13 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                 patch.object(api, "_PROVIDER_RELEASE_READY", True),
                 patch.object(cloud_auth, "current_principal", current_principal),
                 patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
-                patch.object(api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy API")),
+                patch.object(
+                    api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy API")
+                ),
                 patch.object(papers, "auth_context", side_effect=AssertionError("Legacy auth")),
-                patch.object(papers, "configuration", side_effect=AssertionError("Legacy configuration")),
+                patch.object(
+                    papers, "configuration", side_effect=AssertionError("Legacy configuration")
+                ),
                 patch.object(papers, "require_publication_fonts"),
                 patch.object(paper_inference, "dispatch_openai", side_effect=adapter),
                 patch.object(
