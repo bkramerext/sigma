@@ -716,7 +716,7 @@ async def agentic_events(
         role: Literal["explore", "challenge", "revise"],
         data: dict[str, Any],
         config: dict[str, Any],
-        credential: dict[str, Any],
+        credential: Mapping[str, Any],
         view: ProjectView,
     ) -> Candidate | Review:
         nonlocal candidate_provider
@@ -830,6 +830,8 @@ async def agentic_events(
         async with asyncio.timeout(overall_seconds):
             if expected_project_id is not None and view.project.id != expected_project_id:
                 raise ProjectError("Project identity changed. Reopen it before generating.")
+            config: dict[str, Any]
+            binding: Mapping[str, Any]
             if admitted_lifecycle is None:
                 binding = await auth_context()
                 if expected_binding is not None and binding["identity"] != expected_binding:
