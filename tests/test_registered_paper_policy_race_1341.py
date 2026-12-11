@@ -1,0 +1,241 @@
+"""Registered paper HTTP policy-await race acceptance, entirely offline."""
+
+import json
+import os
+import unittest
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import httpx
+import test_registered_gemini_paper_http_1341 as gemini_fixture
+from fastapi import FastAPI
+from paper_scores import project_judgment
+from papers_part1 import draft, mock_pdf_inspection
+
+from sigma import (
+    api,
+    cloud_auth,
+    cloud_research,
+    cloud_workspaces,
+    paper_inference,
+    paper_scores,
+    papers,
+    project_collaboration,
+)
+
+
+class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
+    async def test_policy_await_selection_and_expiry_do_not_admit_stale_paper(self):
+        for race in ("selection", "expiry"):
+            with self.subTest(race=race):
+                await self.exercise_race(race)
+
+    async def exercise_race(self, race):
+        environment = dict(os.environ)
+        fixture = gemini_fixture.make_gemini_fixture()
+        helper = gemini_fixture.GeminiPaperHTTPAcceptance(
+            "test_generation_score_explanation_and_cached_http_replay"
+        )
+        principal = cloud_auth.current_principal
+        try:
+            await fixture.asyncSetUp()
+            await fixture.select_gemini()
+            registration = fixture.registration
+            workspace = cloud_workspaces.current()
+            assert workspace is not None
+            source = registration._vertex_source
+            assert source is not None
+            path, project_id = fixture.view.path, fixture.view.project.id
+            run_id = uuid4().hex
+            _, digest = papers._snapshot(path)
+            with cloud_research._transaction() as db:
+                db.execute("DELETE FROM jobs WHERE session_id=?", (fixture.run_id,))
+
+            application = FastAPI()
+            application.exception_handlers.update(api.app.exception_handlers)
+            application.router.routes.extend(api.app.router.routes)
+            application.include_router(registration.router())
+            application.state.provider_registration = registration
+            application.state.provider_registration_enabled = True
+            application.middleware("http")(cloud_auth.middleware)
+            budget = helper.execution_budget()
+            sends = []
+            policy_calls = []
+            armed = "paper"
+            prefix = "/api/ai/providers"
+            payload = {
+                "path": path,
+                "expected_project_id": project_id,
+                "expected_binding": fixture.connection,
+            }
+            generation = {
+                **payload,
+                "run_id": run_id,
+                "expected_snapshot_sha256": digest,
+                "automatically_score_paper": False,
+                "editorial_attention": "none",
+            }
+
+            def ledger():
+                with cloud_research._transaction() as db:
+                    names = {
+                        row[0]
+                        for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                    }
+                    return {
+                        name: [
+                            tuple(row) for row in db.execute(f"SELECT * FROM {name} ORDER BY rowid")
+                        ]
+                        if name in names
+                        else []
+                        for name in (
+                            "jobs",
+                            "calls",
+                            "admitted_auxiliary_jobs_v1",
+                            "admitted_auxiliary_budget_v1",
+                            "provider_job_caps_v1",
+                            "provider_attempts_v1",
+                            "provider_binding_evidence_v1",
+                            "provider_receipt_evidence_v1",
+                        )
+                    }
+
+            def respond(stage):
+                sends.append(stage)
+                if stage == "sigma_research_paper":
+                    return draft(ref=f"project:{project_id}").model_dump_json()
+                if stage == "sigma_tex_proofread_patches":
+                    return '{"corrections":[]}'
+                if stage == "sigma_paper_score_v4":
+                    return project_judgment().model_dump_json()
+                raise AssertionError(stage)
+
+            def read_as_owner(fn, *args, **kwargs):
+                token = cloud_auth._CURRENT_PRINCIPAL.set(fixture.principal)
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    cloud_auth._CURRENT_PRINCIPAL.reset(token)
+
+            def events(response):
+                return [
+                    json.loads(line.removeprefix("data: "))
+                    for line in response.text.splitlines()
+                    if line.startswith("data: ")
+                ]
+
+            with (
+                patch.object(api, "_PROVIDER_RELEASE_READY", True),
+                patch.object(cloud_auth, "current_principal", principal),
+                patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+                patch.object(
+                    api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy API")
+                ),
+                patch.object(papers, "auth_context", side_effect=AssertionError("Legacy auth")),
+                patch.object(
+                    papers, "configuration", side_effect=AssertionError("Legacy configuration")
+                ),
+                patch.object(papers, "require_publication_fonts"),
+                patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+                patch.object(paper_scores, "_context", return_value={"pdf": "fixture"}),
+                patch.object(
+                    papers.paper_writing_sources,
+                    "select",
+                    new=AsyncMock(return_value=([], "unavailable")),
+                ),
+                mock_pdf_inspection(),
+                helper.provider_transport(fixture, respond),
+                patch.object(source, "_clock", wraps=source._clock) as clock,
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=application),
+                    base_url="http://localhost:9999",
+                    cookies={"sigma_session": fixture.raw},
+                    headers={"Origin": "http://localhost:9999"},
+                ) as client:
+
+                    async def select(connection):
+                        inventory = await client.get(prefix)
+                        self.assertEqual(inventory.status_code, 200, inventory.text)
+                        chosen = await client.post(
+                            prefix + "/select",
+                            json={
+                                "operation_id": str(uuid4()),
+                                "expected_revision": inventory.json()["revision"],
+                                "connection_id": connection,
+                            },
+                        )
+                        self.assertEqual(chosen.status_code, 200, chosen.text)
+                        self.assertEqual(chosen.json()["status"], "applied")
+
+                    async def policy(browser, candidate_id, candidate_path, operation, operation_id):
+                        self.assertEqual(browser, fixture.browser)
+                        self.assertEqual((candidate_id, candidate_path), (project_id, path))
+                        policy_calls.append((operation, operation_id))
+                        if armed == operation:
+                            if race == "expiry":
+                                clock.return_value = fixture.observation_time + 301
+                            else:
+                                inventory = (await client.get(prefix)).json()
+                                alternate = next(
+                                    row["connection_id"]
+                                    for row in inventory["connections"]
+                                    if row["provider"] == "chatgpt_sponsored"
+                                    and row["availability"] == "available"
+                                )
+                                await select(alternate)
+                        return budget
+
+                    application.state.registered_execution_budget_policy = policy
+                    url = "/api/projects/papers"
+                    before = ledger()
+                    denied = await client.post(url, json=generation)
+                    self.assertIn(denied.status_code, (400, 409, 503), denied.text)
+                    self.assertEqual(policy_calls, [("paper", run_id)])
+                    self.assertEqual(sends, [])
+                    self.assertEqual(fixture.entitlements, [])
+                    self.assertEqual(ledger(), before)
+                    self.assertIsNone(
+                        read_as_owner(
+                            project_collaboration.execution_run,
+                            path,
+                            "paper",
+                            run_id,
+                            missing_ok=True,
+                        )
+                    )
+
+                    armed = None
+                    clock.return_value = fixture.observation_time
+                    await select(fixture.connection)
+                    published = await client.post(url, json=generation)
+                    self.assertEqual(published.status_code, 200, published.text)
+                    complete = events(published)[-1]
+                    self.assertEqual(complete["type"], "complete", complete)
+                    paper_id = complete["result"]["paper_id"]
+                    saved = read_as_owner(papers.get_paper, path, paper_id)
+                    self.assertIsNone(saved["score"])
+                    before = ledger()
+                    before_sends = list(sends)
+                    before_entitlements = list(fixture.entitlements)
+
+                    for kind in ("score", "eli5"):
+                        armed = kind
+                        failed = await client.post(f"{url}/{paper_id}/{kind}", json=payload)
+                        self.assertIn(failed.status_code, (400, 409, 503), failed.text)
+                        self.assertEqual(policy_calls[-1][0], kind)
+                        self.assertEqual(sends, before_sends)
+                        self.assertEqual(fixture.entitlements, before_entitlements)
+                        self.assertEqual(ledger(), before)
+                        current = read_as_owner(papers.get_paper, path, paper_id)
+                        self.assertEqual(current["pdf_sha256"], saved["pdf_sha256"])
+                        self.assertIsNone(current["score"])
+                        armed = None
+                        clock.return_value = fixture.observation_time
+                        await select(fixture.connection)
+        finally:
+            try:
+                await helper.cleanup_fixture(fixture)
+            finally:
+                os.environ.clear()
+                os.environ.update(environment)
