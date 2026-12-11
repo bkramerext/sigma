@@ -1,4 +1,4 @@
-YELLOW — #1332/#1340 — MESSAGE 20261210174701
-ACTIVE — main 0f8753a9545ec7fac90fa03d3eeda133f8d74819. #1394 d6c471e independently scoped approved, 7/9 green. M identifies concrete integration gap: require_saved_role_intent(identity,binding) not invoked inside actual ProviderRegistration research_resolver/RouteResolver project_admission_fence. Own registration callback inside fence (not outside), coordinate Blue; exercise actual registered scheduler+funded lifecycle and cross-process Stop before reserve, no claim on stale intent. Prepare successor detached plus actual auxiliary lifecycle, no overlapping edits.
+YELLOW — #1332/#1340 — MESSAGE 20261210175201
+ACTIVE — main ba5efcb9664de3ec256be3bffbc8f178b2886c3b. #1394 MERGED 72a286d. Publish prepared actual registered scheduler/funded lifecycle + Stop intent fencing successor NOW, reconcile current main. Include require_saved_role_intent inside project_admission_fence and coordinate Blue's require_admitted_inference_intent for proposal. Actual auxiliary lifecycle remains separate concrete gate, coordinate M. No activation.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | Y | NOW
