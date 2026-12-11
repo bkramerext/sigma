@@ -278,6 +278,11 @@ class FundedResearchJobs:
                 (cloud_research._now(), run_id, owner),
             )
             cloud_research._reconcile_claimed_unknown(db)
+            from sigma.provider_research_auxiliary import close_research_auxiliary_for_job
+
+            close_research_auxiliary_for_job(
+                db, run_id, self.browser.owner, owner, identity[1], identity[3]
+            )
             state = record.get("status")
             if state in ("ended", "completed", "failed"):
                 next_state = "terminal"

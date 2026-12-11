@@ -184,9 +184,7 @@ def check_ci_rebalance_inventory() -> None:
                 "tests/test_registered_paper_policy_race_1341.py\n"
             )
             following_race = "      - name: Mandatory auxiliary funding portability\n"
-            production = _replace_once(
-                production, paper_race + following_race, following_race
-            )
+            production = _replace_once(production, paper_race + following_race, following_race)
             # #1341: reverse only the exact approved mandatory offline composition step.
             # Its command, shard and placement remain guarded by the historical digest.
             composition = (
