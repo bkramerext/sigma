@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -34,7 +35,10 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
     async def test_published_score_failure_recovers_without_regenerating_pdf(self):
         await self.exercise_paper(recover_score=True)
 
-    async def exercise_paper(self, *, recover_score):
+    async def test_changed_cap_cannot_mutate_interrupted_paper(self):
+        await self.exercise_paper(recover_score=False, interrupt=True)
+
+    async def exercise_paper(self, *, recover_score, interrupt=False):
         current_principal = cloud_auth.current_principal
         fixture = sponsored_fixture.SponsoredRouteTests(
             "test_registered_paper_rejects_inflated_output_cap"
@@ -63,6 +67,9 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
             sends = []
             policy_calls = []
             automatic_failure = []
+            interrupted = False
+            selected_budget = budget
+            real_generate = papers.generate
             app = FastAPI(exception_handlers=api.app.exception_handlers)
             app.router.routes.extend(api.app.router.routes)
             app.state.provider_registration = fixture.registration
@@ -73,7 +80,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(browser, fixture.browser)
                 self.assertEqual((candidate_id, candidate_path), (project_id, path))
                 policy_calls.append((operation, operation_id))
-                return budget
+                return selected_budget
 
             app.state.registered_execution_budget_policy = policy
 
@@ -118,6 +125,39 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     prepared, **kwargs, transport=httpx.MockTransport(handler)
                 )
 
+            async def generate(*args, **kwargs):
+                original_progress = kwargs["progress"]
+
+                async def progress(event):
+                    nonlocal interrupted
+                    await original_progress(event)
+                    if interrupt and not interrupted and event["stage"] == "validation":
+                        interrupted = True
+                        raise ProjectError("Fixture interruption after accepted authoring")
+
+                return await real_generate(*args, **{**kwargs, "progress": progress})
+
+            def ledger():
+                with cloud_research._transaction() as db:
+                    return [
+                        tuple(row)
+                        for row in db.execute(
+                            "SELECT a.job_id,a.operation_id,j.status,p.attempt_id,p.state,"
+                            "p.receipt_digest FROM admitted_auxiliary_jobs_v1 a "
+                            "JOIN jobs j ON j.session_id=a.job_id "
+                            "JOIN provider_attempts_v1 p ON p.job_id=a.job_id "
+                            "WHERE a.project_id=? ORDER BY p.attempt_id",
+                            (project_id,),
+                        )
+                    ]
+
+            def events_from(response):
+                return [
+                    json.loads(line.removeprefix("data: "))
+                    for line in response.text.splitlines()
+                    if line.startswith("data: ")
+                ]
+
             def score_context(*args, **kwargs):
                 identity = paper_inference.current_automatic_score()
                 if recover_score and identity is not None and not automatic_failure:
@@ -151,6 +191,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     papers, "configuration", side_effect=AssertionError("Legacy configuration")
                 ),
                 patch.object(papers, "require_publication_fonts"),
+                patch.object(papers, "generate", side_effect=generate),
                 patch.object(paper_inference, "dispatch_openai", side_effect=adapter),
                 patch.object(
                     papers.paper_writing_sources,
@@ -191,14 +232,42 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     app.state.registered_execution_budget_policy = policy
                     response = await client.post(url, json=generation)
                     self.assertEqual(response.status_code, 200, response.text)
-                    events = [
-                        json.loads(line.removeprefix("data: "))
-                        for line in response.text.splitlines()
-                        if line.startswith("data: ")
-                    ]
+                    events = events_from(response)
+                    if interrupt:
+                        self.assertEqual(events[-1]["type"], "error", events[-1])
+                        self.assertIn("Fixture interruption", events[-1]["error"])
+                        self.assertEqual(sends, ["sigma_research_paper"])
+                        before_ledger = ledger()
+                        self.assertEqual(len(before_ledger), 1)
+                        self.assertEqual(before_ledger[0][4], "settled")
+                        before_run = project_collaboration.execution_run(path, "paper", run_id)
+                        with papers.paper_run_scope(run_id):
+                            before_work = papers._load_work(path)
+                            before_progress = papers.progress_status(path)
+                        assert before_work is not None
+                        self.assertEqual(
+                            before_work["one_shot_attempt"]["attempt_id"], before_ledger[0][3]
+                        )
+                        selected_budget = replace(budget, call_limit=13)
+                        rejected = await client.post(url, json=generation)
+                        self.assertIn(rejected.status_code, (400, 409), rejected.text)
+                        self.assertEqual(
+                            project_collaboration.execution_run(path, "paper", run_id), before_run
+                        )
+                        with papers.paper_run_scope(run_id):
+                            self.assertEqual(papers._load_work(path), before_work)
+                            self.assertEqual(papers.progress_status(path), before_progress)
+                        self.assertEqual(ledger(), before_ledger)
+                        self.assertEqual(sends, ["sigma_research_paper"])
+                        selected_budget = budget
+                        response = await client.post(url, json=generation)
+                        self.assertEqual(response.status_code, 200, response.text)
+                        events = events_from(response)
+                        self.assertIn(before_ledger[0][3], {row[3] for row in ledger()})
+                        self.assertEqual({row[0] for row in ledger()}, {before_ledger[0][0]})
                     self.assertEqual(events[-1]["type"], "complete", events[-1])
                     paper_id = events[-1]["result"]["paper_id"]
-                    self.assertEqual(policy_calls, [("paper", run_id)])
+                    self.assertEqual(policy_calls, [("paper", run_id)] * (3 if interrupt else 1))
                     self.assertEqual(sends.count("sigma_research_paper"), 1)
                     self.assertEqual(sends.count("sigma_paper_score_v4"), 0 if recover_score else 1)
                     published = papers.get_paper(path, paper_id)
@@ -226,7 +295,10 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     explained = await client.post(eli5_url, json=payload)
                     self.assertEqual(explained.status_code, 200, explained.text)
                     self.assertEqual(explained.json()["markdown"], explanation)
-                    self.assertEqual([kind for kind, _ in policy_calls], ["paper", "score", "eli5"])
+                    self.assertEqual(
+                        [kind for kind, _ in policy_calls],
+                        ["paper"] * (3 if interrupt else 1) + ["score", "eli5"],
+                    )
                     before = (list(sends), list(policy_calls))
                     del app.state.registered_execution_budget_policy
                     cached_score = await client.post(score_url, json=payload)
