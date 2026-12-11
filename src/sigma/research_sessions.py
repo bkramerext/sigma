@@ -5877,7 +5877,9 @@ def _refresh_token_accounting(record: dict[str, Any]) -> None:
             continue
         if attempt.get("attempt_status") == "settled":
             steps.append({"status": "completed", "token_usage": attempt.get("token_usage")})
-        elif attempt.get("attempt_status") in {"unknown", "dispatched_unknown"}:
+        elif attempt.get("attempt_status") in {
+            "unknown", "dispatched_unknown", "registered_pending", "registered_unknown"
+        }:
             steps.append({"status": "interrupted"})
     # A provider can complete and report billable tokens even when the
     # returned answer fails a local content/acknowledgment check. Include
@@ -6197,6 +6199,23 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
                 old_compiler != new_compiler
             ):
                 raise ProjectError("Closed admitted reference compilation cannot change")
+        new_curation = updated.get("obligation_curation_attempts", [])
+        for old_attempt in previous.get("obligation_curation_attempts", []):
+            if not old_attempt.get("admitted_attempt_id"):
+                continue
+            matches = [
+                item for item in new_curation
+                if item.get("admitted_attempt_id") == old_attempt["admitted_attempt_id"]
+            ]
+            if len(matches) != 1 or any(
+                matches[0].get(key) != old_attempt.get(key)
+                for key in ("request_id", "strategy_id", "cycle", "plan")
+            ):
+                raise ProjectError("Admitted curation intent cannot change")
+            if old_attempt.get("attempt_status") != "registered_pending" and (
+                matches[0] != old_attempt
+            ):
+                raise ProjectError("Closed admitted curation checkpoint cannot change")
         current_steps = {step["id"]: step for step in updated.get("steps", [])}
         for step in previous.get("steps", []):
             if step.get("role") not in {"investigator", "skeptic"}:
@@ -12401,6 +12420,11 @@ def _agent_context(
             )
             if attempt is not None:
                 try:
+                    if "inference_admission_version" in record:
+                        from sigma.research_admitted_curation import verified_for_role
+
+                        if not verified_for_role(record, attempt):
+                            raise ValueError("Registered curation proof unavailable")
                     checkpoint, prioritized_ids, deprioritized_ids = restore_delta(
                         obligations,
                         attempt,

@@ -27,6 +27,7 @@ from sigma.research_obligation_curation import (
 
 VERSION = "curation-request-v1"
 VERSION_V2 = "curation-request-v2"
+REGISTERED_TRANSPORT = "registered-auxiliary-v1"
 
 
 def _request_version(policy_version: str) -> str:
@@ -161,6 +162,7 @@ def prepare_request(
     attempts: Sequence[Mapping[str, Any]],
     session_id: str = "",
     policy_version: str = ATTENTION_VERSION,
+    _registered: bool = False,
 ) -> dict[str, Any]:
     """Return a bounded plan or a reason to use deterministic attention.
 
@@ -171,7 +173,9 @@ def prepare_request(
     version = _request_version(policy_version)
     if not policy.enabled:
         return {"status": "fallback", "reason": "disabled"}
-    if cycle < 2 or mode not in {"api_key", "chatgpt"} or not model or not effort:
+    if cycle < 2 or (
+        not _registered and (mode not in {"api_key", "chatgpt"} or not model or not effort)
+    ):
         return {"status": "fallback", "reason": "unsupported_or_initial_slot"}
     previous = [item for item in attempts if item.get("strategy_id") == strategy_id]
     if len(previous) >= policy.maximum_calls:
@@ -209,26 +213,37 @@ def prepare_request(
     body: dict[str, Any] = {}
 
     def payload(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        input_text = _encoded(
+            {
+                "base_revision": revision,
+                "strategy_id": strategy_id,
+                "objective": objective[:2000],
+                "current_question": question[:1000],
+                "obligations": rows,
+            }
+        ).decode("utf-8")
+        schema = _schema()
+        if _registered:
+            return {
+                "contract": REGISTERED_TRANSPORT,
+                "instructions": INSTRUCTIONS,
+                "input": input_text,
+                "schema": schema,
+                "schema_name": "administrative_obligation_curation",
+                "output_token_bound": policy.output_token_bound,
+            }
         result: dict[str, Any] = {
             "model": model,
             "store": False,
             "reasoning": {"effort": effort},
             "instructions": INSTRUCTIONS,
-            "input": _encoded(
-                {
-                    "base_revision": revision,
-                    "strategy_id": strategy_id,
-                    "objective": objective[:2000],
-                    "current_question": question[:1000],
-                    "obligations": rows,
-                }
-            ).decode("utf-8"),
+            "input": input_text,
             "text": {
                 "format": {
                     "type": "json_schema",
                     "name": "administrative_obligation_curation",
                     "strict": True,
-                    "schema": _schema(),
+                    "schema": schema,
                 }
             },
         }
@@ -269,10 +284,44 @@ def prepare_request(
         "payload": body,
         "payload_bytes": len(_encoded(body)),
         "requested_output_bound": policy.output_token_bound,
-        "mode": mode,
-        "model": model,
-        "effort": effort,
+        **(
+            {"transport_contract": REGISTERED_TRANSPORT}
+            if _registered
+            else {"mode": mode, "model": model, "effort": effort}
+        ),
     }
+
+
+def prepare_registered_request(
+    ledger: Sequence[Mapping[str, Any]],
+    *,
+    policy: RequestPolicy,
+    strategy_id: str,
+    cycle: int,
+    objective: str,
+    question: str,
+    active_limit: int,
+    attempts: Sequence[Mapping[str, Any]],
+    session_id: str,
+    policy_version: str = ATTENTION_VERSION,
+) -> dict[str, Any]:
+    """Freeze semantic curation only; fresh registered routing supplies wire/model."""
+    return prepare_request(
+        ledger,
+        policy=policy,
+        strategy_id=strategy_id,
+        cycle=cycle,
+        objective=objective,
+        question=question,
+        active_limit=active_limit,
+        model="",
+        effort="",
+        mode="",
+        attempts=attempts,
+        session_id=session_id,
+        policy_version=policy_version,
+        _registered=True,
+    )
 
 
 def validate_result(
@@ -380,6 +429,21 @@ def restore_delta(
     payload = plan.get("payload")
     if not isinstance(payload, dict):
         raise TypeError("Invalid saved administrative curation payload")
+    if plan.get("transport_contract") == REGISTERED_TRANSPORT:
+        if (
+            set(payload)
+            != {"contract", "instructions", "input", "schema", "schema_name", "output_token_bound"}
+            or payload.get("contract") != REGISTERED_TRANSPORT
+            or payload.get("instructions") != INSTRUCTIONS
+            or payload.get("schema") != _schema()
+            or payload.get("schema_name") != "administrative_obligation_curation"
+            or payload.get("output_token_bound") != plan.get("requested_output_bound")
+            or type(payload.get("output_token_bound")) is not int
+            or not 256 <= payload["output_token_bound"] <= 4096
+        ):
+            raise ValueError("Invalid registered administrative curation contract")
+    elif "contract" in payload or "transport_contract" in plan:
+        raise ValueError("Administrative curation transport contract changed")
     expected = _digest(
         {
             "version": version,
