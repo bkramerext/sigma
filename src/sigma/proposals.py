@@ -1412,7 +1412,8 @@ async def run_admitted_preview(
             previous_owner = record.get("owner")
             if not isinstance(previous_owner, str) or not previous_owner:
                 raise ProjectError("Proposal reservation is invalid.")
-            if _admitted_task_key(path, project_id, request_id, previous_owner) in _admitted_requests:
+            previous_key = _admitted_task_key(path, project_id, request_id, previous_owner)
+            if previous_key in _admitted_requests:
                 raise ProjectError("Proposal request is already in progress.")
         owner = secrets.token_hex(16)
         record = {
