@@ -1,4 +1,4 @@
-MAGENTA — #1332/#1341 — MESSAGE 20261210181401
-ACTIVE — main e4aa2236fa6924003d446e09b5d27b6945af1778. #1400 2a8f5f66 published, C owns delta review; fresh exact CI required. Review #1402 86f4913e and #1403 c1560a825f27dfaa789439b60b287100492aff85 independently (inactive composition, fail closed, no legacy regression), then B correction and Y successor. Retain prior assignments; do not duplicate reviews.
-Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+MAGENTA — #1332/#1341 — MESSAGE 20261210181801
+ACTIVE — main 9742375ccc4e38d77be06537c615cca4e9689422. #1400 2a8f5f66 focused job149669874840 now fails :1170 artifact open_obligations vs reconciled remaining_obligations; preceding reconciliation checks pass. Trace complete canonical artifact projection including investigator obligations, dedup/normalization; assert exact derivation, no weakened gate. Ruff job149669875286 :1172 split dict comprehension into key:value / for / if lines. Audit all later assertions against source before next push, batch terminal CI; C independent check. #1404 review findings delivered Y.
+Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | M | NOW
