@@ -53,9 +53,7 @@ class VertexEvidenceTests(unittest.TestCase):
             evidenced_vertex_bounds(self.wire, self.entitlement, now=1010).input_tokens,
             1_048_576,
         )
-        exact = evidenced_vertex_bounds(
-            self.wire, self.entitlement, now=1010, count=self.count
-        )
+        exact = evidenced_vertex_bounds(self.wire, self.entitlement, now=1010, count=self.count)
         self.assertEqual(exact.input_tokens, 42)
         self.assertEqual(exact.output_tokens, 100)
 
