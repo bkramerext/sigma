@@ -77,9 +77,7 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.browser = BrowserAuthority.verify(self.raw)
         self.principal = cloud_auth.resolve_session(self.raw)
         assert self.principal is not None
-        for target, name, value in (
-            (cloud_workspaces, "storage_root", root),
-        ):
+        for target, name, value in ((cloud_workspaces, "storage_root", root),):
             fixture = patch.object(target, name, return_value=value)
             fixture.start()
             self.addCleanup(fixture.stop)
@@ -157,7 +155,11 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
                 evidence=evidence,
             )
             self.assertEqual(result["status"], "applied")
-        self.application = FastAPI(exception_handlers=api.app.exception_handlers)
+        self.application = FastAPI()
+        self.application.add_exception_handler(projects.ProjectError, api.project_error)
+        self.application.add_exception_handler(
+            projects.WorkspaceAccessError, api.workspace_access_error
+        )
         self.application.router.routes.extend(api.app.router.routes)
         self.application.state.provider_registration = self.registration
         self.application.state.provider_registration_enabled = True
@@ -476,9 +478,7 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(saved.status_code, 200, saved.text)
                 self.assertEqual(saved.json()["terminal"]["status"], "completed")
-                self.assertEqual(
-                    [step["attempt_id"] for step in saved.json()["steps"]], sends
-                )
+                self.assertEqual([step["attempt_id"] for step in saved.json()["steps"]], sends)
                 # Reading terminal evidence is not a new provider execution.
                 del self.application.state.registered_execution_budget_policy
                 replay = await client.get(

@@ -3697,7 +3697,9 @@ async def agentic_proposal_view(body: ProposalRequest, request: Request):
     else:
         registration, browser = registered
         if not body.expected_project_id or not body.expected_binding:
-            raise ProjectError("Strategy generation requires the current project and AI connection.")
+            raise ProjectError(
+                "Strategy generation requires the current project and AI connection."
+            )
         memory_guard.require_capacity()
         view = await run_in_threadpool(inspect_project, body.path)
         if view.project.id != body.expected_project_id:
