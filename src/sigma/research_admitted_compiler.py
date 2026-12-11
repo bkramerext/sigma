@@ -121,12 +121,21 @@ async def ensure_admitted_compilation(
                 valid = compiler.validate_result(
                     stage, record["research_method_sources"]["sources"]
                 )
+                task_id = stage.get("admitted_task_id")
+                attempt_id = stage.get("admitted_attempt_id")
+                if (
+                    not isinstance(task_id, str)
+                    or not task_id
+                    or not isinstance(attempt_id, str)
+                    or not attempt_id
+                ):
+                    raise ProjectError("Saved reference compilation identity changed.")
                 intent = ResearchAuxiliaryIntent(
                     path,
                     record["project_id"],
                     session_id,
-                    stage.get("admitted_task_id"),
-                    stage.get("admitted_attempt_id"),
+                    task_id,
+                    attempt_id,
                     "reference_compiler",
                     digest,
                 )
