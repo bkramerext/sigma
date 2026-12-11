@@ -70,6 +70,8 @@ class FundedLifecycle(Protocol):
     No network I/O or await. A capacity deferral is not a provider attempt.
     """
 
+    def validate_resume_budget(self, path: str, record: dict[str, Any]) -> None: ...
+
     def prepare_and_claim(self, path: str, record: dict[str, Any], project_limit: int) -> bool: ...
 
     def finish(self, path: str, record: dict[str, Any]) -> None: ...
@@ -324,7 +326,7 @@ async def control_admitted_session(
     if action != "resume" or resolver is None or lifecycle is None:
         raise ProjectError("Resume requires fresh admitted research execution authority.")
     await prepare_admitted_resume(
-        path, session_id, browser_presence_required=browser_presence_required
+        path, session_id, browser_presence_required=browser_presence_required, lifecycle=lifecycle
     )
     return await _launch_owned_worker(path, session_id, resolver, lifecycle)
 
@@ -397,7 +399,11 @@ def finish_funded_execution(path: str, session_id: str) -> None:
 
 
 async def prepare_admitted_resume(
-    path: str, session_id: str, *, browser_presence_required: bool = False
+    path: str,
+    session_id: str,
+    *,
+    browser_presence_required: bool = False,
+    lifecycle: FundedLifecycle | None = None,
 ) -> dict[str, Any]:
     """Queue a clean stopped checkpoint, or recover an unowned clean queue.
 
@@ -441,6 +447,12 @@ async def prepare_admitted_resume(
                 for branch in record["strategy_runs"]
             ):
                 raise ProjectError("No resumable research strategy remains.")
+            # Recheck the same trusted ledger under the worker/project locks before
+            # any checkpoint mutation, including presence and deadline adjustments.
+            if lifecycle is not None:
+                lifecycle.validate_resume_budget(path, record)
+            elif rs.cloud_research.billing_enabled():
+                raise ProjectError("Funded research requires fresh budget validation.")
             presence_changed = browser_presence_required and not record.get(
                 "browser_presence_required"
             )
