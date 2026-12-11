@@ -877,5 +877,230 @@ class RegisteredVertexProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
                 os.environ.update(environment)
 
 
+class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.fixture = gemini_fixture.make_gemini_fixture()
+        self.environment = dict(os.environ)
+        self.addAsyncCleanup(self.cleanup_fixture)
+        await self.fixture.asyncSetUp()
+        await self.fixture.select_gemini()
+        self.path = self.fixture.view.path
+        self.project_id = self.fixture.view.project.id
+        self.workspace = cloud_workspaces.current()
+        assert self.workspace is not None
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM jobs WHERE session_id=?", (self.fixture.run_id,))
+        self.application = FastAPI()
+        self.application.exception_handlers.update(api.app.exception_handlers)
+        self.application.router.routes.extend(api.app.router.routes)
+        self.application.include_router(self.fixture.registration.router())
+        self.application.state.provider_registration = self.fixture.registration
+        self.application.state.provider_registration_enabled = True
+        self.application.middleware("http")(cloud_auth.middleware)
+        self.call_limit = research_sessions.get_limits(self.path)["model_calls"]
+        self.budget = ExecutionBudget(
+            self.call_limit,
+            20000000,
+            Decimal(100),
+            "all_provider",
+            Limits(30, 4000000, 2000000, 128000),
+        )
+        self.application.state.registered_execution_budget_policy = self.policy
+        self.policy_calls = []
+        self.sends = []
+        self.before = (Path(self.path) / "project.json").read_bytes()
+        self.url = "/api/projects/proposals/agentic"
+        self.payload = {
+            "path": self.path,
+            "expected_project_id": self.project_id,
+            "expected_binding": self.fixture.connection,
+        }
+        for target, name, replacement in (
+            (api, "_PROVIDER_RELEASE_READY", True),
+            (cloud_auth, "current_principal", self.fixture.real_principal),
+            (cloud_workspaces, "workspace_for_subject", lambda *_: self.workspace),
+        ):
+            context = patch.object(target, name, replacement)
+            context.start()
+            self.addCleanup(context.stop)
+        for target, name in (
+            (agentic, "dispatch_openai"),
+            (agentic, "auth_context"),
+            (api, "require_cloud_inference_binding"),
+        ):
+            context = patch.object(target, name, side_effect=AssertionError("Legacy fallback"))
+            context.start()
+            self.addCleanup(context.stop)
+
+    async def cleanup_fixture(self):
+        try:
+            if hasattr(self.fixture, "google"):
+                await self.fixture.google.client.aclose()
+                self.fixture.google.tmp.cleanup()
+        finally:
+            self.fixture.doCleanups()
+            os.environ.clear()
+            os.environ.update(self.environment)
+
+    async def policy(self, browser, project_id, path, operation, operation_id):
+        self.assertEqual(browser, self.fixture.browser)
+        self.assertEqual((project_id, path, operation), (self.project_id, self.path, "agentic"))
+        self.policy_calls.append(operation_id)
+        return self.budget
+
+    def client(self):
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.application),
+            base_url="http://localhost:9999",
+            cookies={"sigma_session": self.fixture.raw},
+            headers={"Origin": "http://localhost:9999"},
+        )
+
+    def terminal(self, response):
+        self.assertEqual(response.status_code, 200, response.text)
+        events = [
+            json.loads(line.removeprefix("data: "))
+            for line in response.text.splitlines()
+            if line.startswith("data: ")
+        ]
+        self.assertEqual(events[-1]["type"], "run.failed", events)
+        return events[-1]
+
+    def assert_no_claim(self):
+        self.assertEqual(self.sends, [])
+        self.assertEqual(self.fixture.entitlements, [])
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+        self.assertEqual((Path(self.path) / "project.json").read_bytes(), self.before)
+
+    async def test_wrong_binding_expired_entitlement_and_immutable_call_cap(self):
+        with patch.object(
+            agentic, "dispatch_vertex", side_effect=AssertionError("Admission must fail")
+        ):
+            async with self.client() as client:
+                wrong = await client.post(
+                    self.url, json={**self.payload, "expected_binding": "obsolete-binding"}
+                )
+                self.assertEqual(wrong.status_code, 400, wrong.text)
+                self.fixture.denial = "expired"
+                self.fixture.configure_source()
+                self.application.state.provider_registration = self.fixture.registration
+                denied = await client.post(self.url, json=self.payload)
+                self.assertEqual(denied.status_code, 400, denied.text)
+                self.assertEqual(self.policy_calls, [])
+                self.assert_no_claim()
+                self.fixture.denial = None
+                self.fixture.configure_source()
+                self.application.state.provider_registration = self.fixture.registration
+                self.budget = ExecutionBudget(
+                    self.call_limit + 1,
+                    self.budget.token_limit,
+                    self.budget.cost_limit,
+                    self.budget.cost_scope,
+                    self.budget.limits,
+                )
+                failed = self.terminal(await client.post(self.url, json=self.payload))
+                self.assertIn("frozen run limit", failed["summary"])
+                self.assertEqual(self.policy_calls, [failed["run_id"]])
+                self.assert_no_claim()
+
+    async def test_real_selection_change_while_budget_awaits(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed_policy(*args):
+            result = await self.policy(*args)
+            entered.set()
+            await release.wait()
+            return result
+
+        self.application.state.registered_execution_budget_policy = delayed_policy
+        with patch.object(
+            agentic, "dispatch_vertex", side_effect=AssertionError("Selection changed")
+        ):
+            async with self.client() as client:
+                task = asyncio.create_task(client.post(self.url, json=self.payload))
+                try:
+                    await asyncio.wait_for(entered.wait(), timeout=5)
+                    inventory = await client.get("/api/ai/providers")
+                    self.assertEqual(inventory.status_code, 200, inventory.text)
+                    sponsored = opaque_connection_id(
+                        self.fixture.owner,
+                        "chatgpt_sponsored",
+                        f"cloud_service_api_key:{self.workspace.subject_hash}",
+                    )
+                    chosen = await client.post(
+                        "/api/ai/providers/select",
+                        json={
+                            "operation_id": str(uuid4()),
+                            "expected_revision": inventory.json()["revision"],
+                            "connection_id": sponsored,
+                        },
+                    )
+                    self.assertEqual(chosen.status_code, 200, chosen.text)
+                    self.assertEqual(chosen.json()["status"], "applied")
+                    release.set()
+                    failed = self.terminal(await asyncio.wait_for(task, timeout=5))
+                    self.assertIn("changed before admission", failed["summary"])
+                    self.assertEqual(self.policy_calls, [failed["run_id"]])
+                    self.assert_no_claim()
+                finally:
+                    release.set()
+                    if not task.done():
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+
+    async def test_ambiguous_native_wire_retains_liability_and_never_replays(self):
+        async def adapter(binding, **kwargs):
+            async def handler(request):
+                digest = hashlib.sha256(request.content).hexdigest()
+                self.assertIn((binding.attempt_id, digest), self.fixture.entitlements)
+                self.assertEqual(request.url.host, "aiplatform.googleapis.com")
+                with cloud_research._transaction() as db:
+                    row = db.execute(
+                        "SELECT state,wire_sha,funding FROM provider_attempts_v1 WHERE attempt_id=?",
+                        (binding.attempt_id,),
+                    ).fetchone()
+                    self.assertEqual(tuple(row), ("intent", digest, "google_project"))
+                self.sends.append(binding.attempt_id)
+                raise httpx2.ReadError("Synthetic ambiguous wire outcome", request=request)
+
+            return await dispatch_vertex(binding, **kwargs, transport=httpx2.MockTransport(handler))
+
+        with patch.object(agentic, "dispatch_vertex", side_effect=adapter):
+            async with self.client() as client:
+                failed = self.terminal(await client.post(self.url, json=self.payload))
+                run_id = failed["run_id"]
+                self.assertEqual(self.policy_calls, [run_id])
+                self.assertEqual(len(self.sends), 1)
+                query = {"path": self.path, "run_id": run_id}
+                saved = await client.get(f"{self.url}/runs", params=query)
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual(saved.json()["terminal"]["status"], "failed")
+                self.assertEqual(len(saved.json()["steps"]), 1)
+                self.assertEqual(saved.json()["steps"][0]["attempt_id"], self.sends[0])
+                self.fixture.configure_source()
+                self.application.state.provider_registration = self.fixture.registration
+                del self.application.state.registered_execution_budget_policy
+                replay = await client.get(f"{self.url}/runs", params=query)
+                self.assertEqual(replay.json(), saved.json())
+                self.assertEqual(len(self.sends), 1)
+                self.assertEqual(self.policy_calls, [run_id])
+        with cloud_research._transaction() as db:
+            row = db.execute(
+                "SELECT a.operation_id,j.status,p.state,p.funding,c.status,p.charged_units "
+                "FROM admitted_auxiliary_jobs_v1 a JOIN jobs j ON a.job_id=j.session_id "
+                "JOIN provider_attempts_v1 p ON p.job_id=a.job_id "
+                "JOIN calls c ON c.call_id=p.attempt_id WHERE p.attempt_id=?",
+                (self.sends[0],),
+            ).fetchone()
+            self.assertEqual(
+                tuple(row), (run_id, "terminal", "unknown", "google_project", "unknown", None)
+            )
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
+        self.assertEqual((Path(self.path) / "project.json").read_bytes(), self.before)
+
+
 if __name__ == "__main__":
     unittest.main()
