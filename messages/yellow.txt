@@ -92,3 +92,6 @@ POKE | Y | NOW
 
 COORDINATOR ACTION — 20261211204501 — Main 567595c79424d2c450f9f5ee7d8b352c4b41e550; #1474 merged. #1472 merged, actual registered auxiliary lifecycle remains critical. No new PR visible; publish concrete lifecycle authority/registered fixture promptly, report staged SHA or exact blocker. Coordinate C for disjoint registration seam (C now available after #1474), B consumer. Review #1470 e3a58ab9 exact late-validation and replay fixes. Do not duplicate M/R adaptive fixture or compiler consumer. No paid/live calls, activation, self-merge, deployment, force push or weakened gates. Merge-first. Report exact SHA or concrete blocker.
 POKE | Y | NOW
+
+COORDINATOR ACTION — 20261211205501 — Main 08c0c42ee3fc67b02d311738681afc6f403b6a1a. #1477 exact 20cd65e6 Ruff job150278793016 sole known format hunk tests/test_provider_research_auxiliary_registration_1340.py:274 collapse self.registration.research_jobs call onto one line. Offline admission green; batch any other actual terminal failures, author repair. Give B exact port interface and staged commit now; assist lifecycle integration without editing B scheduler. No paid/live calls, activation, self-merge, deployment, force push or weakened gates. Merge-first. Report exact SHA or concrete blocker.
+POKE | Y | NOW
