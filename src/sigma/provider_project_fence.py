@@ -20,7 +20,7 @@ from sigma.provider_lifecycle import BrowserAuthority
 
 @dataclass(frozen=True)
 class ExecutionIdentity:
-    kind: Literal["session", "paper", "proposal"]
+    kind: Literal["session", "paper", "proposal", "score", "eli5"]
     run_id: str
 
 
@@ -64,7 +64,7 @@ def project_admission_fence(
     """
     workspace = _workspace(browser)
     if (
-        execution.kind not in ("session", "paper", "proposal")
+        execution.kind not in ("session", "paper", "proposal", "score", "eli5")
         or not execution.run_id
         or not expected_locator
         or project_collaboration._current_write_transaction() is not None
@@ -83,7 +83,7 @@ def project_admission_fence(
                 row, actor = project_collaboration._membership(db, str(path))
                 if row["project_id"] != project_id:
                     raise projects.ProjectError("Project registration changed.")
-                if execution.kind != "proposal":
+                if execution.kind in ("session", "paper"):
                     reservation = db.execute(
                         "SELECT creator_hash,runner_hash,status,artifact_id "
                         "FROM shared_run_reservations WHERE path=? AND kind=? AND run_id=?",
@@ -112,7 +112,7 @@ def project_admission_fence(
                 # A worker may not adopt another actor's lease merely by
                 # knowing the run ID; use only the existing task-bound token.
                 if lease is not None and lease["expires_at"] > time.time():
-                    if execution.kind == "proposal":
+                    if execution.kind in ("proposal", "score", "eli5"):
                         raise projects.ProjectError("Project execution lease is occupied.")
                     if (
                         lease["activity"] == "Project deletion"

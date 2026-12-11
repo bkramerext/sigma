@@ -204,6 +204,71 @@ class ProviderRegistration:
         finally:
             finish_auxiliary(job)
 
+    def paper_auxiliary(
+        self, browser: BrowserAuthority, budget: ExecutionBudget
+    ) -> paper_inference.PaperAuxiliaryAdmission:
+        resolver = self._resolver(browser)
+
+        @asynccontextmanager
+        async def lifecycle(identity: paper_inference.PaperAuxiliaryIdentity):
+            if identity.kind not in ("score", "eli5"):
+                raise projects.ProjectError("Paper auxiliary operation unavailable.")
+            execution = ExecutionIdentity(identity.kind, identity.operation_id)
+            locator = execution_locator(browser, identity.path)
+            with project_admission_fence(
+                browser, identity.project_id, identity.path, execution, locator
+            ):
+                paper_inference.require_auxiliary_intent(identity)
+                job = start_auxiliary(
+                    browser,
+                    identity.project_id,
+                    locator,
+                    identity.operation_id,
+                    identity.kind,
+                    browser.owner,
+                    budget=budget.auxiliary_budget(),
+                )
+            try:
+
+                async def resolve(project_id: str | None, path: str | None, schema: str):
+                    expected = (
+                        "sigma_paper_score_v4" if identity.kind == "score" else "sigma_paper_eli5_v2"
+                    )
+                    if (project_id, path, schema) != (identity.project_id, identity.path, expected):
+                        raise projects.ProjectError("Paper auxiliary operation changed.")
+                    route = await resolver.route(
+                        AttemptRequest(
+                            identity.project_id,
+                            identity.path,
+                            job.job_id,
+                            identity.operation_id,
+                            budget.call_limit,
+                            budget.token_limit,
+                            budget.cost_limit,
+                            budget.cost_scope,
+                            execution,
+                        ),
+                        require_intent=lambda binding: paper_inference.require_auxiliary_intent(
+                            identity
+                        ),
+                        auxiliary_job=job,
+                    )
+                    if route.binding.kind != "chatgpt_sponsored" or (
+                        route.binding.effective_openai_mode() != "api_key"
+                    ):
+                        raise projects.ProjectError(
+                            "Paper auxiliary provider awaits reviewed execution parity."
+                        )
+                    return paper_inference.PaperRoute(
+                        route.binding, route.authority, limits=budget.limits
+                    )
+
+                yield resolve
+            finally:
+                finish_auxiliary(job)
+
+        return paper_inference.PaperAuxiliaryAdmission(self.paper_selection(browser), lifecycle)
+
     def paper_selection(self, browser: BrowserAuthority) -> paper_inference.SelectionResolver:
         resolver = self._resolver(browser)
 
