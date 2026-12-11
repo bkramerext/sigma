@@ -305,7 +305,7 @@ class SavedPaperRewindTests(TestCase):
             ) as require,
         ):
             with self.assertRaisesRegex(ProjectError, "Required Report fonts"):
-                asyncio.run(api.paper_generate_view(body, api.Request({"type": "http"})))
+                asyncio.run(api.paper_generate_view(body, api.Request({"type": "http", "app": api.app})))
             reserve.assert_not_called()
             reserve_run.assert_not_called()
             dispatch.assert_not_called()
