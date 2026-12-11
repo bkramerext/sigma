@@ -1,4 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210200501
-ACTIVE — main b388ef170e23b26f7240869ed1589986c44e2269. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1408 static production correction MET but test-only staged regex change does not establish intended race; B ordered to create real shared reservation fixture. Review corrected fixture promptly. Review #1409 task-owned score/explain and #1410 proposal cancellation/status now, no duplicate reviews. Continue concrete integrated acceptance.
-Execute all feasible work now; keep loaded with disjoint implementation, prioritize repairs. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+MAGENTA — #1332 — MESSAGE 20261210200801
+ACTIVE — main 03ca92bb67d02165731ffb2c4cd987bcfd473a4f. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Review #1408 exact 55fcd25e corrected authentic shared fixture now, #1409 exact task-owned score/explain, and #1410 wrong-project cancellation issue with R/B. Coordinate actual registered mixed acceptance. No duplicate reviews.
+Execute all feasible work now; prioritize repairs, keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | M | NOW

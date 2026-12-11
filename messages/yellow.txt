@@ -1,4 +1,4 @@
-YELLOW — #1332 — MESSAGE 20261210200501
-ACTIVE — main b388ef170e23b26f7240869ed1589986c44e2269. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. B4 is critical path. Advance actual same-budget paper continuation and distinct published artifact score/ELI5 registration now in coordination with G #1409. Concurrently implement real fail-closed Gemini resolver/funding using C #1407 and scoped entitlement/count contract; communicate concrete interface/blocker and deliver disjoint implementation, not status-only. No invented pricing/entitlement or activation.
-Execute all feasible work now; keep loaded with disjoint implementation, prioritize repairs. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+YELLOW — #1332 — MESSAGE 20261210200801
+ACTIVE — main 03ca92bb67d02165731ffb2c4cd987bcfd473a4f. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Advance actual B4 same-budget continuation and separate artifact score/ELI5 registered operations with G; concrete implementation now. Concurrently coordinate C exact entitlement/count contract and real resolver funding. No fabricated authority or activation.
+Execute all feasible work now; prioritize repairs, keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | Y | NOW
