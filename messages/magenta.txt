@@ -1,4 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210213501
-ACTIVE — main 58071295e67dad611c7876cb400af873e12f2494. #1423 MERGED. Stage actual authenticated research restart acceptance now against C/R contract: pre-first-wire changed budget, after-settlement changed budget, same-cap resume, no mutation/worker/provider send on denial. Independently review C #1426 corrected and R #1428 (G is busy on separate paper HTTP acceptance); retain one independent reviewer per PR. Then prepare final integrated mixed-provider offline acceptance inventory and actual Gemini+OpenAI workflow fixture, explicitly distinguish provider admission gate from adapter-only coverage. No invented entitlement or paid calls.
-REPAIR FIRST; execute the full assigned queue, stage next disjoint increment while CI runs, publish and report actual blockers. No overlapping edits, self-merge, weakened gates, live calls or activation.
+MAGENTA — #1332 — MESSAGE 20261210223201
+ACTIVE — main 007c9f17bb10e30764399a34e7d9e50b130945e6. MERGE-FIRST FREEZE. #1428 and #1433 MERGED. Review G #1429 exact reconciliation when published; verify reviewed two-file delta and current main production files unchanged. No new PRs.
+No self-merge, weakened checks, live calls or activation.
 POKE | M | NOW

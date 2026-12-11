@@ -13,6 +13,7 @@ import httpx
 import httpx2
 from research_sessions_part1 import investigation, provider_response, setup, skeptic
 
+from sigma import chat
 from sigma import research_role_ingress as ingress
 from sigma import research_role_scheduler as scheduler
 from sigma import research_sessions as rs
@@ -350,6 +351,26 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(before[key], after[key])
         self.assertNotIn(session_id, rs._tasks)
 
+    async def test_resume_budget_denial_preserves_checkpoint(self):
+        path, session_id = await self._start_fixture()
+        await rs.control_session(path, session_id, "stop")
+        before = rs._read(path, session_id)
+        lifecycle = Mock(spec=scheduler.FundedLifecycle)
+        lifecycle.validate_resume_budget.side_effect = ProjectError("Research budget changed.")
+        resolver = AsyncMock()
+        with (
+            patch.object(rs, "_worker", new_callable=AsyncMock) as worker,
+            self.assertRaisesRegex(ProjectError, "Research budget changed"),
+        ):
+            await scheduler.control_admitted_session(
+                path, session_id, "resume", resolver=resolver, lifecycle=lifecycle
+            )
+        lifecycle.validate_resume_budget.assert_called_once_with(path, before)
+        lifecycle.prepare_and_claim.assert_not_called()
+        resolver.assert_not_awaited()
+        worker.assert_not_awaited()
+        self.assertEqual(rs._read(path, session_id), before)
+
     async def test_resume_refuses_unreconciled_step(self):
         path, session_id = await self._start_fixture()
         await rs.control_session(path, session_id, "stop")
@@ -572,6 +593,128 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ProjectError, "explicit attempt reconciliation"):
             await scheduler.run_admitted_portfolio(path, session_id, resolve)
         self.assertEqual(len(physical), 4)
+
+    async def test_actual_supervisor_checkpoint_retains_usage_for_invalid_response(self):
+        path, session_id = await self._start_fixture()
+        # Explicit browser settings select the not-yet-migrated context-v3 path.
+        # Exercise the supported saved v2 scheduler checkpoint, not a relaxed gate.
+        record = rs._read(path, session_id)
+        record["session_settings"] = rs._requested_session_configuration(
+            {"supervisor_mode": "none", "turn_limit": 2}
+        )
+        record["supervisor_ceiling_calls"] = 2
+        record["call_limit"] = 6
+        rs._save(path, record)
+        routes = []
+        authorities = []
+        physical = []
+        assessment = {
+            "assessment": "Independent review",
+            "dimensions": {
+                "objective_alignment": 6,
+                "originality": 5,
+                "substantive_advancement": 5,
+                "evidence_validation": 4,
+                "research_health": 7,
+            },
+            "action": "continue",
+            "recipient": None,
+            "guidance": "",
+            "breakthrough_candidate": False,
+            "breakthrough_detail": "",
+        }
+
+        async def resolve(identity):
+            binding = InferenceBinding(
+                "fixture-owner",
+                identity.project_id,
+                identity.session_id,
+                identity.attempt_id,
+                "connection",
+                "openai",
+                "api_key",
+                "api_key",
+                "principal",
+                None,
+                None,
+                "generation",
+                "gpt-6.1-sol",
+                "low",
+            )
+            authority = AsyncMock()
+            authority.resolve.return_value = CredentialLease(
+                binding, {"mode": "api_key", "status": "connected", "token": "fixture-secret"}
+            )
+
+            async def before_dispatch(wire, lease, claim_id):
+                scheduler.require_saved_role_intent(identity, binding)
+
+            authority.before_dispatch.side_effect = before_dispatch
+            routes.append(identity)
+            authorities.append(authority)
+            return ingress.ResearchRoleRoute(
+                binding, authority, Limits(30, 500_000, 1_000_000, 4000)
+            )
+
+        async def adapter(prepared, **kwargs):
+            binding = prepared.admission.binding
+            identity = next(item for item in routes if item.attempt_id == binding.attempt_id)
+
+            async def handler(request):
+                physical.append(identity.attempt_id)
+                if identity.role == "supervisor":
+                    self.assertIn(investigation(identity.cycle)["claim"], request.content.decode())
+                    output = assessment if identity.cycle == 1 else {"invalid": True}
+                    response = {
+                        "status": "completed",
+                        "usage": {"input_tokens": 120, "output_tokens": 80},
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [{"type": "output_text", "text": json.dumps(output)}],
+                            }
+                        ],
+                    }
+                else:
+                    output = (
+                        investigation(identity.cycle)
+                        if identity.role == "investigator"
+                        else skeptic(identity.cycle)
+                    )
+                    response = provider_response(output)
+                return httpx.Response(200, json={**response, "model": binding.model})
+
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+
+        with (
+            patch.object(ingress, "dispatch_openai", side_effect=adapter),
+            patch.object(chat, "dispatch_openai", side_effect=adapter),
+            patch.object(chat, "respond", side_effect=AssertionError("Legacy Supervisor")),
+            patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
+            patch.object(rs, "configuration", side_effect=AssertionError("Legacy model")),
+        ):
+            await scheduler.run_admitted_portfolio(path, session_id, resolve)
+        record = rs._read(path, session_id)
+        self.assertEqual(len(record["artifacts"]), 2, record.get("message"))
+        self.assertEqual(
+            [identity.role for identity in routes],
+            ["investigator", "skeptic", "supervisor"] * 2,
+        )
+        self.assertEqual(len(set(physical)), 6)
+        self.assertEqual(record["calls_used"], 6)
+        self.assertEqual(record["tokens_used"], 1200)
+        reviews = record["supervisor_reviews"]
+        self.assertEqual([review["status"] for review in reviews], ["completed", "failed"])
+        for review in reviews:
+            self.assertEqual(review["attempt_status"], "settled")
+            self.assertEqual(review["inference_observation"]["attempt_id"], review["id"])
+            self.assertEqual(
+                set(review["semantic_checkpoint"]["accepted_steps"]), {"investigator", "skeptic"}
+            )
+        self.assertNotIn("assessment", reviews[1])
+        for authority in authorities:
+            authority.before_dispatch.assert_awaited_once()
+            authority.finish.assert_awaited_once()
 
     async def test_funded_queue_does_not_resolve_until_claim_and_finishes_on_stop(self):
         path, session_id = await self._start_fixture()

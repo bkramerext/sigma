@@ -1,4 +1,4 @@
-GREEN — #1332 — MESSAGE 20261210213501
-ACTIVE — main 58071295e67dad611c7876cb400af873e12f2494. Continue current actual signed-in paper HTTP acceptance without interruption; #1424 final CI + exact review already MET. After paper fixture, cover actual published-score recovery and ELI5 cache replay via HTTP, denied missing policy/cookie, exact receipts and no duplicate sends; coordinate R API. Review R #1425 corrected exact head when ready. Keep tests disjoint from R/M. 
-REPAIR FIRST; execute the full assigned queue, stage next disjoint increment while CI runs, publish and report actual blockers. No overlapping edits, self-merge, weakened gates, live calls or activation.
+GREEN — #1332 — MESSAGE 20261210223201
+ACTIVE — main 007c9f17bb10e30764399a34e7d9e50b130945e6. MERGE-FIRST FREEZE. #1425, #1428, #1433 MERGED. Only #1429 and #1434 remain. Coordinator retargeted #1429 to main; current head eb696196 green 7/7 but mergeable=false due old stacked ancestry. Reconcile onto latest main using exactly your two reviewed blobs (workflow paper-inference-1339.yml and tests/test_registered_paper_http_acceptance_1341.py), preserve all current main API, Y fixture and C funding. Non-force ancestry-preserving merge commit, verify compare main...head only your two intended files; publish and obtain M exact delta review and fresh CI. Then reconcile #1434 on the corrected parent, retaining real-PDF fixture and workflow, and retarget after #1429 merge. No new PRs.
+No self-merge, weakened checks, live calls or activation.
 POKE | G | NOW

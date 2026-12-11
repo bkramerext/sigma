@@ -21158,7 +21158,8 @@ async def _supervise_completed_pairs(session_id: str, path: str, state_lock: asy
                 strategy_id,
                 type(exc).__name__,
             )
-            async with state_lock:
+            admitted = "inference_admission_version" in _read(path, session_id)
+            async with _portfolio_state_transaction(state_lock, path, admitted):
                 record = _read(path, session_id)
                 reviews = record.setdefault("supervisor_reviews", [])
                 matching = next(
@@ -21215,6 +21216,12 @@ async def _portfolio_supervisor_call(
     turn accepted Investigator/Skeptic output into a failed research result.
     """
     from sigma import chat, session_supervisor
+
+    if "inference_admission_version" in _read(path, session_id):
+        from sigma.research_role_scheduler import admitted_supervisor_call
+
+        await admitted_supervisor_call(session_id, path, strategy_id, cycle, state_lock)
+        return
 
     pair_key = f"{strategy_id}:{cycle}"
     async with _portfolio_global_gate(session_id):
