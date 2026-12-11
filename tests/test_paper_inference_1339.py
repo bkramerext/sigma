@@ -445,7 +445,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         from paper_scores import project_judgment
         from papers_part1 import draft, mock_pdf_inspection
 
-        from sigma import paper_scores
+        from sigma import paper_eli5, paper_scores
         from sigma.projects import initialize_project
 
         with tempfile.TemporaryDirectory() as directory:
@@ -651,6 +651,78 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             ids = [old_binding.attempt_id, *completed_ids, score_binding.attempt_id]
             self.assertEqual(len(ids), len(set(ids)))
             self.assertIsNone(papers._load_work(path))
+
+            # A new auxiliary operation selects a different provider; its
+            # accepted explanation belongs to the immutable PDF, not its author.
+            explain_binding = replace(new_binding, attempt_id="explain-final")
+            explain_authority = AsyncMock()
+            explain_authority.resolve.return_value = CredentialLease(
+                explain_binding, {"access_token": "fixture-explanation-secret"}
+            )
+            markdown = (
+                "## The question\nWhat does the saved evidence establish?\n\n"
+                "## What the research found\nThe saved record contains an objective.\n\n"
+                "## What's cool about it\nThe paper preserves its source.\n\n"
+                "## What we still don't know\nNo formal proof was established.\n\n"
+                "*AI-generated explanation, not an independent check of the research.*"
+            )
+
+            async def explain_transport(_request):
+                return httpx2.Response(
+                    200,
+                    json={
+                        "responseId": "fixture-explanation",
+                        "modelVersion": explain_binding.model,
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": json.dumps({"markdown": markdown})}],
+                                },
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 100,
+                            "candidatesTokenCount": 20,
+                            "totalTokenCount": 120,
+                        },
+                    },
+                )
+
+            async def explain_route(candidate_id, candidate_path, schema):
+                self.assertEqual((candidate_id, candidate_path), (project_id, path))
+                self.assertEqual(schema, "sigma_paper_eli5_v2")
+                return paper_inference.PaperRoute(
+                    explain_binding,
+                    explain_authority,
+                    CAPABILITY,
+                    vertex_transport=httpx2.MockTransport(explain_transport),
+                )
+
+            selected = explain_binding
+            with (
+                paper_inference.use_selection(selection),
+                paper_inference.use_route(explain_route),
+                patch("sigma.openai_connection.auth_context", side_effect=AssertionError),
+                patch("sigma.papers.login_activity.require_execution_access"),
+            ):
+                first = await paper_eli5.explain(
+                    path, result["paper_id"], explain_binding.connection_id, project_id
+                )
+                second = await paper_eli5.explain(
+                    path, result["paper_id"], explain_binding.connection_id, project_id
+                )
+            self.assertEqual((first, second), (markdown, markdown))
+            explain_authority.before_dispatch.assert_awaited_once()
+            explain_authority.finish.assert_awaited_once()
+            explanation_record = papers._read_one(path, result["paper_id"])["eli5"]
+            self.assertEqual(
+                explanation_record["provider_attempt"],
+                paper_inference.PaperAttempt.from_binding(explain_binding).metadata(),
+            )
+            self.assertEqual(explanation_record["source_sha256"], record["pdf_sha256"])
+            self.assertNotIn(explain_binding.attempt_id, ids)
 
     async def test_long_form_native_plan_sections_and_resume(self):
         from papers_part1 import fast_package
