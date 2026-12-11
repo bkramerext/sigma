@@ -493,13 +493,15 @@ async def run(
                             json={
                                 "responseId": "fixture-orchestrated-paper",
                                 "modelVersion": binding.model,
-                                "candidates": [{
-                                    "content": {
-                                        "role": "model",
-                                        "parts": [{"text": json.dumps(value)}],
-                                    },
-                                    "finishReason": "STOP",
-                                }],
+                                "candidates": [
+                                    {
+                                        "content": {
+                                            "role": "model",
+                                            "parts": [{"text": json.dumps(value)}],
+                                        },
+                                        "finishReason": "STOP",
+                                    }
+                                ],
                                 "usageMetadata": {
                                     "promptTokenCount": 100,
                                     "candidatesTokenCount": 30,
@@ -511,7 +513,9 @@ async def run(
                         )
 
                     return paper_inference.PaperRoute(
-                        binding, authority, CAPABILITY,
+                        binding,
+                        authority,
+                        CAPABILITY,
                         vertex_transport=httpx2.MockTransport(handle),
                     )
 
@@ -528,10 +532,14 @@ async def run(
                 ):
                     try:
                         await papers._generate_long_draft(
-                            package, {}, config, staged,
+                            package,
+                            {},
+                            config,
+                            staged,
                             lambda value: papers._save_work(view.path, value),
                             progress=stop_after_section,
-                            project_id=writer.project, project_path_value=view.path,
+                            project_id=writer.project,
+                            project_path_value=view.path,
                             structured_fast_path=True,
                         )
                     except ProjectError as exc:
@@ -545,14 +553,18 @@ async def run(
                 assert checkpoint["provider_calls_total"] == len(paper_bindings) == 2
                 assert checkpoint["plan_attempt"]["attempt_id"] == paper_bindings[0].attempt_id
                 assert (
-                    checkpoint["section_attempts"]["1"]["attempt_id"] == paper_bindings[1].attempt_id
+                    checkpoint["section_attempts"]["1"]["attempt_id"]
+                    == paper_bindings[1].attempt_id
                 )
                 paper_rows = {
-                    binding.attempt_id: ledger.rows(binding.attempt_id) for binding in paper_bindings
+                    binding.attempt_id: ledger.rows(binding.attempt_id)
+                    for binding in paper_bindings
                 }
                 payload = json.loads(project_transfer.export_project(source))
                 decoded = project_transfer.decode_bundle(payload)
-                assert all(b"private-fixture-credential-" not in value for value in decoded.values())
+                assert all(
+                    b"private-fixture-credential-" not in value for value in decoded.values()
+                )
                 project_transfer.import_project(payload, recipient)
                 recipient_id = inspect_project(recipient).project.id
                 assert recipient_id != writer.project
@@ -580,9 +592,13 @@ async def run(
                         ),
                     )
                 resumed = replace(
-                    first, owner="recipient-owner", project=recipient_id,
-                    operation_id="recipient-paper-operation", attempt_id=str(uuid4()),
-                    connection_id="recipient-openai", inference_principal="recipient-account",
+                    first,
+                    owner="recipient-owner",
+                    project=recipient_id,
+                    operation_id="recipient-paper-operation",
+                    attempt_id=str(uuid4()),
+                    connection_id="recipient-openai",
+                    inference_principal="recipient-account",
                     authorization_generation="recipient-generation",
                 )
                 selected = resumed
@@ -602,19 +618,35 @@ async def run(
                     semantic = json.loads(wire["input"])
                     assert semantic["section_number"] == 2
                     assert "previous_response_id" not in wire
-                    return httpx.Response(200, json={
-                        "model": resumed.model, "status": "completed",
-                        "output": [{"type": "message", "content": [{
-                            "type": "output_text", "text": json.dumps({
-                                "paragraphs": [second_text], "examples": [],
-                            }),
-                        }]}],
-                        "usage": {
-                            "input_tokens": 100, "output_tokens": 50,
-                            "input_tokens_details": {"cached_tokens": 0},
-                            "output_tokens_details": {"reasoning_tokens": 0},
+                    return httpx.Response(
+                        200,
+                        json={
+                            "model": resumed.model,
+                            "status": "completed",
+                            "output": [
+                                {
+                                    "type": "message",
+                                    "content": [
+                                        {
+                                            "type": "output_text",
+                                            "text": json.dumps(
+                                                {
+                                                    "paragraphs": [second_text],
+                                                    "examples": [],
+                                                }
+                                            ),
+                                        }
+                                    ],
+                                }
+                            ],
+                            "usage": {
+                                "input_tokens": 100,
+                                "output_tokens": 50,
+                                "input_tokens_details": {"cached_tokens": 0},
+                                "output_tokens_details": {"reasoning_tokens": 0},
+                            },
                         },
-                    })
+                    )
 
                 async def select_recipient(project_id, project_path, schema_name):
                     assert project_id == recipient_id and project_path == str(recipient)
@@ -625,14 +657,20 @@ async def run(
 
                 with paper_inference.use_route(select_recipient):
                     draft, count, _ = await papers._generate_long_draft(
-                        copied_package, {},
+                        copied_package,
+                        {},
                         {"model": resumed.model, "reasoning_effort": resumed.effort},
-                        copied, lambda value: papers._save_work(str(recipient), value),
-                        project_id=recipient_id, project_path_value=str(recipient),
+                        copied,
+                        lambda value: papers._save_work(str(recipient), value),
+                        project_id=recipient_id,
+                        project_path_value=str(recipient),
                         structured_fast_path=True,
                     )
                 assert count == 3
-                assert [section.paragraphs[0] for section in draft.sections] == [first_text, second_text]
+                assert [section.paragraphs[0] for section in draft.sections] == [
+                    first_text,
+                    second_text,
+                ]
                 final = papers._load_work(str(recipient))
                 assert final is not None
                 assert final["section_attempts"]["1"] == checkpoint["section_attempts"]["1"]
@@ -645,7 +683,9 @@ async def run(
                 assert physical == [binding.attempt_id for _, binding in routes] + [
                     binding.attempt_id for binding in paper_bindings
                 ] + [resumed.attempt_id]
-                print("PASS actual long writer plan/section checkpoint and independent recipient resume")
+                print(
+                    "PASS actual long writer plan/section checkpoint and independent recipient resume"
+                )
                 return
             paragraph = claim["claim"] + " " + review["response"]
 
