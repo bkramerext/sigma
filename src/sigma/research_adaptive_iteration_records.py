@@ -454,6 +454,7 @@ def require_settled_pair(
             ):
                 raise ValueError("Adaptive pair lacks exact settled role evidence")
 
+
 def build_checkpoint(
     record: Mapping[str, Any],
     branch: Mapping[str, Any],
