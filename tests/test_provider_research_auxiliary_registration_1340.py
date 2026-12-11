@@ -50,6 +50,19 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
             "a" * 64,
         )
 
+    def _ledger_snapshot(self):
+        with cloud_research._transaction() as db:
+            return tuple(
+                tuple(tuple(row) for row in db.execute(query))
+                for query in (
+                    "SELECT * FROM calls ORDER BY call_id",
+                    "SELECT * FROM provider_attempts_v1 ORDER BY attempt_id",
+                    "SELECT * FROM provider_receipt_evidence_v1 ORDER BY attempt_id,digest",
+                    "SELECT * FROM provider_binding_evidence_v1 ORDER BY attempt_id",
+                    "SELECT * FROM provider_job_caps_v1 ORDER BY job_id",
+                )
+            )
+
     async def test_registered_auxiliary_claim_rechecks_checkpoint_and_revocation(self):
         budget, jobs, record = await self._prepare()
         checkpoint = True
@@ -63,11 +76,13 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
                 self.browser, budget, intent, verify_checkpoint=verify
             )
 
+        before = self._ledger_snapshot()
         async with lifecycle(self._intent("stale")) as route:
             lease = await route.authority.resolve(route.binding)
             checkpoint = False
             with self.assertRaisesRegex(projects.ProjectError, "checkpoint changed"):
                 await route.authority.before_dispatch(self.wire(route.binding), lease, "stale")
+        self.assertEqual(self._ledger_snapshot(), before)
         checkpoint = True
         async with lifecycle(self._intent("accepted")) as route:
             lease = await route.authority.resolve(route.binding)
@@ -77,14 +92,27 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
                 AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0)),
                 "accepted",
             )
+        after_accepted = self._ledger_snapshot()
+        self.assertEqual(after_accepted[-1], before[-1])
         async with lifecycle(self._intent("revoked")) as route:
             lease = await route.authority.resolve(route.binding)
             with cloud_auth._db(cloud_auth.config()) as db:
                 db.execute("DELETE FROM sessions WHERE subject=?", (self.owner,))
             with self.assertRaises(projects.ProjectError):
                 await route.authority.before_dispatch(self.wire(route.binding), lease, "revoked")
+        self.assertEqual(self._ledger_snapshot(), after_accepted)
         jobs.finish(self.view.path, record)
         with cloud_research._transaction() as db:
+            row = db.execute(
+                "SELECT p.state,c.status,p.observed_input,p.observed_output,"
+                "r.input_tokens,r.output_tokens,p.charged_units "
+                "FROM provider_attempts_v1 p JOIN calls c ON c.call_id=p.attempt_id "
+                "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
+                "AND r.digest=p.receipt_digest WHERE p.job_id=?",
+                (self.run_id,),
+            ).fetchone()
+            self.assertEqual(tuple(row)[:6], ("settled", "usage_estimated", 100, 10, 100, 10))
+            self.assertGreater(row[6], 0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
             self.assertEqual(
                 db.execute(
@@ -96,6 +124,7 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
     async def test_worker_exit_closes_orphan_and_preserves_unknown(self):
         budget, jobs, record = await self._prepare()
         intent = self._intent("orphan")
+        unsent = self._intent("unsent")
 
         def verify():
             return None
@@ -109,6 +138,14 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
             verify_checkpoint=verify,
         )
         scope.__enter__()
+        unsent_scope = research_auxiliary_scope(
+            self.browser,
+            unsent,
+            budget=budget.auxiliary_budget(),
+            funding="sponsored",
+            verify_checkpoint=verify,
+        )
+        unsent_scope.__enter__()
         route = await self.registration._resolver(self.browser).route(
             AttemptRequest(
                 intent.project_id,
@@ -127,19 +164,48 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         )
         lease = await route.authority.resolve(route.binding)
         await route.authority.before_dispatch(self.wire(route.binding), lease, "orphan")
+        with cloud_research._transaction() as db:
+            hold = tuple(
+                db.execute(
+                    "SELECT held_units,token_hold,binding_digest FROM provider_attempts_v1"
+                ).fetchone()
+            )
+        caps = self._ledger_snapshot()[-1]
         jobs.finish(self.view.path, record)
         with cloud_research._transaction() as db:
             self.assertEqual(
-                db.execute("SELECT closed FROM admitted_research_auxiliary_intents_v1").fetchone()[0],
-                1,
+                db.execute(
+                    "SELECT COUNT(*) FROM admitted_research_auxiliary_intents_v1 WHERE closed=1"
+                ).fetchone()[0],
+                2,
             )
             self.assertEqual(db.execute("SELECT status FROM calls").fetchone()[0], "unknown")
             self.assertEqual(
                 db.execute("SELECT state FROM provider_attempts_v1").fetchone()[0], "unknown"
             )
         self.assertTrue(jobs.prepare_and_claim(self.view.path, record, 1))
+        with cloud_research._transaction() as db:
+            self.assertEqual(
+                tuple(db.execute(
+                    "SELECT held_units,token_hold,binding_digest FROM provider_attempts_v1"
+                ).fetchone()),
+                hold,
+            )
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
+        self.assertEqual(self._ledger_snapshot()[-1], caps)
         with self.assertRaisesRegex(projects.ProjectError, "claim identity changed"):
             await route.authority.before_dispatch(self.wire(route.binding), lease, "escaped")
         with self.assertRaisesRegex(projects.ProjectError, "closure identity changed"):
             scope.__exit__(None, None, None)
+        with self.assertRaisesRegex(projects.ProjectError, "closure identity changed"):
+            unsent_scope.__exit__(None, None, None)
+        with self.assertRaisesRegex(projects.ProjectError, "task already registered"):
+            async with self.registration.research_auxiliary_lifecycle(
+                self.browser, budget, unsent, verify_checkpoint=verify
+            ):
+                self.fail("Worker exit cannot recycle an unsent task")
         jobs.finish(self.view.path, record)
+
+
+if __name__ == "__main__":
+    unittest.main()
