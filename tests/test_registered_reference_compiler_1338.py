@@ -16,10 +16,18 @@ from sigma import (
     research_sessions as rs,
 )
 from sigma.inference_adapter import dispatch_openai
+from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_registration import ProviderRegistration
 from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
 
 
 class RegisteredCompilerTests(unittest.IsolatedAsyncioTestCase):
+    view: projects.ProjectView
+    run_id: str
+    registration: ProviderRegistration
+    browser: BrowserAuthority
+    owner: str
+
     asyncSetUp = auxiliary_fixture.RegisteredAuxiliaryTests.asyncSetUp
     select = auxiliary_fixture.RegisteredAuxiliaryTests.select
     _prepare = auxiliary_fixture.RegisteredAuxiliaryTests._prepare
