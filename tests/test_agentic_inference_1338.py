@@ -1,5 +1,6 @@
 """Detached B2 strategy-role migration; actual B1 mock transports, no live requests."""
 
+import asyncio
 import json
 import unittest
 from contextlib import asynccontextmanager
@@ -168,6 +169,97 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
                 ["gpt-6.1-luna", "gpt-6.1-sol"],
             )
             self.assertEqual(inspect_project(view.path).project, view.project)
+
+    async def test_registered_pre_admission_denial_does_not_write_evidence(self):
+        with TemporaryDirectory() as directory:
+            view = initialize_project(
+                Path(directory) / "fixture.sigma", "Synthetic project", "Synthetic objective"
+            )
+            before = agentic_evidence.list_runs(view.path)
+
+            @asynccontextmanager
+            async def denied(*args):
+                raise ProjectError("Funding denied.")
+                yield  # pragma: no cover
+
+            with patch.object(agentic, "save_evidence") as save:
+                events = [
+                    event
+                    async for event in agentic.agentic_events(view.path, admitted_run_scope=denied)
+                ]
+                self.assertEqual(events[-1]["type"], "run.failed")
+                self.assertIn("Funding denied", events[-1]["summary"])
+                save.assert_not_called()
+                self.assertTrue(agentic._gate.acquire(blocking=False))
+                try:
+                    events = [
+                        event
+                        async for event in agentic.agentic_events(
+                            view.path, admitted_run_scope=denied
+                        )
+                    ]
+                    self.assertEqual(events[-1]["type"], "run.failed")
+                    save.assert_not_called()
+                finally:
+                    agentic._gate.release()
+            self.assertEqual(agentic_evidence.list_runs(view.path), before)
+
+    async def test_registered_cancel_during_scope_entry_does_not_write_evidence(self):
+        with TemporaryDirectory() as directory:
+            view = initialize_project(
+                Path(directory) / "fixture.sigma", "Synthetic project", "Synthetic objective"
+            )
+            entered = asyncio.Event()
+            closed = asyncio.Event()
+
+            @asynccontextmanager
+            async def waiting(*args):
+                entered.set()
+                try:
+                    await asyncio.Event().wait()
+                    raise AssertionError("Unexpected funding")
+                    yield  # pragma: no cover
+                finally:
+                    closed.set()
+
+            with patch.object(agentic, "save_evidence") as save:
+                events = agentic.agentic_events(view.path, admitted_run_scope=waiting)
+                task = asyncio.create_task(anext(events))
+                try:
+                    await asyncio.wait_for(entered.wait(), timeout=5)
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                    self.assertTrue(closed.is_set())
+                    save.assert_not_called()
+                finally:
+                    if not task.done():
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+                    await events.aclose()
+            self.assertTrue(agentic._gate.acquire(blocking=False))
+            agentic._gate.release()
+            self.assertEqual(agentic_evidence.list_runs(view.path), [])
+
+    async def test_registered_post_admission_failure_retains_evidence(self):
+        with TemporaryDirectory() as directory:
+            view = initialize_project(
+                Path(directory) / "fixture.sigma", "Synthetic project", "Synthetic objective"
+            )
+
+            @asynccontextmanager
+            async def funded(*args):
+                yield agentic.AdmittedAgenticRun(AsyncMock(), AsyncMock())
+
+            with patch.object(agentic, "context_for", side_effect=ProjectError("Fixture failure")):
+                events = [
+                    event
+                    async for event in agentic.agentic_events(view.path, admitted_run_scope=funded)
+                ]
+            self.assertEqual(events[-1]["type"], "run.failed")
+            saved = agentic_evidence.get_run(view.path, events[-1]["run_id"])
+            self.assertEqual(saved["terminal"]["status"], "failed")
+            self.assertEqual(saved["provider"]["name"], "per-attempt")
 
     async def test_owned_run_scope_closes_on_generator_disconnect(self):
         with TemporaryDirectory() as directory:
