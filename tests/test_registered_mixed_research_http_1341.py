@@ -28,11 +28,28 @@ from sigma.context_optimization import OptimizationConfig
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex, dispatch_vertex_raw
 from sigma.provider_inventory import opaque_connection_id
+from sigma.provider_project_fence import execution_locator
 from sigma.provider_registration import ExecutionBudget
+from sigma.provider_release_policy import ExecutionGrant, ExplicitBudgetPolicy
 
 
 class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
     async def test_registered_switch_and_resume(self):
+        await self.exercise("success")
+
+    async def test_vertex_429_retains_liability_without_replay(self):
+        await self.exercise("429")
+
+    async def test_vertex_lost_response_retains_liability_without_replay(self):
+        await self.exercise("lost")
+
+    async def test_vertex_cancel_retains_liability_without_replay(self):
+        await self.exercise("cancel")
+
+    async def test_expired_vertex_observation_denies_switch_dispatch(self):
+        await self.exercise("expired")
+
+    async def exercise(self, scenario):
         fixture = make_gemini_fixture()
         await fixture.asyncSetUp()
         self.addCleanup(fixture.doCleanups)
@@ -64,19 +81,23 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
             6, 20000000, Decimal(100), "all_provider", Limits(30, 500000, 1000000, 4000)
         )
 
-        async def policy(browser, candidate_project, candidate_path, operation, operation_id):
-            self.assertEqual(browser, fixture.browser)
-            self.assertEqual((candidate_project, candidate_path), (project_id, path))
-            self.assertIn(operation, ("start", "resume"))
-            self.assertTrue(operation_id)
-            return budget
-
-        application.state.registered_execution_budget_policy = policy
+        application.state.registered_execution_budget_policy = ExplicitBudgetPolicy(
+            (
+                ExecutionGrant(
+                    fixture.owner,
+                    project_id,
+                    execution_locator(fixture.browser, path),
+                    "research",
+                    budget,
+                ),
+            )
+        )
         routes = {}
         sends = []
         ready = asyncio.Event()
         proceed = asyncio.Event()
         restart = asyncio.Event()
+        claimed = asyncio.Event()
         resumed = False
         original = registration.research_resolver
 
@@ -147,6 +168,16 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                 self.assertNotIn("previous_response_id", request.content.decode())
                 value = record(binding, request)
+                claimed.set()
+                if scenario == "429":
+                    return httpx2.Response(
+                        429, json={"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}}
+                    )
+                if scenario == "lost":
+                    raise httpx2.ReadError("Synthetic response lost", request=request)
+                if scenario == "cancel":
+                    await asyncio.Event().wait()
+                    raise AssertionError("Cancelled wire completed")
                 return httpx2.Response(
                     200,
                     json={
@@ -243,9 +274,61 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     task = rs._tasks[run_id]
                     await asyncio.wait_for(ready.wait(), timeout=15)
                     await select(client, vertex, "gemini-3.5-flash")
-                    proceed.set()
-                    await asyncio.wait_for(restart.wait(), timeout=30)
                     control = f"{url}/{run_id}/control"
+                    if scenario == "expired":
+                        source = registration._vertex_source
+                        assert source is not None
+                        expiry = patch.object(
+                            source, "_clock", return_value=fixture.observation_time + 301
+                        )
+                        expiry.start()
+                        self.addCleanup(expiry.stop)
+                    proceed.set()
+                    if scenario != "success":
+                        if scenario == "cancel":
+                            await asyncio.wait_for(claimed.wait(), timeout=15)
+                            stopped = await client.post(
+                                control, json={"path": path, "action": "stop"}
+                            )
+                            self.assertEqual(stopped.status_code, 200, stopped.text)
+                        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 30)
+                        expected = ["sponsored"] if scenario == "expired" else [
+                            "sponsored", "google_project"
+                        ]
+                        self.assertEqual([funding for _, funding, _ in sends], expected)
+                        token = cloud_auth._CURRENT_PRINCIPAL.set(fixture.principal)
+                        try:
+                            checkpoint = rs._read(path, run_id)
+                        finally:
+                            cloud_auth._CURRENT_PRINCIPAL.reset(token)
+                        self.assertEqual(checkpoint["artifacts"], [])
+                        self.assertEqual(checkpoint["supervisor_reviews"], [])
+                        with cloud_research._transaction() as db:
+                            evidence = db.execute(
+                                "SELECT attempt_id,funding,state,held_units,token_hold "
+                                "FROM provider_attempts_v1 WHERE job_id=? ORDER BY rowid",
+                                (run_id,),
+                            ).fetchall()
+                            cap = db.execute(
+                                "SELECT cost_scope,call_limit,token_limit "
+                                "FROM provider_job_caps_v1 WHERE job_id=?",
+                                (run_id,),
+                            ).fetchone()
+                            self.assertEqual(tuple(cap), ("all_provider", 6, 20000000))
+                            self.assertEqual([row[1] for row in evidence], expected)
+                            self.assertEqual(evidence[0][2], "settled")
+                            if scenario != "expired":
+                                self.assertEqual(evidence[1][2], "unknown")
+                                self.assertGreater(evidence[1][3], 0)
+                                self.assertGreater(evidence[1][4], 0)
+                        before = list(sends)
+                        await select(client, sponsored, "gpt-6.1-sol")
+                        replay = await client.post(f"{url}/start", json=payload)
+                        self.assertEqual(replay.status_code, 200, replay.text)
+                        self.assertEqual(replay.json()["id"], run_id)
+                        self.assertEqual(sends, before)
+                        return
+                    await asyncio.wait_for(restart.wait(), timeout=30)
                     stopped = await client.post(control, json={"path": path, "action": "stop"})
                     self.assertEqual(stopped.status_code, 200, stopped.text)
                     await asyncio.gather(task, return_exceptions=True)
