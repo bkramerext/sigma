@@ -212,6 +212,9 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         ]
         native = NativeContinuation(old.native_scope(), tuple(semantic_messages(turns)))
 
+        concurrently_entered = set()
+        both_entered = asyncio.Event()
+
         async def replay(binding, capability, token):
             self.assertIsNone(native.for_attempt(binding))
             authority = AsyncMock()
@@ -224,6 +227,10 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("old-fixture-secret", request.content.decode())
                 self.assertNotIn("old-openai-account", request.content.decode())
                 self.assertEqual(request.content, authority.before_dispatch.await_args.args[0].body)
+                concurrently_entered.add(binding.connection_id)
+                if len(concurrently_entered) == 2:
+                    both_entered.set()
+                await asyncio.wait_for(both_entered.wait(), 2)
                 return httpx2.Response(
                     200,
                     json={
@@ -263,7 +270,6 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(authority.finish.await_args.args[1].state, "terminal")
             return authority.finish.await_args.args[1]
 
-        first = await replay(BINDING, CAPABILITY, "first-vertex-fixture-secret")
         second_binding = replace(
             BINDING,
             connection_id="another-connection",
@@ -275,11 +281,15 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         vertex_native = NativeContinuation(BINDING.native_scope(), tuple(semantic_messages(turns)))
         self.assertIsNone(vertex_native.for_attempt(second_binding))
         self.assertIsNotNone(vertex_native.for_attempt(replace(BINDING, attempt_id="next-attempt")))
-        second = await replay(
-            second_binding,
-            replace(CAPABILITY, connection_id=second_binding.connection_id),
-            "second-vertex-fixture-secret",
+        first, second = await asyncio.gather(
+            replay(BINDING, CAPABILITY, "first-vertex-fixture-secret"),
+            replay(
+                second_binding,
+                replace(CAPABILITY, connection_id=second_binding.connection_id),
+                "second-vertex-fixture-secret",
+            ),
         )
+        self.assertEqual(concurrently_entered, {BINDING.connection_id, second_binding.connection_id})
         self.assertEqual(first.usage.output_tokens, 5)
         self.assertEqual(second.usage.output_tokens, 5)
         self.assertEqual(old_receipt.usage.output_tokens, 9)
