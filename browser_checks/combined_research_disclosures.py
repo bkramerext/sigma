@@ -688,6 +688,92 @@ def main():
                 title.click()
                 expect(headings[0]).to_have_attribute("aria-expanded", "true")
                 expect(field).to_have_attribute("aria-expanded", "false")
+                # Synthetic diagnostic projection only: exercise both bases
+                # without changing the archive or fabricating backend evidence.
+                basis = "recorded_native_projection_not_raw_wire_replay"
+                compression_view = {
+                    **saved_view,
+                    "outcome": {
+                        **saved_view["outcome"],
+                        "metrics": {
+                            **saved_view["outcome"]["metrics"],
+                            "economics": {
+                                **economics,
+                                "context_optimization": {
+                                    "version": 1,
+                                    "config": {"version": 3, "compression": True},
+                                    "measured_attempts": 1,
+                                    "identified_role_attempts": 2,
+                                    "coverage_complete": False,
+                                    "baseline_context_bytes": 800,
+                                    "final_context_bytes": 700,
+                                    "saved_context_bytes": 100,
+                                    "saved_request_bytes": 80,
+                                    "recorded_projection": {
+                                        "basis": basis,
+                                        "attempts": 1,
+                                        "baseline_context_bytes": 500,
+                                        "final_context_bytes": 300,
+                                        "saved_context_bytes": 200,
+                                        "applied_attempts": 1,
+                                        "fallback_attempts": 0,
+                                    },
+                                },
+                                "attempts": [
+                                    {
+                                        "role": "investigator",
+                                        "cycle": 1,
+                                        "context_optimization": {
+                                            "status": "applied",
+                                            "saved_context_bytes": 100,
+                                        },
+                                    },
+                                    {
+                                        "role": "skeptic",
+                                        "cycle": 1,
+                                        "recorded_context_optimization": {
+                                            "basis": basis,
+                                            "status": "applied",
+                                            "saved_context_bytes": 200,
+                                        },
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                }
+                session_list = "**/api/projects/research-sessions?*"
+                page.route(
+                    session_list,
+                    lambda route: route.fulfill(json={"sessions": [compression_view]}),
+                )
+                page.goto(url)
+                if header.get_attribute("aria-expanded") != "true":
+                    header.click()
+                if hint.is_visible():
+                    hint.get_by_role("button", name="Advanced Outcome").click()
+                open_disclosure(diagnostics)
+                compression = diagnostics.locator("details.diagnostic-group").filter(
+                    has=page.get_by_text("Context compression", exact=True)
+                )
+                open_disclosure(compression)
+                expect(compression).to_contain_text(
+                    "1 of 2 identified role attempts measured (partial coverage)"
+                )
+                expect(compression).to_contain_text("Saved: 100 bytes")
+                expect(compression).to_contain_text("Serialized request bytes saved: 80")
+                expect(compression).to_contain_text("Local token estimate unavailable")
+                recorded = compression.get_by_test_id("recorded-compression-projection")
+                expect(recorded).to_contain_text(
+                    "Recorded compression projection (not independently verified)"
+                )
+                expect(recorded).to_contain_text("Recorded reduction: 200 context bytes")
+                expect(recorded).to_contain_text("Skeptic · Pair 1 · Applied")
+                expect(recorded).to_contain_text(
+                    "do not count toward verified coverage, request or token savings, or billing"
+                )
+                expect(compression).not_to_contain_text("Saved: 300 bytes")
+                page.unroute(session_list)
                 # Synthetic warning presentation only: intercept the read response,
                 # preserving the original saved session and all backend/provider guards.
                 warning_sources = [
