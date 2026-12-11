@@ -20,8 +20,8 @@ from sigma import (
 )
 from sigma.inference_adapter import Limits
 from sigma.provider_auxiliary_jobs import (
+    AuxiliaryJob,
     finish_auxiliary,
-    require_auxiliary_job,
     start_auxiliary,
 )
 from sigma.provider_catalog_cache import CatalogCache
@@ -123,15 +123,11 @@ class ProviderRegistration:
                 )
                 if reservation.get("project_id") != project_id:
                     raise projects.ProjectError("Proposal project identity changed.")
-                job = start_auxiliary(
-                    browser, project_id, locator, request_id, "proposal", owner
-                )
+                job = start_auxiliary(browser, project_id, locator, request_id, "proposal", owner)
             try:
+
                 def require_intent(binding):
-                    require_auxiliary_job(job)
-                    proposals.require_admitted_inference_intent(
-                        path, request_id, owner, binding
-                    )
+                    proposals.require_admitted_inference_intent(path, request_id, owner, binding)
 
                 route = await resolver.route(
                     AttemptRequest(
@@ -146,14 +142,15 @@ class ProviderRegistration:
                         execution,
                     ),
                     require_intent=require_intent,
+                    auxiliary_job=job,
                 )
                 if route.binding.kind != "chatgpt_sponsored" or (
                     route.binding.effective_openai_mode() != "api_key"
                 ):
-                    raise projects.ProjectError("Proposal provider awaits reviewed execution parity.")
-                yield proposals.AdmittedProposalRoute(
-                    route.binding, route.authority, budget.limits
-                )
+                    raise projects.ProjectError(
+                        "Proposal provider awaits reviewed execution parity."
+                    )
+                yield proposals.AdmittedProposalRoute(route.binding, route.authority, budget.limits)
             finally:
                 finish_auxiliary(job)
 
@@ -171,12 +168,8 @@ class ProviderRegistration:
     ):
         execution = ExecutionIdentity("paper", run_id)
         locator = execution_locator(browser, project_path)
-        with project_admission_fence(
-            browser, project_id, project_path, execution, locator
-        ):
-            job = start_auxiliary(
-                browser, project_id, locator, run_id, "paper", browser.owner
-            )
+        with project_admission_fence(browser, project_id, project_path, execution, locator):
+            job = start_auxiliary(browser, project_id, locator, run_id, "paper", browser.owner)
         try:
             yield self.paper_resolver(
                 browser,
@@ -185,6 +178,7 @@ class ProviderRegistration:
                 run_id=run_id,
                 job_id=job.job_id,
                 budget=budget,
+                auxiliary_job=job,
             )
         finally:
             finish_auxiliary(job)
@@ -213,6 +207,7 @@ class ProviderRegistration:
         run_id: str,
         job_id: str,
         budget: ExecutionBudget,
+        auxiliary_job: AuxiliaryJob | None = None,
     ) -> paper_inference.Resolver:
         resolver = self._resolver(browser)
 
@@ -230,7 +225,8 @@ class ProviderRegistration:
                     budget.cost_limit,
                     budget.cost_scope,
                     ExecutionIdentity("paper", run_id),
-                )
+                ),
+                auxiliary_job=auxiliary_job,
             )
             if route.binding.kind != "chatgpt_sponsored" or (
                 route.binding.effective_openai_mode() != "api_key"
