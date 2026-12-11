@@ -661,26 +661,32 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         }
 
         async def resolve(identity):
+            vertex = modern and identity.role == "skeptic" and identity.cycle == 1
             binding = InferenceBinding(
                 "fixture-owner",
                 identity.project_id,
                 identity.session_id,
                 identity.attempt_id,
-                "connection",
-                "openai",
-                "api_key",
-                "api_key",
-                "principal",
-                None,
-                None,
-                "generation",
-                "gpt-6.1-sol",
-                "low",
+                f"connection-{len(routes)}",
+                "vertex" if vertex else "openai",
+                "gemini" if vertex else "api_key",
+                "google_project" if vertex else "api_key",
+                f"principal-{len(routes)}",
+                "fixture-project" if vertex else None,
+                "global" if vertex else None,
+                f"generation-{len(routes)}",
+                "gemini-3.5-flash" if vertex else "gpt-6.1-sol",
+                "high" if vertex else "low",
             )
             authority = AsyncMock()
             authority.resolve.return_value = CredentialLease(
-                binding, {"mode": "api_key", "status": "connected", "token": "fixture-secret"}
+                binding,
+                {"access_token": "fixture-vertex-opaque-4fa"}
+                if vertex
+                else {"mode": "api_key", "status": "connected", "token": "fixture-secret"},
             )
+            if modern and authorities:
+                authorities[-1].resolve.side_effect = ProjectError("Prior provider disconnected")
 
             async def before_dispatch(wire, lease, claim_id):
                 scheduler.require_saved_role_intent(identity, binding)
@@ -688,8 +694,24 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             authority.before_dispatch.side_effect = before_dispatch
             routes.append(identity)
             authorities.append(authority)
+            capability = (
+                VertexCapability(
+                    binding.connection_id,
+                    binding.model,
+                    "global",
+                    "high",
+                    "HIGH",
+                    (binding.model,),
+                    False,
+                )
+                if vertex
+                else None
+            )
             return ingress.ResearchRoleRoute(
-                binding, authority, Limits(30, 500_000, 1_000_000, 4000)
+                binding,
+                authority,
+                Limits(30, 500_000, 1_000_000, 4000),
+                vertex_capability=capability,
             )
 
         async def adapter(prepared, **kwargs):
@@ -722,8 +744,42 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
 
             return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
 
+        async def vertex_fixture(binding, **kwargs):
+            async def handler(request):
+                identity = next(item for item in routes if item.attempt_id == binding.attempt_id)
+                self.assertEqual((identity.role, identity.cycle), ("skeptic", 1))
+                self.assertIn(investigation(1)["claim"], request.content.decode())
+                physical.append(identity.attempt_id)
+                return httpx2.Response(
+                    200,
+                    json={
+                        "modelVersion": binding.model,
+                        "responseId": "fixture-modern-review",
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": json.dumps(skeptic(1))}],
+                                },
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 120,
+                            "candidatesTokenCount": 80,
+                            "thoughtsTokenCount": 0,
+                            "totalTokenCount": 200,
+                        },
+                    },
+                )
+
+            return await dispatch_vertex_raw(
+                binding, **kwargs, transport=httpx2.MockTransport(handler)
+            )
+
         with (
             patch.object(ingress, "dispatch_openai", side_effect=adapter),
+            patch.object(ingress, "dispatch_vertex_raw", side_effect=vertex_fixture),
             patch.object(chat, "dispatch_openai", side_effect=adapter),
             patch.object(chat, "respond", side_effect=AssertionError("Legacy Supervisor")),
             patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
@@ -740,6 +796,10 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record["calls_used"], 6)
         self.assertEqual(record["tokens_used"], 1200)
         if modern:
+            self.assertEqual(
+                [step["provenance"]["provider"] for step in record["steps"]],
+                ["openai", "vertex", "openai", "openai"],
+            )
             for artifact in record["artifacts"]:
                 checkpoint = artifact["iteration_checkpoint"]
                 for role in ("investigator", "skeptic"):
