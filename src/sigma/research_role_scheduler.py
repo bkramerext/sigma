@@ -89,12 +89,15 @@ class _Execution:
     session_id: str
     resolver: RouteResolver
     lifecycle: FundedLifecycle | None = None
+    compiler_checkpoint: str | None = None
 
 
 _execution: ContextVar[_Execution | None] = ContextVar("admitted_research_execution", default=None)
 
 
-def require_admitted_session(record: dict[str, Any], path: str) -> _Execution:
+def require_admitted_session(
+    record: dict[str, Any], path: str, *, before_role: bool = False
+) -> _Execution:
     execution = _execution.get()
     if (
         execution is None
@@ -104,7 +107,54 @@ def require_admitted_session(record: dict[str, Any], path: str) -> _Execution:
     ):
         raise ProjectError("Fresh admitted research execution authority is required.")
     validate_admitted_configuration(record, path)
+    if before_role:
+        stage = record.get("reference_compilation") or {}
+        if stage.get("status") in {"pending", "completed"} or execution.compiler_checkpoint:
+            if (
+                stage.get("status") != "completed"
+                or execution.compiler_checkpoint != _compiler_checkpoint_digest(stage)
+            ):
+                raise ProjectError("Registered reference compilation proof is required.")
     return execution
+
+
+def _compiler_checkpoint_digest(stage: dict[str, Any]) -> str:
+    return hashlib.sha256(
+        json.dumps(stage, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+async def prepare_funded_compilation(path: str, session_id: str) -> bool:
+    """Called by the OS-lock-owning worker after its registered job claim."""
+    from sigma.research_admitted_compiler import (
+        RegisteredAuxiliaryJobs,
+        ensure_registered_compilation,
+    )
+
+    async with rs._session_state_lock(session_id):
+        record = rs._read(path, session_id)
+        execution = require_admitted_session(record, path)
+        if record["status"] in TERMINAL:
+            return False
+        stage = record.get("reference_compilation") or {}
+        if stage.get("status") in {None, "disabled", "not_needed"}:
+            return True
+        jobs = execution.lifecycle
+        if not isinstance(jobs, RegisteredAuxiliaryJobs):
+            raise ProjectError("Registered reference compilation authority is unavailable.")
+    checkpoint = await ensure_registered_compilation(path, session_id, jobs=jobs)
+    if checkpoint is None:
+        return False
+    async with rs._session_state_lock(session_id):
+        latest = rs._read(path, session_id)
+        require_admitted_session(latest, path)
+        if latest["status"] in TERMINAL:
+            return False
+        stage = latest.get("reference_compilation") or {}
+        if stage.get("status") != "completed" or _compiler_checkpoint_digest(stage) != checkpoint:
+            raise ProjectError("Registered reference compilation did not settle.")
+        _execution.set(replace(execution, compiler_checkpoint=checkpoint))
+    return True
 
 
 def adaptive_settlement_reader(
@@ -168,11 +218,23 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
         or record.get("pending_source_material")
         or settings.get("unlimited_turns")
         or attention.get("model_curation_enabled")
-        or compiler.get("status") not in {None, "disabled", "not_needed", "completed"}
+        or compiler.get("status") not in {None, "disabled", "not_needed", "pending", "completed"}
         or rs.rq_bounded_admission.KEY in record
     ):
         raise ProjectError("This research configuration requires its existing execution path.")
     ingress.frozen_optimization_config(record)
+    if compiler.get("status") == "pending":
+        from sigma.research_reference_compiler import VERSION as COMPILER_VERSION
+
+        if (
+            compiler.get("version") != COMPILER_VERSION
+            or compiler.get("attempts")
+            or compiler.get("admitted_attempt_id")
+            or compiler.get("admitted_task_id")
+            or record.get("steps")
+            or record.get("supervisor_reviews")
+        ):
+            raise ProjectError("Reference compilation requires a fresh pending checkpoint.")
     if context_version == 3:
         if record.get("scheduler_version") != 2 or (
             record.get("uploaded_project_evidence")
@@ -180,7 +242,7 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
         ):
             raise ProjectError("Paired research requires settled source and scheduler checkpoints.")
         reason = rs._strict_compilation_block_reason(record)
-        if reason:
+        if reason and compiler.get("status") != "pending":
             raise ProjectError(reason)
         frozen = record.get("research_method_sources")
         if (
@@ -829,7 +891,7 @@ class _SchedulerAuthority:
         # Never hold this lock across provider I/O or credential resolution.
         async with self.state_lock:
             record = rs._read(self.identity.path, self.identity.session_id)
-            require_admitted_session(record, self.identity.path)
+            require_admitted_session(record, self.identity.path, before_role=True)
             running = (
                 _running_supervisor(record, self.identity, self.checkpoint)
                 if self.identity.role == "supervisor"
@@ -929,7 +991,7 @@ async def admitted_supervisor_call(
         async with state_lock:
             with project_write_lock(path):
                 record = rs._read(path, session_id)
-                execution = require_admitted_session(record, path)
+                execution = require_admitted_session(record, path, before_role=True)
                 if not _supervisor_slot_ready(record, strategy_id, cycle):
                     return
                 if rs._stop_advisory_requested(record, path):
@@ -956,7 +1018,7 @@ async def admitted_supervisor_call(
         async with state_lock:
             with project_write_lock(path):
                 record = rs._read(path, session_id)
-                require_admitted_session(record, path)
+                require_admitted_session(record, path, before_role=True)
                 if (
                     not _supervisor_slot_ready(record, strategy_id, cycle)
                     or rs._stop_advisory_requested(record, path)
@@ -1166,7 +1228,7 @@ async def _admitted_role_with_capacity(
     async with state_lock:
         with project_write_lock(path):
             record = rs._read(path, session_id)
-            execution = require_admitted_session(record, path)
+            execution = require_admitted_session(record, path, before_role=True)
             branch = _branch(record, strategy_id)
             if rs._call_timeout_seconds(record) <= 0 and record["status"] not in TERMINAL:
                 branch.update(
@@ -1196,7 +1258,7 @@ async def _admitted_role_with_capacity(
         # project lock used by Stop/Pause; no await inside the transaction.
         with project_write_lock(path):
             record = rs._read(path, session_id)
-            require_admitted_session(record, path)
+            require_admitted_session(record, path, before_role=True)
             branch = _branch(record, strategy_id)
             if not _slot_ready(record, branch, role, cycle):
                 return False

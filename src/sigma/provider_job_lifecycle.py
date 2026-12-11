@@ -3,14 +3,26 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import closing
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager, closing
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from sigma import cloud_research, cloud_sponsor, cloud_workspaces, projects, research_role_ingress
 from sigma.provider_admission import _schema as _admission_schema
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
 from sigma.provider_project_fence import execution_locator
+from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
+from sigma.provider_settlement_proof import (
+    ResearchSettlementProof,
+    read_research_auxiliary_settlement,
+)
+
+
+class ResearchAuxiliaryRoute(Protocol):
+    def __call__(
+        self, intent: ResearchAuxiliaryIntent, *, verify_checkpoint: Callable[[], None]
+    ) -> AbstractAsyncContextManager[research_role_ingress.ResearchRoleRoute]: ...
 
 
 class FundedResearchJobs:
@@ -22,6 +34,7 @@ class FundedResearchJobs:
         budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
         *,
         funding: Literal["sponsored", "personal", "google_project"] = "sponsored",
+        auxiliary_lifecycle: ResearchAuxiliaryRoute | None = None,
     ) -> None:
         self.browser = browser
         self.funding = funding
@@ -41,6 +54,39 @@ class FundedResearchJobs:
             raise projects.ProjectError("Funded research budget unavailable.")
         self._cap = (scope, cloud_research._ceiling_units(dollars), calls, tokens)
         self._original_budget = budget
+        self._auxiliary_lifecycle = auxiliary_lifecycle
+
+    def auxiliary_route(
+        self, intent: ResearchAuxiliaryIntent, *, verify_checkpoint: Callable[[], None]
+    ) -> AbstractAsyncContextManager[research_role_ingress.ResearchRoleRoute]:
+        """Use the server-injected registered lifecycle, never a caller-supplied cap."""
+        if self._auxiliary_lifecycle is None:
+            raise projects.ProjectError("Registered research auxiliary lifecycle unavailable.")
+        return self._auxiliary_lifecycle(intent, verify_checkpoint=verify_checkpoint)
+
+    def auxiliary_settlement(
+        self,
+        intent: ResearchAuxiliaryIntent,
+        *,
+        claim_id: str,
+        wire_sha256: str,
+        family: str,
+        model: str,
+        effort: str,
+    ) -> ResearchSettlementProof | None:
+        """Re-read exact closed-task accounting under the original funded cap."""
+        if self._auxiliary_lifecycle is None:
+            return None
+        return read_research_auxiliary_settlement(
+            intent,
+            claim_id=claim_id,
+            wire_sha256=wire_sha256,
+            family=family,
+            model=model,
+            effort=effort,
+            budget=self._original_budget,
+            browser=self.browser,
+        )
 
     def _check_budget(self, db, workspace_id, run_id, *, creating=False):
         _admission_schema(db)

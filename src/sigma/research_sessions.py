@@ -6185,6 +6185,18 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
     # exists. Other fields (status, response, receipt, local tool results) may
     # advance; historical legacy steps are intentionally not rewritten.
     if "inference_admission_version" in previous:
+        old_compiler = previous.get("reference_compilation") or {}
+        new_compiler = updated.get("reference_compilation") or {}
+        if old_compiler.get("admitted_attempt_id"):
+            if any(
+                old_compiler.get(key) != new_compiler.get(key)
+                for key in ("admitted_attempt_id", "admitted_task_id", "admitted_context_sha256")
+            ):
+                raise ProjectError("Admitted reference compiler identity cannot change")
+            if old_compiler.get("status") in {"completed", "interrupted"} and (
+                old_compiler != new_compiler
+            ):
+                raise ProjectError("Closed admitted reference compilation cannot change")
         current_steps = {step["id"]: step for step in updated.get("steps", [])}
         for step in previous.get("steps", []):
             if step.get("role") not in {"investigator", "skeptic"}:
@@ -25608,13 +25620,15 @@ async def _worker(session_id: str, path: str) -> None:
         if admitted_session:
             from sigma.research_role_scheduler import (
                 claim_funded_execution,
+                prepare_funded_compilation,
                 require_admitted_session,
             )
 
             require_admitted_session(initial, path)
             if await claim_funded_execution(path, session_id):
                 await login.start()
-                await _portfolio_worker(session_id, path)
+                if await prepare_funded_compilation(path, session_id):
+                    await _portfolio_worker(session_id, path)
             return
         rq_bounded_admission.validate_execution_record(initial, path)
         log.info(

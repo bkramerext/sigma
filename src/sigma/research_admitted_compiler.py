@@ -8,7 +8,7 @@ import json
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 from uuid import uuid4
 
 from sigma import research_reference_compiler as compiler
@@ -16,6 +16,7 @@ from sigma import research_sessions as rs
 from sigma.inference_adapter import InferenceObservation
 from sigma.projects import ProjectError, project_write_lock
 from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
+from sigma.provider_settlement_proof import ResearchSettlementProof
 from sigma.research_auxiliary_ingress import dispatch_auxiliary
 from sigma.research_role_ingress import VERSION, ResearchRoleRoute
 
@@ -29,6 +30,81 @@ class AuxiliaryRoute(Protocol):
 
 
 SettlementReader = Callable[[ResearchAuxiliaryIntent, dict[str, Any]], bool]
+
+
+@runtime_checkable
+class RegisteredAuxiliaryJobs(Protocol):
+    def auxiliary_route(
+        self, intent: ResearchAuxiliaryIntent, *, verify_checkpoint: Callable[[], None]
+    ) -> AbstractAsyncContextManager[ResearchRoleRoute]: ...
+
+    def auxiliary_settlement(
+        self,
+        intent: ResearchAuxiliaryIntent,
+        *,
+        claim_id: str,
+        wire_sha256: str,
+        family: str,
+        model: str,
+        effort: str,
+    ) -> ResearchSettlementProof | None: ...
+
+
+def registered_auxiliary_settled(
+    jobs: RegisteredAuxiliaryJobs, intent: ResearchAuxiliaryIntent, observation: dict[str, Any]
+) -> bool:
+    """Join actual closed-task proof to the exact persisted normalized observation."""
+    claim_id = observation.get("claim_id")
+    wire_sha256 = observation.get("wire_sha256")
+    family = observation.get("provider")
+    model = observation.get("model")
+    effort = observation.get("reasoning_effort")
+    if (
+        observation.get("attempt_id") != intent.attempt_id
+        or observation.get("receipt_state") != "terminal"
+        or not isinstance(claim_id, str)
+        or not claim_id
+        or not isinstance(wire_sha256, str)
+        or not wire_sha256
+        or not isinstance(family, str)
+        or not family
+        or not isinstance(model, str)
+        or not model
+        or not isinstance(effort, str)
+        or not effort
+    ):
+        return False
+    proof = jobs.auxiliary_settlement(
+        intent,
+        claim_id=claim_id,
+        wire_sha256=wire_sha256,
+        family=family,
+        model=model,
+        effort=effort,
+    )
+    usage = observation.get("usage")
+    return (
+        proof is not None
+        and isinstance(usage, dict)
+        and (proof.attempt_id, proof.claim_id, proof.wire_sha256)
+        == (intent.attempt_id, claim_id, wire_sha256)
+        and (proof.family, proof.model, proof.effort) == (family, model, effort)
+        and _result_digest(asdict(proof.usage)) == _result_digest(usage)
+    )
+
+
+async def ensure_registered_compilation(
+    path: str, session_id: str, *, jobs: RegisteredAuxiliaryJobs
+) -> str | None:
+    verified: list[str] = []
+    accepted = await ensure_admitted_compilation(
+        path,
+        session_id,
+        route=jobs.auxiliary_route,
+        settled=lambda intent, observation: registered_auxiliary_settled(jobs, intent, observation),
+        on_verified=verified.append,
+    )
+    return verified[0] if accepted and len(verified) == 1 else None
 
 
 def _result_digest(result: dict[str, Any]) -> str:
@@ -89,12 +165,27 @@ def _observation(event: InferenceObservation) -> dict[str, Any]:
     }
 
 
+def _usage_matches(entry: dict[str, Any], observation: dict[str, Any]) -> bool:
+    usage = observation.get("usage")
+    return (
+        isinstance(usage, dict)
+        and entry.get("token_usage")
+        == {
+            "input_tokens": usage.get("input_tokens"),
+            "output_tokens": usage.get("output_tokens"),
+            "cached_input_tokens": usage.get("cached_input_tokens"),
+            "reasoning_tokens": usage.get("reasoning_output_tokens"),
+        }
+    )
+
+
 async def ensure_admitted_compilation(
     path: str,
     session_id: str,
     *,
     route: AuxiliaryRoute,
     settled: SettlementReader,
+    on_verified: Callable[[str], None] | None = None,
 ) -> bool:
     """One registered compiler slot; uncertain delivery never retries automatically.
 
@@ -104,6 +195,7 @@ async def ensure_admitted_compilation(
     """
     lock = rs._session_state_lock(session_id)
     async with lock:
+        replay_observation = None
         with project_write_lock(path):
             record = rs._read(path, session_id)
             if record.get("inference_admission_version") != VERSION:
@@ -161,33 +253,54 @@ async def ensure_admitted_compilation(
                     or not isinstance(observation, dict)
                     or observation.get("attempt_id") != intent.attempt_id
                     or observation.get("receipt_state") != "terminal"
-                    or not settled(intent, observation)
+                    or not _usage_matches(entry, observation)
                 ):
                     raise ProjectError("Saved reference compilation proof changed.")
-                return True
-            if state in {"running", "interrupted"} or stage.get("admitted_attempt_id"):
-                raise ProjectError("Reference compilation attempt requires reconciliation.")
-            if state != "pending" or stage.get("attempts"):
-                raise ProjectError("Reference compilation state is not a fresh pending task.")
-            if rs._stop_advisory_requested(record, path) or rs._call_timeout_seconds(record) <= 0:
-                return False
-            intent = ResearchAuxiliaryIntent(
-                path,
-                record["project_id"],
-                session_id,
-                "reference-compiler-1",
-                uuid4().hex,
-                "reference_compiler",
-                digest,
-            )
-            stage.update(
-                status="running",
-                admitted_attempt_id=intent.attempt_id,
-                admitted_task_id=intent.task_id,
-                admitted_context_sha256=digest,
-                attempt_started_at=rs._now(),
-            )
-            rs._save(path, record)
+                replay_observation = observation
+            else:
+                if state in {"running", "interrupted"} or stage.get("admitted_attempt_id"):
+                    raise ProjectError("Reference compilation attempt requires reconciliation.")
+                if state != "pending" or stage.get("attempts"):
+                    raise ProjectError("Reference compilation state is not a fresh pending task.")
+                if (
+                    rs._stop_advisory_requested(record, path)
+                    or rs._call_timeout_seconds(record) <= 0
+                ):
+                    return False
+                intent = ResearchAuxiliaryIntent(
+                    path,
+                    record["project_id"],
+                    session_id,
+                    "reference-compiler-1",
+                    uuid4().hex,
+                    "reference_compiler",
+                    digest,
+                )
+                stage.update(
+                    status="running",
+                    admitted_attempt_id=intent.attempt_id,
+                    admitted_task_id=intent.task_id,
+                    admitted_context_sha256=digest,
+                    attempt_started_at=rs._now(),
+                )
+                rs._save(path, record)
+        if replay_observation is not None:
+            # Historical settlement enters the authorization fence. Never read
+            # it inside the collaboration write transaction; the proof reader owns its locks.
+            if not settled(intent, replay_observation):
+                raise ProjectError("Saved reference compilation proof changed.")
+            with project_write_lock(path):
+                latest = rs._read(path, session_id)
+                if (
+                    latest["status"] != record["status"]
+                    or latest.get("reference_compilation") != stage
+                    or not _checkpoint(latest, intent)
+                    or rs._stop_advisory_requested(latest, path)
+                ):
+                    raise ProjectError("Saved reference compilation proof changed.")
+                if on_verified is not None:
+                    on_verified(_result_digest(latest["reference_compilation"]))
+            return True
 
     def verify_checkpoint() -> None:
         # Registration and each durable claim invoke this inside the project fence.
@@ -288,6 +401,8 @@ async def ensure_admitted_compilation(
                 saved["message"] = "Reference compilation requires explicit reconciliation."
             rs._refresh_token_accounting(saved)
             rs._save(path, saved)
+            if accepted and on_verified is not None:
+                on_verified(_result_digest(stage))
     if cancelled:
         raise asyncio.CancelledError
     return accepted
