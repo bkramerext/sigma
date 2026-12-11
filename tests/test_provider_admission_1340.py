@@ -293,8 +293,11 @@ class AdmissionTests(unittest.TestCase):
             replace(self.policy, cost_limit=Decimal(11)),
             replace(self.policy, cost_scope="metered"),
         ):
-            with self.subTest(changed=changed), self.assertRaisesRegex(
-                cloud_research.CloudResearchUnavailable, "Existing budget scope or ceiling"
+            with (
+                self.subTest(changed=changed),
+                self.assertRaisesRegex(
+                    cloud_research.CloudResearchUnavailable, "Existing budget scope or ceiling"
+                ),
             ):
                 reserve_intent(next_wire, "next", changed)
         with self.transaction() as db:
@@ -308,9 +311,7 @@ class AdmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(
             cloud_research.CloudResearchUnavailable, "Existing budget scope or ceiling"
         ):
-            reserve_intent(
-                self.wire(replace(self.binding, attempt_id="next")), "next", self.policy
-            )
+            reserve_intent(self.wire(replace(self.binding, attempt_id="next")), "next", self.policy)
 
     def test_wrong_owner_wire_and_unknown_tariff_fail_closed(self):
         for wire, policy in (
