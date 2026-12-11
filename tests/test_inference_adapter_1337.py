@@ -582,6 +582,39 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(kwargs["request_id"], authority.before_dispatch.await_args.args[2])
             self.assertRegex(kwargs["request_id"], r"^[0-9a-f]{32}$")
 
+    async def test_personal_rpc_reply_bound_stops_reading_and_closes(self):
+        from sigma import cloud_auth, personal_inference
+
+        principal = cloud_auth.Principal("fixture", "fixture@example.test", "member")
+        chunks = []
+
+        class OversizedReply(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for chunk in (b"{" * 8, b"x" * 9, b"unread"):
+                    chunks.append(chunk)
+                    yield chunk
+
+            async def aclose(self):
+                chunks.append(b"closed")
+
+        async def handle(request):
+            self.assertEqual(request.url.path, "/v1/response")
+            return httpx.Response(200, stream=OversizedReply())
+
+        with (
+            patch.object(personal_inference, "_socket", new=AsyncMock(return_value="unused.sock")),
+            patch.object(
+                personal_inference.personal_browser, "sign_in_preview_enabled", return_value=False
+            ),
+            patch.object(personal_inference, "_MAX_REPLY", 16),
+            patch.object(httpx, "AsyncHTTPTransport", return_value=httpx.MockTransport(handle)),
+        ):
+            with self.assertRaisesRegex(
+                personal_inference.PersonalInferenceUnavailable, "reply is too large"
+            ):
+                await personal_inference._request(principal, "POST", "/v1/response", {})
+        self.assertEqual(chunks, [b"{" * 8, b"x" * 9, b"closed"])
+
     async def test_personal_worker_actual_rpc_validation(self):
         from sigma import personal_inference
 
