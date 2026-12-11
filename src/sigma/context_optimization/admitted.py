@@ -62,9 +62,7 @@ async def prepare(original: str, config: OptimizationConfig, model: str) -> Admi
 
     def work() -> AdmittedInput:
         try:
-            text, metadata = wire_context.prepare_input(
-                original, config, model=model, measure=True
-            )
+            text, metadata = wire_context.prepare_input(original, config, model=model, measure=True)
             status = (
                 "applied"
                 if text != original
