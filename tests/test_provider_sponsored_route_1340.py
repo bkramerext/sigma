@@ -200,7 +200,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         app = FastAPI()
         app.include_router(self.registration.router())
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost:9999") as client:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost:9999"
+        ) as client:
             with patch.object(cloud_auth, "_raw_session", return_value=self.raw):
                 response = await client.get("/api/ai/providers")
                 self.assertEqual(response.status_code, 200)
@@ -245,9 +247,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_registered_paper_rejects_inflated_output_cap(self):
         await self.select()
-        budget = ExecutionBudget(
-            10, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50)
-        )
+        budget = ExecutionBudget(10, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
         resolver = self.registration.paper_resolver(
             self.browser,
             project_id=self.view.project.id,
@@ -294,7 +294,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         second = BrowserAuthority.verify(second_raw)
         self.assertNotEqual(second.generation, self.browser.generation)
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost:9999") as client:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost:9999"
+        ) as client:
             with patch.object(cloud_auth, "_raw_session", side_effect=[self.raw, second_raw]):
                 response = await client.get("/api/ai/providers")
             self.assertEqual(response.status_code, 401)
