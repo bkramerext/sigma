@@ -157,8 +157,11 @@ class RouteResolver:
                 self.snapshot,
                 VerifiedSession(self.browser.owner, self.browser.generation),
             )
-        except ValueError:
-            raise projects.ProjectError("Verified provider selection is unavailable.") from None
+        except ValueError as exc:
+            message = "Select an authorized provider connection."
+            if str(exc) != message:
+                message = "Verified provider selection is unavailable."
+            raise projects.ProjectError(message) from None
         if self.vertex_scope_verifier is not None:
             saved = self.store.initialize(self.browser.owner)
             if (
