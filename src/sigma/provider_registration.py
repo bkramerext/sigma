@@ -302,6 +302,7 @@ class ProviderRegistration:
         run_id: str,
         budget: ExecutionBudget,
         continue_paper: bool = False,
+        require_new_paper: bool = False,
     ):
         published = paper_inference.current_automatic_score()
         if published is not None and not continue_paper:
@@ -322,6 +323,7 @@ class ProviderRegistration:
                 budget=budget.auxiliary_budget(),
                 continue_paper=continue_paper,
                 funding=funding,
+                require_new_paper=require_new_paper,
             )
         try:
             yield self.paper_resolver(
