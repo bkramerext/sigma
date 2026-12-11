@@ -227,7 +227,9 @@ class RouteResolver:
         ) -> AdmissionPolicy:
             if wire.binding != binding:
                 raise projects.ProjectError("Inference binding changed.")
-            result = reviewed_policy(self.browser, request, wire, principal, vertex_evidence=prepared)
+            result = reviewed_policy(
+                self.browser, request, wire, principal, vertex_evidence=prepared
+            )
             return checked_policy(wire, result)
 
         @contextmanager

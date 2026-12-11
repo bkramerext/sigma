@@ -186,7 +186,9 @@ class GeminiAttemptAuthority:
     def __init__(
         self,
         browser: BrowserAuthority,
-        policy: Callable[[WireAdmission, cloud_auth.Principal, PreparedVertexEvidence], AdmissionPolicy],
+        policy: Callable[
+            [WireAdmission, cloud_auth.Principal, PreparedVertexEvidence], AdmissionPolicy
+        ],
         *,
         entitlement_source: EntitlementSource | None,
         project_fence: ProjectFence = nullcontext,

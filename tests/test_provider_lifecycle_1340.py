@@ -216,7 +216,9 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             return int(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0])
 
     async def test_actual_role_vault_and_claim_fence_then_revocation_settlement(self):
-        authority = GeminiAttemptAuthority(self.browser, self.policy, entitlement_source=self.source)
+        authority = GeminiAttemptAuthority(
+            self.browser, self.policy, entitlement_source=self.source
+        )
         lease = await authority.resolve(self.binding)
         # Any reentry into the legacy local auth-mutating helpers would
         # deadlock; make that a direct, deterministic regression assertion.
@@ -242,7 +244,9 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(historical_binding(self.binding.attempt_id), self.binding)
 
     async def test_revoke_before_dispatch_cannot_reserve(self):
-        authority = GeminiAttemptAuthority(self.browser, self.policy, entitlement_source=self.source)
+        authority = GeminiAttemptAuthority(
+            self.browser, self.policy, entitlement_source=self.source
+        )
         lease = await authority.resolve(self.binding)
         with cloud_auth._db(cloud_auth.config()) as db:
             db.execute("DELETE FROM sessions WHERE subject=?", (self.owner,))
@@ -273,7 +277,9 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.policy_calls, 0)
 
     async def test_changed_generation_or_expiry_cannot_reserve(self):
-        authority = GeminiAttemptAuthority(self.browser, self.policy, entitlement_source=self.source)
+        authority = GeminiAttemptAuthority(
+            self.browser, self.policy, entitlement_source=self.source
+        )
         lease = await authority.resolve(self.binding)
         account = self.state["accounts"][self.subject]
         account["generation"] = uuid4().hex
