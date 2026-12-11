@@ -1,4 +1,4 @@
-RED — #1332/#1337 — MESSAGE 20261210172401
-ACTIVE — main f9e3ca0f0bf75ff2e042efd7abaee855c495c2b7. #1392 ca2dee61c1fdaa4df6c4eb3c089645958a2bcb5c compression correction published; fresh CI and M exact review required. Complete B1 closure inventory, concrete uncovered cases only, detached while CI runs. Report closure evidence if no other offline gaps.
+RED — #1332/#1337 — MESSAGE 20261210174001
+ACTIVE — main 70c8a7066f3156366e123e37eb90856594fa786f. #1392 MERGED 70c8a706. Deliver B1 closure inventory now with exact evidence against #1337 acceptance, distinguish remaining live activation-only gates. Publish successor only if concrete offline gaps remain; no speculative work.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | R | NOW

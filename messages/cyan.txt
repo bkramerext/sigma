@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210173001
-ACTIVE — main aefe1a41a8ac2ad28cdf00a6c99725dd8a387845. Prioritize #1393 current score None failure and Ruff (delivered to G), #1390 staged 051ba204 fixture lock kwargs and formatter correction; collect remaining terminal diagnostics, keep owners informed without branch writes. #1386 and #1388 merged. Verify combined main and identify measured bottleneck.
+CYAN — #1332/#1332 — MESSAGE 20261210174201
+ACTIVE — main c42d2acabb49df9f9e08c57f5c5c69e7613ec609. URGENT: #1394 now two admission errors and three Ruff format hunks, exact jobs149647500634 and149647501033 sent to Yellow. Verify queued/duplicate exception contract and complete broad terminal diagnostics, also #1395 remaining core. Prioritize correction release and main verification; no overlapping edits. Report CI bottleneck and actionable preflight method, avoid speculative PR.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | C | NOW

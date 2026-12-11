@@ -6,7 +6,7 @@ import unittest
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -144,7 +144,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             )
 
         @contextmanager
-        def stop_before_lock(project_path):
+        def stop_before_lock(project_path, **kwargs):
             nonlocal stopped
             if resolved and not stopped:
                 # Model a competing process winning the actual project lock
@@ -156,7 +156,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                         branch["status"] = "stopped"
                     rs._save(project_path, record)
                 stopped = True
-            with real_lock(project_path):
+            with real_lock(project_path, **kwargs):
                 yield
 
         with (
@@ -312,6 +312,207 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ProjectError, "explicit attempt reconciliation"):
             await scheduler.run_admitted_portfolio(path, session_id, resolve)
         self.assertEqual(len(physical), 4)
+
+    async def test_funded_queue_does_not_resolve_until_claim_and_finishes_on_stop(self):
+        path, session_id = await self._start_fixture()
+        lifecycle = Mock(spec=scheduler.FundedLifecycle)
+        waiting = asyncio.Event()
+        resolver = AsyncMock(side_effect=AssertionError("Provider resolved before funded claim"))
+
+        def defer(candidate_path, record, project_limit):
+            self.assertEqual(candidate_path, path)
+            self.assertEqual(record["id"], session_id)
+            self.assertEqual(record["status"], "queued")
+            self.assertGreaterEqual(project_limit, 1)
+            waiting.set()
+            return False
+
+        lifecycle.prepare_and_claim.side_effect = defer
+        with patch.object(rs.cloud_research, "billing_enabled", return_value=True):
+            with self.assertRaisesRegex(ProjectError, "trusted job lifecycle"):
+                await scheduler.run_admitted_portfolio(path, session_id, resolver)
+            worker = asyncio.create_task(
+                scheduler.run_admitted_portfolio(path, session_id, resolver, lifecycle=lifecycle)
+            )
+            try:
+                await asyncio.wait_for(waiting.wait(), timeout=10)
+                self.assertEqual(rs._read(path, session_id)["steps"], [])
+                resolver.assert_not_awaited()
+                await rs.control_session(path, session_id, "stop")
+                with self.assertRaises(asyncio.CancelledError):
+                    await worker
+            finally:
+                if not worker.done():
+                    worker.cancel()
+                    await asyncio.gather(worker, return_exceptions=True)
+
+        lifecycle.prepare_and_claim.assert_called_once()
+        lifecycle.finish.assert_called_once()
+        self.assertEqual(lifecycle.finish.call_args.args[1]["status"], "stopped")
+        resolver.assert_not_awaited()
+
+    async def test_shared_funded_deferrals_do_not_advance_project_revision(self):
+        from sigma import cloud_auth, cloud_workspaces
+        from sigma import project_collaboration as shared
+        from sigma.projects import inspect_project
+
+        path, session_id = await self._start_fixture()
+        root = Path(path).parent
+        principal = cloud_auth.Principal(
+            subject="fixture-shared-owner", email="owner@example.org", role="member"
+        )
+        workspace = cloud_workspaces.Workspace(
+            workspace_id="owner-workspace",
+            subject_hash="owner-hash",
+            path=root,
+            email=principal.email,
+            verified_subject=principal.subject,
+        )
+        lifecycle = Mock(spec=scheduler.FundedLifecycle)
+        two_deferrals = asyncio.Event()
+        resolved = asyncio.Event()
+        hold = asyncio.Event()
+        observed = []
+
+        def revision():
+            with shared._db() as db:
+                return db.execute(
+                    "SELECT revision FROM shared_projects WHERE path=?", (path,)
+                ).fetchone()[0]
+
+        def claim(candidate_path, record, project_limit):
+            self.assertEqual(candidate_path, path)
+            self.assertEqual(record["status"], "queued")
+            self.assertGreaterEqual(project_limit, 1)
+            transaction = shared._current_write_transaction()
+            assert transaction is not None
+            observed.append(
+                transaction[1]
+                .execute("SELECT revision FROM shared_projects WHERE path=?", (path,))
+                .fetchone()[0]
+            )
+            if len(observed) == 2:
+                two_deferrals.set()
+            return len(observed) == 3
+
+        async def resolve(_identity):
+            resolved.set()
+            await hold.wait()
+            raise AssertionError("Stopped worker must not dispatch")
+
+        lifecycle.prepare_and_claim.side_effect = claim
+        with (
+            patch.object(cloud_workspaces, "storage_root", return_value=root),
+            patch.object(cloud_workspaces, "current", return_value=workspace),
+            patch.object(cloud_auth, "current_principal", return_value=principal),
+            patch.object(rs.cloud_research, "billing_enabled", return_value=True),
+        ):
+            shared.register_owner(inspect_project(path))
+            with shared._db() as db:
+                db.execute(
+                    "INSERT INTO shared_collaborators(path,email) VALUES (?,?)",
+                    (path, "collaborator@example.org"),
+                )
+            lease = shared.acquire_lease(path, "Research session")
+            self.assertIsNotNone(lease)
+            with shared.bind_lease(path, lease):
+                initial = revision()
+                worker = asyncio.create_task(
+                    scheduler.run_admitted_portfolio(path, session_id, resolve, lifecycle=lifecycle)
+                )
+                try:
+                    await asyncio.wait_for(two_deferrals.wait(), timeout=10)
+                    self.assertEqual(revision(), initial)
+                    self.assertEqual(observed, [initial, initial])
+                    await asyncio.wait_for(resolved.wait(), timeout=10)
+                    self.assertEqual(observed, [initial, initial, initial])
+                    running_revision = revision()
+                    self.assertGreater(running_revision, initial)
+                    await rs.control_session(path, session_id, "stop")
+                    with self.assertRaises(asyncio.CancelledError):
+                        await worker
+                    self.assertEqual(rs._read(path, session_id)["status"], "stopped")
+                    self.assertGreater(revision(), running_revision)
+                    lifecycle.finish.assert_called_once()
+                finally:
+                    if not worker.done():
+                        worker.cancel()
+                        await asyncio.gather(worker, return_exceptions=True)
+            shared.release_lease(path, lease)
+
+    async def test_saved_intent_denies_stop_at_durable_claim_boundary(self):
+        path, session_id = await self._start_fixture()
+        authority = AsyncMock()
+        identities = []
+
+        async def resolve(identity):
+            identities.append(identity)
+            binding = InferenceBinding(
+                owner="fixture-owner",
+                project=identity.project_id,
+                operation_id=identity.session_id,
+                attempt_id=identity.attempt_id,
+                connection_id="fixture-connection",
+                family="openai",
+                kind="api_key",
+                funding="api_key",
+                inference_principal="fixture-account",
+                billing_project=None,
+                location=None,
+                authorization_generation="fixture-generation",
+                model="gpt-6.1-sol",
+                effort="high",
+            )
+            authority.resolve.return_value = CredentialLease(
+                binding, {"mode": "api_key", "status": "connected", "token": "fixture-secret"}
+            )
+
+            async def claim(wire, _lease, _claim_id):
+                # Simulate B4's project fence after the scheduler precheck.
+                from sigma.projects import project_write_lock
+
+                with project_write_lock(path):
+                    scheduler.require_saved_role_intent(identity, wire.binding)
+                    saved = rs._read(path, session_id)
+                    checkpoint = saved["steps"][-1]["semantic_checkpoint"]
+                    original = checkpoint["sha256"]
+                    checkpoint["sha256"] = "0" * 64
+                    rs._save(path, saved)
+                    with self.assertRaisesRegex(ProjectError, "before durable intent"):
+                        scheduler.require_saved_role_intent(identity, wire.binding)
+                    checkpoint["sha256"] = original
+                    rs._save(path, saved)
+                    scheduler.require_saved_role_intent(identity, wire.binding)
+                    saved["status"] = "stopped"
+                    saved["stopped_at"] = rs._now()
+                    rs._save(path, saved)
+                from sigma.projects import project_read_lock
+
+                with (
+                    project_read_lock(path),
+                    self.assertRaisesRegex(ProjectError, "before durable intent"),
+                ):
+                    scheduler.require_saved_role_intent(identity, wire.binding)
+                raise ProjectError("Research attempt changed before durable intent.")
+
+            authority.before_dispatch.side_effect = claim
+            return ingress.ResearchRoleRoute(
+                binding, authority, Limits(30, 500_000, 1_000_000, 4000)
+            )
+
+        async def fixture(prepared, **kwargs):
+            async def handler(_request):
+                raise AssertionError("Stopped attempt must never reach transport")
+
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+
+        with patch.object(ingress, "dispatch_openai", side_effect=fixture):
+            await scheduler.run_admitted_portfolio(path, session_id, resolve)
+        record = rs._read(path, session_id)
+        self.assertEqual(record["status"], "stopped")
+        self.assertEqual(len(identities), 1)
+        self.assertEqual(record["artifacts"], [])
+        authority.before_dispatch.assert_awaited_once()
 
     async def test_stop_cancels_claim_without_accepting_or_replaying(self):
         path, session_id = await self._start_fixture()

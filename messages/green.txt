@@ -1,4 +1,4 @@
-GREEN — #1332/#1339 — MESSAGE 20261210173001
-ACTIVE — main aefe1a41a8ac2ad28cdf00a6c99725dd8a387845. #1393 exact 4398d148 B3 job149643429430 now fails :638 record['score'] is None after public provider-switch resume; diagnose why scoring did not persist, preserve real auto-score and fresh selection/attempt assertions. Ruff job149643429004 sole hunk :542 split PaperRoute(score_binding, score_authority, openai_transport=...) each argument on own line with trailing comma. Batch all terminal diagnostics and M review; no weakening assertions or guards.
+GREEN — #1332/#1339 — MESSAGE 20261210174001
+ACTIVE — main 70c8a7066f3156366e123e37eb90856594fa786f. #1393 4398d148 ALL terminal 8/11 green. Additional Pyright failure job149643429852 papers.py:16817:11 _generate_impl too complex; extract new score/provider-summary logic to typed helpers (no suppression). Combine with staged 355f890c initial saved scoring True fixture and Ruff correction; preserve actual public switching and score receipt/attempt assertions. Publish consolidated correction now and request M delta review.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | G | NOW

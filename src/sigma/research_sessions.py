@@ -20454,9 +20454,20 @@ def _pause_for_stop_advisory(record: dict[str, Any], path: str) -> bool:
     return True
 
 
+@asynccontextmanager
+async def _portfolio_state_transaction(state_lock: asyncio.Lock, path: str, admitted: bool):
+    """Serialize coordinator checkpoints with cross-process admitted Stop/Pause."""
+    from sigma.projects import project_write_lock
+
+    async with state_lock:
+        with project_write_lock(path) if admitted else nullcontext():
+            yield
+
+
 async def _portfolio_worker(session_id: str, path: str) -> None:
     initial = _read(path, session_id)
-    if "inference_admission_version" in initial:
+    admitted = "inference_admission_version" in initial
+    if admitted:
         from sigma.research_role_scheduler import require_admitted_session
 
         require_admitted_session(initial, path)
@@ -20491,7 +20502,7 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
         # Complete any accepted research pairs awaiting a process review, including
         # pairs saved immediately before a backend restart. No accepted role is replayed.
         await _supervise_completed_pairs(session_id, path, state_lock)
-        async with state_lock:
+        async with _portfolio_state_transaction(state_lock, path, admitted):
             record = _read(path, session_id)
             if record["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
                 return
@@ -20787,7 +20798,7 @@ async def _portfolio_worker(session_id: str, path: str) -> None:
         # branch remains strictly sequential; the coordinator still applies
         # cross-branch decisions at a completed wave boundary.
         await _portfolio_run_selected(session_id, path, selected, semaphore, state_lock, run_wave)
-        async with state_lock:
+        async with _portfolio_state_transaction(state_lock, path, admitted):
             record = _read(path, session_id)
             if record["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
                 return
@@ -22007,58 +22018,62 @@ async def _portfolio_strategy_pipeline(
             safe_exception_trace(exc),
         )
         async with state_lock:
-            record = _read(path, session_id)
-            if record["status"] in {"stopped", "paused", "ended", "completed", "failed"}:
-                return False
-            saved = next(
-                item for item in record["strategy_runs"] if item["strategy_id"] == strategy_id
-            )
-            stage = (
-                "project_snapshot"
-                if "project snapshot" in str(exc).lower()
-                else "model_configuration"
-                if "selected model is no longer available" in str(exc).lower()
-                else "account_verification"
-                if "account or billing" in str(exc).lower()
-                else "branch_execution"
-            )
-            # Preserve the original timeout classification beneath a
-            # user-friendly model/account availability error.
-            cause = exc.__cause__ if isinstance(exc.__cause__, Exception) else exc
-            _record_preflight_failure(record, saved, role, stage, cause)
-            # Conservatively retain any uncertainty about a dispatched attempt.
-            for step in record.get("steps", []):
-                if step.get("strategy_id") != strategy_id or step.get("status") != "running":
-                    continue
-                step["status"] = "interrupted"
-                step["failure_kind"] = "branch_execution_failure"
-                step["token_usage_status"] = "unavailable"
-                step["finished_at"] = _now()
-                if isinstance(record.get("hard_budget_ledger"), dict):
-                    mark_unknown(record["hard_budget_ledger"], call_id=step["id"])
-                if (
-                    "inference_admission_version" not in record
-                    and cloud_research.billing_enabled()
-                    and step.get("attempt_id")
-                ):
-                    try:
-                        cloud_research.mark_call_unknown(session_id, step["attempt_id"])
-                    except cloud_research.CloudResearchUnavailable:
-                        pass  # Retain the original spending reservation.
-            guarded = _is_guard_failure(str(exc))
-            saved["status"] = "paused" if guarded else "failed"
-            saved["current_action"] = "Paused · preflight" if guarded else "Failed · strategy"
-            saved["reason"] = str(exc).strip()[:1000] or "Strategy execution failed."
-            saved["termination_reason_code"] = (
-                "preflight_error" if guarded else "strategy_execution_failure"
-            )
-            _refresh_token_accounting(record)
-            _event(
-                record,
-                "strategy.paused" if guarded else "strategy.failed",
-                f"{saved['strategy_title']}: {saved['reason']}",
-            )
-            _save(path, record)
+            from sigma.projects import project_write_lock
+
+            admitted = "inference_admission_version" in _read(path, session_id)
+            with project_write_lock(path) if admitted else nullcontext():
+                record = _read(path, session_id)
+                if record["status"] in {"stopped", "paused", "ended", "completed", "failed"}:
+                    return False
+                saved = next(
+                    item for item in record["strategy_runs"] if item["strategy_id"] == strategy_id
+                )
+                stage = (
+                    "project_snapshot"
+                    if "project snapshot" in str(exc).lower()
+                    else "model_configuration"
+                    if "selected model is no longer available" in str(exc).lower()
+                    else "account_verification"
+                    if "account or billing" in str(exc).lower()
+                    else "branch_execution"
+                )
+                # Preserve the original timeout classification beneath a
+                # user-friendly model/account availability error.
+                cause = exc.__cause__ if isinstance(exc.__cause__, Exception) else exc
+                _record_preflight_failure(record, saved, role, stage, cause)
+                # Conservatively retain any uncertainty about a dispatched attempt.
+                for step in record.get("steps", []):
+                    if step.get("strategy_id") != strategy_id or step.get("status") != "running":
+                        continue
+                    step["status"] = "interrupted"
+                    step["failure_kind"] = "branch_execution_failure"
+                    step["token_usage_status"] = "unavailable"
+                    step["finished_at"] = _now()
+                    if isinstance(record.get("hard_budget_ledger"), dict):
+                        mark_unknown(record["hard_budget_ledger"], call_id=step["id"])
+                    if (
+                        "inference_admission_version" not in record
+                        and cloud_research.billing_enabled()
+                        and step.get("attempt_id")
+                    ):
+                        try:
+                            cloud_research.mark_call_unknown(session_id, step["attempt_id"])
+                        except cloud_research.CloudResearchUnavailable:
+                            pass  # Retain the original spending reservation.
+                guarded = _is_guard_failure(str(exc))
+                saved["status"] = "paused" if guarded else "failed"
+                saved["current_action"] = "Paused · preflight" if guarded else "Failed · strategy"
+                saved["reason"] = str(exc).strip()[:1000] or "Strategy execution failed."
+                saved["termination_reason_code"] = (
+                    "preflight_error" if guarded else "strategy_execution_failure"
+                )
+                _refresh_token_accounting(record)
+                _event(
+                    record,
+                    "strategy.paused" if guarded else "strategy.failed",
+                    f"{saved['strategy_title']}: {saved['reason']}",
+                )
+                _save(path, record)
         return False
 
 
@@ -25506,6 +25521,8 @@ async def _prepare_worker_external_work(
 
 
 async def _worker(session_id: str, path: str) -> None:
+    from sigma.projects import project_write_lock
+
     login = login_activity.RunningActivity(path)
     worker_lock = _worker_lock_path(path, session_id)
     worker_fd = os.open(worker_lock, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -25525,10 +25542,14 @@ async def _worker(session_id: str, path: str) -> None:
         initial = _read(path, session_id)
         admitted_session = "inference_admission_version" in initial
         if admitted_session:
-            from sigma.research_role_scheduler import require_admitted_session
+            from sigma.research_role_scheduler import (
+                claim_funded_execution,
+                require_admitted_session,
+            )
 
             require_admitted_session(initial, path)
-            await _portfolio_worker(session_id, path)
+            if await claim_funded_execution(path, session_id):
+                await _portfolio_worker(session_id, path)
             return
         rq_bounded_admission.validate_execution_record(initial, path)
         log.info(
@@ -26091,27 +26112,30 @@ async def _worker(session_id: str, path: str) -> None:
     except asyncio.CancelledError:
         log.info("session.worker_cancelled session_id=%s", session_id)
         try:
-            record = _read(path, session_id)
-            _record_worker_cancellation(record)
-            from sigma.memory_guard import MESSAGE, is_critical
+            with project_write_lock(path) if admitted_session else nullcontext():
+                record = _read(path, session_id)
+                if admitted_session and record["status"] in {"ended", "completed", "failed"}:
+                    raise asyncio.CancelledError
+                _record_worker_cancellation(record)
+                from sigma.memory_guard import MESSAGE, is_critical
 
-            if is_critical():
-                record["status"] = "paused"
-                record["message"] = MESSAGE
-                record["current_action"] = "Paused · memory pressure"
-                record["termination_reason_code"] = "backend_memory_pressure"
-                for step in record.get("steps", []):
-                    if (
-                        step.get("status") == "interrupted"
-                        and step.get("interruption_reason") == "user_pause"
-                    ):
-                        step["interruption_reason"] = "backend_memory_pressure"
-                for branch in record.get("strategy_runs", []):
-                    if branch.get("status") == "paused":
-                        branch["reason"] = MESSAGE
-                _event(record, "memory.pressure", MESSAGE)
-            record["updated_at"] = _now()
-            _save(path, record)
+                if is_critical() and not (admitted_session and record["status"] == "stopped"):
+                    record["status"] = "paused"
+                    record["message"] = MESSAGE
+                    record["current_action"] = "Paused · memory pressure"
+                    record["termination_reason_code"] = "backend_memory_pressure"
+                    for step in record.get("steps", []):
+                        if (
+                            step.get("status") == "interrupted"
+                            and step.get("interruption_reason") == "user_pause"
+                        ):
+                            step["interruption_reason"] = "backend_memory_pressure"
+                    for branch in record.get("strategy_runs", []):
+                        if branch.get("status") == "paused":
+                            branch["reason"] = MESSAGE
+                    _event(record, "memory.pressure", MESSAGE)
+                record["updated_at"] = _now()
+                _save(path, record)
         except (ProjectError, OSError):
             pass
         raise
@@ -26125,81 +26149,86 @@ async def _worker(session_id: str, path: str) -> None:
             safe_exception_trace(exc),
         )
         try:
-            record = _read(path, session_id)
-            if record["status"] not in {"stopped", "paused"}:
-                storage_failure = "storage limit reached" in str(exc).lower()
-                failure_message = str(exc).strip()[:1000]
-                if not failure_message:
-                    failure_message = (
-                        "AI provider timed out; saved research artifacts were retained."
-                        if isinstance(exc, (TimeoutError, httpx.TimeoutException))
-                        else "Research session failed unexpectedly; saved research artifacts were retained."
+            with project_write_lock(path) if admitted_session else nullcontext():
+                record = _read(path, session_id)
+                if record["status"] not in {"stopped", "paused"} and not (
+                    admitted_session and record["status"] in {"ended", "completed", "failed"}
+                ):
+                    storage_failure = "storage limit reached" in str(exc).lower()
+                    failure_message = str(exc).strip()[:1000]
+                    if not failure_message:
+                        failure_message = (
+                            "AI provider timed out; saved research artifacts were retained."
+                            if isinstance(exc, (TimeoutError, httpx.TimeoutException))
+                            else "Research session failed unexpectedly; saved research artifacts were retained."
+                        )
+                    guard_failure = isinstance(exc, ResearchContextLimitError) or _is_guard_failure(
+                        str(exc)
                     )
-                guard_failure = isinstance(exc, ResearchContextLimitError) or _is_guard_failure(
-                    str(exc)
-                )
-                context_failure = isinstance(exc, ResearchContextLimitError) or (
-                    guard_failure and "context" in str(exc).lower()
-                )
-                record["status"] = "paused" if storage_failure or guard_failure else "failed"
-                for branch in record.get("strategy_runs", []):
-                    if branch.get("status") in {"queued", "running"}:
-                        branch["status"] = "paused" if record["status"] == "paused" else "failed"
-                        branch["current_action"] = branch["status"].title()
-                        branch["reason"] = failure_message
-                if role == "skeptic" and not storage_failure and not guard_failure:
-                    record["assessment_error"] = failure_message
-                record["message"] = (
-                    "Research storage limit reached. The current response was not committed; existing artifacts were retained."
-                    if storage_failure
-                    else failure_message
-                )
-                record["current_action"] = (
-                    "Paused · storage limit"
-                    if storage_failure
-                    else "Paused · context limit"
-                    if context_failure
-                    else "Paused"
-                    if guard_failure
-                    else "Failed"
-                )
-                _event(
-                    record,
-                    "research.context_blocked"
-                    if context_failure
-                    else "paused"
-                    if record["status"] == "paused"
-                    else "failed",
-                    record["message"],
-                )
-            for step in record.get("steps", []):
-                if step.get("status") == "running":
-                    step["status"] = "interrupted" if record["status"] == "paused" else "failed"
-                    step["token_usage_status"] = "unavailable"
-                    if isinstance(step.get("provider_input_audit"), dict):
-                        step["provider_input_audit"]["status"] = "call_failed_dispatch_unknown"
-                    _record_guidance_interruption(
+                    context_failure = isinstance(exc, ResearchContextLimitError) or (
+                        guard_failure and "context" in str(exc).lower()
+                    )
+                    record["status"] = "paused" if storage_failure or guard_failure else "failed"
+                    for branch in record.get("strategy_runs", []):
+                        if branch.get("status") in {"queued", "running"}:
+                            branch["status"] = (
+                                "paused" if record["status"] == "paused" else "failed"
+                            )
+                            branch["current_action"] = branch["status"].title()
+                            branch["reason"] = failure_message
+                    if role == "skeptic" and not storage_failure and not guard_failure:
+                        record["assessment_error"] = failure_message
+                    record["message"] = (
+                        "Research storage limit reached. The current response was not committed; existing artifacts were retained."
+                        if storage_failure
+                        else failure_message
+                    )
+                    record["current_action"] = (
+                        "Paused · storage limit"
+                        if storage_failure
+                        else "Paused · context limit"
+                        if context_failure
+                        else "Paused"
+                        if guard_failure
+                        else "Failed"
+                    )
+                    _event(
                         record,
-                        step,
-                        "interrupted" if record["status"] == "paused" else "unacknowledged",
-                    )
-                    step.update(
-                        {"failure_kind": "interrupted"}
+                        "research.context_blocked"
+                        if context_failure
+                        else "paused"
                         if record["status"] == "paused"
-                        else _provider_failure_fields(exc)
+                        else "failed",
+                        record["message"],
                     )
-                    step["finished_at"] = _now()
-                    step["failure_exception_type"] = type(exc).__name__
-                    if isinstance(exc, ChatGPTProviderRejection):
-                        from sigma.project_diagnostics import sanitize
+                for step in record.get("steps", []):
+                    if step.get("status") == "running":
+                        step["status"] = "interrupted" if record["status"] == "paused" else "failed"
+                        step["token_usage_status"] = "unavailable"
+                        if isinstance(step.get("provider_input_audit"), dict):
+                            step["provider_input_audit"]["status"] = "call_failed_dispatch_unknown"
+                        _record_guidance_interruption(
+                            record,
+                            step,
+                            "interrupted" if record["status"] == "paused" else "unacknowledged",
+                        )
+                        step.update(
+                            {"failure_kind": "interrupted"}
+                            if record["status"] == "paused"
+                            else _provider_failure_fields(exc)
+                        )
+                        step["finished_at"] = _now()
+                        step["failure_exception_type"] = type(exc).__name__
+                        if isinstance(exc, ChatGPTProviderRejection):
+                            from sigma.project_diagnostics import sanitize
 
-                        step["failure_message"] = sanitize(str(exc))
-                    _event(record, "call.failed", record["message"], step["role"])
-            record["current_step"] = None
-            record["current_steps"] = []
-            _refresh_token_accounting(record)
-            record["updated_at"] = _now()
-            _save(path, record)
+                            step["failure_message"] = sanitize(str(exc))
+                        _event(record, "call.failed", record["message"], step["role"])
+                record["current_step"] = None
+                record["current_steps"] = []
+                _refresh_token_accounting(record)
+                record["updated_at"] = _now()
+                _save(path, record)
         except (ProjectError, OSError):
             pass
     finally:
@@ -26239,7 +26268,15 @@ async def _worker(session_id: str, path: str) -> None:
                     )
             except (OSError, ProjectError, ValueError, KeyError, TypeError) as exc:
                 log.warning("session.progress_email_skipped error_type=%s", type(exc).__name__)
-        if not admitted_session and cloud_research.billing_enabled():
+        if admitted_session:
+            from sigma.research_role_scheduler import finish_funded_execution
+
+            try:
+                finish_funded_execution(path, session_id)
+            except Exception:  # noqa: BLE001 — release the worker lock even if settlement fails
+                # Retain the durable hold if settlement cannot be established.
+                log.warning("session.funded_release_failed session_id=%s", session_id)
+        elif cloud_research.billing_enabled():
             try:
                 current = _read(path, session_id)
                 cloud_research.release_job(
