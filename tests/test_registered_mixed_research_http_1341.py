@@ -509,7 +509,9 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 self.assertIsNone(proof)
                             else:
                                 assert proof is not None, (
-                                    row["funding"], row["state"], row["conflict"]
+                                    row["funding"],
+                                    row["state"],
+                                    row["conflict"],
                                 )
                                 self.assertEqual(proof.funding, row["funding"])
                                 self.assertEqual(proof.charged_units, row["charged_units"])
