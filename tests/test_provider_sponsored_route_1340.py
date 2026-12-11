@@ -1229,6 +1229,155 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         with cloud_research._transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
 
+    async def test_research_auxiliary_intents_share_registered_job_budget_and_close(self):
+        from sigma.provider_accounting import Tariff
+        from sigma.provider_admission import AdmissionPolicy, finish_intent, reserve_intent
+        from sigma.provider_lifecycle import locked_job_quota, role_fence
+        from sigma.provider_project_fence import project_admission_fence
+        from sigma.provider_research_auxiliary import (
+            ResearchAuxiliaryIntent,
+            research_auxiliary_scope,
+        )
+
+        route = await self.select()
+        path, project_id = self.view.path, self.view.project.id
+        locator = execution_locator(self.browser, path)
+        execution = ExecutionIdentity("session", self.run_id)
+        budget = ExecutionBudget(3, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
+        lifecycle = self.registration.research_jobs(self.browser, budget=budget)
+        record = {
+            "id": self.run_id,
+            "idempotency_key": "funded-auxiliary",
+            "project_id": project_id,
+            "project_path": path,
+            "inference_admission_version": research_role_ingress.VERSION,
+            "status": "interrupted",
+        }
+
+        def intent(purpose, task_id):
+            return ResearchAuxiliaryIntent(
+                path, project_id, self.run_id, task_id, uuid4().hex, purpose, "a" * 64
+            )
+
+        def verify():
+            self.assertEqual(self.view.project.id, project_id)
+
+        def scope(value, selected_budget=budget):
+            return research_auxiliary_scope(
+                self.browser,
+                value,
+                budget=selected_budget.auxiliary_budget(),
+                funding="sponsored",
+                verify_checkpoint=verify,
+            )
+
+        def claim(attempt_id, value=None, *, calls=3):
+            binding = replace(route.binding, attempt_id=attempt_id)
+            policy = AdmissionPolicy(
+                self.run_id,
+                "workspace",
+                100,
+                50,
+                calls,
+                100000,
+                Decimal("0.25"),
+                Tariff("fixture", Decimal(2), Decimal(10), Decimal(1), Decimal(10)),
+                True,
+                "metered",
+                self.browser.generation,
+                locator,
+                "research",
+                research_auxiliary=value,
+            )
+            with (
+                project_admission_fence(self.browser, project_id, path, execution, locator),
+                role_fence(self.browser) as live,
+            ):
+                reserve_intent(
+                    self.wire(binding),
+                    attempt_id,
+                    policy,
+                    quota=locked_job_quota(live, self.owner, "sponsored"),
+                )
+            return binding
+
+        def settle(binding):
+            finish_intent(
+                binding,
+                AttemptReceipt("terminal", UsageObservation(40, 10, 0, 0)),
+                binding.attempt_id,
+            )
+
+        compiler = intent("reference_compiler", "compiler.1")
+        curation = intent("obligation_curation", "branch.1")
+        unsent = intent("obligation_curation", "branch.2")
+        with self.assertRaisesRegex(projects.ProjectError, "not durably registered|ownership changed"):
+            with scope(compiler):
+                self.fail("A legacy job cannot authorize auxiliary inference")
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
+        self.assertTrue(lifecycle.prepare_and_claim(path, record, 1))
+        settle(claim(uuid4().hex))
+        with self.assertRaisesRegex(projects.ProjectError, "budget changed"):
+            with scope(compiler, replace(budget, call_limit=4)):
+                self.fail("New auxiliary budget must not replace the existing cap")
+        with self.assertRaisesRegex(projects.ProjectError, "not registered"):
+            claim(compiler.attempt_id, compiler)
+        with scope(compiler):
+            with self.assertRaisesRegex(projects.ProjectError, "exact registered intent"):
+                claim(compiler.attempt_id)
+            with self.assertRaisesRegex(projects.ProjectError, "claim identity changed"):
+                claim(compiler.attempt_id, replace(compiler, context_sha256="b" * 64))
+            with self.assertRaisesRegex(projects.ProjectError, "budget changed"):
+                claim(compiler.attempt_id, compiler, calls=4)
+            binding = claim(compiler.attempt_id, compiler)
+            with self.assertRaisesRegex(
+                cloud_research.CloudResearchUnavailable, "already claimed"
+            ):
+                claim(compiler.attempt_id, compiler)
+            settle(binding)
+        with self.assertRaisesRegex(projects.ProjectError, "claim identity changed"):
+            claim(compiler.attempt_id, compiler)
+        with self.assertRaisesRegex(projects.ProjectError, "task already registered"):
+            with scope(replace(compiler, attempt_id=uuid4().hex)):
+                self.fail("A logical task cannot be registered again")
+        with scope(curation):
+            claim(curation.attempt_id, curation)
+        with scope(unsent):
+            with self.assertRaisesRegex(
+                cloud_research.CloudResearchUnavailable, "call or token cap"
+            ):
+                claim(unsent.attempt_id, unsent)
+        with self.assertRaisesRegex(projects.ProjectError, "claim identity changed"):
+            claim(unsent.attempt_id, unsent)
+        with self.assertRaisesRegex(projects.ProjectError, "task already registered"):
+            with scope(replace(unsent, attempt_id=uuid4().hex)):
+                self.fail("An unsent task must not be recycled")
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM calls WHERE session_id=?", (self.run_id,)
+                ).fetchone()[0],
+                3,
+            )
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM admitted_research_auxiliary_intents_v1 WHERE closed=1"
+                ).fetchone()[0],
+                3,
+            )
+            row = db.execute(
+                "SELECT p.state,p.held_units,p.token_hold,c.status FROM provider_attempts_v1 p "
+                "JOIN calls c ON p.attempt_id=c.call_id WHERE p.attempt_id=?",
+                (curation.attempt_id,),
+            ).fetchone()
+            self.assertEqual(
+                (row["state"], row["token_hold"], row["status"]), ("unknown", 150, "unknown")
+            )
+            self.assertGreater(row["held_units"], 0)
+        lifecycle.finish(path, record)
+
     async def test_registered_funded_unknown_hold_on_worker_exit(self):
         lifecycle = self.registration.research_jobs(
             self.browser,
