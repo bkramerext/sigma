@@ -382,7 +382,14 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
         browser = BrowserAuthority("owner", "generation", "synthetic-proof")
         registration = Mock(spec=ProviderRegistration)
         budget = ExecutionBudget(3, 1000, Decimal(1), "metered", Limits(5, 1000, 1000, 100))
-        selection = research_role_scheduler.AdmittedSelection("connection", "model", "low")
+        selection = Mock(
+            connection_id="connection",
+            kind="chatgpt_sponsored",
+            family="openai",
+            model="model",
+            effort="low",
+        )
+        registration.funding_for.return_value = "sponsored"
         policy = AsyncMock(return_value=budget)
         application.state.registered_execution_budget_policy = policy
         key = str(uuid4())
@@ -429,7 +436,9 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                     key,
                     "project",
                     "connection",
-                    selection=selection,
+                    selection=research_role_scheduler.AdmittedSelection(
+                        selection.connection_id, selection.model, selection.effort
+                    ),
                     resolver=registration.research_resolver.return_value,
                     lifecycle=registration.research_jobs.return_value,
                     expected_limits=None,
@@ -482,13 +491,86 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
             legacy_start.assert_not_called()
             legacy_control.assert_not_called()
 
+    async def test_selection_changed_during_funding_denies_before_research_mutation(self):
+        application = FastAPI()
+        application.exception_handlers.update(api.app.exception_handlers)
+        application.router.routes.extend(api.app.router.routes)
+        browser = BrowserAuthority("owner", "generation", "synthetic-proof")
+        registration = Mock(spec=ProviderRegistration)
+        sponsored = Mock(
+            connection_id="connection",
+            kind="chatgpt_sponsored",
+            family="openai",
+            model="model",
+            effort="low",
+        )
+        changed = Mock(
+            connection_id="vertex",
+            kind="gemini",
+            family="vertex",
+            model="gemini-model",
+            effort="high",
+        )
+        budget = ExecutionBudget(3, 1000, Decimal(1), "metered", Limits(5, 1000, 1000, 100))
+        key = str(uuid4())
+        application.state.registered_execution_budget_policy = AsyncMock(return_value=budget)
+        payload = {
+            "path": "project.sigma",
+            "strategy_id": "strategy",
+            "expected_project_id": "project",
+            "expected_binding": "connection",
+            "idempotency_key": key,
+        }
+        with (
+            patch.object(api, "_provider_execution_context", return_value=(registration, browser)),
+            patch.object(
+                api,
+                "_registered_research_selection",
+                side_effect=[sponsored, changed, sponsored, changed],
+            ),
+            patch.object(project_collaboration, "require_execution_operator"),
+            patch.object(
+                api.research_sessions,
+                "get_session",
+                return_value={
+                    "project_id": "project",
+                    "inference_admission_version": research_role_ingress.VERSION,
+                },
+            ),
+            patch.object(research_role_scheduler, "start_admitted_session") as start,
+            patch.object(research_role_scheduler, "control_admitted_session") as control,
+            patch.object(api.project_diagnostics, "append") as diagnostic,
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=application), base_url="http://test"
+            ) as client:
+                denied = await client.post("/api/projects/research-sessions/start", json=payload)
+                self.assertEqual(denied.status_code, 409, denied.text)
+                denied = await client.post(
+                    "/api/projects/research-sessions/session/control",
+                    json={"path": "project.sigma", "action": "resume"},
+                )
+                self.assertEqual(denied.status_code, 400, denied.text)
+            start.assert_not_called()
+            control.assert_not_called()
+            diagnostic.assert_not_called()
+            registration.research_jobs.assert_not_called()
+            registration.research_resolver.assert_not_called()
+
     async def test_registered_strategy_http_replay_and_lazy_funding(self):
         application = FastAPI()
         application.router.routes.extend(api.app.router.routes)
         browser = BrowserAuthority("owner", "generation", "synthetic-proof")
         registration = Mock(spec=ProviderRegistration)
         budget = ExecutionBudget(3, 1000, Decimal(1), "metered", Limits(5, 1000, 1000, 100))
-        selection = research_role_scheduler.AdmittedSelection("connection", "model", "low")
+        selection = Mock(
+            connection_id="connection",
+            kind="chatgpt_sponsored",
+            family="openai",
+            model="model",
+            effort="low",
+        )
+        registration.funding_for.return_value = "sponsored"
         policy = AsyncMock(return_value=budget)
         key = str(uuid4())
         payload = {

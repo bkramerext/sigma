@@ -124,6 +124,14 @@ jobs:
         if: ${{ always() && matrix.shard == '8' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-offline-provider-api-composition {0}
         run: uv run --locked --no-sync python tests/test_provider_api_composition_1341.py
+      - name: Mandatory registered paper policy race
+        if: ${{ always() && matrix.shard == '8' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-registered-paper-policy-race {0}
+        run: uv run --locked --no-sync python tests/test_registered_paper_policy_race_1341.py
+      - name: Mandatory registered paper unknown liability
+        if: ${{ always() && matrix.shard == '8' }}
+        shell: bash scripts/ci_timed_step.sh default mandatory-registered-paper-unknown-liability {0}
+        run: uv run --locked --no-sync python tests/test_registered_paper_unknown_charge_1341.py
       - name: Mandatory auxiliary funding portability
         if: ${{ always() && matrix.shard == '4' }}
         shell: bash scripts/ci_timed_step.sh default mandatory-auxiliary-funding-portability {0}

@@ -160,6 +160,33 @@ def check_ci_rebalance_inventory() -> None:
         # reverse the complete preserved serial recipe to the original baseline.
         production = _restore_mailbox_push_filter(_read(path))
         if kind == "core":
+            # #1341: reverse the exact unknown-liability acceptance step.
+            unknown_liability = (
+                "      - name: Mandatory registered paper unknown liability\n"
+                "        if: ${{ always() && matrix.shard == '8' }}\n"
+                "        shell: bash scripts/ci_timed_step.sh default "
+                "mandatory-registered-paper-unknown-liability {0}\n"
+                "        run: uv run --locked --no-sync python "
+                "tests/test_registered_paper_unknown_charge_1341.py\n"
+            )
+            following_unknown = "      - name: Mandatory auxiliary funding portability\n"
+            production = _replace_once(
+                production, unknown_liability + following_unknown, following_unknown
+            )
+            # #1341: reverse the approved registered paper race step first,
+            # checking exact command, shard, timing and adjacency.
+            paper_race = (
+                "      - name: Mandatory registered paper policy race\n"
+                "        if: ${{ always() && matrix.shard == '8' }}\n"
+                "        shell: bash scripts/ci_timed_step.sh default "
+                "mandatory-registered-paper-policy-race {0}\n"
+                "        run: uv run --locked --no-sync python "
+                "tests/test_registered_paper_policy_race_1341.py\n"
+            )
+            following_race = "      - name: Mandatory auxiliary funding portability\n"
+            production = _replace_once(
+                production, paper_race + following_race, following_race
+            )
             # #1341: reverse only the exact approved mandatory offline composition step.
             # Its command, shard and placement remain guarded by the historical digest.
             composition = (

@@ -177,7 +177,7 @@ class RegisteredPaperUnknownCharge(unittest.IsolatedAsyncioTestCase):
                         return httpx2.Response(
                             200,
                             headers={"Content-Type": "text/event-stream"},
-                            content=("data: " + json.dumps(event) + "\\n\\n").encode(),
+                            content=("data: " + json.dumps(event) + "\n\n").encode(),
                         )
                     return httpx2.Response(200, json=event)
 
