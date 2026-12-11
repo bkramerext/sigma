@@ -166,7 +166,7 @@ class ResponsiveControlTests(TestCase):
         body = api.ResearchControlRequest(
             path="/unused/project.json", action="stop", request_only=True
         )
-        request = api.Request({"type": "http", "method": "POST", "headers": []})
+        request = api.Request({"type": "http", "method": "POST", "headers": [], "app": api.app})
         with (
             patch.object(api.project_collaboration, "require_execution_operator") as acl,
             patch.object(api.project_collaboration, "note_artifact_author") as author,

@@ -9,13 +9,13 @@ import secrets
 import sqlite3
 import stat
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import asdict, replace
 from io import BytesIO
 from pathlib import Path
 from time import perf_counter
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import quote, urlencode
 from uuid import UUID, uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -102,7 +102,8 @@ from sigma.text_views import inspect_text, save_source
 
 if TYPE_CHECKING:
     from sigma.provider_lifecycle import BrowserAuthority
-    from sigma.provider_registration import ProviderRegistration
+    from sigma.provider_registration import ExecutionBudget, ProviderRegistration
+    from sigma.research_role_scheduler import AdmittedSelection
 
 
 async def cloud_workspace_scope(request: HTTPConnection) -> AsyncIterator[None]:
@@ -235,6 +236,56 @@ def _provider_execution_context(
     ):
         raise HTTPException(401, "Verified provider workspace required.")
     return registration, browser
+
+
+async def _registered_research_budget(
+    request: Request,
+    browser: "BrowserAuthority",
+    project_id: str,
+    path: str,
+    operation: str,
+    operation_id: str,
+) -> "ExecutionBudget":
+    """The private composition must install an approved server policy.
+
+    Never accept a budget from a browser DTO or silently fall back to legacy
+    funding. No default policy is installed while the release gate is closed.
+    """
+    from sigma.provider_registration import ExecutionBudget
+
+    policy = getattr(request.app.state, "registered_execution_budget_policy", None)
+    if not callable(policy):
+        raise HTTPException(503, "Registered research funding is unavailable.")
+    trusted_policy = cast(
+        "Callable[[BrowserAuthority, str, str, str, str], Awaitable[ExecutionBudget]]", policy
+    )
+    budget = await trusted_policy(browser, project_id, path, operation, operation_id)
+    if not isinstance(budget, ExecutionBudget):
+        raise HTTPException(503, "Registered research funding is unavailable.")
+    return budget
+
+
+async def _registered_research_selection(
+    registration: "ProviderRegistration",
+    browser: "BrowserAuthority",
+    project_id: str,
+    path: str,
+) -> "AdmittedSelection":
+    from sigma.provider_inventory import make_snapshot_fence
+    from sigma.provider_router import VerifiedSession, read_selection
+    from sigma.research_role_scheduler import AdmittedSelection
+
+    view = inspect_project(path)
+    if view.project.id != project_id:
+        raise ProjectError("Project identity changed.")
+    selected = await read_selection(
+        registration.store,
+        make_snapshot_fence(browser, registration.cache),
+        VerifiedSession(browser.owner, browser.generation),
+    )
+    if selected.kind != "chatgpt_sponsored":
+        raise ProjectError("Research provider awaits reviewed execution parity.")
+    return AdmittedSelection(selected.connection_id, selected.model, selected.effort)
 
 
 def _require_provider_execution_context(request: Request) -> None:
@@ -2511,22 +2562,51 @@ def mock_research_start_view(
 
 
 @app.post("/api/projects/research-sessions/start")
-async def research_start_view(body: ResearchStartRequest):
+async def research_start_view(body: ResearchStartRequest, request: Request):
     """Independent Session admission; per-session state already has durable IDs."""
     admission_started = perf_counter()
     try:
-        result = await research_sessions.start_session(
-            body.path,
-            body.strategy_id,
-            body.idempotency_key,
-            body.expected_project_id,
-            body.expected_binding,
-            body.expected_limits,
-            body.strategy_ids,
-            body.continue_using_saved_type_settings,
-            body.browser_presence_required,
-            body.session_settings,
-        )
+        registered = _provider_execution_context(request)
+        if registered is None:
+            result = await research_sessions.start_session(
+                body.path,
+                body.strategy_id,
+                body.idempotency_key,
+                body.expected_project_id,
+                body.expected_binding,
+                body.expected_limits,
+                body.strategy_ids,
+                body.continue_using_saved_type_settings,
+                body.browser_presence_required,
+                body.session_settings,
+            )
+        else:
+            from sigma import research_role_scheduler
+
+            registration, browser = registered
+            selection = await _registered_research_selection(
+                registration, browser, body.expected_project_id, body.path
+            )
+            if selection.connection_id != body.expected_binding:
+                raise ProjectError("AI account or billing mode changed before admission.")
+            budget = await _registered_research_budget(
+                request, browser, body.expected_project_id, body.path, "start", body.idempotency_key
+            )
+            result = await research_role_scheduler.start_admitted_session(
+                body.path,
+                body.strategy_id,
+                body.idempotency_key,
+                body.expected_project_id,
+                body.expected_binding,
+                selection=selection,
+                resolver=registration.research_resolver(browser, budget),
+                lifecycle=registration.research_jobs(browser),
+                expected_limits=body.expected_limits,
+                strategy_ids=body.strategy_ids,
+                continue_using_saved_type_settings=body.continue_using_saved_type_settings,
+                browser_presence_required=body.browser_presence_required,
+                session_settings=body.session_settings,
+            )
     except ProjectError as exc:
         safe_message = project_diagnostics.sanitize(str(exc))
         try:
@@ -2604,14 +2684,56 @@ async def research_control_view(session_id: str, body: ResearchControlRequest, r
         )
         return simulated
 
-    result = await research_sessions.control_session(
-        body.path,
-        session_id,
-        body.action,
-        additional_calls=body.additional_calls,
-        browser_presence_required=body.browser_presence_required,
-        acknowledge_only=body.request_only,
-    )
+    registered = _provider_execution_context(request)
+    if registered is not None:
+        from sigma import research_role_ingress, research_role_scheduler
+
+        registration, browser = registered
+        checkpoint = await run_in_threadpool(research_sessions.get_session, body.path, session_id)
+        if checkpoint.get("inference_admission_version") == research_role_ingress.VERSION:
+            resolver: research_role_scheduler.RouteResolver | None = None
+            lifecycle: research_role_scheduler.FundedLifecycle | None = None
+            if body.action == "resume":
+                if body.additional_calls:
+                    raise ProjectError("Admitted research cannot extend its call budget.")
+                project_id = checkpoint.get("project_id")
+                if not isinstance(project_id, str) or not project_id:
+                    raise ProjectError("Admitted research project identity is unavailable.")
+                budget = await _registered_research_budget(
+                    request, browser, project_id, body.path, "resume", session_id
+                )
+                resolver = registration.research_resolver(browser, budget)
+                lifecycle = registration.research_jobs(browser)
+            result = await research_role_scheduler.control_admitted_session(
+                body.path,
+                session_id,
+                body.action,
+                resolver=resolver,
+                lifecycle=lifecycle,
+                additional_calls=body.additional_calls,
+                browser_presence_required=body.browser_presence_required,
+                acknowledge_only=body.request_only,
+            )
+        elif body.action in {"stop", "pause"}:
+            result = await research_sessions.control_session(
+                body.path,
+                session_id,
+                body.action,
+                additional_calls=body.additional_calls,
+                browser_presence_required=body.browser_presence_required,
+                acknowledge_only=body.request_only,
+            )
+        else:
+            raise HTTPException(503, "Registered research admission is unavailable.")
+    else:
+        result = await research_sessions.control_session(
+            body.path,
+            session_id,
+            body.action,
+            additional_calls=body.additional_calls,
+            browser_presence_required=body.browser_presence_required,
+            acknowledge_only=body.request_only,
+        )
     await run_in_threadpool(
         project_collaboration.note_artifact_author,
         body.path,

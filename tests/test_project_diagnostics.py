@@ -133,7 +133,8 @@ def test_pre_session_rejection_persists_same_sanitized_error(tmp_path: Path) -> 
             new=AsyncMock(side_effect=ProjectError("Retrieval HTTP 404 api_key=verysecret")),
         ),
     ):
-        response = asyncio.run(api.research_start_view(body))
+        request = api.Request({"type": "http", "app": api.app})
+        response = asyncio.run(api.research_start_view(body, request))
         assert isinstance(response, JSONResponse)
         data = json.loads(bytes(response.body))
         saved = project_diagnostics.read(str(project_file))
