@@ -360,7 +360,9 @@ class SavedIntentFenceTests(unittest.TestCase):
             )
             with (
                 self.assertRaisesRegex(ValueError, "Saved provider selection changed"),
-                store.dispatch_fence("owner", "connection", selection.revision, "1", "model", "high"),
+                store.dispatch_fence(
+                    "owner", "connection", selection.revision, "1", "model", "high"
+                ),
             ):
                 self.fail("Stale claim admitted")
 
