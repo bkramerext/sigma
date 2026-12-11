@@ -502,7 +502,13 @@ def make_snapshot_fence(
             if selected is not None and (current is None or current.scope != selected.scope):
                 raise ValueError("Provider connection scope changed.")
             options = []
-            for row in discovered:
+            for discovered_row in discovered:
+                row = (
+                    current
+                    if current is not None
+                    and current.option.connection_id == discovered_row.option.connection_id
+                    else discovered_row
+                )
                 # The existing legacy routes remain unchanged. The inactive
                 # generic API must not offer an unsupported dispatch route.
                 supported = row.option.kind in supported_dispatch_kinds() or (

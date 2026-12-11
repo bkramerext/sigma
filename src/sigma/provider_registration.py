@@ -20,6 +20,7 @@ from sigma import (
     research_role_scheduler,
 )
 from sigma.inference_adapter import Limits
+from sigma.inference_vertex import VertexCapability
 from sigma.provider_agentic_lifecycle import agentic_run_scope
 from sigma.provider_auxiliary_jobs import (
     AuxiliaryFunding,
@@ -41,7 +42,12 @@ from sigma.provider_project_fence import (
     project_admission_fence,
 )
 from sigma.provider_resolver import AdmittedRoute, AttemptRequest, RouteResolver, reviewed_policy
-from sigma.provider_router import SelectedProvider, SnapshotFence, VerifiedSession, make_provider_router
+from sigma.provider_router import (
+    SelectedProvider,
+    SnapshotFence,
+    VerifiedSession,
+    make_provider_router,
+)
 from sigma.provider_settings import ProviderSettings
 from sigma.provider_vertex_preflight import EntitlementSource
 
@@ -85,6 +91,8 @@ class ProviderRegistration:
         return self.snapshot_fence(browser)
 
     def snapshot_fence(self, browser: BrowserAuthority) -> SnapshotFence:
+        if self._vertex_scope_verifier is None:
+            return make_snapshot_fence(browser, self.cache)
         return make_snapshot_fence(
             browser, self.cache, vertex_scope_verifier=self._vertex_scope_verifier
         )
@@ -97,7 +105,7 @@ class ProviderRegistration:
             return "google_project"
         raise projects.ProjectError("Selected provider awaits reviewed execution parity.")
 
-    def _capability(self, route: AdmittedRoute):
+    def _capability(self, route: AdmittedRoute) -> VertexCapability | None:
         binding = route.binding
         if binding.kind == "gemini" and self._vertex_source is not None:
             return reviewed_vertex_capability(binding)
@@ -129,8 +137,10 @@ class ProviderRegistration:
 
             def adapt(route: AdmittedRoute) -> agentic.AdmittedAgenticRoute:
                 return agentic.AdmittedAgenticRoute(
-                    route.binding, route.authority, capability=self._capability(route),
-                    limits=budget.limits
+                    route.binding,
+                    route.authority,
+                    capability=self._capability(route),
+                    limits=budget.limits,
                 )
 
             lifecycle = agentic_run_scope(
@@ -142,8 +152,11 @@ class ProviderRegistration:
         return scope
 
     def research_jobs(
-        self, browser: BrowserAuthority, *, budget: ExecutionBudget,
-        funding: AuxiliaryFunding = "sponsored"
+        self,
+        browser: BrowserAuthority,
+        *,
+        budget: ExecutionBudget,
+        funding: AuxiliaryFunding = "sponsored",
     ) -> FundedResearchJobs:
         return FundedResearchJobs(browser, budget.auxiliary_budget(), funding=funding)
 
@@ -171,8 +184,10 @@ class ProviderRegistration:
                 ),
             )
             return research_role_ingress.ResearchRoleRoute(
-                route.binding, route.authority, budget.limits,
-                vertex_capability=self._capability(route)
+                route.binding,
+                route.authority,
+                budget.limits,
+                vertex_capability=self._capability(route),
             )
 
         return resolve
@@ -325,8 +340,10 @@ class ProviderRegistration:
                         auxiliary_job=job,
                     )
                     return paper_inference.PaperRoute(
-                        route.binding, route.authority, capability=self._capability(route),
-                        limits=budget.limits
+                        route.binding,
+                        route.authority,
+                        capability=self._capability(route),
+                        limits=budget.limits,
                     )
 
                 yield resolve
@@ -386,8 +403,10 @@ class ProviderRegistration:
                 auxiliary_job=auxiliary_job,
             )
             return paper_inference.PaperRoute(
-                route.binding, route.authority, capability=self._capability(route),
-                limits=budget.limits
+                route.binding,
+                route.authority,
+                capability=self._capability(route),
+                limits=budget.limits,
             )
 
         return resolve
