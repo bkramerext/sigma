@@ -9,15 +9,16 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import asdict, dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 
-from sigma import cloud_auth, cloud_research, cloud_workspaces, projects
+from sigma import cloud_auth, cloud_research, cloud_workspaces, project_collaboration, projects
 from sigma.inference_adapter import AttemptReceipt, InferenceBinding, UsageObservation
 from sigma.provider_accounting import maximum_liability, usage_cost
 from sigma.provider_admission import _binding_json, _digest, _read_tariff, _units
+from sigma.provider_lifecycle import BrowserAuthority, role_fence
 from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
 
 
@@ -277,6 +278,7 @@ def read_research_auxiliary_settlement(
     model: str,
     effort: str,
     budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
+    browser: BrowserAuthority | None = None,
 ) -> ResearchSettlementProof | None:
     """Read exact closed-task accounting evidence, never permission to dispatch.
 
@@ -294,6 +296,7 @@ def read_research_auxiliary_settlement(
         effort=effort,
         budget=budget,
         auxiliary=intent,
+        browser=browser,
     )
 
 
@@ -310,65 +313,90 @@ def _read_settlement(
     effort: str,
     budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
     auxiliary: ResearchAuxiliaryIntent | None = None,
+    browser: BrowserAuthority | None = None,
 ) -> ResearchSettlementProof | None:
     """Read historical evidence under verified project/workspace and original cap."""
     try:
-        workspace = cloud_workspaces.current()
-        principal = cloud_auth.current_principal()
-        if (
-            workspace is None
-            or workspace.guest
-            or principal is None
-            or principal.subject != workspace.verified_subject
-            or principal.email.casefold() != (workspace.email or "").casefold()
-            or projects.inspect_project(path).project.id != project_id
-        ):
-            return None
-        resolved = projects.project_path(path)
-        locator = cloud_research._project_relpath({"project_path": str(resolved)}, workspace.path)
-        calls, tokens, scope, dollars = budget
-        if (
-            not locator
-            or type(calls) is not int
-            or calls < 1
-            or type(tokens) is not int
-            or tokens < 1
-            or scope not in ("all_provider", "metered")
-            or (dollars is None and scope != "metered")
-            or (
-                dollars is not None
-                and (not isinstance(dollars, Decimal) or not dollars.is_finite() or dollars < 0)
+        with ExitStack() as stack:
+            workspace = cloud_workspaces.current()
+            principal = cloud_auth.current_principal()
+            if (
+                workspace is None
+                or workspace.guest
+                or principal is None
+                or principal.subject != workspace.verified_subject
+                or principal.email.casefold() != (workspace.email or "").casefold()
+            ):
+                return None
+            if browser is not None:
+                if (
+                    browser.owner != principal.subject
+                    or project_collaboration._current_write_transaction() is not None
+                ):
+                    return None
+                resolved = stack.enter_context(projects.project_read_lock(path))
+            else:
+                resolved = projects.project_path(path)
+            if projects.inspect_project(resolved).project.id != project_id:
+                return None
+            locator = cloud_research._project_relpath({"project_path": str(resolved)}, workspace.path)
+            calls, tokens, scope, dollars = budget
+            if (
+                not locator
+                or type(calls) is not int
+                or calls < 1
+                or type(tokens) is not int
+                or tokens < 1
+                or scope not in ("all_provider", "metered")
+                or (dollars is None and scope != "metered")
+                or (
+                    dollars is not None
+                    and (not isinstance(dollars, Decimal) or not dollars.is_finite() or dollars < 0)
+                )
+            ):
+                return None
+            cap = (
+                scope,
+                cloud_research._ceiling_units(dollars) if dollars is not None else None,
+                calls,
+                tokens,
             )
-        ):
-            return None
-        cap = (
-            scope,
-            cloud_research._ceiling_units(dollars) if dollars is not None else None,
-            calls,
-            tokens,
-        )
-        # Explicit read-only connection: no schema creation, reservation,
-        # reconciliation, or accidental creation of a missing database.
-        uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
-            db.row_factory = sqlite3.Row
-            db.execute("BEGIN")
-            return _read(
-                db,
-                workspace_id=workspace.workspace_id,
-                owner=principal.subject,
-                locator=locator,
-                project_id=project_id,
-                session_id=session_id,
-                attempt_id=attempt_id,
-                claim_id=claim_id,
-                wire_sha256=wire_sha256,
-                family=family,
-                model=model,
-                effort=effort,
-                cap=cap,
-                auxiliary=auxiliary,
-            )
+            if browser is not None:
+                # Match admission lock order: project file -> collaboration DB ->
+                # live auth DB -> ledger. No project path/ACL reads after auth.
+                membership_db = stack.enter_context(project_collaboration._db())
+                membership_db.execute("BEGIN IMMEDIATE")
+                project, _ = project_collaboration._membership(membership_db, str(resolved))
+                if project["project_id"] != project_id:
+                    return None
+                live = stack.enter_context(role_fence(browser))
+                if (
+                    live.principal.subject != principal.subject
+                    or live.principal.email.casefold() != principal.email.casefold()
+                ):
+                    return None
+            # Explicit read-only connection: no schema creation, reservation,
+            # reconciliation, or accidental creation of a missing database.
+            uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN")
+                return _read(
+                    db,
+                    workspace_id=workspace.workspace_id,
+                    owner=principal.subject,
+                    locator=locator,
+                    project_id=project_id,
+                    session_id=session_id,
+                    attempt_id=attempt_id,
+                    claim_id=claim_id,
+                    wire_sha256=wire_sha256,
+                    family=family,
+                    model=model,
+                    effort=effort,
+                    cap=cap,
+                    auxiliary=auxiliary,
+                )
     except (
         sqlite3.Error,
         projects.ProjectError,
