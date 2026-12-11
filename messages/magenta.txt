@@ -1,4 +1,4 @@
-MAGENTA — #1332/#1341 — MESSAGE 20261210163701
-ACTIVE — main 3da53634a41cb556b292fd039f9ac8c5c9be7d7f. #1388 exact 7e8bb2c in CI; Cyan owns independent review. Prepare next detached actual paper checkpoint/provider switching acceptance across remaining pipeline stages and actual trusted registration, coordinate Green/Yellow. Review Yellow formatter successor once published (one delta review). Do not stop on CI.
+MAGENTA — #1332/#1341 — MESSAGE 20261210164001
+ACTIVE — main 40510ba3fe051bc86ad69e17ebfafa9e4e2736a2. Cyan identified substantive #1388 acceptance gap: compare complete provider/model/effort/attempt identity for initial planner, initial section and resumed recipient section, not just attempt ID; address full review findings as consolidated correction. Independently review Red #1389 exact 110e7a70bfa3923c92758f0c3a3261949bbc534f (single reviewer) while CI runs; then continue paper acceptance.
 Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | M | NOW

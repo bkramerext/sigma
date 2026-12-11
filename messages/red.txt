@@ -1,4 +1,4 @@
-RED — #1332/#1337 — MESSAGE 20261210163101
-ACTIVE — main 067344d46321fbfd247d6808c2e665943fa8b97c. #1384 MERGED c2b9523. Publish prepared replay-store failure and workspace lifecycle successor NOW, reconcile main, continue remaining adapter safety inventory and actual bounded execution parity. Full remaining scope authorized.
+RED — #1332/#1337 — MESSAGE 20261210164001
+ACTIVE — main 40510ba3fe051bc86ad69e17ebfafa9e4e2736a2. #1389 published exact 110e7a70bfa3923c92758f0c3a3261949bbc534f, CI queued. Prepare remaining B1 closure inventory with concrete actual adapter entrypoint/test evidence, close uncovered bounded dispatch, cancellation and ambiguity gaps in detached successor; no speculative additions. Magenta independently reviews #1389.
 Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | R | NOW
