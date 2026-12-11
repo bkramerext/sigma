@@ -327,30 +327,29 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
         ):
             yield
 
-    def assert_provider_rows(self, rows, fixture):
+    def assert_provider_rows(self, rows, fixture, db):
         for row in rows:
             self.assertEqual(
                 tuple(row)[4:], ("settled", "google_project", 100, 50, "terminal", 100, 50)
             )
-        with cloud_research._transaction() as db:
-            for row in rows:
-                attempt = row[3]
-                charge = db.execute(
-                    "SELECT p.held_units,p.charged_units,c.amount_usd,c.maximum_liability_usd,"
-                    "b.binding_json FROM provider_attempts_v1 p "
-                    "JOIN calls c ON c.call_id=p.attempt_id "
-                    "JOIN provider_binding_evidence_v1 b ON b.attempt_id=p.attempt_id "
-                    "WHERE p.attempt_id=?",
-                    (attempt,),
-                ).fetchone()
-                self.assertGreater(charge[0], 0)
-                self.assertGreater(charge[1], 0)
-                self.assertEqual(tuple(charge)[2:4], (0, 0))
-                binding = json.loads(charge[4])
-                self.assertEqual(binding["owner"], fixture.owner)
-                self.assertEqual(binding["connection_id"], fixture.connection)
-                self.assertEqual(binding["billing_project"], "first-project")
-                self.assertEqual(binding["inference_principal"], fixture.access.account_subject)
+        for row in rows:
+            attempt = row[3]
+            charge = db.execute(
+                "SELECT p.held_units,p.charged_units,c.amount_usd,c.maximum_liability_usd,"
+                "b.binding_json FROM provider_attempts_v1 p "
+                "JOIN calls c ON c.call_id=p.attempt_id "
+                "JOIN provider_binding_evidence_v1 b ON b.attempt_id=p.attempt_id "
+                "WHERE p.attempt_id=?",
+                (attempt,),
+            ).fetchone()
+            self.assertGreater(charge[0], 0)
+            self.assertGreater(charge[1], 0)
+            self.assertEqual(tuple(charge)[2:4], (0, 0))
+            binding = json.loads(charge[4])
+            self.assertEqual(binding["owner"], fixture.owner)
+            self.assertEqual(binding["connection_id"], fixture.connection)
+            self.assertEqual(binding["billing_project"], "first-project")
+            self.assertEqual(binding["inference_principal"], fixture.access.account_subject)
 
     def configure_denial(self, fixture, denial):
         fixture.denial = denial

@@ -58,7 +58,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
     async def cleanup_fixture(self, fixture):
         fixture.doCleanups()
 
-    def assert_provider_rows(self, rows, fixture):
+    def assert_provider_rows(self, rows, fixture, db):
         for row in rows:
             self.assertEqual(tuple(row)[4:], ("settled", "sponsored", 100, 50, "terminal", 100, 50))
 
@@ -492,7 +492,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     {r[0]: r[3] for r in rows if r[0] in {"score", "eli5"}}, expected_attempts
                 )
-                self.assert_provider_rows(rows, fixture)
+                self.assert_provider_rows(rows, fixture, db)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], len(rows))
         finally:
             try:
