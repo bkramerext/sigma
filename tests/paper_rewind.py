@@ -131,6 +131,14 @@ class SavedPaperRewindTests(TestCase):
             + "\n"
         )
         original_tex = source["tex_source"]
+        attempt = {
+            "provider": "vertex",
+            "model": "gemini-fixture",
+            "effort": "high",
+            "attempt_id": "proofread-fixture",
+        }
+        source["generation"]["proofreading_completed_attempts"] = {"2": attempt}
+        source["generation"]["provider_calls_lifetime_total"] = 2
         papers._save(self.path, source, self.pdf)
         source_id = source["paper_id"]
         original = papers._read_one(self.path, source_id)
@@ -158,6 +166,7 @@ class SavedPaperRewindTests(TestCase):
             self.assertEqual(saved["draft"], original["draft"])
             self.assertEqual(saved["snapshot_sha256"], original["snapshot_sha256"])
             self.assertEqual(saved["generation"]["restyle_origin"]["provider_calls_attempted"], 0)
+            self.assertEqual(saved["generation"]["proofreading_completed_attempts"], {"2": attempt})
             self.assertFalse(saved["generation"]["automatically_score_paper"])
             self.assertIsNone(saved["score"])
             academic = uuid4().hex
