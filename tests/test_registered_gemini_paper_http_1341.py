@@ -28,6 +28,8 @@ from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 
 
 class GeminiPaperFixture(SponsoredRouteTests):
+    verified_source = True
+
     async def asyncSetUp(self):
         self.real_principal = cloud_auth.current_principal
         await super().asyncSetUp()
@@ -98,7 +100,11 @@ class GeminiPaperFixture(SponsoredRouteTests):
             self.assertEqual(self.access.account_subject, self.google.subject)
             self.assertEqual(self.access.project_id, "first-project")
             self.assertEqual(self.access.location, "global")
-        self.registration = ProviderRegistration(root, vertex_source=self.entitlement)
+        self.registration = (
+            ProviderRegistration(root, vertex_source=self.entitlement)
+            if self.verified_source
+            else ProviderRegistration(root)
+        )
         self.observation_time = int(time.time())
 
     async def entitlement(self, wire, lease):
@@ -205,6 +211,12 @@ class GeminiPaperFixture(SponsoredRouteTests):
                 self.assertEqual(chosen.json()["status"], "applied")
                 catalog = await client.get(f"{prefix}/{self.connection}/models")
                 self.assertEqual(catalog.status_code, 200, catalog.text)
+                model = next(
+                    row for row in catalog.json()["models"] if row["id"] == "gemini-3.5-flash"
+                )
+                self.assertEqual(
+                    model["availability"], "available" if self.verified_source else "advertised"
+                )
                 selected = await client.put(
                     f"{prefix}/{self.connection}/preferences",
                     json={
@@ -215,6 +227,12 @@ class GeminiPaperFixture(SponsoredRouteTests):
                     },
                 )
                 self.assertEqual(selected.status_code, 200, selected.text)
+                if not self.verified_source:
+                    self.assertNotEqual(selected.json()["status"], "applied")
+                    preference = self.registration.store.preference(self.owner, self.connection)
+                    self.assertIsNone(preference.model_id)
+                    self.assertEqual(self.entitlements, [])
+                    return
                 self.assertEqual(selected.json()["status"], "applied")
                 current = await client.get(prefix)
                 self.assertEqual(current.json()["effective_connection_id"], self.connection)
@@ -328,6 +346,15 @@ class GeminiPaperHTTPAcceptance(RegisteredPaperHTTPAcceptance):
 
     def assert_denial_observed(self, fixture):
         self.assertTrue(fixture.denial_observed)
+
+    async def test_advertised_catalog_without_entitlement_cannot_select_model(self):
+        fixture = self.make_fixture()
+        fixture.verified_source = False
+        try:
+            await fixture.asyncSetUp()
+            await fixture.select()
+        finally:
+            await self.cleanup_fixture(fixture)
 
     async def test_missing_or_mismatched_entitlement_cannot_send(self):
         for denial in ("missing", "billing_project", "credential_generation", "expired", "signature"):
