@@ -1,0 +1,202 @@
+"""Actual signed-in paper HTTP acceptance with offline registered provider transport."""
+
+import json
+import unittest
+from decimal import Decimal
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import httpx
+from fastapi import FastAPI
+
+from paper_scores import project_judgment
+from papers_part1 import draft, mock_pdf_inspection
+from test_provider_sponsored_route_1340 import SponsoredRouteTests
+
+from sigma import api, cloud_auth, cloud_research, cloud_workspaces, paper_inference, paper_scores, papers
+from sigma.inference_adapter import Limits, dispatch_openai
+from sigma.provider_registration import ExecutionBudget
+
+
+class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
+    async def test_generation_score_explanation_and_cached_http_replay(self):
+        current_principal = cloud_auth.current_principal
+        fixture = SponsoredRouteTests("test_registered_paper_rejects_inflated_output_cap")
+        try:
+            await fixture.asyncSetUp()
+            await fixture.select()
+            path, project_id = fixture.view.path, fixture.view.project.id
+            workspace = cloud_workspaces.current()
+            assert workspace is not None
+            _, digest = papers._snapshot(path)
+            run_id = uuid4().hex
+            with cloud_research._transaction() as db:
+                db.execute("DELETE FROM jobs WHERE session_id=?", (fixture.run_id,))
+            budget = ExecutionBudget(
+                12, 1000000, Decimal(4), "metered", Limits(30, 4000000, 2000000, 128000)
+            )
+            authored = draft(ref=f"project:{project_id}")
+            explanation = (
+                "## The question\nWhat does the saved evidence establish?\n\n"
+                "## What the research found\nThe saved record contains an objective.\n\n"
+                "## What's cool about it\nThe paper preserves its source.\n\n"
+                "## What we still don't know\nNo formal proof was established.\n\n"
+                "*AI-generated explanation, not an independent check of the research.*"
+            )
+            sends = []
+            policy_calls = []
+            app = FastAPI(exception_handlers=api.app.exception_handlers)
+            app.router.routes.extend(api.app.router.routes)
+            app.state.provider_registration = fixture.registration
+            app.state.provider_registration_enabled = True
+            app.middleware("http")(cloud_auth.middleware)
+
+            async def policy(browser, candidate_id, candidate_path, operation, operation_id):
+                self.assertEqual(browser, fixture.browser)
+                self.assertEqual((candidate_id, candidate_path), (project_id, path))
+                policy_calls.append((operation, operation_id))
+                return budget
+
+            app.state.registered_execution_budget_policy = policy
+
+            async def handler(request):
+                stage = json.loads(request.content)["text"]["format"]["name"]
+                self.assertEqual(
+                    request.headers["Authorization"], "Bearer fixture-provider-key-123456789"
+                )
+                sends.append(stage)
+                if stage == "sigma_research_paper":
+                    answer = authored.model_dump_json()
+                elif stage == "sigma_tex_proofread_patches":
+                    answer = '{"corrections":[]}'
+                elif stage == "sigma_paper_score_v4":
+                    answer = project_judgment().model_dump_json()
+                elif stage == "sigma_paper_eli5_v2":
+                    answer = json.dumps({"markdown": explanation})
+                else:
+                    raise AssertionError(stage)
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "completed",
+                        "model": "gpt-6.1-sol",
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [{"type": "output_text", "text": answer}],
+                            }
+                        ],
+                        "usage": {
+                            "input_tokens": 100,
+                            "output_tokens": 50,
+                            "input_tokens_details": {"cached_tokens": 0},
+                            "output_tokens_details": {"reasoning_tokens": 0},
+                        },
+                    },
+                )
+
+            async def adapter(prepared, **kwargs):
+                return await dispatch_openai(
+                    prepared, **kwargs, transport=httpx.MockTransport(handler)
+                )
+
+            payload = {
+                "path": path,
+                "expected_project_id": project_id,
+                "expected_binding": fixture.connection,
+            }
+            generation = {
+                **payload,
+                "run_id": run_id,
+                "expected_snapshot_sha256": digest,
+                "automatically_score_paper": True,
+                "editorial_attention": "none",
+            }
+            with (
+                patch.object(api, "_PROVIDER_RELEASE_READY", True),
+                patch.object(cloud_auth, "current_principal", current_principal),
+                patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+                patch.object(api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy API")),
+                patch.object(papers, "auth_context", side_effect=AssertionError("Legacy auth")),
+                patch.object(papers, "configuration", side_effect=AssertionError("Legacy configuration")),
+                patch.object(papers, "require_publication_fonts"),
+                patch.object(paper_inference, "dispatch_openai", side_effect=adapter),
+                patch.object(
+                    papers.paper_writing_sources,
+                    "select",
+                    new=AsyncMock(return_value=([], "unavailable")),
+                ),
+                patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+                patch.object(paper_scores, "_context", return_value={"pdf": "fixture"}),
+                mock_pdf_inspection(),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://localhost:9999",
+                    headers={"Origin": "http://localhost:9999"},
+                ) as client:
+                    url = "/api/projects/papers"
+                    denied = await client.post(url, json=generation)
+                    self.assertEqual(denied.status_code, 401, denied.text)
+                    client.cookies.set("sigma_session", fixture.raw)
+                    denied = await client.post(
+                        url, json=generation, headers={"Origin": "https://wrong.example.invalid"}
+                    )
+                    self.assertEqual(denied.status_code, 403, denied.text)
+                    self.assertEqual(policy_calls, [])
+                    self.assertEqual(sends, [])
+                    with cloud_research._transaction() as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
+
+                    response = await client.post(url, json=generation)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    events = [
+                        json.loads(line.removeprefix("data: "))
+                        for line in response.text.splitlines()
+                        if line.startswith("data: ")
+                    ]
+                    self.assertEqual(events[-1]["type"], "complete", events[-1])
+                    paper_id = events[-1]["result"]["paper_id"]
+                    self.assertEqual(policy_calls, [("paper", run_id)])
+                    self.assertEqual(sends.count("sigma_research_paper"), 1)
+                    self.assertEqual(sends.count("sigma_paper_score_v4"), 1)
+                    score_url = f"{url}/{paper_id}/score"
+                    eli5_url = f"{url}/{paper_id}/eli5"
+                    manual = await client.post(score_url, json={**payload, "force": True})
+                    self.assertEqual(manual.status_code, 200, manual.text)
+                    explained = await client.post(eli5_url, json=payload)
+                    self.assertEqual(explained.status_code, 200, explained.text)
+                    self.assertEqual(explained.json()["markdown"], explanation)
+                    self.assertEqual([kind for kind, _ in policy_calls], ["paper", "score", "eli5"])
+                    before = (list(sends), list(policy_calls))
+                    del app.state.registered_execution_budget_policy
+                    cached_score = await client.post(score_url, json=payload)
+                    cached_eli5 = await client.post(eli5_url, json=payload)
+                    self.assertEqual(cached_score.status_code, 200, cached_score.text)
+                    self.assertEqual(cached_eli5.status_code, 200, cached_eli5.text)
+                    self.assertEqual(cached_score.json(), manual.json())
+                    self.assertEqual(cached_eli5.json(), explained.json())
+                    self.assertEqual((sends, policy_calls), before)
+
+            with cloud_research._transaction() as db:
+                rows = db.execute(
+                    "SELECT a.kind,a.operation_id,a.job_id,p.attempt_id,p.state,p.funding,"
+                    "p.observed_input,p.observed_output,j.status "
+                    "FROM admitted_auxiliary_jobs_v1 a "
+                    "JOIN provider_attempts_v1 p ON p.job_id=a.job_id "
+                    "JOIN jobs j ON j.session_id=a.job_id WHERE a.project_id=?",
+                    (project_id,),
+                ).fetchall()
+                self.assertEqual(len(rows), len(sends))
+                self.assertEqual({(r[0], r[1]) for r in rows}, set(policy_calls))
+                self.assertEqual(len({r[2] for r in rows}), 3)
+                self.assertEqual(len({r[3] for r in rows}), len(rows))
+                for row in rows:
+                    self.assertEqual(tuple(row)[4:], ("settled", "sponsored", 100, 50, "terminal"))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], len(rows))
+        finally:
+            fixture.doCleanups()
+
+
+if __name__ == "__main__":
+    unittest.main()
