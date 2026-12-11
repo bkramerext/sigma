@@ -1627,10 +1627,24 @@ def _registered_paper_auxiliary(
 ) -> "PaperAuxiliaryAdmission":
     from contextlib import asynccontextmanager
 
-    from sigma.paper_inference import PaperAuxiliaryAdmission, PaperAuxiliaryIdentity
+    from sigma.paper_inference import PaperAuxiliaryAdmission, PaperAuxiliaryIdentity, PaperSelection
+
+    selected: SelectedProvider | None = None
+
+    async def select(project_id: str, path: str) -> PaperSelection:
+        nonlocal selected
+        selected = await _registered_research_selection(registration, browser, project_id, path)
+        return PaperSelection(
+            project_id, selected.connection_id, selected.family, selected.model, selected.effort
+        )
 
     @asynccontextmanager
     async def lifecycle(identity: PaperAuxiliaryIdentity):
+        if selected is None:
+            raise ProjectError("Registered paper selection is unavailable.")
+        await _require_unchanged_registered_selection(
+            registration, browser, identity.project_id, identity.path, selected
+        )
         budget = await _registered_research_budget(
             request,
             browser,
@@ -1639,12 +1653,15 @@ def _registered_paper_auxiliary(
             identity.kind,
             identity.operation_id,
         )
+        await _require_unchanged_registered_selection(
+            registration, browser, identity.project_id, identity.path, selected
+        )
         async with registration.paper_auxiliary(browser, budget).lifecycle(identity) as resolver:
             yield resolver
 
     # Cache hits never enter this lifecycle. The domain owns the operation
     # identity and durable attempt marker before asking for funding.
-    return PaperAuxiliaryAdmission(registration.paper_selection(browser), lifecycle)
+    return PaperAuxiliaryAdmission(select, lifecycle)
 
 
 @app.post("/api/projects/papers/{paper_id}/score")
