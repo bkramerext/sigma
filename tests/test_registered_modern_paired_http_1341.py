@@ -25,6 +25,7 @@ from sigma import (
     login_sessions,
     openai_connection,
     project_collaboration,
+    project_diagnostics,
     projects,
     research_role_ingress,
     research_sessions,
@@ -188,6 +189,15 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
         entered = asyncio.Event()
         resumed = False
         original_resolver = self.registration.research_resolver
+        original_dispatch = research_role_ingress.dispatch_saved_role
+        failures = []
+
+        async def traced_dispatch(*args, **kwargs):
+            try:
+                return await original_dispatch(*args, **kwargs)
+            except Exception as exc:
+                failures.append((type(exc).__name__, project_diagnostics.sanitize(str(exc))))
+                raise
         assessment = {
             "assessment": "Independent review",
             "dimensions": {
@@ -286,6 +296,7 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
             patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
             patch.object(rs, "configuration", side_effect=AssertionError("Legacy configuration")),
             patch.object(chat, "respond", side_effect=AssertionError("Legacy Supervisor")),
+            patch.object(research_role_ingress, "dispatch_saved_role", side_effect=traced_dispatch),
             patch.object(research_role_ingress, "dispatch_openai", side_effect=adapter),
             patch.object(chat, "dispatch_openai", side_effect=adapter),
         ):
@@ -334,7 +345,21 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
                     task = rs._tasks[run_id]
                     await asyncio.wait_for(task, timeout=30)
                     final = read_checkpoint()
-                    self.assertIn(final["status"], {"ended", "completed"})
+                    self.assertIn(
+                        final["status"],
+                        {"ended", "completed"},
+                        (
+                            final.get("message"),
+                            final.get("current_action"),
+                            [(b["status"], b.get("reason")) for b in final["strategy_runs"]],
+                            [
+                                (s["role"], s["cycle"], s["status"], s.get("failure_kind"))
+                                for s in final["steps"]
+                            ],
+                            len(sends),
+                            failures,
+                        ),
+                    )
                     self.assertEqual(final["research_context_version"], 3)
                     self.assertEqual(final["call_limit"], 6)
                     self.assertEqual(final["calls_used"], 6)
