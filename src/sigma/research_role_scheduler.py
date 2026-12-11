@@ -383,11 +383,7 @@ def require_saved_role_intent(identity: RoleIdentity, binding: InferenceBinding)
         or record.get("status") != "running"
     ):
         raise ProjectError("Research attempt changed before durable intent.")
-    matches = [
-        step
-        for step in record.get("steps", [])
-        if step.get("id") == identity.attempt_id
-    ]
+    matches = [step for step in record.get("steps", []) if step.get("id") == identity.attempt_id]
     if len(matches) != 1:
         raise ProjectError("Research attempt checkpoint missing or ambiguous.")
     step = matches[0]

@@ -26171,7 +26171,9 @@ async def _worker(session_id: str, path: str) -> None:
                     record["status"] = "paused" if storage_failure or guard_failure else "failed"
                     for branch in record.get("strategy_runs", []):
                         if branch.get("status") in {"queued", "running"}:
-                            branch["status"] = "paused" if record["status"] == "paused" else "failed"
+                            branch["status"] = (
+                                "paused" if record["status"] == "paused" else "failed"
+                            )
                             branch["current_action"] = branch["status"].title()
                             branch["reason"] = failure_message
                     if role == "skeptic" and not storage_failure and not guard_failure:
