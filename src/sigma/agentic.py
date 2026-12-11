@@ -622,6 +622,10 @@ async def agentic_events(
     def save_unstarted(status: str, summary: str) -> str | None:
         """Persist preflight failures and cancellations without provider inputs."""
         nonlocal evidence, finalized
+        if admitted_run_scope is not None and admitted_run is None:
+            # Registered requests cannot create evidence before funded admission.
+            finalized = True
+            return None
         try:
             view = inspect_project(path)
             corpus = [
