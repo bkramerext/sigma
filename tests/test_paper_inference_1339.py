@@ -149,16 +149,21 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(model, OPENAI.model)
             historical = dict(review_usage["accepted_attempt"])
             usage = dict(review_usage, estimated_cost_usd=9, cached_input_tokens=88, tag="keep")
-            section, model = await papers._provider_structured(
-                {"accepted_review": review.model_dump()},
-                {},
-                {"model": OPENAI.model, "reasoning_effort": OPENAI.effort},
-                instructions="Write from accepted review",
-                schema_name="sigma_fixture_write",
-                response_model=Answer,
-                project_id="project",
-                usage_sink=usage,
-            )
+            with patch.object(
+                paper_inference.PaperRequest,
+                "openai_payload",
+                side_effect=AssertionError("Vertex constructed OpenAI wire payload"),
+            ):
+                section, model = await papers._provider_structured(
+                    {"accepted_review": review.model_dump()},
+                    {},
+                    {"model": OPENAI.model, "reasoning_effort": OPENAI.effort},
+                    instructions="Write from accepted review",
+                    schema_name="sigma_fixture_write",
+                    response_model=Answer,
+                    project_id="project",
+                    usage_sink=usage,
+                )
         self.assertEqual(section.model_dump(), {"result": "section accepted"})
         self.assertEqual(model, VERTEX.model)
         self.assertEqual(historical, paper_inference.PaperAttempt.from_binding(OPENAI).metadata())

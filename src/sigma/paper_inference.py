@@ -35,6 +35,38 @@ from sigma.projects import ProjectError
 
 
 @dataclass(frozen=True)
+class PaperRequest:
+    """Provider-neutral paper instructions, input, schema and output limit."""
+
+    model: str
+    effort: str
+    instructions: str
+    input_text: str
+    schema_name: str
+    schema: dict[str, Any]
+    max_output_tokens: int
+
+    def openai_payload(self) -> dict[str, Any]:
+        """Preserve the exact legacy OpenAI request shape at its transport boundary."""
+        return {
+            "model": self.model,
+            "store": False,
+            "max_output_tokens": self.max_output_tokens,
+            "reasoning": {"effort": self.effort},
+            "instructions": self.instructions,
+            "input": self.input_text,
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": self.schema_name,
+                    "strict": True,
+                    "schema": self.schema,
+                }
+            },
+        }
+
+
+@dataclass(frozen=True)
 class PaperRoute:
     binding: InferenceBinding
     authority: AttemptAuthority
@@ -241,9 +273,9 @@ def _wire_model(model: type[BaseModel], schema: dict[str, Any]) -> type[BaseMode
 
 
 def _effective_limits(
-    route: PaperRoute, payload: Mapping[str, Any], timeout_seconds: float, max_response_bytes: int
+    route: PaperRoute, request: PaperRequest, timeout_seconds: float, max_response_bytes: int
 ) -> Limits:
-    requested = Limits(timeout_seconds, 4_000_000, max_response_bytes, payload["max_output_tokens"])
+    requested = Limits(timeout_seconds, 4_000_000, max_response_bytes, request.max_output_tokens)
     trusted = route.limits
     if trusted is None:
         return requested
@@ -259,7 +291,7 @@ def _effective_limits(
 
 async def dispatch(
     route: PaperRoute,
-    payload: dict[str, Any],
+    request: PaperRequest,
     response_model: type[BaseModel],
     timeout_seconds: float,
     max_response_bytes: int,
@@ -269,9 +301,9 @@ async def dispatch(
 ) -> PaperResult:
     """Dispatch once under the canonical binding; never retry or switch routes."""
     binding = route.binding
-    if payload["model"] != binding.model or payload["reasoning"]["effort"] != binding.effort:
+    if request.model != binding.model or request.effort != binding.effort:
         raise ProjectError("Paper model binding changed.")
-    limits = _effective_limits(route, payload, timeout_seconds, max_response_bytes)
+    limits = _effective_limits(route, request, timeout_seconds, max_response_bytes)
     observer = _ObserveReceipt(route.authority)
     activity = asyncio.Event()
 
@@ -282,12 +314,12 @@ async def dispatch(
 
     async def invoke() -> BaseModel:
         if binding.family == "openai":
-            wire = deepcopy(payload)
+            wire = request.openai_payload()
             if binding.kind == "chatgpt":
                 if route.personal_worker:
                     wire.pop("max_output_tokens")
                 wire["stream"] = True
-                wire["input"] = [{"role": "user", "content": payload["input"]}]
+                wire["input"] = [{"role": "user", "content": request.input_text}]
             elif route.stream:
                 wire["stream"] = True
             raw = await dispatch_openai(
@@ -315,12 +347,12 @@ async def dispatch(
             messages=[
                 ModelRequest(
                     parts=[
-                        SystemPromptPart(payload["instructions"]),
-                        UserPromptPart(payload["input"]),
+                        SystemPromptPart(request.instructions),
+                        UserPromptPart(request.input_text),
                     ]
                 )
             ],
-            schema=_wire_model(response_model, payload["text"]["format"]["schema"]),
+            schema=_wire_model(response_model, request.schema),
             limits=limits,
             authority=observer,
             stream=route.stream,

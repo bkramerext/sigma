@@ -11984,27 +11984,20 @@ async def _provider(
     provider_context.pop("editorial_guide", None)
     provider_context.pop("editorial_guide_source_snapshot_sha256", None)
     serialized_context = json.dumps(provider_context, ensure_ascii=False)
-    payload: dict[str, Any] = {
-        "model": config["model"],
-        "store": False,
-        "max_output_tokens": 12000,
-        "reasoning": {"effort": config["reasoning_effort"]},
-        "instructions": instructions,
-        "input": serialized_context,
-        "text": {
-            "format": {
-                "type": "json_schema",
-                "name": "sigma_research_paper",
-                "strict": True,
-                "schema": _paper_response_schema(PaperDraft, include_diagrams=include_diagrams),
-            }
-        },
-    }
+    request = paper_inference.PaperRequest(
+        model=config["model"],
+        effort=config["reasoning_effort"],
+        instructions=instructions,
+        input_text=serialized_context,
+        schema_name="sigma_research_paper",
+        schema=_paper_response_schema(PaperDraft, include_diagrams=include_diagrams),
+        max_output_tokens=12000,
+    )
     if route is not None:
         login_activity.require_execution_access(project_path_value)
         result = await paper_inference.dispatch(
             route,
-            payload,
+            request,
             PaperDraft,
             CALL_SECONDS,
             MAX_RESPONSE_BYTES,
@@ -12013,6 +12006,7 @@ async def _provider(
         draft = PaperDraft.model_validate(result.value)
         paper_inference.record_accepted_attempt(result.attempt)
         return draft, route.binding.model
+    payload = request.openai_payload()
     if binding["mode"] == "chatgpt":
         payload.pop("max_output_tokens")
         payload["stream"] = True
@@ -12424,26 +12418,15 @@ async def _provider_structured(
                 input_value.get("section_number") if isinstance(input_value, dict) else None,
                 field_order,
             )
-    payload: dict[str, Any] = {
-        "model": config["model"],
-        "store": False,
-        "max_output_tokens": max_output_tokens,
-        "reasoning": {"effort": config["reasoning_effort"]},
-        "instructions": instructions,
-        "input": input_text,
-        "text": {
-            "format": {
-                "type": "json_schema",
-                "name": schema_name,
-                "strict": True,
-                "schema": schema,
-            }
-        },
-    }
-    if route is None and binding["mode"] == "chatgpt":
-        payload.pop("max_output_tokens")
-        payload["stream"] = True
-        payload["input"] = [{"role": "user", "content": input_text}]
+    request = paper_inference.PaperRequest(
+        model=config["model"],
+        effort=config["reasoning_effort"],
+        instructions=instructions,
+        input_text=input_text,
+        schema_name=schema_name,
+        schema=schema,
+        max_output_tokens=max_output_tokens,
+    )
     request_started = monotonic()
     diagnostic_section = (
         input_value.get("section_number") if isinstance(input_value, dict) else None
@@ -12532,7 +12515,7 @@ async def _provider_structured(
             paper_inference.replace_usage(usage_sink, {"usage_status": "unavailable"})
         result = await paper_inference.dispatch(
             route,
-            payload,
+            request,
             response_model,
             stage_timeout_seconds,
             MAX_RESPONSE_BYTES,
@@ -12557,6 +12540,11 @@ async def _provider_structured(
         transport_phase("Validated structured response")
         return result.value, route.binding.model
 
+    payload = request.openai_payload()
+    if binding["mode"] == "chatgpt":
+        payload.pop("max_output_tokens")
+        payload["stream"] = True
+        payload["input"] = [{"role": "user", "content": input_text}]
     guard = hashlib.sha256((binding["mode"] + binding["token"]).encode()).hexdigest()
     attempt = None
     try:
