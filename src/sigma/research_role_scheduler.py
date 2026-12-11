@@ -274,6 +274,51 @@ def _running_step(
     return matches[0]
 
 
+def require_saved_role_intent(identity: RoleIdentity, binding: InferenceBinding) -> None:
+    """Revalidate the current running role inside B4's project admission fence.
+
+    The caller holds the canonical project read lock through durable intent
+    creation. Do not acquire another write lock or await from this callback.
+    This is a domain-state check, not a credential or billing authorization.
+    """
+    record = rs._read(identity.path, identity.session_id)
+    if (
+        binding.project != identity.project_id
+        or binding.operation_id != identity.session_id
+        or binding.attempt_id != identity.attempt_id
+        or record.get("inference_admission_version") != ingress.VERSION
+        or record.get("status") != "running"
+    ):
+        raise ProjectError("Research attempt changed before durable intent.")
+    matches = [
+        step
+        for step in record.get("steps", [])
+        if step.get("id") == identity.attempt_id
+    ]
+    if len(matches) != 1:
+        raise ProjectError("Research attempt checkpoint missing or ambiguous.")
+    step = matches[0]
+    checkpoint = step.get("semantic_checkpoint")
+    if (
+        not isinstance(checkpoint, dict)
+        or checkpoint.get("version") != ingress.VERSION
+        or checkpoint.get("role") != identity.role
+        or not isinstance(checkpoint.get("sha256"), str)
+        or step.get("inference_admission_version") != ingress.VERSION
+        or step.get("attempt_id") != identity.attempt_id
+        or step.get("model") != binding.model
+        or step.get("reasoning_effort") != binding.effort
+        or not any(
+            branch.get("strategy_id") == identity.strategy_id
+            for branch in record.get("strategy_runs", [])
+        )
+        or _running_step(record, identity, checkpoint) is None
+        or rs._stop_advisory_requested(record, identity.path)
+        or rs._call_timeout_seconds(record) <= 0
+    ):
+        raise ProjectError("Research attempt changed before durable intent.")
+
+
 @dataclass(frozen=True)
 class _SchedulerAuthority:
     inner: AttemptAuthority
