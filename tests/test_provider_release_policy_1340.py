@@ -24,6 +24,7 @@ from sigma.provider_release_policy import (
     prepare_release_components,
     require_explicit_quota_configuration,
 )
+from sigma.provider_routing import CatalogScope
 from sigma.provider_vertex_preflight import prepare_vertex_evidence
 
 
@@ -132,6 +133,39 @@ class ReleasePolicyTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaises(ValueError):
                 await self.prepare(source)
+
+    def test_scope_verification_is_project_bound_and_expires(self):
+        scope = CatalogScope(
+            "owner",
+            "connection",
+            "vertex",
+            "account",
+            "billing-project",
+            "global",
+            "generation",
+            "vertex-3.5-flash-global-high-2026-12-10",
+        )
+        signed = self.signed(self.observation)
+        source = self.source(signed)
+        self.assertTrue(source.verifies_scope(scope))
+        self.assertTrue(source.verifies_scope(scope, "project"))
+        self.assertFalse(source.verifies_scope(scope, "other"))
+        for changed in (
+            replace(scope, owner="other"),
+            replace(scope, billing_project="other"),
+            replace(scope, connection_id="other"),
+            replace(scope, inference_principal="other"),
+            replace(scope, authorization_generation="other"),
+            replace(scope, location="us-central1"),
+        ):
+            self.assertFalse(source.verifies_scope(changed, "project"))
+        self.assertFalse(self.source(signed, signed).verifies_scope(scope, "project"))
+        self.assertFalse(
+            self.source(replace(signed, signature="0" * 64)).verifies_scope(scope, "project")
+        )
+        self.now = 1100
+        self.assertFalse(source.verifies_scope(scope))
+        self.assertFalse(source.verifies_scope(scope, "project"))
 
     async def test_explicit_grant_exact_project_actor_operation(self):
         policy = ExplicitBudgetPolicy((self.grant,))

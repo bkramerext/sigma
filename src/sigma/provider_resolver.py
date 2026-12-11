@@ -156,6 +156,15 @@ class RouteResolver:
             self.snapshot,
             VerifiedSession(self.browser.owner, self.browser.generation),
         )
+        if self.vertex_scope_verifier is not None:
+            saved = self.store.initialize(self.browser.owner)
+            if (
+                saved.requested != selected.connection_id
+                or saved.revision != selected.selection_revision
+            ):
+                raise projects.ProjectError(
+                    "Explicit provider selection required for registered execution."
+                )
         if selected.kind == "gemini" and (
             self.vertex_source is None
             or self.vertex_scope_verifier is None
@@ -243,6 +252,11 @@ class RouteResolver:
 
         @contextmanager
         def preference_fence():
+            if binding.family == "vertex" and (
+                self.vertex_scope_verifier is None
+                or not self.vertex_scope_verifier(selection.scope, request.project_id)
+            ):
+                raise projects.ProjectError("Vertex project entitlement expired or changed.")
             with ExitStack() as stack:
                 try:
                     stack.enter_context(

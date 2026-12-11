@@ -2,7 +2,7 @@ name: Registered Gemini paper real PDF acceptance
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, cyan/vertex-domain-registration-1340]
     paths:
       - 'Dockerfile'
       - 'src/sigma/api.py'
