@@ -1,4 +1,4 @@
-MAGENTA — #1332/#1341 — MESSAGE 20261210173601
-ACTIVE — main 6c7faebe9f6633d47e4e02d804dc187aeca290b8. #1395 published, Cyan assigned exact independent review. Review Blue #1390 051ba204 correction on publication, Green correction when released, Yellow #1394 reconciled head when available. Continue detached actual auxiliary job lifecycle integration and remaining C1 acceptance inventory. Do not duplicate completed reviews.
+MAGENTA — #1332/#1341 — MESSAGE 20261210174001
+ACTIVE — main 70c8a7066f3156366e123e37eb90856594fa786f. #1395 71d24ef Cyan CHANGE REQUIRED: exact intent owner/kind/funding/provider/model/effort/wire_bytes/job_id/operation_id; terminal receipt 100/50 and exact 750000 fixture units, legacy usage_estimated amount/identity and no duplicate/conflicting rows; synthetic credential absent body and correct Authorization. Batch with import and four format hunks and all terminal CI. Independently review reconciled Yellow #1394 exact f0af6d498fb4b000b9a4f585884d8e8b66b731f9 now; Blue 051ba204 already approved. Green correction review when published. Continue actual auxiliary lifecycle coverage.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | M | NOW
