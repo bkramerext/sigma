@@ -199,9 +199,7 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
                     for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 }
                 return {
-                    name: [
-                        tuple(row) for row in db.execute(f"SELECT * FROM {name} ORDER BY rowid")
-                    ]
+                    name: [tuple(row) for row in db.execute(f"SELECT * FROM {name} ORDER BY rowid")]
                     if name in names
                     else []
                     for name in ("jobs", "calls", "provider_attempts_v1", "provider_job_caps_v1")

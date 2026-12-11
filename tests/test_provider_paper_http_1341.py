@@ -23,9 +23,7 @@ class RegisteredPaperHTTPTests(unittest.IsolatedAsyncioTestCase):
         budget = ExecutionBudget(3, 1000, Decimal(1), "metered", Limits(5, 1000, 1000, 100))
         policy = AsyncMock(return_value=budget)
         selection = AsyncMock()
-        selected = Mock(
-            connection_id="connection", family="openai", model="model", effort="high"
-        )
+        selected = Mock(connection_id="connection", family="openai", model="model", effort="high")
         resolver = AsyncMock()
         payload = {
             "path": "fixture.sigma",

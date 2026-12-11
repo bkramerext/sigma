@@ -1627,7 +1627,11 @@ def _registered_paper_auxiliary(
 ) -> "PaperAuxiliaryAdmission":
     from contextlib import asynccontextmanager
 
-    from sigma.paper_inference import PaperAuxiliaryAdmission, PaperAuxiliaryIdentity, PaperSelection
+    from sigma.paper_inference import (
+        PaperAuxiliaryAdmission,
+        PaperAuxiliaryIdentity,
+        PaperSelection,
+    )
 
     selected: SelectedProvider | None = None
 
@@ -3633,7 +3637,9 @@ class ProposalCancelRequest(BaseModel):
 
 
 @app.get("/api/projects/proposals/config")
-async def proposal_config_view(request: Request, path: str | None = None, purpose: str | None = None):
+async def proposal_config_view(
+    request: Request, path: str | None = None, purpose: str | None = None
+):
     return await proposal_config(path, purpose, request=request)
 
 
