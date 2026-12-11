@@ -390,11 +390,15 @@ async def respond_admitted_supervisor(
         or binding.attempt_id != attempt_id
     ):
         raise ProjectError("Supervisor execution identity changed.")
-    if not messages or len(messages) > MAX_MESSAGES or any(
-        item.get("speaker") not in {"human", "ai_1", "ai_2", "supervisor"}
-        or not isinstance(item.get("text"), str)
-        or not item["text"].strip()
-        for item in messages
+    if (
+        not messages
+        or len(messages) > MAX_MESSAGES
+        or any(
+            item.get("speaker") not in {"human", "ai_1", "ai_2", "supervisor"}
+            or not isinstance(item.get("text"), str)
+            or not item["text"].strip()
+            for item in messages
+        )
     ):
         raise ProjectError("Supervisor pair context is invalid.")
     payload = build_response_payload(

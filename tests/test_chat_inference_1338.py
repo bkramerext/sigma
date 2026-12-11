@@ -56,6 +56,7 @@ class AdmittedChatTests(unittest.IsolatedAsyncioTestCase):
             "breakthrough_candidate": False,
             "breakthrough_detail": "",
         }
+
         async def handler(request):
             payload = json.loads(request.content)
             self.assertIn("Frozen objective", payload["input"][0]["content"])
