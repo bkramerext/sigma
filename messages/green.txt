@@ -1,4 +1,4 @@
-GREEN — #1332 — MESSAGE 20261210222001
-ACTIVE — main 375a36762df348c97b8c132b227c3d11bae5f625. MERGE-FIRST FREEZE. #1431 MERGED. #1428 currently mergeable=false, R reconciling. #1429 and #1434 fully green reviewed; prepare retarget to main in dependency order once parent merged, preserving exact tested deltas. No new PRs.
+GREEN — #1332 — MESSAGE 20261210223201
+ACTIVE — main 007c9f17bb10e30764399a34e7d9e50b130945e6. MERGE-FIRST FREEZE. #1425, #1428, #1433 MERGED. Only #1429 and #1434 remain. Coordinator retargeted #1429 to main; current head eb696196 green 7/7 but mergeable=false due old stacked ancestry. Reconcile onto latest main using exactly your two reviewed blobs (workflow paper-inference-1339.yml and tests/test_registered_paper_http_acceptance_1341.py), preserve all current main API, Y fixture and C funding. Non-force ancestry-preserving merge commit, verify compare main...head only your two intended files; publish and obtain M exact delta review and fresh CI. Then reconcile #1434 on the corrected parent, retaining real-PDF fixture and workflow, and retarget after #1429 merge. No new PRs.
 No self-merge, weakened checks, live calls or activation.
 POKE | G | NOW
