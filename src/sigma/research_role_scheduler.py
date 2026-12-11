@@ -169,6 +169,8 @@ def _valid_iteration_dispatch(record: dict[str, Any], step: dict[str, Any], save
     if not isinstance(saved, dict):
         return False
     try:
+        if step["iteration_question_sha256"] != _iteration_question_digest(saved["question"]):
+            return False
         return saved == dispatch_checkpoint(
             Scope(record["id"], step["strategy_id"], step["cycle"]),
             step["role"],
@@ -178,6 +180,12 @@ def _valid_iteration_dispatch(record: dict[str, Any], step: dict[str, Any], save
         )
     except (KeyError, TypeError, ValueError):
         return False
+
+
+def _iteration_question_digest(question: str) -> str:
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("Invalid paired dispatch question")
+    return hashlib.sha256(question.encode("utf-8")).hexdigest()
 
 
 async def run_admitted_portfolio(
@@ -689,6 +697,7 @@ def _running_step(
         and step.get("cycle") == identity.cycle
         and step.get("semantic_checkpoint") == checkpoint
         and step.get("iteration_dispatch") == iteration
+        and (iteration is None or _valid_iteration_dispatch(record, step, iteration))
     ]
     branch = _branch(record, identity.strategy_id)
     if len(matches) != 1 or branch["status"] != "running" or branch["cycle"] != identity.cycle:
@@ -1183,7 +1192,14 @@ async def _admitted_role_with_capacity(
                 "attempt_id": identity.attempt_id,
                 "inference_admission_version": ingress.VERSION,
                 "semantic_checkpoint": checkpoint,
-                **({"iteration_dispatch": iteration} if iteration is not None else {}),
+                **(
+                    {
+                        "iteration_dispatch": iteration,
+                        "iteration_question_sha256": _iteration_question_digest(context["question"]),
+                    }
+                    if iteration is not None
+                    else {}
+                ),
                 "backend_build_commit": rs.build_commit(),
                 "execution_settings": rs._steering_execution_settings(record),
                 "resume_sequence": rs.session_observability.resume_sequence(record),
