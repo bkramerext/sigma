@@ -77,19 +77,16 @@ class FundedResearchJobs:
         """Re-read exact closed-task accounting under the original funded cap."""
         if self._auxiliary_lifecycle is None:
             return None
-        with role_fence(self.browser) as live:
-            workspace = cloud_workspaces.current()
-            if workspace is None or workspace.verified_subject != live.principal.subject:
-                return None
-            return read_research_auxiliary_settlement(
-                intent,
-                claim_id=claim_id,
-                wire_sha256=wire_sha256,
-                family=family,
-                model=model,
-                effort=effort,
-                budget=self._original_budget,
-            )
+        return read_research_auxiliary_settlement(
+            intent,
+            claim_id=claim_id,
+            wire_sha256=wire_sha256,
+            family=family,
+            model=model,
+            effort=effort,
+            budget=self._original_budget,
+            browser=self.browser,
+        )
 
     def _check_budget(self, db, workspace_id, run_id, *, creating=False):
         _admission_schema(db)
