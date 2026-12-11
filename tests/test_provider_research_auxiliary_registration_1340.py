@@ -8,8 +8,9 @@ import test_provider_sponsored_route_1340 as sponsored_fixture
 
 from sigma import cloud_auth, cloud_research, projects, research_role_ingress
 from sigma.inference_adapter import AttemptReceipt, Limits, UsageObservation
+from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_project_fence import ExecutionIdentity
-from sigma.provider_registration import ExecutionBudget
+from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_research_auxiliary import (
     ResearchAuxiliaryIntent,
     research_auxiliary_scope,
@@ -18,6 +19,12 @@ from sigma.provider_resolver import AttemptRequest
 
 
 class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
+    view: projects.ProjectView
+    run_id: str
+    registration: ProviderRegistration
+    browser: BrowserAuthority
+    owner: str
+
     asyncSetUp = sponsored_fixture.SponsoredRouteTests.asyncSetUp
     select = sponsored_fixture.SponsoredRouteTests.select
     wire = sponsored_fixture.SponsoredRouteTests.wire
