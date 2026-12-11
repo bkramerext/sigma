@@ -26261,8 +26261,8 @@ async def _worker(session_id: str, path: str) -> None:
             from sigma.research_role_scheduler import finish_funded_execution
 
             try:
-                await finish_funded_execution(path, session_id)
-            except (ProjectError, cloud_research.CloudResearchUnavailable, OSError):
+                finish_funded_execution(path, session_id)
+            except Exception:  # noqa: BLE001 — release the worker lock even if settlement fails
                 # Retain the durable hold if settlement cannot be established.
                 log.warning("session.funded_release_failed session_id=%s", session_id)
         elif cloud_research.billing_enabled():
