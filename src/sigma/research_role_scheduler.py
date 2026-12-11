@@ -160,6 +160,12 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
                     saved = step.get("iteration_dispatch")
                     if not _valid_iteration_dispatch(record, step, saved):
                         raise ProjectError("Paired research dispatch checkpoint changed.")
+    for step in record.get("steps", []):
+        if step.get("role") in {"investigator", "skeptic"} and (
+            step.get("inference_admission_version") != ingress.VERSION
+            or "provider_input_audit" in step
+        ):
+            raise ProjectError("Admitted research role marker or evidence changed.")
     rs._verify_active_source_material(path, record)
     if compiler.get("status") == "completed" and not record.get("research_method_sources"):
         raise ProjectError("Research reference checkpoint is unavailable.")

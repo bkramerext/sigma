@@ -666,6 +666,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         record = {
             "id": scope.session_id,
             "project_id": "project",
+            "inference_admission_version": 1,
             "steps": steps,
             "artifacts": [
                 {
@@ -694,6 +695,17 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             record, pair, history=history, settled_reader=accepted_evidence
         )
         self.assertEqual([item.dependency_id for item in blocked], ["source"])
+        marker = steps[1].pop("inference_admission_version")
+        steps[1]["provider_input_audit"] = {
+            "status": "provider_response_received",
+            "context_retrieval_outcomes": rows,
+        }
+        self.assertEqual(_committed_pairs(record, pair, settled_reader=accepted_evidence), [])
+        self.assertEqual(
+            _committed_pairs(record, pair, settled_reader=lambda step: step[FIELD]), []
+        )
+        steps[1].pop("provider_input_audit")
+        steps[1]["inference_admission_version"] = marker
         steps[1]["inference_observation"]["receipt_state"] = "unknown"
         self.assertIsNone(accepted_evidence(steps[1]))
         self.assertEqual(_committed_pairs(record, pair, settled_reader=accepted_evidence), [])
@@ -932,13 +944,19 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     evidence["wire_sha256"], step["inference_observation"]["request_sha256"]
                 )
-                self.assertEqual(
-                    evidence["semantic_sha256"], step["semantic_checkpoint"]["sha256"]
-                )
+                self.assertEqual(evidence["semantic_sha256"], step["semantic_checkpoint"]["sha256"])
                 observation = rs._supervisor_role_observation(step)
                 self.assertEqual(observation["access_status"], "accepted_response_to_saved_request")
                 self.assertEqual(observation["access"], evidence["access"])
             scheduler.validate_admitted_configuration(record, path)
+            first = record["steps"][0]
+            first.pop("inference_admission_version")
+            first["provider_input_audit"] = {"status": "provider_response_received"}
+            with self.assertRaisesRegex(ProjectError, "dispatch checkpoint cannot change"):
+                rs._save(path, record)
+            with self.assertRaisesRegex(ProjectError, "role marker or evidence changed"):
+                scheduler.validate_admitted_configuration(record, path)
+            record = rs._read(path, session_id)
             first = record["steps"][0]
             first[FIELD]["wire_sha256"] = "0" * 64
             self.assertIsNone(accepted_evidence(first))

@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from sigma.research_admitted_evidence import VERSION as ADMISSION_VERSION
 from sigma.research_adaptive_iteration import (
     CONSERVATIVE_REPEAT_MATCHING,
     DEFAULT_CANDIDATE_LIMIT,
@@ -154,11 +155,16 @@ def _committed_pairs(
                 break
             step = matches[0]
             audit = step.get("provider_input_audit") or {}
-            received = (
-                settled_reader is not None and settled_reader(step) is not None
-                if "inference_admission_version" in step
-                else audit.get("status") == "provider_response_received"
-            )
+            if "inference_admission_version" in record or "inference_admission_version" in step:
+                received = (
+                    step.get("inference_admission_version") == ADMISSION_VERSION
+                    and record.get("inference_admission_version", ADMISSION_VERSION)
+                    == ADMISSION_VERSION
+                    and settled_reader is not None
+                    and settled_reader(step) is not None
+                )
+            else:
+                received = audit.get("status") == "provider_response_received"
             if (
                 step.get("strategy_id") != pair.scope.strategy_id
                 or step.get("cycle") != cycle
@@ -234,8 +240,15 @@ def _retrieval_dependencies(
         pair_rows.clear()
 
     def retrieval_facts(step: Mapping[str, Any]) -> list[dict[str, Any]]:
-        if "inference_admission_version" in step:
-            evidence = settled_reader(step) if settled_reader is not None else None
+        if "inference_admission_version" in record or "inference_admission_version" in step:
+            if (
+                step.get("inference_admission_version") != ADMISSION_VERSION
+                or record.get("inference_admission_version", ADMISSION_VERSION)
+                != ADMISSION_VERSION
+                or settled_reader is None
+            ):
+                return []
+            evidence = settled_reader(step)
             return evidence["context_retrieval_outcomes"] if evidence is not None else []
         audit = step.get("provider_input_audit") or {}
         return audit.get("context_retrieval_outcomes", [])
@@ -447,6 +460,8 @@ def build_checkpoint(
             matches = [step for step in record.get("steps", []) if step.get("id") == identifier]
             if (
                 len(matches) != 1
+                or record.get("inference_admission_version") != ADMISSION_VERSION
+                or matches[0].get("inference_admission_version") != ADMISSION_VERSION
                 or matches[0].get("role") != role
                 or matches[0].get("strategy_id") != pair.scope.strategy_id
                 or matches[0].get("cycle") != pair.scope.cycle
@@ -454,9 +469,7 @@ def build_checkpoint(
                 or settled_reader(matches[0]) is None
             ):
                 raise ValueError("Adaptive pair lacks exact settled role evidence")
-    history = (
-        _committed_pairs(record, pair, settled_reader=settled_reader) if longitudinal else []
-    )
+    history = _committed_pairs(record, pair, settled_reader=settled_reader) if longitudinal else []
     known, blocked, evidence = _retrieval_dependencies(
         record,
         pair,

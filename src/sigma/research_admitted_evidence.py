@@ -41,9 +41,9 @@ def observe_wire(
     instructions = semantic["instructions"]
     if family == "openai":
         actual = payload.get("input")
-        matches = (
-            actual == text or actual == [{"role": "user", "content": text}]
-        ) and payload.get("instructions") == instructions
+        matches = (actual == text or actual == [{"role": "user", "content": text}]) and payload.get(
+            "instructions"
+        ) == instructions
     elif family == "vertex":
         contents = payload.get("contents")
         system = payload.get("systemInstruction")
@@ -73,9 +73,7 @@ def observe_wire(
                 continue
             value = row[key]
             if key == "passage_ids":
-                if not isinstance(value, list) or any(
-                    not isinstance(item, str) for item in value
-                ):
+                if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
                     raise ProjectError("Invalid admitted passage identity.")
                 projected[key] = list(value)
             elif value is None or isinstance(value, str):
@@ -134,9 +132,7 @@ def _valid_projection(evidence: Mapping[str, Any]) -> bool:
             return False
         for key, value in row.items():
             if key == "passage_ids":
-                if not isinstance(value, list) or any(
-                    not isinstance(item, str) for item in value
-                ):
+                if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
                     return False
             elif value is not None and not isinstance(value, str):
                 return False

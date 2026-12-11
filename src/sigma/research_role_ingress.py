@@ -339,10 +339,7 @@ async def dispatch_saved_role(
     ):
         raise ProjectError("Research terminal observation is unavailable.")
     observation = observations[0]
-    if (
-        len(wire_evidence) != 1
-        or wire_evidence[0]["wire_sha256"] != observation.request_sha256
-    ):
+    if len(wire_evidence) != 1 or wire_evidence[0]["wire_sha256"] != observation.request_sha256:
         raise ProjectError("Research accepted wire evidence is unavailable.")
     latest, current_step = _saved_step(path, binding, role)
     if current_step != step or semantic_checkpoint(latest, role, context) != checkpoint:
