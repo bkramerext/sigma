@@ -294,9 +294,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         lease = await route.authority.resolve(route.binding)
         await route.authority.before_dispatch(self.wire(route.binding), lease, "claim")
         with cloud_research._transaction() as db:
-            before = db.execute(
-                "SELECT held_units,token_hold FROM provider_attempts_v1"
-            ).fetchone()
+            before = db.execute("SELECT held_units,token_hold FROM provider_attempts_v1").fetchone()
             self.assertIsNotNone(before)
         # Save/receipt interruption: no outcome is known and the worker is exiting.
         lifecycle.finish(self.view.path, record)
@@ -308,7 +306,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(tuple(row), ("unknown", *tuple(before)))
             self.assertEqual(db.execute("SELECT status FROM calls").fetchone()[0], "unknown")
         self.assertTrue(lifecycle.prepare_and_claim(self.view.path, record, 1))
-        with self.assertRaises(projects.ProjectError):
+        with self.assertRaisesRegex(
+            cloud_research.CloudResearchUnavailable, "Provider attempt already claimed"
+        ):
             await route.authority.before_dispatch(self.wire(route.binding), lease, "replay")
         lifecycle.finish(self.view.path, record)
 
@@ -359,7 +359,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         )
         route = await resolver(identity)
         lease = await route.authority.resolve(route.binding)
-        with self.assertRaises(projects.ProjectError):
+        with self.assertRaisesRegex(
+            cloud_research.CloudResearchUnavailable, "Provider attempt has no active authorized job"
+        ):
             await route.authority.before_dispatch(self.wire(route.binding), lease, "queued-claim")
         self.assertTrue(cloud_research.claim_job(self.run_id, project_limit=1))
         self.assertFalse(cloud_research.claim_job(self.run_id, project_limit=1))
@@ -368,7 +370,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cloud_research.job_status(self.run_id), "stopping")
         successor = await resolver(replace(identity, attempt_id="stopped-attempt"))
         successor_lease = await successor.authority.resolve(successor.binding)
-        with self.assertRaises(projects.ProjectError):
+        with self.assertRaisesRegex(
+            cloud_research.CloudResearchUnavailable, "Provider attempt has no active authorized job"
+        ):
             await successor.authority.before_dispatch(
                 self.wire(successor.binding), successor_lease, "stopped-claim"
             )
