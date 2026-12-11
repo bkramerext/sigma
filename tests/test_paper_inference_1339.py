@@ -1496,13 +1496,13 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             await fixture.asyncSetUp()
             await fixture.select()
             path, project_id = fixture.view.path, fixture.view.project.id
-            run_id = str(uuid4())
+            run_id = uuid4().hex
             reservation = project_collaboration.reserve_execution_run(
                 path, "paper", run_id, 0, model="gpt-6.1-sol", thinking="high"
             )
             assert reservation is not None
             budget = ExecutionBudget(
-                12, 1000000, Decimal("4"), "metered", Limits(30, 4000000, 2000000, 128000)
+                12, 1000000, Decimal(4), "metered", Limits(30, 4000000, 2000000, 128000)
             )
             authored = draft(ref=f"project:{project_id}")
             sends = []
