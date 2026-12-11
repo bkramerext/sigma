@@ -1486,13 +1486,12 @@ async def paper_rewind_view(paper_id: str, body: PaperRewindRequest, request: Re
 
     registered = _provider_execution_context(request)
     account: Mapping[str, Any]
+    config: dict[str, Any]
+    selected: SelectedProvider | None = None
     if registered is None:
         await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path
         )
-        legacy_account = await auth_context()
-        account = legacy_account
-        config = await papers.configuration(view=inspect_project(body.path), context=legacy_account)
     else:
         memory_guard.require_capacity()
         registration, browser = registered
@@ -1505,6 +1504,21 @@ async def paper_rewind_view(paper_id: str, body: PaperRewindRequest, request: Re
         if selected.connection_id != body.expected_binding:
             raise ProjectError("AI connection changed. Reopen the paper and retry.")
         body = body.model_copy(update={"path": view.path})
+    # An authorized member may start a NEW run from a published Paper,
+    # without changing the original publication.
+    # Validate the immutable source before allocating a new collaborator run.
+    source = paper_rewind.describe(body.path, paper_id, body.expected_project_id)
+    if (
+        source["source_pdf_sha256"] != body.source_pdf_sha256
+        or source["snapshot_sha256"] != body.expected_snapshot_sha256
+    ):
+        raise ProjectError("Published Paper changed; reopen before restarting.")
+    if registered is None:
+        legacy_account = await auth_context()
+        account = legacy_account
+        config = await papers.configuration(view=inspect_project(body.path), context=legacy_account)
+    else:
+        assert selected is not None
         account = {
             "mode": "admitted",
             "identity": selected.connection_id,
@@ -1516,15 +1530,6 @@ async def paper_rewind_view(paper_id: str, body: PaperRewindRequest, request: Re
             "model": selected.model,
             "reasoning_effort": selected.effort,
         }
-    # An authorized member may start a NEW run from a published Paper,
-    # without changing the original publication.
-    # Validate the immutable source before allocating a new collaborator run.
-    source = paper_rewind.describe(body.path, paper_id, body.expected_project_id)
-    if (
-        source["source_pdf_sha256"] != body.source_pdf_sha256
-        or source["snapshot_sha256"] != body.expected_snapshot_sha256
-    ):
-        raise ProjectError("Published Paper changed; reopen before restarting.")
     if not config["available"]:
         raise ProjectError(config["message"])
     shared = cloud_workspaces.current() is not None
