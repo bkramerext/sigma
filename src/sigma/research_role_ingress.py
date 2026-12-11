@@ -285,9 +285,16 @@ async def dispatch_saved_role(
     wire_evidence: list[dict[str, Any]] = []
     lineage = None
     if record.get("iteration_policy_version") == rs.ADAPTIVE_POLICY_VERSION:
-        lineage = rs.peer_retrieval_lineage(
+        # The original assembly inventory is out-of-band and not provider text.
+        # Compare it with current authorized originals, rather than assigning
+        # new lineage to an already prepared context after a concurrent edit.
+        snapshot = getattr(context, "omission_metadata", {}).get("peer_retrieval_lineage")
+        if not isinstance(snapshot, dict):
+            raise ProjectError("Registered adaptive context lineage is unavailable.")
+        current = rs.peer_retrieval_lineage(
             record, step["strategy_id"], record.get("artifacts", [])
         )
+        lineage = {key: row for key, row in snapshot.items() if current.get(key) == row}
     authority = _RoleAuthority(route.authority, semantic, wire_evidence, prepared_input, lineage)
     transcript_digest = None
     try:

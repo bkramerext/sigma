@@ -12025,7 +12025,9 @@ async def _call(
     return result
 
 
-def _adaptive_history_reader(record: dict[str, Any]):
+def _adaptive_history_reader(
+    record: dict[str, Any],
+) -> Callable[[Mapping[str, Any]], dict[str, Any] | None] | None:
     if (
         "inference_admission_version" not in record
         or record.get("iteration_policy_version") != ADAPTIVE_POLICY_VERSION

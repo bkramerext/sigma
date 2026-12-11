@@ -155,8 +155,17 @@ def _valid_projection(evidence: Mapping[str, Any]) -> bool:
                 return False
     if "context_optimization" in evidence and not valid_proof(evidence["context_optimization"]):
         return False
-    if "adaptive_history" in evidence and not valid_adaptive_history(evidence["adaptive_history"]):
-        return False
+    if "adaptive_history" in evidence:
+        history = evidence["adaptive_history"]
+        if not valid_adaptive_history(history):
+            return False
+        # The detailed history and the preexisting compact observation must
+        # agree; never accept two conflicting versions of delivery facts.
+        if [
+            {key: row[key] for key in _RETRIEVAL_FIELDS if key in row}
+            for row in history["retrieval"]
+        ] != evidence["context_retrieval_outcomes"]:
+            return False
     status = evidence.get("guidance_receipt")
     if status == "accepted_response_not_acknowledgment":
         identifier = evidence.get("guidance_id")

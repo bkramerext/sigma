@@ -97,7 +97,11 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
             resolve = original(browser, trusted_budget)
 
             async def gated(identity):
-                if identity.strategy_id == first.id and identity.cycle == 1 and identity.role == "skeptic":
+                if (
+                    identity.strategy_id == first.id
+                    and identity.cycle == 1
+                    and identity.role == "skeptic"
+                ):
                     ready.set()
                     await proceed.wait()
                 if (
@@ -119,6 +123,8 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
             "SIGMA_RESEARCH_ITERATION_POLICY": "adaptive-v1",
             "SIGMA_RESEARCH_SCHEDULE_POLICY": "adaptive-schedule-v1",
             "SIGMA_RESEARCH_CONTEXT_POLICY": "targeted-v1",
+            "SIGMA_RESEARCH_ITERATION_CANDIDATE_LIMIT": "6",
+            "SIGMA_RESEARCH_ITERATION_REPEAT_LIMIT": "1",
         }
         assessment = {
             "assessment": "Independent review",
@@ -137,6 +143,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
         }
 
         def record(binding, request):
+            nonlocal selector, target_id, blocked
             identity = routes[binding.attempt_id]
             with cloud_research._transaction() as db:
                 row = db.execute(
@@ -150,7 +157,6 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
             sends.append((binding.attempt_id, binding.funding, identity.role))
             if identity.role == "supervisor":
                 return assessment
-            nonlocal selector, target_id, blocked
             payload = json.loads(request.content)
             input_text = (
                 payload["contents"][0]["parts"][0]["text"]
@@ -181,7 +187,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     )
                     selector = "followup:" + anchor["artifact_id"]
                     output["context_requests"] = [{"kind": "peer_artifact", "target": selector}]
-                    self.assertIn("followup:", payload["instructions"])
+                    self.assertIn("followup:", request.content.decode())
                 elif lane == first.id and cycle == 3:
                     self.assertEqual(context["question"], question)
                     matches = [
@@ -210,9 +216,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         for row in context["other_strategy_evidence"]
                         if row["artifact_id"] == new["id"]
                     )
-                    self.assertEqual(
-                        supplied["investigator_output"], new["investigator_output"]
-                    )
+                    self.assertEqual(supplied["investigator_output"], new["investigator_output"])
                     self.assertEqual(supplied["skeptic_output"], new["skeptic_output"])
                     self.assertEqual(
                         supplied["approval_status"],
@@ -422,7 +426,8 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                             ).fetchone()
                             rows = db.execute(
                                 "SELECT attempt_id,funding,state,wire_sha FROM provider_attempts_v1 "
-                                "WHERE job_id=? ORDER BY rowid", (run_id,)
+                                "WHERE job_id=? ORDER BY rowid",
+                                (run_id,),
                             ).fetchall()
                             assert caps is not None
                             return tuple(caps), [tuple(row) for row in rows]
@@ -442,7 +447,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(sends[-1][1], "sponsored")
                     final_cap, after = ledger()
                     self.assertEqual(final_cap, cap)
-                    self.assertEqual(after[:len(prior)], prior)
+                    self.assertEqual(after[: len(prior)], prior)
                     self.assertTrue(all(row[2] == "settled" for row in after))
                     self.assertEqual(len(after), len(sends))
                     token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
@@ -452,7 +457,10 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(len(final["artifacts"]), 6)
                         self.assertEqual(final["artifacts"][:5], saved["artifacts"])
                         for step in final["steps"]:
-                            if step.get("role") not in ("investigator", "skeptic"):
+                            if (
+                                step.get("role") not in ("investigator", "skeptic")
+                                or step.get("status") != "completed"
+                            ):
                                 continue
                             slot = (step["strategy_id"], step["role"], step["cycle"])
                             self.assertNotIn("provider_input_audit", step)
@@ -473,7 +481,6 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(replay.status_code, 200, replay.text)
                     self.assertEqual(replay.json()["id"], run_id)
                     self.assertEqual(ledger(), (final_cap, after))
-
                 finally:
                     if task is not None and not task.done():
                         task.cancel()

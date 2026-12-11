@@ -1701,6 +1701,11 @@ def _accepted_retrieval_rows(
         evidence = settled_reader(step)
         if evidence is None:
             return []
-        return evidence.get("adaptive_history", {}).get("retrieval", [])
+        return [
+            row
+            for row in evidence.get("adaptive_history", {}).get("retrieval", [])
+            if row.get("destination_role") == step.get("role")
+            and row.get("destination_cycle") == step.get("cycle")
+        ]
     supplied = _accepted_history_wire(record, step, decode_audit)
     return supplied.get("context_retrieval_results", []) if supplied is not None else []
