@@ -1490,11 +1490,7 @@ def _proposal_payload(
     config: dict[str, Any], context: str, *, infer_strategy: bool, suggestion_only: bool
 ) -> dict[str, Any]:
     schema = (
-        InferredStrategy
-        if infer_strategy
-        else StrategySuggestion
-        if suggestion_only
-        else Proposal
+        InferredStrategy if infer_strategy else StrategySuggestion if suggestion_only else Proposal
     ).model_json_schema()
     return {
         "model": config["model"],
