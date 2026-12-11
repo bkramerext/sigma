@@ -458,7 +458,7 @@ async def run(
                 evidence_refs = [
                     item["id"]
                     for item in package["sources"]
-                    if item["kind"] in {"project", "session"}
+                    if item["kind"] in {"project", "session", "artifact"}
                 ]
                 assert evidence_refs and any(ref.startswith("session:") for ref in evidence_refs)
                 plan = template.model_dump()
@@ -631,11 +631,52 @@ async def run(
                 assert copied_package["project_id"] == recipient_id
                 imported = rs._all(str(recipient))[0]
                 assert imported["source_session_id"] == operation
-                assert imported["artifacts"] == record["artifacts"]
+                # A copy deliberately changes the owning project/session IDs,
+                # including nested evidence links. Artifact IDs and scientific
+                # content themselves must survive intact.
+                substitutions = {
+                    view.project.id: recipient_id,
+                    operation: imported["id"],
+                }
+
+                def rebase_expected(value):
+                    if isinstance(value, str):
+                        for before, after in substitutions.items():
+                            value = value.replace(before, after)
+                    elif isinstance(value, list):
+                        return [rebase_expected(item) for item in value]
+                    elif isinstance(value, dict):
+                        return {
+                            rebase_expected(key): rebase_expected(item)
+                            for key, item in value.items()
+                        }
+                    return value
+
+                assert imported["id"] != operation
+                assert imported["artifacts"] == rebase_expected(record["artifacts"])
+                for original, received in zip(
+                    record["artifacts"], imported["artifacts"], strict=True
+                ):
+                    assert received["id"] == original["id"]
+                    assert received["project_id"] == recipient_id
+                    assert received["session_id"] == imported["id"]
+                    for field in ("claim_or_question", "method", "skeptic_response"):
+                        assert received[field] == original[field]
                 copied_sessions = [
                     item for item in copied_package["sources"] if item["kind"] == "session"
                 ]
                 assert any(item["id"] == f"session:{imported['id']}" for item in copied_sessions)
+                archived_artifacts = {
+                    item["id"]: item["data"]
+                    for item in copied_package["sources"]
+                    if item["kind"] == "artifact"
+                }
+                for artifact in imported["artifacts"]:
+                    archived = archived_artifacts[
+                        f"artifact:{imported['id']}:{artifact['id']}"
+                    ]
+                    assert archived["claim_or_question"] == artifact["claim_or_question"]
+                    assert archived["skeptic_response"] == artifact["skeptic_response"]
 
                 async def handle_recipient(request):
                     verify_wire(resumed, request)
