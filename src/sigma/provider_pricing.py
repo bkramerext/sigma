@@ -78,6 +78,7 @@ def _openai_tariff(prices: dict[str, float], input_bound: int) -> Tariff:
         output,
     )
 
+
 # Sources reviewed 2026-12-10:
 # https://cloud.google.com/model-garden/pricing (Gemini 3 / Standard / 3.5 Flash)
 # https://docs.cloud.google.com/gemini/platform/models/gemini/3-5-flash
