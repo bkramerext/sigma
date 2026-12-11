@@ -112,7 +112,9 @@ async def ensure_admitted_compilation(
                 return True
             text, digest = _semantic(record)
             if state == "completed":
-                valid = compiler.validate_result(stage, record["research_method_sources"]["sources"])
+                valid = compiler.validate_result(
+                    stage, record["research_method_sources"]["sources"]
+                )
                 if valid["guidance_sha256"] != stage.get("guidance_sha256"):
                     raise ProjectError("Saved reference compilation guidance changed.")
                 return True

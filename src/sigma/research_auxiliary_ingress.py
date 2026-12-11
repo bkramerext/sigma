@@ -124,9 +124,7 @@ async def dispatch_auxiliary(
         if binding.effective_openai_mode() == "chatgpt":
             payload["stream"] = True
             payload["input"] = [{"role": "user", "content": input_text}]
-        prepared = prepare_openai(
-            binding, payload, limits, personal_worker=route.personal_worker
-        )
+        prepared = prepare_openai(binding, payload, limits, personal_worker=route.personal_worker)
         raw = await dispatch_openai(
             prepared, limits=limits, authority=authority, on_observation=observe
         )
