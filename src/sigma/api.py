@@ -1662,7 +1662,7 @@ async def paper_score_view(paper_id: str, body: PaperScoreRequest, request: Requ
             body.expected_binding,
             body.expected_project_id,
             force=body.force,
-            **({"auxiliary": auxiliary} if auxiliary is not None else {}),
+            auxiliary=auxiliary,
         )
         papers.mark_scored_progress(body.path, paper_id)
         project_collaboration.note_artifact_author(body.path, "paper", paper_id)
@@ -1691,7 +1691,7 @@ async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Reque
             paper_id,
             body.expected_binding,
             body.expected_project_id,
-            **({"auxiliary": auxiliary} if auxiliary is not None else {}),
+            auxiliary=auxiliary,
         )
     except asyncio.CancelledError:
         if memory_guard.is_critical():
