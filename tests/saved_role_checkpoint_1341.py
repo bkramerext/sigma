@@ -18,6 +18,7 @@ from uuid import uuid4
 
 import httpx
 import httpx2
+from fastapi import FastAPI
 from papers_part1 import fast_package
 from research_sessions_part1 import investigation, provider_response, skeptic
 from test_inference_vertex_1337 import CAPABILITY
@@ -1246,180 +1247,272 @@ class RegisteredPaperAcceptance(SponsoredRouteTests):
         await self.select()
         path = self.view.path
         project_id = self.view.project.id
-        run_id, job_id = uuid4().hex, uuid4().hex
+        run_id = uuid4().hex
         project_collaboration.reserve_execution_run(
             path, "paper", run_id, 0, model="gpt-6.1-sol", thinking="high"
         )
-        # Seed only the auxiliary lifecycle entry: B4 owns the real start/finish
-        # registration. Selection, credential authority, fences, intent and
-        # settlement below are the landed server implementation.
-        with cloud_research._transaction() as db:
-            now = cloud_research._now()
-            db.execute(
-                "INSERT INTO jobs(session_id,workspace_id,project_id,idempotency_key,"
-                "status,created_at,updated_at,project_relpath,process_epoch,session_slot,job_kind)"
-                " VALUES(?,?,?,?,'running',?,?,?,?,0,'auxiliary')",
-                (
-                    job_id,
-                    "workspace",
-                    project_id,
-                    uuid4().hex,
-                    now,
-                    now,
-                    execution_locator(self.browser, path),
-                    cloud_research._PROCESS_EPOCH,
-                ),
-            )
         budget = ExecutionBudget(
             10, 100000, Decimal("0.25"), "metered", Limits(30, 100000, 100000, 1000)
         )
-        resolve = self.registration.paper_resolver(
+        async with self.registration.paper_lifecycle(
             self.browser,
             project_id=project_id,
             project_path=path,
             run_id=run_id,
-            job_id=job_id,
             budget=budget,
-        )
-        select = self.registration.paper_selection(self.browser)
-        selection = await select(project_id, path)
-        assert selection.connection_id == self.connection
-        with cloud_research._transaction() as db:
-            assert db.execute("SELECT COUNT(*) FROM calls").fetchone()[0] == 0
+        ) as resolve:
+            with cloud_research._transaction() as db:
+                marker = db.execute(
+                    "SELECT * FROM admitted_auxiliary_jobs_v1 WHERE operation_id=?",
+                    (run_id,),
+                ).fetchone()
+                assert marker is not None
+                assert marker["owner"] == self.owner and marker["project_id"] == project_id
+                assert marker["workspace_id"] == "workspace" and marker["kind"] == "paper"
+                job_id = marker["job_id"]
+                assert db.execute(
+                    "SELECT status FROM jobs WHERE session_id=?", (job_id,)
+                ).fetchone()[0] == "running"
+            select = self.registration.paper_selection(self.browser)
+            selection = await select(project_id, path)
+            assert selection.connection_id == self.connection
+            with cloud_research._transaction() as db:
+                assert db.execute("SELECT COUNT(*) FROM calls").fetchone()[0] == 0
 
-        bindings: list[InferenceBinding] = []
-        physical: list[str] = []
+            bindings: list[InferenceBinding] = []
+            physical: list[str] = []
 
-        async def route(candidate_id, candidate_path, schema):
-            registered = await resolve(candidate_id, candidate_path, schema)
-            binding = registered.binding
-            bindings.append(binding)
-            assert binding.operation_id == run_id and binding.project == project_id
-            assert binding.owner == self.owner and binding.connection_id == self.connection
-            assert (binding.family, binding.kind, binding.funding) == (
-                "openai",
-                "chatgpt_sponsored",
-                "sponsored",
-            )
-            assert (binding.model, binding.effort) == ("gpt-6.1-sol", "high")
+            async def route(candidate_id, candidate_path, schema):
+                registered = await resolve(candidate_id, candidate_path, schema)
+                binding = registered.binding
+                bindings.append(binding)
+                assert binding.operation_id == run_id and binding.project == project_id
+                assert binding.owner == self.owner and binding.connection_id == self.connection
+                assert (binding.family, binding.kind, binding.funding) == (
+                    "openai",
+                    "chatgpt_sponsored",
+                    "sponsored",
+                )
+                assert (binding.model, binding.effort) == ("gpt-6.1-sol", "high")
 
-            async def handle(request):
-                with cloud_research._transaction() as db:
-                    detail = db.execute(
-                        "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?",
-                        (binding.attempt_id,),
-                    ).fetchone()
-                    call = db.execute(
-                        "SELECT * FROM calls WHERE call_id=?", (binding.attempt_id,)
-                    ).fetchone()
-                    assert detail is not None and call is not None
-                    assert detail["state"] == "intent" and call["status"] == "reserved"
-                    assert call["session_id"] == job_id and call["workspace_id"] == "workspace"
-                    assert detail["wire_sha"] == hashlib.sha256(request.content).hexdigest()
-                    assert detail["wire_bytes"] == len(request.content)
-                    assert detail["workspace_id"] == "workspace"
-                    assert detail["job_id"] == job_id and detail["operation_id"] == run_id
-                    for field in ("family", "kind", "funding", "model", "effort"):
-                        assert detail[field] == getattr(binding, field)
-                    evidence = db.execute(
-                        "SELECT binding_json FROM provider_binding_evidence_v1 WHERE attempt_id=?",
-                        (binding.attempt_id,),
-                    ).fetchone()
-                    assert evidence is not None
-                    assert json.loads(evidence["binding_json"])["owner"] == self.owner
-                token = "fixture-provider-key-123456789"
-                assert request.headers["Authorization"] == f"Bearer {token}"
-                assert token.encode() not in request.content
-                physical.append(binding.attempt_id)
-                return httpx.Response(
-                    200,
-                    json={
-                        "model": binding.model,
-                        "status": "completed",
-                        "output": [
-                            {
-                                "type": "message",
-                                "content": [
-                                    {
-                                        "type": "output_text",
-                                        "text": json.dumps(
-                                            {"paragraphs": ["Accepted section."], "examples": []}
-                                        ),
-                                    }
-                                ],
-                            }
-                        ],
-                        "usage": {
-                            "input_tokens": 100,
-                            "output_tokens": 50,
-                            "input_tokens_details": {"cached_tokens": 0},
-                            "output_tokens_details": {"reasoning_tokens": 0},
+                async def handle(request):
+                    with cloud_research._transaction() as db:
+                        detail = db.execute(
+                            "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?",
+                            (binding.attempt_id,),
+                        ).fetchone()
+                        call = db.execute(
+                            "SELECT * FROM calls WHERE call_id=?", (binding.attempt_id,)
+                        ).fetchone()
+                        assert detail is not None and call is not None
+                        assert detail["state"] == "intent" and call["status"] == "reserved"
+                        assert call["session_id"] == job_id and call["workspace_id"] == "workspace"
+                        assert detail["wire_sha"] == hashlib.sha256(request.content).hexdigest()
+                        assert detail["wire_bytes"] == len(request.content)
+                        assert detail["workspace_id"] == "workspace"
+                        assert detail["job_id"] == job_id and detail["operation_id"] == run_id
+                        for field in ("family", "kind", "funding", "model", "effort"):
+                            assert detail[field] == getattr(binding, field)
+                        evidence = db.execute(
+                            "SELECT binding_json FROM provider_binding_evidence_v1 WHERE attempt_id=?",
+                            (binding.attempt_id,),
+                        ).fetchone()
+                        assert evidence is not None
+                        assert json.loads(evidence["binding_json"])["owner"] == self.owner
+                    token = "fixture-provider-key-123456789"
+                    assert request.headers["Authorization"] == f"Bearer {token}"
+                    assert token.encode() not in request.content
+                    physical.append(binding.attempt_id)
+                    return httpx.Response(
+                        200,
+                        json={
+                            "model": binding.model,
+                            "status": "completed",
+                            "output": [
+                                {
+                                    "type": "message",
+                                    "content": [
+                                        {
+                                            "type": "output_text",
+                                            "text": json.dumps(
+                                                {"paragraphs": ["Accepted section."], "examples": []}
+                                            ),
+                                        }
+                                    ],
+                                }
+                            ],
+                            "usage": {
+                                "input_tokens": 100,
+                                "output_tokens": 50,
+                                "input_tokens_details": {"cached_tokens": 0},
+                                "output_tokens_details": {"reasoning_tokens": 0},
+                            },
                         },
-                    },
-                )
+                    )
 
-            return replace(registered, openai_transport=httpx.MockTransport(handle))
+                return replace(registered, openai_transport=httpx.MockTransport(handle))
 
-        with paper_inference.use_route(route), paper_inference.use_selection(select):
-            for section in (1, 2):
-                usage: dict = {}
-                result, model = await papers._provider_structured(
-                    {"section": section},
-                    {},
-                    {},
-                    instructions="Write the requested section.",
-                    schema_name="sigma_fixture_registered_section",
-                    response_model=papers.LongSectionDraft,
-                    project_id=project_id,
-                    project_path_value=path,
-                    max_output_tokens=1000,
-                    usage_sink=usage,
-                )
-                assert isinstance(result, papers.LongSectionDraft)
-                assert result.paragraphs == ["Accepted section."]
-                binding = bindings[-1]
-                assert model == binding.model
-                assert (
-                    usage["accepted_attempt"]
-                    == paper_inference.PaperAttempt.from_binding(binding).metadata()
-                )
-                assert historical_binding(binding.attempt_id) == binding
-                with cloud_research._transaction() as db:
-                    detail = db.execute(
-                        "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?",
-                        (binding.attempt_id,),
-                    ).fetchone()
-                    assert detail is not None and detail["state"] == "settled"
-                    assert detail["conflict"] == 0
-                    assert detail["charged_units"] == 750000
-                    assert (detail["observed_input"], detail["observed_output"]) == (100, 50)
-                    receipts = db.execute(
-                        "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=?",
-                        (binding.attempt_id,),
-                    ).fetchall()
-                    assert len(receipts) == 1
-                    receipt = receipts[0]
-                    assert receipt["state"] == "terminal" and receipt["invalid"] == 0
-                    assert receipt["digest"] == detail["receipt_digest"]
-                    assert (receipt["input_tokens"], receipt["output_tokens"]) == (100, 50)
-                    call = db.execute(
-                        "SELECT * FROM calls WHERE call_id=?", (binding.attempt_id,)
-                    ).fetchone()
-                    assert call is not None and call["status"] == "usage_estimated"
-                    assert call["session_id"] == job_id and call["workspace_id"] == "workspace"
-                    assert call["amount_usd"] == 750000 / cloud_research.USD_UNITS
-                    assert call["token_reservation"] == 150
-                    assert (call["input_tokens"], call["output_tokens"]) == (100, 50)
-        assert physical == [binding.attempt_id for binding in bindings]
-        assert len(set(physical)) == 2
+            with paper_inference.use_route(route), paper_inference.use_selection(select):
+                for section in (1, 2):
+                    usage: dict = {}
+                    result, model = await papers._provider_structured(
+                        {"section": section},
+                        {},
+                        {},
+                        instructions="Write the requested section.",
+                        schema_name="sigma_fixture_registered_section",
+                        response_model=papers.LongSectionDraft,
+                        project_id=project_id,
+                        project_path_value=path,
+                        max_output_tokens=1000,
+                        usage_sink=usage,
+                    )
+                    assert isinstance(result, papers.LongSectionDraft)
+                    assert result.paragraphs == ["Accepted section."]
+                    binding = bindings[-1]
+                    assert model == binding.model
+                    assert (
+                        usage["accepted_attempt"]
+                        == paper_inference.PaperAttempt.from_binding(binding).metadata()
+                    )
+                    assert historical_binding(binding.attempt_id) == binding
+                    with cloud_research._transaction() as db:
+                        detail = db.execute(
+                            "SELECT * FROM provider_attempts_v1 WHERE attempt_id=?",
+                            (binding.attempt_id,),
+                        ).fetchone()
+                        assert detail is not None and detail["state"] == "settled"
+                        assert detail["conflict"] == 0
+                        assert detail["charged_units"] == 750000
+                        assert (detail["observed_input"], detail["observed_output"]) == (100, 50)
+                        receipts = db.execute(
+                            "SELECT * FROM provider_receipt_evidence_v1 WHERE attempt_id=?",
+                            (binding.attempt_id,),
+                        ).fetchall()
+                        assert len(receipts) == 1
+                        receipt = receipts[0]
+                        assert receipt["state"] == "terminal" and receipt["invalid"] == 0
+                        assert receipt["digest"] == detail["receipt_digest"]
+                        assert (receipt["input_tokens"], receipt["output_tokens"]) == (100, 50)
+                        call = db.execute(
+                            "SELECT * FROM calls WHERE call_id=?", (binding.attempt_id,)
+                        ).fetchone()
+                        assert call is not None and call["status"] == "usage_estimated"
+                        assert call["session_id"] == job_id and call["workspace_id"] == "workspace"
+                        assert call["amount_usd"] == 750000 / cloud_research.USD_UNITS
+                        assert call["token_reservation"] == 150
+                        assert (call["input_tokens"], call["output_tokens"]) == (100, 50)
+            assert physical == [binding.attempt_id for binding in bindings]
+            assert len(set(physical)) == 2
+            with cloud_research._transaction() as db:
+                for table in (
+                    "provider_attempts_v1",
+                    "provider_binding_evidence_v1",
+                    "provider_receipt_evidence_v1",
+                    "calls",
+                ):
+                    assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 2
         with cloud_research._transaction() as db:
-            for table in (
-                "provider_attempts_v1",
-                "provider_binding_evidence_v1",
-                "provider_receipt_evidence_v1",
-                "calls",
-            ):
-                assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 2
+            assert db.execute(
+                "SELECT status FROM jobs WHERE session_id=?", (job_id,)
+            ).fetchone()[0] == "terminal"
+
+
+
+class RegisteredProviderBoundaryTests(SponsoredRouteTests):
+    async def test_explicit_unavailable_history_never_falls_back_to_sponsor(self):
+        old_route = await self.select()
+        old_lease = await old_route.authority.resolve(old_route.binding)
+        app = FastAPI()
+        app.include_router(self.registration.router())
+        budget = ExecutionBudget(4, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
+        research = self.registration.research_resolver(self.browser, budget)
+        paper = self.registration.paper_selection(self.browser)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost:9999"
+        ) as client:
+            with patch.object(cloud_auth, "_raw_session", return_value=self.raw):
+                historical: tuple[tuple[Literal["gemini", "chatgpt"], str], ...] = (
+                    ("gemini", "formerly-authorized-gemini"),
+                    ("chatgpt", "formerly-authorized-personal"),
+                )
+                for kind, historical_id in historical:
+                    before = (await client.get("/api/ai/providers")).json()
+                    # Seed a historical settings receipt, not current catalog or
+                    # credential authority. Every subsequent read and route
+                    # uses real registration with current account inventory.
+                    saved = self.store.mutate(
+                        self.owner,
+                        self.browser.generation,
+                        str(uuid4()),
+                        action="select",
+                        expected_revision=before["revision"],
+                        connection_id=historical_id,
+                        verified_connections={historical_id: kind},
+                    )
+                    self.assertEqual(saved["status"], "applied")
+                    response = await client.get("/api/ai/providers")
+                    self.assertEqual(response.status_code, 200)
+                    inventory = response.json()
+                    self.assertEqual(inventory["requested_connection_id"], historical_id)
+                    self.assertIsNone(inventory["effective_connection_id"])
+                    self.assertEqual(
+                        inventory["unavailable_reason"], "explicit_connection_unavailable"
+                    )
+                    self.assertIn(
+                        self.connection,
+                        [
+                            row["connection_id"]
+                            for row in inventory["connections"]
+                            if row["availability"] == "available"
+                        ],
+                    )
+                    identity = scheduler.RoleIdentity(
+                        self.view.path,
+                        self.view.project.id,
+                        self.run_id,
+                        "strategy",
+                        "investigator",
+                        1,
+                        uuid4().hex,
+                    )
+                    with self.assertRaisesRegex(
+                        ValueError, "Select an authorized provider connection"
+                    ):
+                        await research(identity)
+                    with self.assertRaisesRegex(
+                        ValueError, "Select an authorized provider connection"
+                    ):
+                        await paper(self.view.project.id, self.view.path)
+                    with self.assertRaisesRegex(
+                        projects.ProjectError, "Saved provider selection changed"
+                    ):
+                        await old_route.authority.before_dispatch(
+                            self.wire(old_route.binding), old_lease, "stale-selection"
+                        )
+                    with cloud_research._transaction() as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+                    # An explicit user decision is required to switch payer.
+                    response = await client.post(
+                        "/api/ai/providers/select",
+                        json={
+                            "operation_id": str(uuid4()),
+                            "expected_revision": inventory["revision"],
+                            "connection_id": self.connection,
+                        },
+                        headers={"Origin": "http://localhost:9999"},
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json()["status"], "applied")
+                    selected = await paper(self.view.project.id, self.view.path)
+                    self.assertEqual(selected.connection_id, self.connection)
+                    fresh = await research(identity)
+                    self.assertEqual(fresh.binding.connection_id, self.connection)
+                    self.assertEqual(fresh.binding.funding, "sponsored")
+                    self.assertEqual(fresh.binding.attempt_id, identity.attempt_id)
+                    with cloud_research._transaction() as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
 
 
 async def _denied(resolve, binding) -> bool:
@@ -1439,6 +1532,9 @@ if __name__ == "__main__":
         [
             RegisteredResearchAcceptance(
                 "test_registered_funded_portfolio_accepts_and_settles_roles"
+            ),
+            RegisteredProviderBoundaryTests(
+                "test_explicit_unavailable_history_never_falls_back_to_sponsor"
             ),
             RegisteredPaperAcceptance(
                 "test_registered_paper_attempts_have_durable_distinct_receipts"
