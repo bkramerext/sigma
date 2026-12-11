@@ -25536,10 +25536,11 @@ async def _worker(session_id: str, path: str) -> None:
         initial = _read(path, session_id)
         admitted_session = "inference_admission_version" in initial
         if admitted_session:
-            from sigma.research_role_scheduler import require_admitted_session
+            from sigma.research_role_scheduler import claim_funded_execution, require_admitted_session
 
             require_admitted_session(initial, path)
-            await _portfolio_worker(session_id, path)
+            if await claim_funded_execution(path, session_id):
+                await _portfolio_worker(session_id, path)
             return
         rq_bounded_admission.validate_execution_record(initial, path)
         log.info(
@@ -26256,7 +26257,15 @@ async def _worker(session_id: str, path: str) -> None:
                     )
             except (OSError, ProjectError, ValueError, KeyError, TypeError) as exc:
                 log.warning("session.progress_email_skipped error_type=%s", type(exc).__name__)
-        if not admitted_session and cloud_research.billing_enabled():
+        if admitted_session:
+            from sigma.research_role_scheduler import finish_funded_execution
+
+            try:
+                await finish_funded_execution(path, session_id)
+            except (ProjectError, cloud_research.CloudResearchUnavailable, OSError):
+                # Retain the durable hold if settlement cannot be established.
+                log.warning("session.funded_release_failed session_id=%s", session_id)
+        elif cloud_research.billing_enabled():
             try:
                 current = _read(path, session_id)
                 cloud_research.release_job(
