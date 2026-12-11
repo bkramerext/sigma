@@ -1891,6 +1891,22 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
         resume_stopped = bool(
             previous and previous.get("status") in {"cancelled", "failed", "interrupted", "stopped"}
         )
+        if registered is not None and existing is not None and resume_stopped:
+            from sigma.provider_auxiliary_jobs import validate_paper_continuation_budget
+            from sigma.provider_project_fence import execution_locator
+
+            _, browser = registered
+            assert registered_budget is not None
+            try:
+                validate_paper_continuation_budget(
+                    browser,
+                    body.expected_project_id,
+                    execution_locator(browser, body.path),
+                    run_id,
+                    budget=registered_budget.auxiliary_budget(),
+                )
+            except ProjectError as exc:
+                raise HTTPException(409, "Paper continuation requires reconciliation.") from exc
         reservation = await run_in_threadpool(
             project_collaboration.reserve_execution_run,
             body.path,
