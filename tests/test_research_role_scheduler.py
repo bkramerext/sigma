@@ -313,6 +313,66 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             await scheduler.run_admitted_portfolio(path, session_id, resolve)
         self.assertEqual(len(physical), 4)
 
+    async def test_saved_intent_denies_stop_at_durable_claim_boundary(self):
+        path, session_id = await self._start_fixture()
+        authority = AsyncMock()
+        identities = []
+
+        async def resolve(identity):
+            identities.append(identity)
+            binding = InferenceBinding(
+                owner="fixture-owner",
+                project=identity.project_id,
+                operation_id=identity.session_id,
+                attempt_id=identity.attempt_id,
+                connection_id="fixture-connection",
+                family="openai",
+                kind="api_key",
+                funding="api_key",
+                inference_principal="fixture-account",
+                billing_project=None,
+                location=None,
+                authorization_generation="fixture-generation",
+                model="gpt-6.1-sol",
+                effort="high",
+            )
+            authority.resolve.return_value = CredentialLease(
+                binding, {"mode": "api_key", "status": "connected", "token": "fixture-secret"}
+            )
+
+            async def claim(wire, _lease, _claim_id):
+                # Simulate B4's project fence after the scheduler precheck.
+                from sigma.projects import project_write_lock
+
+                with project_write_lock(path):
+                    scheduler.require_saved_role_intent(identity, wire.binding)
+                    saved = rs._read(path, session_id)
+                    saved["status"] = "stopped"
+                    saved["stopped_at"] = rs._now()
+                    rs._save(path, saved)
+                with self.assertRaisesRegex(ProjectError, "before durable intent"):
+                    scheduler.require_saved_role_intent(identity, wire.binding)
+                raise ProjectError("Research attempt changed before durable intent.")
+
+            authority.before_dispatch.side_effect = claim
+            return ingress.ResearchRoleRoute(
+                binding, authority, Limits(30, 500_000, 1_000_000, 4000)
+            )
+
+        async def fixture(prepared, **kwargs):
+            async def handler(_request):
+                raise AssertionError("Stopped attempt must never reach transport")
+
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+
+        with patch.object(ingress, "dispatch_openai", side_effect=fixture):
+            await scheduler.run_admitted_portfolio(path, session_id, resolve)
+        record = rs._read(path, session_id)
+        self.assertEqual(record["status"], "stopped")
+        self.assertEqual(len(identities), 1)
+        self.assertEqual(record["artifacts"], [])
+        authority.before_dispatch.assert_awaited_once()
+
     async def test_stop_cancels_claim_without_accepting_or_replaying(self):
         path, session_id = await self._start_fixture()
         authority = AsyncMock()
