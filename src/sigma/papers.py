@@ -16814,6 +16814,58 @@ async def _paper_generation_preflight(
     return auth, await configuration(view=view, context=auth)
 
 
+def _generation_provider_summary(
+    initial_auth: Mapping[str, Any],
+    config: Mapping[str, Any],
+    model: str,
+    work: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Describe one coherent selection or accepted attempt; receipts show mixed execution."""
+    summary = {
+        "provider": initial_auth.get("family", "openai"),
+        "mode": initial_auth["mode"],
+        "model": model,
+        "reasoning_effort": config["reasoning_effort"],
+    }
+    if initial_auth["mode"] == "admitted":
+        author = work.get("one_shot_attempt") or work.get("plan_attempt")
+        if paper_inference.valid_attempt_metadata(author):
+            summary.update(
+                provider=author["provider"],
+                model=author["model"],
+                reasoning_effort=author["effort"],
+                provider_summary_scope="accepted_authoring_attempt",
+            )
+        else:
+            summary.update(model=config["model"], provider_summary_scope="initial_selection")
+    return summary
+
+
+def _update_proofreading_provider_summary(
+    generation: dict[str, Any],
+    initial_auth: Mapping[str, Any],
+    config: Mapping[str, Any],
+    work: Mapping[str, Any],
+) -> None:
+    if initial_auth["mode"] != "admitted":
+        generation["model"] = work.get("model", config["model"])
+        generation["reasoning_effort"] = work.get(
+            "reasoning_effort", config["reasoning_effort"]
+        )
+    elif completed := work.get("proofreading_completed_attempts"):
+        last = completed[max(completed, key=int)]
+        generation["proofreading"].update(
+            provider=last["provider"], model=last["model"], reasoning_effort=last["effort"]
+        )
+
+
+async def _automatic_score_binding(
+    project_id: str, path: str, initial_auth: Mapping[str, Any]
+) -> str:
+    selected = await paper_inference.selected_preflight(project_id, path)
+    return str(selected[0]["identity"] if selected else initial_auth["identity"])
+
+
 async def _generate_impl(
     path: str,
     expected_binding: str | None = None,
@@ -17545,9 +17597,8 @@ async def _generate_impl(
                         raise ProjectError("Automatic scoring requires an AI connection")
 
                     async def score() -> Any:
-                        selected = await paper_inference.selected_preflight(view.project.id, path)
-                        score_binding = (
-                            selected[0]["identity"] if selected else initial_auth["identity"]
+                        score_binding = await _automatic_score_binding(
+                            view.project.id, path, initial_auth
                         )
                         return await paper_scores.score_paper(
                             path,
@@ -18260,22 +18311,6 @@ async def _generate_impl(
             passage_aware=work["paper_render_revision"] >= 6,
             conventional=work["paper_render_revision"] >= 14,
         )
-        # A summary tuple must describe one coherent selection or accepted authoring
-        # attempt. Mixed-provider execution is represented by per-attempt receipts.
-        summary_provider = initial_auth.get("family", "openai")
-        summary_model = model
-        summary_effort = config["reasoning_effort"]
-        summary_scope = None
-        if initial_auth["mode"] == "admitted":
-            author = work.get("one_shot_attempt") or work.get("plan_attempt")
-            if paper_inference.valid_attempt_metadata(author):
-                summary_provider = author["provider"]
-                summary_model = author["model"]
-                summary_effort = author["effort"]
-                summary_scope = "accepted_authoring_attempt"
-            else:
-                summary_model = config["model"]
-                summary_scope = "initial_selection"
         record = {
             "schema_version": 1,
             "paper_id": identifier,
@@ -18296,11 +18331,7 @@ async def _generate_impl(
             "editorial_overlap_warnings": editorial_overlap_warnings,
             "author_review_warnings": draft.validation_warnings,
             "generation": {
-                "provider": summary_provider,
-                "mode": initial_auth["mode"],
-                "model": summary_model,
-                "reasoning_effort": summary_effort,
-                **({"provider_summary_scope": summary_scope} if summary_scope else {}),
+                **_generation_provider_summary(initial_auth, config, model, work),
                 "max_output_tokens_per_call": 12000 if initial_auth["mode"] == "api_key" else None,
                 "max_response_bytes": MAX_RESPONSE_BYTES,
                 "call_limit": (
@@ -18708,16 +18739,9 @@ async def _generate_impl(
                 "model": work.get("model", config["model"]),
                 "reasoning_effort": work.get("reasoning_effort", config["reasoning_effort"]),
             }
-            if initial_auth["mode"] != "admitted":
-                record["generation"]["model"] = work.get("model", config["model"])
-                record["generation"]["reasoning_effort"] = work.get(
-                    "reasoning_effort", config["reasoning_effort"]
-                )
-            elif completed := work.get("proofreading_completed_attempts"):
-                last = completed[max(completed, key=int)]
-                record["generation"]["proofreading"].update(
-                    provider=last["provider"], model=last["model"], reasoning_effort=last["effort"]
-                )
+            _update_proofreading_provider_summary(
+                record["generation"], initial_auth, config, work
+            )
             record["generation"]["model_change_history"] = list(
                 work.get("model_change_history", [])
             )
