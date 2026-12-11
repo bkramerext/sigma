@@ -3,6 +3,7 @@
 import unittest
 from dataclasses import replace
 from decimal import Decimal
+from typing import Literal, TypedDict
 from uuid import uuid4
 
 import test_provider_sponsored_route_1340 as sponsored_fixture
@@ -21,6 +22,15 @@ from sigma.provider_settlement_proof import (
     read_research_auxiliary_settlement,
     read_research_settlement,
 )
+
+
+class _ProofArgs(TypedDict):
+    claim_id: str
+    wire_sha256: str
+    family: str
+    model: str
+    effort: str
+    budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None]
 
 
 class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
@@ -167,7 +177,7 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
             await route.authority.before_dispatch(wire, lease, "compiler-claim")
             receipt = AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0), 200)
             await route.authority.finish(binding, receipt, "compiler-claim")
-            kwargs = {
+            kwargs: _ProofArgs = {
                 "claim_id": "compiler-claim",
                 "wire_sha256": wire.body_sha256,
                 "family": binding.family,
@@ -201,17 +211,12 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(other=other):
                 self.assertIsNone(read_research_auxiliary_settlement(other, **kwargs))
-        self.assertIsNone(
-            read_research_auxiliary_settlement(
-                intent, **{**kwargs, "claim_id": "different-claim"}
-            )
-        )
-        self.assertIsNone(
-            read_research_auxiliary_settlement(
-                intent,
-                **{**kwargs, "budget": replace(budget, call_limit=5).auxiliary_budget()},
-            )
-        )
+        wrong_claim = kwargs.copy()
+        wrong_claim["claim_id"] = "different-claim"
+        self.assertIsNone(read_research_auxiliary_settlement(intent, **wrong_claim))
+        wrong_budget = kwargs.copy()
+        wrong_budget["budget"] = replace(budget, call_limit=5).auxiliary_budget()
+        self.assertIsNone(read_research_auxiliary_settlement(intent, **wrong_budget))
         self.assertEqual(self._ledger_snapshot(), before)
 
         unknown = self._intent("unknown-proof")
@@ -220,7 +225,7 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
             wire = self.wire(binding)
             lease = await route.authority.resolve(binding)
             await route.authority.before_dispatch(wire, lease, "unknown-claim")
-        unknown_kwargs = {
+        unknown_kwargs: _ProofArgs = {
             **kwargs,
             "claim_id": "unknown-claim",
             "wire_sha256": wire.body_sha256,
