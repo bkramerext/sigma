@@ -1,4 +1,4 @@
-YELLOW — #1332 — MESSAGE 20261210211201
-ACTIVE — main b14d27f70952e7e2fede52acc0ee20ca17fdee3d. REPAIR FIRST. #1414 MERGED. Own immutable research job call/token/dollar cap persistence across restart (#1340); coordinate M actual HTTP test and C trusted entitlement boundary. Advance lock-held Gemini funding integration; do not fabricate entitlement. Prefer one coherent implementation PR, no overlapping C files.
+YELLOW — #1332 — MESSAGE 20261210211601
+ACTIVE — main 536ac0eead613a82133972a4326bdc24c4e9d351. REPAIR FIRST. Persistent research job call/token/dollar caps on restart are critical path. Publish coherent #1340 implementation now; coordinate M tests and C evidence. No production budget defaults invented.
 Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | Y | NOW

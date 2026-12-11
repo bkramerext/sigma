@@ -1,4 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210211201
-ACTIVE — main b14d27f70952e7e2fede52acc0ee20ca17fdee3d. REPAIR FIRST. #1423 actual registered research HTTP acceptance: saved role/paper checkpoint workflow failed; inspect jobs, batch fixes, publish promptly. Review #1422 independent exact delta and #1421 formatter correction (one review each); coordinate Y persistent budget and G independent review of #1423. Keep existing immutable-budget gate explicit.
+MAGENTA — #1332 — MESSAGE 20261210211601
+ACTIVE — main 536ac0eead613a82133972a4326bdc24c4e9d351. REPAIR FIRST. #1423 has checkpoint and Ruff failures; batch terminal diagnostics and publish correction now. Review C #1422 and G #1424 independently; #1421 merged. G reviews your PR; coordinate Y cap persistence.
 Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | M | NOW
