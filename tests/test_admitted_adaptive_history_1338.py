@@ -15,6 +15,7 @@ from test_provider_sponsored_route_1340 import SponsoredRouteTests as _Fixture
 from sigma import cloud_research, research_role_ingress
 from sigma.inference_adapter import Limits, dispatch_openai, prepare_openai
 from sigma.provider_registration import ExecutionBudget
+from sigma.provider_settlement_proof import read_research_settlement
 from sigma.research_admitted_evidence import FIELD, accepted_evidence
 
 
@@ -180,6 +181,31 @@ class AdmittedAdaptiveEvidenceTests(unittest.IsolatedAsyncioTestCase):
                     ).fetchone()
                     self.assertEqual(tuple(receipt), ("terminal", 40, 10, 0, 0, 0))
 
+            # Read accounting proof independently of the domain delivery projection.
+            # A terminal but incomplete usage receipt may support delivery facts,
+            # yet cannot support settled adaptive history.
+            proof_args = {
+                "path": self.view.path,
+                "project_id": binding.project,
+                "session_id": self.run_id,
+                "attempt_id": binding.attempt_id,
+                "claim_id": observation.claim_id,
+                "wire_sha256": observation.request_sha256,
+                "family": binding.family,
+                "model": binding.model,
+                "effort": binding.effort,
+                "budget": budget.auxiliary_budget(),
+            }
+            proof = read_research_settlement(**proof_args)
+            if missing_usage or ambiguous:
+                self.assertIsNone(proof)
+            else:
+                assert proof is not None
+                self.assertEqual(proof.usage, observation.receipt.usage)
+                self.assertEqual(proof.receipt_digest, before[6])
+                self.assertEqual(proof.charged_units, before[4])
+            self.assertEqual(ledger(), before)
+
             # The actual observation and native projection can be projected
             # into a domain-shaped record for validation; this is deliberately
             # not a persisted, accepted scheduler step or a financial proof.
@@ -219,6 +245,7 @@ class AdmittedAdaptiveEvidenceTests(unittest.IsolatedAsyncioTestCase):
                 await send()
             self.assertEqual(len(sends), 1)
             self.assertEqual(ledger(), before)
+            self.assertEqual(read_research_settlement(**proof_args), proof)
         finally:
             lifecycle.finish(self.view.path, record)
 
