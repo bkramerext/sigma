@@ -104,6 +104,11 @@ def require_admitted_session(record: dict[str, Any], path: str) -> _Execution:
     ):
         raise ProjectError("Fresh admitted research execution authority is required.")
     validate_admitted_configuration(record, path)
+    if (
+        record.get("iteration_policy_version") == rs.ADAPTIVE_POLICY_VERSION
+        and execution.lifecycle is None
+    ):
+        raise ProjectError("Adaptive research requires a trusted funded lifecycle.")
     return execution
 
 
@@ -159,8 +164,10 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
         or context_version not in {None, 1, 2, 3}
         or (context_version != 3 and contract is not None)
         or (context_version == 3 and contract not in {CONTRACT_VERSION, LEGACY_VERSION})
-        or record.get("iteration_policy_version", LEGACY_VERSION) != LEGACY_VERSION
-        or record.get("adaptive_schedule_version") is not None
+        or record.get("iteration_policy_version", LEGACY_VERSION)
+        not in {LEGACY_VERSION, rs.ADAPTIVE_POLICY_VERSION}
+        or record.get("adaptive_schedule_version") not in {None, rs.ADAPTIVE_SCHEDULE_VERSION}
+        or record.get("verification_dependency_version") is not None
         or record.get("hard_budget_ledger") is not None
         or record.get("cloud_sponsored") is True
         or record.get("maximum_estimated_cost_usd") is not None
@@ -173,6 +180,24 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
     ):
         raise ProjectError("This research configuration requires its existing execution path.")
     ingress.frozen_optimization_config(record)
+    adaptive = record.get("iteration_policy_version") == rs.ADAPTIVE_POLICY_VERSION
+    if adaptive:
+        from sigma.research_adaptive_iteration import AdaptivePolicy
+
+        config = record.get("iteration_policy_config")
+        if (
+            context_version != 3
+            or contract != CONTRACT_VERSION
+            or not isinstance(config, dict)
+            or set(config) != {"candidate_limit", "repeat_limit", "repeat_matching"}
+        ):
+            raise ProjectError("Invalid registered adaptive research policy.")
+        try:
+            AdaptivePolicy(**config)
+        except (TypeError, ValueError) as exc:
+            raise ProjectError("Invalid registered adaptive research policy.") from exc
+    elif record.get("adaptive_schedule_version") is not None:
+        raise ProjectError("Adaptive scheduling requires the registered adaptive policy.")
     if context_version == 3:
         if record.get("scheduler_version") != 2 or (
             record.get("uploaded_project_evidence")
@@ -535,7 +560,10 @@ async def prepare_admitted_resume(
             # any checkpoint mutation, including presence and deadline adjustments.
             if lifecycle is not None:
                 lifecycle.validate_resume_budget(path, record)
-            elif rs.cloud_research.billing_enabled():
+            elif (
+                rs.cloud_research.billing_enabled()
+                or record.get("iteration_policy_version") == rs.ADAPTIVE_POLICY_VERSION
+            ):
                 raise ProjectError("Funded research requires fresh budget validation.")
             presence_changed = browser_presence_required and not record.get(
                 "browser_presence_required"

@@ -12025,10 +12025,22 @@ async def _call(
     return result
 
 
+def _adaptive_history_reader(record: dict[str, Any]):
+    if (
+        "inference_admission_version" not in record
+        or record.get("iteration_policy_version") != ADAPTIVE_POLICY_VERSION
+    ):
+        return None
+    from sigma.research_role_scheduler import adaptive_settlement_reader
+
+    return adaptive_settlement_reader(record["project_path"], record)
+
+
 def _attach_requested_history(
     record: dict[str, Any], context: dict[str, Any], role: str, cycle: int
 ) -> None:
     """Resolve role requests against authorized, read-only project history."""
+    settled_reader = _adaptive_history_reader(record)
     unresolved_rechecks: list[str] = []
     requests = role_retrieval_requests(
         record,
@@ -12036,6 +12048,7 @@ def _attach_requested_history(
         cycle,
         decode_audit=_expand_role_input_audit,
         unresolved_rechecks=unresolved_rechecks,
+        settled_reader=settled_reader,
     )
     if unresolved_rechecks:
         context["context_manifest"]["historical_dependency_recheck"] = {
@@ -12100,7 +12113,7 @@ def _attach_requested_history(
         for request in requests
         if (
             binding := paired_investigator_binding(
-                record, request, decode_audit=_expand_role_input_audit
+                record, request, decode_audit=_expand_role_input_audit, settled_reader=settled_reader
             )
         )
         is not None
@@ -15425,6 +15438,14 @@ def _restore_requested_peers(
 ) -> None:
     """Require exact persisted origin-slot lineage and a matching current original."""
     lineage = peer_retrieval_lineage(record, strategy_id, peer_candidates)
+    admitted = "inference_admission_version" in record
+    settled_reader = _adaptive_history_reader(record)
+
+    def registered_history(step: dict[str, Any]) -> dict[str, Any] | None:
+        if settled_reader is None:
+            return None
+        evidence = settled_reader(step)
+        return evidence.get("adaptive_history") if evidence is not None else None
 
     def accepted_peer_wire(step: dict[str, Any]) -> dict[str, Any] | None:
         audit = step.get("provider_input_audit")
@@ -15483,8 +15504,13 @@ def _restore_requested_peers(
             or previous[anchor] != lineage.get(anchor)
             or not lineage[anchor].get("digest")
             or origin is None
-            or not isinstance(origin.get("provider_input_audit"), dict)
-            or origin["provider_input_audit"].get("status") != "provider_response_received"
+            or (
+                not admitted
+                and (
+                    not isinstance(origin.get("provider_input_audit"), dict)
+                    or origin["provider_input_audit"].get("status") != "provider_response_received"
+                )
+            )
             or not isinstance(origin.get("output"), dict)
             or {"kind": "peer_artifact", "target": result["target"]}
             not in origin["output"].get("context_requests", [])
@@ -15498,7 +15524,12 @@ def _restore_requested_peers(
             and step.get("cycle") == result["origin_cycle"]
             and step.get("status") == "completed"
         ]
-        if len(origin_slots) != 1 or accepted_peer_wire(origin) is None:
+        if len(origin_slots) != 1 or origin_slots[0] != origin:
+            return None
+        if admitted:
+            if registered_history(origin) is None:
+                return None
+        elif accepted_peer_wire(origin) is None:
             return None
         artifacts = record["artifacts"]
         targets = [
@@ -15586,8 +15617,25 @@ def _restore_requested_peers(
                         "objective_retracted",
                     )
                 )
-                or not isinstance(audit, dict)
+                or (not admitted and not isinstance(audit, dict))
             ):
+                continue
+            if admitted:
+                history = registered_history(step)
+                if history is None:
+                    continue
+                previous_target = history["peer_lineage"].get(target_id)
+                current_target = peer_retrieval_lineage(
+                    record, current["strategy_id"], [target]
+                ).get(target_id)
+                if (
+                    isinstance(previous_target, dict)
+                    and isinstance(current_target, dict)
+                    and current_target.get("digest")
+                    and previous_target == current_target
+                    and target_id in history["delivered_peer_ids"]
+                ):
+                    return identifier
                 continue
             supplied = accepted_peer_wire(step)
             if supplied is None:
@@ -15636,7 +15684,11 @@ def _restore_requested_peers(
         )
         audit = origin.get("provider_input_audit") if origin else None
         previous_lineage: dict[str, Any] = {}
-        if isinstance(audit, dict):
+        if admitted:
+            history = registered_history(origin) if origin is not None else None
+            if history is not None:
+                previous_lineage = history["peer_lineage"]
+        elif isinstance(audit, dict):
             decoded = dict(audit)
             decoded.pop("request_body", None)
             _expand_role_input_audit(decoded)
@@ -15688,6 +15740,7 @@ def _restore_requested_peers(
                 {**record, "strategy_id": strategy_id},
                 result,
                 decode_audit=_expand_role_input_audit,
+                settled_reader=settled_reader,
             )
             if (
                 paired is not None

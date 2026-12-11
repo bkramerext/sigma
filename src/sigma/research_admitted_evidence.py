@@ -355,7 +355,10 @@ def adaptive_history_projection(
         and row.get("strategy_id") == lineage[row["artifact_id"]]["strategy_id"]
         and row.get("source_session_id") == lineage[row["artifact_id"]]["session_id"]
         and row.get("evidence_availability") != "pointer_only_original_not_supplied"
-        and sum(item.get("artifact_id") == row["artifact_id"] for item in rows if isinstance(item, dict)) == 1
+        and sum(
+            item.get("artifact_id") == row["artifact_id"] for item in rows if isinstance(item, dict)
+        )
+        == 1
     }
     visible = delivered | {
         row["artifact_id"]
