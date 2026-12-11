@@ -82,24 +82,30 @@ def registered_auxiliary_settled(
         model=model,
         effort=effort,
     )
+    usage = observation.get("usage")
     return (
         proof is not None
+        and isinstance(usage, dict)
+        and all(type(value) is int for value in usage.values())
         and (proof.attempt_id, proof.claim_id, proof.wire_sha256)
         == (intent.attempt_id, claim_id, wire_sha256)
         and (proof.family, proof.model, proof.effort) == (family, model, effort)
-        and asdict(proof.usage) == observation.get("usage")
+        and asdict(proof.usage) == usage
     )
 
 
 async def ensure_registered_compilation(
     path: str, session_id: str, *, jobs: RegisteredAuxiliaryJobs
-) -> bool:
-    return await ensure_admitted_compilation(
+) -> str | None:
+    verified: list[str] = []
+    accepted = await ensure_admitted_compilation(
         path,
         session_id,
         route=jobs.auxiliary_route,
         settled=lambda intent, observation: registered_auxiliary_settled(jobs, intent, observation),
+        on_verified=verified.append,
     )
+    return verified[0] if accepted and len(verified) == 1 else None
 
 
 def _result_digest(result: dict[str, Any]) -> str:
@@ -180,6 +186,7 @@ async def ensure_admitted_compilation(
     *,
     route: AuxiliaryRoute,
     settled: SettlementReader,
+    on_verified: Callable[[str], None] | None = None,
 ) -> bool:
     """One registered compiler slot; uncertain delivery never retries automatically.
 
@@ -292,6 +299,8 @@ async def ensure_admitted_compilation(
                     or rs._stop_advisory_requested(latest, path)
                 ):
                     raise ProjectError("Saved reference compilation proof changed.")
+                if on_verified is not None:
+                    on_verified(_result_digest(latest["reference_compilation"]))
             return True
 
     def verify_checkpoint() -> None:
@@ -393,6 +402,8 @@ async def ensure_admitted_compilation(
                 saved["message"] = "Reference compilation requires explicit reconciliation."
             rs._refresh_token_accounting(saved)
             rs._save(path, saved)
+            if accepted and on_verified is not None:
+                on_verified(_result_digest(stage))
     if cancelled:
         raise asyncio.CancelledError
     return accepted
