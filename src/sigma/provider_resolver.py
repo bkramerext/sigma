@@ -8,6 +8,7 @@ held through intent commit. No selection from archived project history.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Literal
@@ -182,11 +183,30 @@ class RouteResolver:
                 job_kind="research" if execution.kind == "session" else "auxiliary",
             )
 
+        @contextmanager
+        def preference_fence():
+            try:
+                with self.store.dispatch_fence(
+                    binding.owner,
+                    binding.connection_id,
+                    selection.selection_revision,
+                    selection.preference_revision,
+                    binding.model,
+                    binding.effort,
+                ):
+                    yield
+            except ValueError as exc:
+                raise projects.ProjectError("Saved provider selection changed.") from exc
+
         authority: AttemptAuthority
         if binding.family == "vertex":
-            authority = GeminiAttemptAuthority(self.browser, policy, project_fence=project_fence)
+            authority = GeminiAttemptAuthority(
+                self.browser, policy, project_fence=project_fence, preference_fence=preference_fence
+            )
         else:
-            authority = OpenAIAttemptAuthority(self.browser, policy, project_fence=project_fence)
+            authority = OpenAIAttemptAuthority(
+                self.browser, policy, project_fence=project_fence, preference_fence=preference_fence
+            )
         return AdmittedRoute(binding, authority)
 
 
