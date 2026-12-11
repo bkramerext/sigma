@@ -283,6 +283,35 @@ class AdmissionTests(unittest.TestCase):
         self.assertIsNone(detail["charged_units"])
         self.assertEqual(projection["token_reservation"], 60)
 
+    def test_job_call_token_and_cost_caps_are_immutable(self):
+        reserve_intent(self.wire(), "first", self.policy)
+        finish_intent(self.binding, AttemptReceipt("unknown"), "first")
+        next_wire = self.wire(replace(self.binding, attempt_id="next"))
+        for changed in (
+            replace(self.policy, call_limit=11),
+            replace(self.policy, token_limit=1001),
+            replace(self.policy, cost_limit=Decimal(11)),
+            replace(self.policy, cost_scope="metered"),
+        ):
+            with self.subTest(changed=changed), self.assertRaisesRegex(
+                cloud_research.CloudResearchUnavailable, "Existing budget scope or ceiling"
+            ):
+                reserve_intent(next_wire, "next", changed)
+        with self.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
+        reserve_intent(next_wire, "next", self.policy)
+
+    def test_incomplete_legacy_cap_does_not_adopt_new_limits(self):
+        reserve_intent(self.wire(), "first", self.policy)
+        with self.transaction() as db:
+            db.execute("UPDATE provider_job_caps_v1 SET call_limit=NULL,token_limit=NULL")
+        with self.assertRaisesRegex(
+            cloud_research.CloudResearchUnavailable, "Existing budget scope or ceiling"
+        ):
+            reserve_intent(
+                self.wire(replace(self.binding, attempt_id="next")), "next", self.policy
+            )
+
     def test_wrong_owner_wire_and_unknown_tariff_fail_closed(self):
         for wire, policy in (
             (self.wire(replace(self.binding, owner="other")), self.policy),
