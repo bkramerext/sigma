@@ -144,7 +144,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             )
 
         @contextmanager
-        def stop_before_lock(project_path):
+        def stop_before_lock(project_path, **kwargs):
             nonlocal stopped
             if resolved and not stopped:
                 # Model a competing process winning the actual project lock
@@ -156,7 +156,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                         branch["status"] = "stopped"
                     rs._save(project_path, record)
                 stopped = True
-            with real_lock(project_path):
+            with real_lock(project_path, **kwargs):
                 yield
 
         with (
@@ -387,9 +387,9 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             transaction = shared._current_write_transaction()
             assert transaction is not None
             observed.append(
-                transaction[1].execute(
-                    "SELECT revision FROM shared_projects WHERE path=?", (path,)
-                ).fetchone()[0]
+                transaction[1]
+                .execute("SELECT revision FROM shared_projects WHERE path=?", (path,))
+                .fetchone()[0]
             )
             if len(observed) == 2:
                 two_deferrals.set()
@@ -418,9 +418,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             with shared.bind_lease(path, lease):
                 initial = revision()
                 worker = asyncio.create_task(
-                    scheduler.run_admitted_portfolio(
-                        path, session_id, resolve, lifecycle=lifecycle
-                    )
+                    scheduler.run_admitted_portfolio(path, session_id, resolve, lifecycle=lifecycle)
                 )
                 try:
                     await asyncio.wait_for(two_deferrals.wait(), timeout=10)
