@@ -225,7 +225,7 @@ class OpenAIAttemptAuthority:
             ):
                 raise ProjectError("Direct ChatGPT plan transport awaits adapter parity.")
             # Resolve from the same exact local account store used by disconnect.
-            # Do not expose this detached authority via the registered router yet.
+            # A registered caller must separately supply verified bound evidence.
             async with credential_fence(self.browser, kind) as fresh:
                 if context_scope(self.browser, kind, context) != context_scope(
                     self.browser, kind, fresh

@@ -1,0 +1,250 @@
+"""Offline registered Personal native claim with independently signed fixture evidence."""
+
+import hashlib
+import hmac
+import json
+import time
+import unittest
+from dataclasses import replace
+from decimal import Decimal
+from unittest.mock import patch
+from uuid import uuid4
+
+import httpx
+import test_provider_sponsored_route_1340 as sponsored_fixture
+
+from sigma import (
+    ai_store,
+    chatgpt_auth,
+    cloud_personal,
+    cloud_research,
+    cloud_workspaces,
+    openai_connection,
+    projects,
+    research_role_ingress,
+)
+from sigma.inference_adapter import Limits, dispatch_openai, prepare_openai
+from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_openai_authority import context_scope
+from sigma.provider_personal_evidence import (
+    PersonalBoundObservation,
+    SignedPersonalObservation,
+    VerifiedPersonalBoundSource,
+)
+from sigma.provider_registration import ExecutionBudget, ProviderRegistration
+from sigma.provider_resolver import AttemptRequest
+from sigma.provider_router import VerifiedSession, _authorized
+
+
+class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
+    view: projects.ProjectView
+    browser: BrowserAuthority
+    owner: str
+    run_id: str
+    registration: ProviderRegistration
+    request: AttemptRequest
+
+    asyncSetUp = sponsored_fixture.SponsoredRouteTests.asyncSetUp
+
+    async def test_bounded_personal_claim_settlement_and_revocation(self):
+        workspace = cloud_workspaces.current()
+        assert workspace is not None
+        directory = ai_store.personal_directory_for_subject(self.owner)
+        async with ai_store.transaction_at(directory) as state:
+            state["mode"] = "chatgpt"
+            state["active"] = "fixture-account"
+            state["accounts"]["fixture-account"] = {
+                "access_token": "fixture-personal-token",
+                "expires_at": time.time() + 3600,
+                "scopes": sorted(chatgpt_auth.PLAN_SCOPES),
+                "email": "fixture@example.invalid",
+            }
+        context = await cloud_personal.auth_context(workspace.subject_hash)
+        scope = context_scope(self.browser, "chatgpt", context)
+        now = [1000]
+        key = b"fixture-only-independent-issuer-key" * 2
+        observation = PersonalBoundObservation(
+            self.owner,
+            self.view.project.id,
+            scope.connection_id,
+            scope.inference_principal,
+            scope.authorization_generation,
+            "gpt-6.1-sol",
+            "high",
+            50,
+            990,
+            1100,
+            "offline-fixture",
+            "bounded_direct_subscription_generation",
+        )
+        signature = hmac.new(key, observation.canonical(), hashlib.sha256).hexdigest()
+        source = VerifiedPersonalBoundSource(
+            verifier_key=key,
+            observations=(SignedPersonalObservation(observation, signature),),
+            clock=lambda: now[0],
+        )
+        registry_path = self.registration.store._path.parent
+        self.registration = ProviderRegistration(registry_path, personal_source=source)
+        resolver = self.registration._resolver(self.browser)
+        session = VerifiedSession(self.owner, self.browser.generation)
+        cache_key = hashlib.sha256(b"chatgptfixture-personal-token").hexdigest()
+        cached = openai_connection._CredentialState(
+            result={"status": "connected", "checked_at": "fixture", "ttl_seconds": 300},
+            checked_at=time.monotonic(),
+            known={"gpt-6.1-sol"},
+            last_verified_at=time.monotonic(),
+        )
+        fixture_cache = patch.dict(openai_connection._credential_states, {cache_key: cached})
+        fixture_cache.start()
+        self.addCleanup(fixture_cache.stop)
+        store = self.registration.store
+        snapshot_fence = self.registration.snapshot_fence(self.browser)
+        async with snapshot_fence(session, scope.connection_id) as snapshot:
+            authorized = _authorized(snapshot)
+            self.assertEqual(authorized.get(scope.connection_id), "chatgpt")
+            cap, evidence = next(
+                pair for pair in snapshot.models if pair[0].model_id == observation.model
+            )
+            self.assertEqual(cap.efforts, (("high", "High"),))
+            result = store.mutate(
+                self.owner,
+                self.browser.generation,
+                str(uuid4()),
+                action="preference",
+                expected_revision="0",
+                connection_id=scope.connection_id,
+                model_id=observation.model,
+                thinking_id=observation.effort,
+                verified_connections=authorized,
+                current_scope=scope,
+                capability=cap,
+                evidence=evidence,
+            )
+            self.assertEqual(result["status"], "applied")
+        selected = await resolver.selection(self.view.project.id, self.view.path)
+        self.assertEqual(selected.kind, "chatgpt")
+        self.assertEqual(self.registration.funding_for(selected), "personal")
+        budget = ExecutionBudget(4, 100000, Decimal("0.25"), "metered", Limits(5, 4096, 8192, 50))
+        request = replace(
+            self.request,
+            call_limit=budget.call_limit,
+            token_limit=budget.token_limit,
+            cost_limit=budget.cost_limit,
+            cost_scope=budget.cost_scope,
+        )
+        jobs = self.registration.research_jobs(self.browser, budget=budget, funding="personal")
+        record = {
+            "id": self.run_id,
+            "project_id": self.view.project.id,
+            "project_path": self.view.path,
+            "idempotency_key": "direct-personal-fixture",
+            "inference_admission_version": research_role_ingress.VERSION,
+            "status": "interrupted",
+        }
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
+        self.assertTrue(jobs.prepare_and_claim(self.view.path, record, 1))
+        route = await resolver.route(request)
+        authority = route.authority
+        self.assertEqual(route.binding.connection_id, scope.connection_id)
+        payload = {
+            "model": selected.model,
+            "store": False,
+            "stream": True,
+            "reasoning": {"effort": selected.effort},
+            "max_output_tokens": 50,
+            "input": [{"role": "user", "content": "Fixture"}],
+        }
+        binding = route.binding
+        prepared = prepare_openai(binding, payload, budget.limits)
+        sends: list[httpx.Request] = []
+
+        async def handler(native: httpx.Request):
+            sends.append(native)
+            self.assertEqual(str(native.url), "https://api.openai.com/v1/responses")
+            self.assertEqual(native.headers["Authorization"], "Bearer fixture-personal-token")
+            self.assertEqual(native.content, prepared.admission.body)
+            with cloud_research._transaction() as db:
+                row = db.execute(
+                    "SELECT state,funding,held_units FROM provider_attempts_v1"
+                ).fetchone()
+                self.assertEqual(tuple(row), ("intent", "personal", None))
+            response = {
+                "id": "resp_fixture",
+                "status": "completed",
+                "model": selected.model,
+                "output": [
+                    {"type": "message", "content": [{"type": "output_text", "text": "accepted"}]}
+                ],
+                "usage": {
+                    "input_tokens": 100,
+                    "output_tokens": 10,
+                    "input_tokens_details": {"cached_tokens": 0},
+                    "output_tokens_details": {"reasoning_tokens": 0},
+                },
+            }
+            events = [
+                {
+                    "type": "response.created",
+                    "sequence_number": 0,
+                    "response": {"id": "resp_fixture"},
+                },
+                {"type": "response.completed", "sequence_number": 1, "response": response},
+            ]
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                content="".join("data: " + json.dumps(event) + "\n\n" for event in events).encode(),
+            )
+
+        with patch("sigma.model_dispatch.private_response_if_selected", side_effect=AssertionError):
+            result = await dispatch_openai(
+                prepared,
+                limits=budget.limits,
+                authority=authority,
+                transport=httpx.MockTransport(handler),
+            )
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(len(sends), 1)
+        stale_route = await resolver.route(request)
+        stale = stale_route.binding
+        authority = stale_route.authority
+        lease = await authority.resolve(stale)
+        stale_wire = prepare_openai(stale, payload, budget.limits).admission
+        now[0] = 1100
+        with self.assertRaisesRegex(
+            projects.ProjectError, "Saved provider selection changed|output-bound evidence"
+        ):
+            await authority.before_dispatch(stale_wire, lease, "expired-proof")
+        now[0] = 1000
+        malformed = prepare_openai(
+            stale, {**payload, "text": {"format": {"type": "unsupported"}}}, budget.limits
+        ).admission
+        with self.assertRaisesRegex(projects.ProjectError, "Invalid bounded Personal request"):
+            await authority.before_dispatch(malformed, lease, "malformed-format")
+        with self.assertRaisesRegex(projects.ProjectError, "Invalid bounded Personal request"):
+            await authority.before_dispatch(
+                replace(stale_wire, output_limit=49), lease, "mismatched-cap"
+            )
+        lock = directory / "credentials.lock"
+        lock.chmod(0o644)
+        try:
+            with self.assertRaisesRegex(projects.ProjectError, "owned 0700 directory/0600 files"):
+                await authority.before_dispatch(stale_wire, lease, "unsafe-store")
+        finally:
+            lock.chmod(0o600)
+        async with ai_store.transaction_at(directory) as state:
+            state["accounts"]["fixture-account"].pop("access_token")
+        with self.assertRaises(projects.ProjectError):
+            await authority.before_dispatch(stale_wire, lease, "revoked")
+        jobs.finish(self.view.path, record)
+        with cloud_research._transaction() as db:
+            rows = db.execute(
+                "SELECT state,funding,charged_units,observed_input,observed_output "
+                "FROM provider_attempts_v1"
+            ).fetchall()
+            self.assertEqual([tuple(row) for row in rows], [("settled", "personal", None, 100, 10)])
+
+
+if __name__ == "__main__":
+    unittest.main()

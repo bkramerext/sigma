@@ -37,6 +37,7 @@ from sigma.provider_inventory import (
 )
 from sigma.provider_job_lifecycle import FundedResearchJobs
 from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
 from sigma.provider_project_fence import (
     ExecutionIdentity,
     execution_locator,
@@ -77,9 +78,11 @@ class ProviderRegistration:
         *,
         vertex_source: EntitlementSource | None = None,
         vertex_scope_verifier: VertexScopeVerifier | None = None,
+        personal_source: VerifiedPersonalBoundSource | None = None,
     ) -> None:
         self.store = ProviderSettings(state_directory / "provider-settings.sqlite3")
         self.cache = CatalogCache()
+        self._personal_source = personal_source
         self._vertex_source = vertex_source
         self._vertex_scope_verifier = vertex_scope_verifier if vertex_source is not None else None
 
@@ -93,10 +96,13 @@ class ProviderRegistration:
         return self.snapshot_fence(browser)
 
     def snapshot_fence(self, browser: BrowserAuthority) -> SnapshotFence:
-        if self._vertex_scope_verifier is None:
+        if self._vertex_scope_verifier is None and self._personal_source is None:
             return make_snapshot_fence(browser, self.cache)
         return make_snapshot_fence(
-            browser, self.cache, vertex_scope_verifier=self._vertex_scope_verifier
+            browser,
+            self.cache,
+            vertex_scope_verifier=self._vertex_scope_verifier,
+            personal_source=self._personal_source,
         )
 
     @staticmethod
@@ -105,6 +111,8 @@ class ProviderRegistration:
             return "sponsored"
         if selected.kind == "gemini":
             return "google_project"
+        if selected.kind == "chatgpt":
+            return "personal"
         raise projects.ProjectError("Selected provider awaits reviewed execution parity.")
 
     def _capability(self, route: AdmittedRoute) -> VertexCapability | None:
@@ -112,6 +120,13 @@ class ProviderRegistration:
         if binding.kind == "gemini" and self._vertex_source is not None:
             return reviewed_vertex_capability(binding)
         if binding.kind == "chatgpt_sponsored" and binding.effective_openai_mode() == "api_key":
+            return None
+        if (
+            self._personal_source is not None
+            and binding.kind == "chatgpt"
+            and binding.funding == "personal"
+            and binding.effective_openai_mode() == "chatgpt"
+        ):
             return None
         raise projects.ProjectError("Selected provider awaits reviewed execution parity.")
 
@@ -126,6 +141,7 @@ class ProviderRegistration:
             lambda request, wire, principal: reviewed_policy(browser, request, wire, principal),
             vertex_source=self._vertex_source,
             vertex_scope_verifier=self._vertex_scope_verifier,
+            personal_source=self._personal_source,
         )
 
     def agentic_run_scope(
