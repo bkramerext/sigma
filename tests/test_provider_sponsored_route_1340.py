@@ -254,14 +254,26 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             patch.object(proposals, "dispatch_openai", side_effect=adapter),
             patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
         ):
-            accepted = await proposals.run_admitted_strategy_inference(
-                self.view.path, self.view.project.id, request_id, lifecycle
+            action, reservation = proposals.begin_admitted_inference(
+                self.view.path, self.view.project.id, request_id
             )
-            replay = await proposals.run_admitted_strategy_inference(
-                self.view.path, self.view.project.id, request_id, lifecycle
+            self.assertEqual(action, "run")
+            async with lifecycle(
+                self.view.path, self.view.project.id, request_id, reservation["owner"]
+            ) as route:
+                accepted = await proposals.generate_proposal(
+                    self.view.path,
+                    expected_project_id=self.view.project.id,
+                    infer_strategy=True,
+                    request_id=request_id,
+                    inference_owner=reservation["owner"],
+                    admitted_route=route,
+                )
+            replay_action, _ = proposals.begin_admitted_inference(
+                self.view.path, self.view.project.id, request_id
             )
         self.assertEqual(accepted["inference_status"], "completed")
-        self.assertEqual(replay["strategy"]["id"], accepted["strategy"]["id"])
+        self.assertEqual(replay_action, "return")
         self.assertEqual(len(sends), 1)
         with cloud_research._transaction() as db:
             row = db.execute(
@@ -301,19 +313,28 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             entered.set()
             await asyncio.Event().wait()
 
+        action, reservation = proposals.begin_admitted_inference(
+            self.view.path, self.view.project.id, request_id
+        )
+        self.assertEqual(action, "run")
+
+        async def execute():
+            async with lifecycle(
+                self.view.path, self.view.project.id, request_id, reservation["owner"]
+            ):
+                self.fail("Cancelled resolution must never yield a route")
+
         with patch.object(RouteResolver, "route", wait_for_route):
-            task = asyncio.create_task(
-                proposals.run_admitted_strategy_inference(
-                    self.view.path, self.view.project.id, request_id, lifecycle
-                )
-            )
+            task = asyncio.create_task(execute())
             await asyncio.wait_for(entered.wait(), timeout=5)
             await proposals.cancel_inference(self.view.path, self.view.project.id, request_id)
+            task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
-            replay = await proposals.run_admitted_strategy_inference(
-                self.view.path, self.view.project.id, request_id, lifecycle
+            replay_action, replay = proposals.begin_admitted_inference(
+                self.view.path, self.view.project.id, request_id
             )
+        self.assertEqual(replay_action, "return")
         self.assertEqual(replay["status"], "cancelled")
         with cloud_research._transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
