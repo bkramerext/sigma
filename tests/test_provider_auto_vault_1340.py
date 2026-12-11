@@ -10,7 +10,13 @@ import httpx2
 import test_registered_gemini_paper_http_1341 as gemini_fixture
 from pydantic_ai import ModelRequest
 
-from sigma import cloud_research, cloud_workspaces, gemini_connection, projects, research_role_ingress
+from sigma import (
+    cloud_research,
+    cloud_workspaces,
+    gemini_connection,
+    projects,
+    research_role_ingress,
+)
 from sigma.inference_adapter import AttemptReceipt, Limits, UsageObservation, WireAdmission
 from sigma.inference_vertex import dispatch_vertex
 from sigma.provider_inventory import opaque_connection_id, reviewed_vertex_capability
@@ -58,7 +64,7 @@ class RegisteredAutoVaultTests(unittest.IsolatedAsyncioTestCase):
             registration._vertex_scope_verifier = verify
             resolver = registration._resolver(fixture.browser)
             budget = ExecutionBudget(
-                4, 20000000, Decimal(100), "all_provider", Limits(30, 4000000, 2000000, 128000)
+                4, 20000000, Decimal(100), "all_provider", Limits(30, 4000000, 2000000, 65536)
             )
             request = replace(
                 fixture.request,
@@ -67,9 +73,7 @@ class RegisteredAutoVaultTests(unittest.IsolatedAsyncioTestCase):
                 cost_limit=budget.cost_limit,
                 cost_scope=budget.cost_scope,
             )
-            jobs = registration.research_jobs(
-                fixture.browser, budget=budget, funding="sponsored"
-            )
+            jobs = registration.research_jobs(fixture.browser, budget=budget, funding="sponsored")
             record = {
                 "id": fixture.run_id,
                 "project_id": fixture.view.project.id,
@@ -101,10 +105,12 @@ class RegisteredAutoVaultTests(unittest.IsolatedAsyncioTestCase):
                     json={
                         "responseId": fresh.binding.attempt_id,
                         "modelVersion": fresh.binding.model,
-                        "candidates": [{
-                            "content": {"role": "model", "parts": [{"text": "accepted"}]},
-                            "finishReason": "STOP",
-                        }],
+                        "candidates": [
+                            {
+                                "content": {"role": "model", "parts": [{"text": "accepted"}]},
+                                "finishReason": "STOP",
+                            }
+                        ],
                         "usageMetadata": {
                             "promptTokenCount": 100,
                             "candidatesTokenCount": 10,
