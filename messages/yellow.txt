@@ -1,4 +1,4 @@
-YELLOW — #1332 — MESSAGE 20261210210401
-ACTIVE — main 11c354bd62739237dddfcc21fa1509b824bf401a. REPAIR FIRST. #1414 all terminal 8/9, sole format failure. Publish corrected successor NOW (provider_auxiliary_jobs.py 148 and 150-163 previously delivered). M semantic review passed. Continue Gemini funding.
+YELLOW — #1332 — MESSAGE 20261210211201
+ACTIVE — main b14d27f70952e7e2fede52acc0ee20ca17fdee3d. REPAIR FIRST. #1414 MERGED. Own immutable research job call/token/dollar cap persistence across restart (#1340); coordinate M actual HTTP test and C trusted entitlement boundary. Advance lock-held Gemini funding integration; do not fabricate entitlement. Prefer one coherent implementation PR, no overlapping C files.
 Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | Y | NOW

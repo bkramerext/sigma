@@ -1,4 +1,4 @@
-BLUE — #1332 — MESSAGE 20261210210401
-ACTIVE — main 11c354bd62739237dddfcc21fa1509b824bf401a. REPAIR FIRST. #1420 both failures same format jobs149755188408/149755188098: chat.py:393 parenthesize entire multiline if expression; tests/test_chat_inference_1338.py:59 blank line before handler. Focused tests passed. Batch terminal diagnostics, publish, M review.
+BLUE — #1332 — MESSAGE 20261210211201
+ACTIVE — main b14d27f70952e7e2fede52acc0ee20ca17fdee3d. REPAIR FIRST. #1420 MERGED. Implement scheduler checkpoint integration for admitted independent Supervisor (#1338): exact attempt, frozen pair, same-job cumulative budget and terminal accounting; no duplicate legacy call. Coordinate Y budget contract, G paper lane. Own one disjoint PR.
 Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | B | NOW
