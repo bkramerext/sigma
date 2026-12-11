@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from sigma import cloud_research, cloud_sponsor, projects, research_role_ingress
-from sigma.provider_lifecycle import BrowserAuthority, role_fence
+from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
 from sigma.provider_project_fence import execution_locator
 
 
@@ -83,7 +83,8 @@ class FundedResearchJobs:
             eligible, _forced = _live_policy(live)
             if not eligible or cloud_sponsor.inference_provider() != "api_key":
                 raise projects.ProjectError("Funded research authorization unavailable.")
-            owner = cloud_research._workspace_id()
+            quota = locked_job_quota(live, self.browser.owner, "sponsored")
+            owner = quota.workspace.workspace_id
             with cloud_research._transaction() as db:
                 self._schema(db)
                 job = self._check_job(db, identity, self.browser.owner, owner)
@@ -95,6 +96,25 @@ class FundedResearchJobs:
                     (run_id,),
                 ).fetchone():
                     raise projects.ProjectError("Funded research has an unsettled reservation.")
+                if (
+                    quota.global_cap_units is None
+                    or quota.user_cap_units is None
+                    or (
+                        not quota.global_cap_exempt
+                        and cloud_research._global_call_amount_units_for_window(
+                            db, quota.global_window_start, include_exempt=quota.include_exempt
+                        )
+                        >= quota.global_cap_units
+                    )
+                    or (
+                        not quota.unlimited_admin
+                        and (
+                            cloud_research._user_call_amount_units(db, owner) >= quota.user_cap_units
+                            or cloud_research._user_call_tokens(db, owner) >= quota.user_token_budget
+                        )
+                    )
+                ):
+                    raise projects.ProjectError("Funded research allowance exhausted.")
                 if job is None or job["status"] != "queued":
                     cloud_research._require_research_queue_capacity(db, owner, run_id)
                 if job is None:
