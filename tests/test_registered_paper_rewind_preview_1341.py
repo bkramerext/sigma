@@ -432,15 +432,16 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                             [tuple(receipt) for receipt in receipts],
                             [("unknown", None, None, None)],
                         )
-                    marker = (
-                        read_as_owner(papers._paper_dir, path) / f".{paper_id}.preview-attempt"
-                    )
+                    marker = read_as_owner(papers._paper_dir, path) / f".{paper_id}.preview-attempt"
                     self.assertEqual(
                         json.loads(marker.read_text())["operation_id"], failed_operation
                     )
                     marker_bytes = marker.read_bytes()
                     after_failure = (
-                        ledger(), list(sends), list(policy_calls), list(fixture.entitlements)
+                        ledger(),
+                        list(sends),
+                        list(policy_calls),
+                        list(fixture.entitlements),
                     )
                     ambiguous_preview = False
                     replay = await client.post(f"{url}/{paper_id}/markdown-preview", json=payload)
