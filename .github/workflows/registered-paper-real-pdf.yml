@@ -44,12 +44,20 @@ jobs:
           export SIGMA_STATE_DIR="$RUNNER_TEMP/registered-paper-pdf"
           uv run --locked --no-sync python - <<'PY'
           import asyncio
+          import sys
           from pathlib import Path
+          from sigma import papers
           from sigma.paper_restyle import compile_style
+          sys.path.insert(0, "tests")
+          from papers_part1 import draft
           canonical = Path("tests/fixtures/report-style-smoke.tex").read_text()
+          # Warm the production renderer preamble too (url/xurl, etc.), not
+          # just the narrower publication-style smoke document.
+          generated = papers._tex(draft(), [], "0" * 64, math_style=True, investigation_type="mathematical", include_research_details=False)
           async def main():
               for style in ("academic", "report"):
                   await compile_style(canonical, style)
+                  await compile_style(generated, style)
           asyncio.run(main())
           PY
       - name: Actual signed-in paper publication and recovery with real PDF, offline provider
