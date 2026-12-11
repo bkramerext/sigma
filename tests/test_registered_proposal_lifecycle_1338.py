@@ -448,7 +448,8 @@ class RegisteredVertexPreviewHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((Path(path) / "project.json").read_bytes(), before)
             with cloud_research._transaction() as db:
                 rows = db.execute(
-                    "SELECT a.operation_id,j.status,p.state,p.funding,r.input_tokens,r.output_tokens "
+                    "SELECT a.operation_id,j.status,p.state,p.funding,"
+                    "r.input_tokens,r.output_tokens "
                     "FROM admitted_auxiliary_jobs_v1 a JOIN jobs j ON j.session_id=a.job_id "
                     "JOIN provider_attempts_v1 p ON p.job_id=a.job_id "
                     "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
@@ -458,7 +459,9 @@ class RegisteredVertexPreviewHTTPTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual({row[0] for row in rows}, {proposal_id, suggestion_id})
                 self.assertEqual(len(rows), 2)
                 for row in rows:
-                    self.assertEqual(tuple(row)[1:], ("terminal", "settled", "google_project", 100, 50))
+                    self.assertEqual(
+                        tuple(row)[1:], ("terminal", "settled", "google_project", 100, 50)
+                    )
         finally:
             try:
                 if hasattr(fixture, "google"):
