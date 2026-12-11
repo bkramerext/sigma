@@ -530,8 +530,15 @@ async def run(
                         vertex_transport=httpx2.MockTransport(handle),
                     )
 
-                async def stop_after_section(stage, current, total, status="active", **kwargs):
-                    if stage == "sections" and current == 1 and status == "milestone":
+                async def stop_after_section(
+                    stage: papers.PaperProgressStage,
+                    current: int | None,
+                    total: int | None,
+                    state: Literal["active", "milestone", "complete"] = "active",
+                    *,
+                    detail: str | None = None,
+                ) -> None:
+                    if stage == "sections" and current == 1 and state == "milestone":
                         # Exception is caught by the real bounded section worker,
                         # preventing queued siblings from reaching dispatch.
                         raise ProjectError("Fixture stop after durable section one")
@@ -672,9 +679,7 @@ async def run(
                     if item["kind"] == "artifact"
                 }
                 for artifact in imported["artifacts"]:
-                    archived = archived_artifacts[
-                        f"artifact:{imported['id']}:{artifact['id']}"
-                    ]
+                    archived = archived_artifacts[f"artifact:{imported['id']}:{artifact['id']}"]
                     assert archived["claim_or_question"] == artifact["claim_or_question"]
                     assert archived["skeptic_response"] == artifact["skeptic_response"]
 
