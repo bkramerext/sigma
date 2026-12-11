@@ -1,5 +1,6 @@
 """Admitted proposal preview through the actual domain entrypoint."""
 
+import hashlib
 import json
 import unittest
 from dataclasses import replace
@@ -389,6 +390,69 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(record["status"], "uncertain")
             authority.before_dispatch.assert_awaited_once()
             authority.finish.assert_awaited_once()
+
+    async def test_cancel_after_candidate_checkpoint_blocks_recovery_commit(self):
+        with TemporaryDirectory() as directory:
+            view = initialize_project(
+                Path(directory) / "project.sigma", "Inference project", "Find an approach"
+            )
+            path = view.path
+            request_id = str(uuid4())
+            _, reserved = proposals.begin_admitted_inference(path, view.project.id, request_id)
+            owner = reserved["owner"]
+            binding = InferenceBinding(
+                "owner",
+                view.project.id,
+                request_id,
+                str(uuid4()),
+                "connection",
+                "openai",
+                "api_key",
+                "api_key",
+                "principal",
+                None,
+                None,
+                "generation",
+                "gpt-6.1-sol",
+                "low",
+            )
+            candidate = {
+                "title": "Test a construction",
+                "summary": "Check a specific construction.",
+                "approach": "Construct an example and compare its boundary conditions.",
+            }
+            proposals._mark_admitted_dispatched(path, request_id, owner, binding)
+            _, context = proposals.suggestion_context_for(path, view)
+            project = view.project
+            record = proposals.record_inference_candidate(
+                path,
+                request_id,
+                owner,
+                candidate,
+                binding.model,
+                hashlib.sha256(context.encode()).hexdigest(),
+                (),
+                (
+                    project.id,
+                    project.title,
+                    project.problem,
+                    project.investigation_type,
+                    project.ai_model,
+                    project.reasoning_effort,
+                    project.difficulty.value if project.difficulty else None,
+                    project.show_advanced_outcome_details,
+                ),
+                provider=binding.family,
+                provider_effort=binding.effort,
+            )
+            cancelled = await proposals.cancel_inference(path, project.id, request_id)
+            self.assertEqual(cancelled["status"], "cancelled")
+            with self.assertRaisesRegex(ProjectError, "reservation changed or was cancelled"):
+                proposals.commit_inference_candidate(path, request_id, record)
+            action, saved = proposals.begin_admitted_inference(path, project.id, request_id)
+            self.assertEqual(action, "return")
+            self.assertNotIn("candidate", saved)
+            self.assertFalse(inspect_project(path).project.strategies)
 
 
 if __name__ == "__main__":
