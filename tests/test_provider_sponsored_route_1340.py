@@ -431,17 +431,33 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot(), before)
 
     async def test_neutral_auxiliary_jobs_separate_liability_and_preserve_caps(self):
+        from typing import Literal
+
         from sigma.inference_adapter import InferenceBinding
         from sigma.provider_accounting import Tariff
         from sigma.provider_admission import AdmissionPolicy, finish_intent, reserve_intent
-        from sigma.provider_auxiliary_jobs import finish_auxiliary, start_auxiliary
+        from sigma.provider_auxiliary_jobs import (
+            AuxiliaryFunding,
+            finish_auxiliary,
+            start_auxiliary,
+            validate_paper_continuation_budget,
+        )
         from sigma.provider_lifecycle import locked_job_quota, role_fence
         from sigma.provider_project_fence import project_admission_fence
 
         path, project_id = self.view.path, self.view.project.id
         locator = execution_locator(self.browser, path)
-        caps = (2, 100000, "metered", Decimal("0.25"))
-        for funding in ("personal", "google_project"):
+        caps: tuple[int, int, Literal["all_provider", "metered"], Decimal | None] = (
+            2,
+            100000,
+            "metered",
+            Decimal("0.25"),
+        )
+        fundings: tuple[Literal["personal", "google_project"], ...] = (
+            "personal",
+            "google_project",
+        )
+        for funding in fundings:
             operation = uuid4().hex
             identity = ExecutionIdentity("proposal", operation)
             with (
@@ -543,7 +559,10 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertGreater(row["charged_units"], 0)
 
-        def start(funding, budget=caps):
+        def start(
+            funding: AuxiliaryFunding,
+            budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None] = caps,
+        ):
             operation = uuid4().hex
             with project_admission_fence(
                 self.browser, project_id, path, ExecutionIdentity("proposal", operation), locator
@@ -564,14 +583,70 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(projects.ProjectError, "Subscription dollar liability"):
             start("personal", (2, 100000, "all_provider", Decimal("0.25")))
         with patch.dict(os.environ, {"SIGMA_LOCAL_SPONSORED_TEST_MODE": "1"}):
-            for funding in ("personal", "google_project"):
+            for funding in fundings:
                 with self.assertRaisesRegex(projects.ProjectError, "Sponsored connection required"):
                     start(funding)
         with patch.dict(os.environ, {"SIGMA_CLOUD_SPONSORED_ENABLED": "0"}):
             with self.assertRaisesRegex(projects.ProjectError, "funding authorization"):
                 start("sponsored")
+        with patch.dict(os.environ, {"SIGMA_CLOUD_USER_TOKEN_BUDGET": "100"}):
+            for funding in fundings:
+                with self.assertRaisesRegex(projects.ProjectError, "allowance exhausted"):
+                    start(funding)
         with cloud_research._transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], jobs_before)
+
+        # A stopped paper retains the same immutable cap across a newly
+        # verified payer choice, without adopting a historical unowned job.
+        paper_run = uuid4().hex
+        project_collaboration.reserve_execution_run(
+            path, "paper", paper_run, 0, model="gpt-6.1-sol", thinking="high"
+        )
+        paper_execution = ExecutionIdentity("paper", paper_run)
+        with patch.dict(os.environ, {"SIGMA_CLOUD_SPONSORED_ENABLED": "0"}):
+            with project_admission_fence(
+                self.browser, project_id, path, paper_execution, locator
+            ):
+                paper_job = start_auxiliary(
+                    self.browser,
+                    project_id,
+                    locator,
+                    paper_run,
+                    "paper",
+                    self.owner,
+                    budget=caps,
+                    funding="google_project",
+                )
+            finish_auxiliary(paper_job)
+            validate_paper_continuation_budget(
+                self.browser, project_id, locator, paper_run, budget=caps, funding="personal"
+            )
+            with self.assertRaisesRegex(projects.ProjectError, "requires reconciliation"):
+                validate_paper_continuation_budget(
+                    self.browser,
+                    project_id,
+                    locator,
+                    paper_run,
+                    budget=(3, 100000, "metered", Decimal("0.25")),
+                    funding="google_project",
+                )
+            with project_admission_fence(
+                self.browser, project_id, path, paper_execution, locator
+            ):
+                resumed = start_auxiliary(
+                    self.browser,
+                    project_id,
+                    locator,
+                    paper_run,
+                    "paper",
+                    self.owner,
+                    budget=caps,
+                    continue_paper=True,
+                    funding="personal",
+                )
+            self.assertEqual(resumed.job_id, paper_job.job_id)
+            self.assertNotEqual(resumed.lifetime, paper_job.lifetime)
+            finish_auxiliary(resumed)
 
     async def test_agentic_run_intent_is_cumulative_and_never_reopened(self):
         from sigma.agentic import AgenticAttempt
@@ -660,6 +735,8 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 self.fail("A terminal agentic run cannot be reopened")
         with self.assertRaisesRegex(projects.ProjectError, "not active"):
             owned.record_intent(second)
+        with self.assertRaisesRegex(projects.ProjectError, "binding changed"):
+            await route.authority.before_dispatch(self.wire(route.binding), lease, "escaped-route")
         empty_run = uuid4().hex
         async with scope(path, project_id, empty_run, 2):
             pass
