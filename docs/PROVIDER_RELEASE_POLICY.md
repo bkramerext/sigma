@@ -57,3 +57,15 @@ transport (wire parity) and remote personal-worker transport (broker-side
 atomic admission and disconnect fence). A personal_worker flag cannot supply
 those authorities. No fallback to sponsored credentials is allowed. The
 release gate remains closed.
+
+## Auto admission (staged follow-up)
+
+A configured Vertex verifier permits Auto only if priority is recomputed at
+the durable claim under the same owner Gemini vault, project, auth and settings
+locks. Gemini uses its existing credential fence; a sponsored Auto attempt
+acquires the competing Gemini vault before the project/auth/settings/ledger
+sequence. A newly eligible higher-priority connection denies the stale attempt,
+never redirects it. Explicit selections retain exact revision fencing. The
+operator must serialize sponsored configuration rotation with process lifecycle.
+Personal is still excluded; direct plan wire compatibility and remote broker
+atomic claim/disconnect/receipt ownership remain separate implementation gates.

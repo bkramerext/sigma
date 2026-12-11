@@ -15,11 +15,15 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
-from sigma import cloud_auth, cloud_workspaces, projects
+from sigma import cloud_auth, cloud_workspaces, gemini_connection, projects
 from sigma.inference_adapter import AttemptAuthority, InferenceBinding, WireAdmission
 from sigma.provider_admission import AdmissionPolicy
-from sigma.provider_inventory import VertexScopeVerifier, supported_dispatch_kinds
-from sigma.provider_lifecycle import BrowserAuthority, GeminiAttemptAuthority
+from sigma.provider_inventory import (
+    VertexScopeVerifier,
+    auto_dispatch_authorized,
+    supported_dispatch_kinds,
+)
+from sigma.provider_lifecycle import BrowserAuthority, FencedRole, GeminiAttemptAuthority
 from sigma.provider_openai_authority import OpenAIAttemptAuthority
 from sigma.provider_pricing import reviewed_openai_bounds
 from sigma.provider_project_fence import (
@@ -33,7 +37,7 @@ from sigma.provider_router import (
     VerifiedSession,
     read_selection,
 )
-from sigma.provider_settings import ProviderSettings
+from sigma.provider_settings import ProviderSettings, SavedSelection
 from sigma.provider_vertex_preflight import EntitlementSource, PreparedVertexEvidence
 
 if TYPE_CHECKING:
@@ -165,11 +169,11 @@ class RouteResolver:
         if self.vertex_scope_verifier is not None:
             saved = self.store.initialize(self.browser.owner)
             if (
-                saved.requested != selected.connection_id
+                saved.requested not in (None, selected.connection_id)
                 or saved.revision != selected.selection_revision
             ):
                 raise projects.ProjectError(
-                    "Explicit provider selection required for registered execution."
+                    "Saved provider selection changed."
                 )
         if selected.kind == "gemini" and (
             self.vertex_source is None
@@ -190,6 +194,10 @@ class RouteResolver:
             raise projects.ProjectError("Verified project execution identity is required.")
         selection = await self.selection(request.project_id, request.project_path)
         binding = binding_for(self.browser, selection, request)
+        saved = self.store.initialize(self.browser.owner)
+        if saved.revision != selection.selection_revision:
+            raise projects.ProjectError("Saved provider selection changed.")
+        auto = saved.requested is None and self.vertex_scope_verifier is not None
         execution = request.execution
         if execution.kind == "session" and (
             execution.run_id != request.operation_id or execution.run_id != request.job_id
@@ -257,12 +265,26 @@ class RouteResolver:
             return checked_policy(wire, result)
 
         @contextmanager
-        def preference_fence():
+        def selection_fence(service: gemini_connection.GeminiService | None, live: FencedRole):
             if binding.family == "vertex" and (
                 self.vertex_scope_verifier is None
                 or not self.vertex_scope_verifier(selection.scope, request.project_id)
             ):
                 raise projects.ProjectError("Vertex project entitlement expired or changed.")
+            def authorized(saved: SavedSelection) -> bool:
+                if not auto:
+                    return (
+                        binding.kind == "chatgpt_sponsored"
+                        and self.vertex_scope_verifier is None
+                        and supported_dispatch_kinds() == frozenset({"chatgpt_sponsored"})
+                    )
+                if service is None or self.vertex_scope_verifier is None:
+                    return False
+                return auto_dispatch_authorized(
+                    self.browser, service, live, binding, saved.last_selected,
+                    self.vertex_scope_verifier,
+                )
+
             with ExitStack() as stack:
                 try:
                     stack.enter_context(
@@ -273,11 +295,7 @@ class RouteResolver:
                             selection.preference_revision,
                             binding.model,
                             binding.effort,
-                            auto_authorized=lambda: (
-                                binding.kind == "chatgpt_sponsored"
-                                and self.vertex_scope_verifier is None
-                                and supported_dispatch_kinds() == frozenset({"chatgpt_sponsored"})
-                            ),
+                            auto_selection=authorized,
                         )
                     )
                 except ValueError as exc:
@@ -291,11 +309,15 @@ class RouteResolver:
                 vertex_policy,
                 entitlement_source=self.vertex_source,
                 project_fence=project_fence,
-                preference_fence=preference_fence,
+                selection_fence=selection_fence,
             )
         else:
             authority = OpenAIAttemptAuthority(
-                self.browser, policy, project_fence=project_fence, preference_fence=preference_fence
+                self.browser,
+                policy,
+                project_fence=project_fence,
+                selection_fence=selection_fence,
+                require_competing_vertex_vault=auto,
             )
         return AdmittedRoute(binding, authority)
 
