@@ -1189,7 +1189,10 @@ async def generate_proposal(
                 payload["stream"] = True
                 payload["input"] = [{"role": "user", "content": context}]
             current = await auth_context()
-            if (current["identity"], current["mode"]) != (credential["identity"], credential["mode"]):
+            if (current["identity"], current["mode"]) != (
+                credential["identity"],
+                credential["mode"],
+            ):
                 credential = current
                 config = await configuration(view=view, context=credential)
                 if not config["available"]:

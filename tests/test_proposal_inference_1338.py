@@ -69,9 +69,7 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
                         "output": [
                             {
                                 "type": "message",
-                                "content": [
-                                    {"type": "output_text", "text": json.dumps(candidate)}
-                                ],
+                                "content": [{"type": "output_text", "text": json.dumps(candidate)}],
                             }
                         ],
                         "usage": {"input_tokens": 100, "output_tokens": 50},
@@ -184,7 +182,9 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
                 candidate["summary"],
                 provenance,
             )
-            self.assertEqual(inspect_project(view.path).project.strategies[-1].provenance, provenance)
+            self.assertEqual(
+                inspect_project(view.path).project.strategies[-1].provenance, provenance
+            )
             vertex_authority.before_dispatch.assert_awaited_once()
             vertex_authority.finish.assert_awaited_once()
 
