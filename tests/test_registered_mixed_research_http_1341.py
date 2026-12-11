@@ -26,7 +26,7 @@ from sigma import (
     research_role_ingress,
     research_sessions,
 )
-from sigma.context_optimization import OptimizationConfig
+from sigma.context_optimization import OptimizationConfig, wire_context
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex, dispatch_vertex_raw
 from sigma.provider_accounting import maximum_liability
@@ -46,7 +46,19 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
     async def test_registered_switch_and_resume_retains_unknown_vertex_liability(self):
         await self._exercise_mixed_recovery(unknown_vertex=True)
 
-    async def _exercise_mixed_recovery(self, *, unknown_vertex):
+    async def test_optimized_registered_switch_with_unknown_liability(self):
+        await self._exercise_mixed_recovery(
+            unknown_vertex=True, optimization=OptimizationConfig(compact_json=True)
+        )
+
+    async def test_default_compression_without_local_tokenizer_switch_and_resume(self):
+        with patch.object(wire_context, "counter_for_model", return_value=None):
+            await self._exercise_mixed_recovery(
+                unknown_vertex=False, optimization=OptimizationConfig.for_new_session()
+            )
+
+    async def _exercise_mixed_recovery(self, *, unknown_vertex, optimization=None):
+        optimization = optimization if optimization is not None else OptimizationConfig()
         fixture = make_gemini_fixture()
         await fixture.asyncSetUp()
         self.addCleanup(fixture.doCleanups)
@@ -89,6 +101,7 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
         original_budget = budget
         routes = {}
         sends = []
+        role_inputs = {}
         ready = asyncio.Event()
         proceed = asyncio.Event()
         restart = asyncio.Event()
@@ -139,7 +152,21 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     ("intent", binding.funding, hashlib.sha256(request.content).hexdigest()),
                 )
             sends.append((binding.attempt_id, binding.funding, identity.role))
-            if identity.role != "investigator":
+            if identity.role in ("investigator", "skeptic"):
+                payload = json.loads(request.content)
+                self.assertNotIn("previous_response_id", payload)
+                actual = (
+                    payload["contents"][0]["parts"][0]["text"]
+                    if binding.family == "vertex"
+                    else payload["input"]
+                )
+                self.assertIsInstance(actual, str)
+                canonical = wire_context.canonical_text(actual)
+                wire_context.verify_context(canonical, actual, optimization)
+                role_inputs[binding.attempt_id] = (canonical, actual)
+                if identity.role == "skeptic":
+                    self.assertIn(investigation(identity.cycle)["claim"], canonical)
+            elif identity.role == "supervisor":
                 self.assertIn(investigation(identity.cycle)["claim"], request.content.decode())
             if identity.role == "supervisor":
                 return assessment
@@ -230,7 +257,7 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
             patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
             patch.object(api, "_PROVIDER_RELEASE_READY", True),
             patch.object(registration, "research_resolver", side_effect=resolver),
-            patch.object(OptimizationConfig, "for_new_session", return_value=OptimizationConfig()),
+            patch.object(OptimizationConfig, "for_new_session", return_value=optimization),
             patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
             patch.object(rs, "configuration", side_effect=AssertionError("Legacy configuration")),
             patch.object(chat, "respond", side_effect=AssertionError("Legacy Supervisor")),
@@ -492,6 +519,36 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
                     try:
                         self.assertEqual(cloud_auth.current_principal(), principal)
+                        if optimization.enabled:
+                            final = rs._read(path, run_id)
+                            self.assertEqual(
+                                final["context_optimization_config"], optimization.snapshot()
+                            )
+                            for step in final["steps"]:
+                                if step["id"] not in role_inputs:
+                                    continue
+                                self.assertIsNotNone(accepted_evidence(step))
+                                canonical, actual = role_inputs[step["id"]]
+                                proof = step[FIELD]["context_optimization"]
+                                self.assertEqual(proof["config"], optimization.snapshot())
+                                self.assertEqual(
+                                    proof["baseline_context_sha256"],
+                                    hashlib.sha256(canonical.encode()).hexdigest(),
+                                )
+                                self.assertEqual(
+                                    proof["actual_context_sha256"],
+                                    hashlib.sha256(actual.encode()).hexdigest(),
+                                )
+                                self.assertEqual(
+                                    proof["baseline_context_bytes"], len(canonical.encode())
+                                )
+                                self.assertEqual(proof["final_context_bytes"], len(actual.encode()))
+                                if optimization.version == 3:
+                                    self.assertEqual(proof["status"], "fallback")
+                                    self.assertEqual(actual, canonical)
+                                else:
+                                    self.assertEqual(proof["status"], "applied")
+                                    self.assertLess(len(actual.encode()), len(canonical.encode()))
                         for row in after:
                             proof = read_research_settlement(
                                 path=path,
