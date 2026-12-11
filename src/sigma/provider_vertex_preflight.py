@@ -62,7 +62,7 @@ async def prepare_vertex_evidence(
     now = clock()
     _verify_lease(wire, lease, now)
     if not isinstance(entitlement, VertexEntitlement):
-        raise ValueError("Invalid Vertex entitlement source result.")
+        raise TypeError("Invalid Vertex entitlement source result.")
     prepared = PreparedVertexEvidence(wire, entitlement, expires)
     prepared.bounds(wire, now=now)
     return prepared
