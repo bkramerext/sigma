@@ -36,6 +36,7 @@ from sigma.provider_project_fence import (
 from sigma.provider_resolver import AttemptRequest, RouteResolver, reviewed_policy
 from sigma.provider_router import SnapshotFence, VerifiedSession, make_provider_router
 from sigma.provider_settings import ProviderSettings
+from sigma.provider_vertex_preflight import EntitlementSource
 
 
 @dataclass(frozen=True)
@@ -55,9 +56,12 @@ class ExecutionBudget:
 
 
 class ProviderRegistration:
-    def __init__(self, state_directory: Path) -> None:
+    def __init__(
+        self, state_directory: Path, *, vertex_source: EntitlementSource | None = None
+    ) -> None:
         self.store = ProviderSettings(state_directory / "provider-settings.sqlite3")
         self.cache = CatalogCache()
+        self._vertex_source = vertex_source
 
     def _request_fence(self, request: Request, session: VerifiedSession) -> SnapshotFence:
         try:
@@ -77,6 +81,7 @@ class ProviderRegistration:
             self.store,
             make_snapshot_fence(browser, self.cache),
             lambda request, wire, principal: reviewed_policy(browser, request, wire, principal),
+            vertex_source=self._vertex_source,
         )
 
     def research_jobs(
