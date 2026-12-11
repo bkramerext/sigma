@@ -144,6 +144,22 @@ def start_auxiliary(
                 has_calls = db.execute(
                     "SELECT 1 FROM calls WHERE session_id=?", (previous_id,)
                 ).fetchone()
+                attempts_exist = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='provider_attempts_v1'"
+                ).fetchone()
+                if attempts_exist and db.execute(
+                    "SELECT 1 FROM provider_attempts_v1 p LEFT JOIN calls c "
+                    "ON p.attempt_id=c.call_id AND p.workspace_id=c.workspace_id "
+                    "AND p.job_id=c.session_id "
+                    "LEFT JOIN provider_binding_evidence_v1 b ON p.attempt_id=b.attempt_id "
+                    "LEFT JOIN provider_receipt_evidence_v1 r "
+                    "ON p.attempt_id=r.attempt_id AND p.receipt_digest=r.digest "
+                    "WHERE p.job_id=? AND (c.call_id IS NULL OR b.attempt_id IS NULL "
+                    "OR p.state!='settled' OR p.conflict=1 OR r.attempt_id IS NULL)",
+                    (previous_id,),
+                ).fetchone():
+                    raise projects.ProjectError("Auxiliary history requires reconciliation.")
                 if continue_paper:
                     saved = db.execute(
                         "SELECT call_limit,token_limit,cost_scope,cost_limit_units "
