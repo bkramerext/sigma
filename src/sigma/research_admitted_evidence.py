@@ -55,6 +55,12 @@ def observe_wire(
     if not matches:
         raise ProjectError("Admitted research native input differs from semantic intent.")
     context = json.loads(text)
+    role = semantic["text"]["format"]["name"].removeprefix("research_")
+    if role not in {"investigator", "skeptic"}:
+        raise ProjectError("Unknown admitted context role.")
+    semantic_sha = hashlib.sha256(
+        json.dumps(semantic, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
     retrieval = []
     for row in context.get("context_retrieval_results", []):
         if not isinstance(row, dict):
@@ -80,10 +86,31 @@ def observe_wire(
         "kind": "native_wire_semantic_projection",
         "attempt_id": attempt_id,
         "provider": family,
+        "role": role,
+        "semantic_sha256": semantic_sha,
         "wire_sha256": hashlib.sha256(body).hexdigest(),
         "access": session_supervisor.role_access_summary(context),
         "context_retrieval_outcomes": retrieval,
     }
+    guidance = context.get("supervisor_guidance")
+    guidance_id = context.get("supervisor_guidance_id")
+    if (
+        isinstance(guidance_id, str)
+        and len(guidance_id) <= 128
+        and isinstance(guidance, str)
+        and 0 < len(guidance) <= 700
+        and " INDEPENDENT SUPERVISOR PROCESS NUDGE (nonbinding, for this turn only): "
+        + guidance
+        + " This is only a request for clarity or reflection;"
+        in instructions
+    ):
+        facts["guidance_receipt"] = "accepted_response_not_acknowledgment"
+        facts["guidance_id"] = guidance_id
+        facts["guidance_sha256"] = _digest(guidance)
+    elif not guidance:
+        facts["guidance_receipt"] = "none_in_saved_request"
+    else:
+        facts["guidance_receipt"] = "unknown"
     return {**facts, "projection_sha256": _digest(facts)}
 
 
@@ -96,7 +123,13 @@ def accepted_evidence(step: Mapping[str, Any]) -> dict[str, Any] | None:
     evidence = step.get(FIELD)
     receipt = step.get("inference_observation")
     provenance = step.get("provenance")
-    if not all(isinstance(item, dict) for item in (evidence, receipt, provenance)):
+    semantic = step.get("semantic_checkpoint")
+    if (
+        not isinstance(evidence, dict)
+        or not isinstance(receipt, dict)
+        or not isinstance(provenance, dict)
+        or not isinstance(semantic, dict)
+    ):
         return None
     if (
         step.get("status") != "completed"
@@ -113,8 +146,16 @@ def accepted_evidence(step: Mapping[str, Any]) -> dict[str, Any] | None:
         or evidence.get("attempt_id") != step["id"]
         or receipt.get("attempt_id") != step["id"]
         or provenance.get("attempt_id") != step["id"]
+        or evidence.get("provider") not in {"openai", "vertex"}
         or evidence.get("provider") != receipt.get("provider")
         or evidence.get("provider") != provenance.get("provider")
+        or provenance.get("model") != receipt.get("model")
+        or evidence.get("role") != step.get("role")
+        or semantic.get("role") != step.get("role")
+        or semantic.get("version") != VERSION
+        or not isinstance(evidence.get("semantic_sha256"), str)
+        or len(evidence["semantic_sha256"]) != 64
+        or evidence.get("semantic_sha256") != semantic.get("sha256")
         or receipt.get("request_sha256") != evidence["wire_sha256"]
         or evidence.get("projection_sha256")
         != _digest({key: value for key, value in evidence.items() if key != "projection_sha256"})
