@@ -258,6 +258,21 @@ def _write_auxiliary_intent(identity: paper_inference.PaperAuxiliaryIdentity) ->
         staged.unlink(missing_ok=True)
 
 
+def _clear_pre_wire_intent(identity: paper_inference.PaperAuxiliaryIdentity) -> None:
+    """Only the live exclusive owner with an exact marker can clear a clean failure."""
+    from sigma import papers
+
+    require_auxiliary_intent(identity)
+    directory = papers._paper_dir(identity.path)
+    file = directory / f".{papers._paper_id(identity.paper_id)}.eli5-attempt"
+    file.unlink()
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 async def explain(
     path: str,
     paper_id: str,
@@ -338,8 +353,17 @@ async def explain(
                         "eli5", expected_project_id, path, paper_id, sha, uuid4().hex
                     )
                     _write_auxiliary_intent(identity)
-                    async with auxiliary.scope(identity, expected_binding):
-                        return await invoke(latest)
+                    with paper_inference.observe_dispatch_boundary() as boundary:
+                        try:
+                            async with auxiliary.scope(identity, expected_binding):
+                                return await invoke(latest)
+                        except BaseException:
+                            # The owner is still alive, the exclusive lease held,
+                            # and no reservation/dispatch authority was entered.
+                            # A crash or ambiguous authority failure keeps the marker.
+                            if not boundary.entered:
+                                _clear_pre_wire_intent(identity)
+                            raise
 
             task = asyncio.create_task(generate())
             memory_guard.track_task(task)

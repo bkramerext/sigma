@@ -283,6 +283,28 @@ async def route_for(
     return route
 
 
+@dataclass
+class DispatchBoundary:
+    """Live-process witness; absence after a crash is never proof of safety."""
+
+    entered: bool = False
+
+
+_dispatch_boundary: ContextVar[DispatchBoundary | None] = ContextVar(
+    "sigma_paper_dispatch_boundary", default=None
+)
+
+
+@contextmanager
+def observe_dispatch_boundary() -> Iterator[DispatchBoundary]:
+    boundary = DispatchBoundary()
+    token = _dispatch_boundary.set(boundary)
+    try:
+        yield boundary
+    finally:
+        _dispatch_boundary.reset(token)
+
+
 class _ObserveReceipt:
     """Observe the canonical receipt only after the real authority settles it."""
 
@@ -296,6 +318,9 @@ class _ObserveReceipt:
     async def before_dispatch(
         self, wire: WireAdmission, lease: CredentialLease, claim_id: str
     ) -> None:
+        boundary = _dispatch_boundary.get()
+        if boundary is not None:
+            boundary.entered = True
         await self.authority.before_dispatch(wire, lease, claim_id)
 
     async def finish(
