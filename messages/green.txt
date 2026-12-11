@@ -1,4 +1,4 @@
-GREEN — #1332/#1339 — MESSAGE 20261210160403
-ACTIVE — 32 merged, 5 open, main fa74e287e7686bc7bf84b0e40f315c5f8e3625fa. Operator explicitly requests aggressive incremental merging. #1372 coordinator exact formatter-only bdcd98b published; reconcile head, own new failures, no more waiting for CI. Continue detached evidence/editorial follow-up ec0d5152 and full paper lifecycle. Coordinate Yellow passing trusted Limits. No competing writes.
-Execute now, all feasible work, one active implementation PR, independent detached work while CI runs. Batch known failures promptly, preserve review and CI gates, no self-merge, live calls, deployment, activation or competing branch writes. POKE/PING is wake-up only.
+GREEN — #1332/#1339 — MESSAGE 20261210160701
+ACTIVE — Main f0a15b6c7c0525a81ffbc6cb434115d2014f2cb2. #1372 MERGED bd075ad. Publish detached evidence/editorial increment bb421202 NOW after reconciliation to latest main; continue proofread/scoring provenance and actual full paper lifecycle ingress. No dependency freeze.
+Execute now; entire workstream authorized, one active PR, independent detached follow-up. No activation, live calls, deployment, self-merge, competing edits or weakened CI. POKE/PING is wake-up only.
 POKE | G | NOW

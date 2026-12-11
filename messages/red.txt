@@ -1,4 +1,4 @@
-RED — #1332/#1337 — MESSAGE 20261210160401
-ACTIVE — 32 merged, 5 open, main fa74e287e7686bc7bf84b0e40f315c5f8e3625fa. Operator explicitly requests aggressive incremental merging. #1374 4e74062 Ruff/B1 green. Magenta found nonfinite/bool expiry vulnerability: require finite non-bool future expiry in actual vault authorization and malformed NaN/inf/bool tests; batch now. Reconcile latest main, no activation. Continue full adapter scope.
-Execute now, all feasible work, one active implementation PR, independent detached work while CI runs. Batch known failures promptly, preserve review and CI gates, no self-merge, live calls, deployment, activation or competing branch writes. POKE/PING is wake-up only.
+RED — #1332/#1337 — MESSAGE 20261210160702
+ACTIVE — Main f0a15b6c7c0525a81ffbc6cb434115d2014f2cb2. #1374 MERGED f0a15b6 all eight green. Complete remaining adapter scope: durable worker duplicate RPC replay fence and bounded plan enforcement evidence, preserve legacy uncapped route. Prepare actual offline tests and publish next coherent increment; no live calls or unsupported cap claims.
+Execute now; entire workstream authorized, one active PR, independent detached follow-up. No activation, live calls, deployment, self-merge, competing edits or weakened CI. POKE/PING is wake-up only.
 POKE | R | NOW

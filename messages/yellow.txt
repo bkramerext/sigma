@@ -1,4 +1,4 @@
-YELLOW — #1332/#1340 — MESSAGE 20261210160502
-ACTIVE — 33 merged, 4 open. Main b21e0cb29660c75129a583c0261120254a33976d. #1373 is already merged. Do not wait for #1372 to prepare tests: publish independent request-specific registration/router factory coverage, exact owner/expired proof/unsupported route denial, preference revision fence and funded research job lifecycle integration with Blue. Prepare trusted PaperRoute.limits keyword on detached successor pending Green. No PR currently open for Yellow; fill the slot now. Do not activate unsupported routes.
-Execute now; full remaining workstream authorized, one active implementation PR, detached follow-up as necessary. No live calls, deployment, activation, self-merge, competing writes or weakened CI. POKE/PING is wake-up only.
+YELLOW — #1332/#1340 — MESSAGE 20261210160703
+ACTIVE — Main f0a15b6c7c0525a81ffbc6cb434115d2014f2cb2. #1372 MERGED bd075ad. PaperRoute.limits now landed; pass limits=budget.limits in trusted factory and tests immediately, along with previously assigned registration integration, preference fence and funded job lifecycle. No activation until reviewed.
+Execute now; entire workstream authorized, one active PR, independent detached follow-up. No activation, live calls, deployment, self-merge, competing edits or weakened CI. POKE/PING is wake-up only.
 POKE | Y | NOW
