@@ -1770,14 +1770,27 @@ async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Reque
 @app.post("/api/projects/papers/{paper_id}/markdown-preview")
 async def paper_markdown_preview_view(paper_id: str, body: PaperScoreRequest, request: Request):
     """AI formatting is a non-destructive view of the immutable saved paper."""
-    if _provider_execution_context(request) is not None:
-        raise HTTPException(503, "Registered paper Markdown preview is unavailable.")
-    await require_cloud_inference_binding(
-        body.expected_binding, body.expected_project_id, body.path
-    )
     from sigma.paper_preview_markdown import format_paper_preview
 
-    return {"markdown": await format_paper_preview(body.path, paper_id, body.expected_project_id)}
+    registered = _provider_execution_context(request)
+    if registered is None:
+        await require_cloud_inference_binding(
+            body.expected_binding, body.expected_project_id, body.path
+        )
+        return {
+            "markdown": await format_paper_preview(body.path, paper_id, body.expected_project_id)
+        }
+    memory_guard.require_capacity()
+    auxiliary = _registered_paper_auxiliary(request, *registered)
+    return {
+        "markdown": await format_paper_preview(
+            body.path,
+            paper_id,
+            body.expected_project_id,
+            expected_binding=body.expected_binding,
+            auxiliary=auxiliary,
+        )
+    }
 
 
 @app.get("/api/projects/papers/{paper_id}/pdf")

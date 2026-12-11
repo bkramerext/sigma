@@ -132,7 +132,7 @@ def use_route(resolver: Resolver) -> Iterator[None]:
 class PaperAuxiliaryIdentity:
     """An immutable PDF operation, never a generation run or a payer identity."""
 
-    kind: Literal["score", "eli5"]
+    kind: Literal["score", "eli5", "preview"]
     project_id: str
     path: str
     paper_id: str
@@ -142,7 +142,7 @@ class PaperAuxiliaryIdentity:
 
 def require_auxiliary_intent(identity: PaperAuxiliaryIdentity) -> None:
     """Recheck the domain's durable operation marker under the caller's project fence."""
-    from sigma import paper_eli5, paper_scores, papers
+    from sigma import paper_eli5, paper_preview_markdown, paper_scores, papers
 
     record = papers._read_one(identity.path, identity.paper_id)
     if (
@@ -166,8 +166,64 @@ def require_auxiliary_intent(identity: PaperAuxiliaryIdentity) -> None:
             or attempt.get("rubric_version") != paper_scores.RUBRIC_VERSION
         ):
             raise ProjectError("Paper scoring intent changed.")
+    elif identity.kind == "preview":
+        paper_preview_markdown.require_auxiliary_intent(identity)
     else:
         raise ProjectError("Paper auxiliary operation unavailable.")
+
+
+def auxiliary_schema(identity: PaperAuxiliaryIdentity) -> str:
+    return {
+        "score": "sigma_paper_score_v4",
+        "eli5": "sigma_paper_eli5_v2",
+        "preview": "sigma_paper_preview_markdown",
+    }[identity.kind]
+
+
+def require_settled_preview(identity: PaperAuxiliaryIdentity, usage: Mapping[str, Any]) -> None:
+    """Require a real joined, non-conflicting receipt for the accepted preview."""
+    from sigma import cloud_research, cloud_workspaces
+
+    attempt = usage.get("accepted_attempt")
+    workspace = cloud_workspaces.current()
+    if attempt is None or not valid_attempt_metadata(attempt) or workspace is None:
+        raise ProjectError("Paper preview receipt requires reconciliation.")
+    with cloud_research._transaction() as db:
+        row = db.execute(
+            "SELECT p.state,p.conflict,p.receipt_digest,p.charged_units,c.status,"
+            "r.state,r.invalid,p.observed_input,p.observed_output,r.input_tokens,r.output_tokens "
+            "FROM provider_attempts_v1 p JOIN calls c ON c.call_id=p.attempt_id "
+            "AND c.workspace_id=p.workspace_id AND c.session_id=p.job_id "
+            "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
+            "AND r.digest=p.receipt_digest "
+            "JOIN admitted_auxiliary_jobs_v1 a ON a.job_id=p.job_id "
+            "AND a.workspace_id=p.workspace_id AND a.operation_id=p.operation_id "
+            "WHERE p.attempt_id=? AND p.family=? AND p.model=? AND p.effort=? "
+            "AND a.workspace_id=? AND a.owner=? "
+            "AND a.project_id=? AND a.kind='preview' AND a.operation_id=?",
+            (
+                attempt["attempt_id"],
+                attempt["provider"],
+                attempt["model"],
+                attempt["effort"],
+                workspace.workspace_id,
+                workspace.verified_subject,
+                identity.project_id,
+                identity.operation_id,
+            ),
+        ).fetchone()
+        if (
+            row is None
+            or tuple(row)[:2] != ("settled", 0)
+            or row[2] is None
+            or row[3] is None
+            or row[3] < 0
+            or tuple(row)[4:7] != ("usage_estimated", "terminal", 0)
+            or row[7] is None
+            or row[8] is None
+            or tuple(row)[7:9] != tuple(row)[9:11]
+        ):
+            raise ProjectError("Paper preview receipt requires reconciliation.")
 
 
 AuxiliaryLifecycle = Callable[[PaperAuxiliaryIdentity], AbstractAsyncContextManager[Resolver]]
@@ -205,9 +261,7 @@ class PaperAuxiliaryAdmission:
             async def exact_route(
                 project_id: str | None, path: str | None, schema: str
             ) -> PaperRoute:
-                expected_schema = (
-                    "sigma_paper_score_v4" if identity.kind == "score" else "sigma_paper_eli5_v2"
-                )
+                expected_schema = auxiliary_schema(identity)
                 if (project_id, path, schema) != (
                     identity.project_id,
                     identity.path,
