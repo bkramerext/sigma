@@ -13,4 +13,6 @@ COORDINATOR ACTION — URGENT: #1437 all 8 terminal, 6 green; Ruff known, core P
 COORDINATOR ACTION — #1436 merged. #1437 corrected 68204a2f Ruff/focused green, awaiting core/browser and Y merge. Continue verified Vertex selection and actual provider registration, coordinate Y/G. R #1439 stacked on your exact head; notify R on any changes. G to review corrected scoped delta independently.
 
 COORDINATOR ACTION — #1435 MERGED 03d65d68. #1437 retargeted main, mergeable=false after squash. Reconcile onto actual main non-force preserving exact own reviewed policy/registration blobs, Y and M merged code; compare main..head own files only; obtain G exact review and fresh CI. Notify R #1439 parent update. Continue positive Vertex selection proof/non-sponsored job wiring with Y/G.
+
+COORDINATOR ACTION — #1437 exact 68204a2f 8/8 GREEN, actual conflict against main still present. Reconcile urgently preserving merged Y/M and exact own blobs; fresh CI and G independent exact review. No need to address non-reproducing teardown race in this PR.
 POKE | C | NOW
