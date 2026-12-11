@@ -61,7 +61,9 @@ def _source(path: str, paper_id: str, project_id: str) -> tuple[dict[str, Any], 
 
 
 def _intent_path(identity: paper_inference.PaperAuxiliaryIdentity) -> Path:
-    return papers._paper_dir(identity.path) / f".{papers._paper_id(identity.paper_id)}.preview-attempt"
+    return (
+        papers._paper_dir(identity.path) / f".{papers._paper_id(identity.paper_id)}.preview-attempt"
+    )
 
 
 def _intent_value(

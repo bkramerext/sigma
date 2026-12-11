@@ -73,7 +73,8 @@ def project_admission_fence(
     """
     workspace = _workspace(browser)
     if (
-        execution.kind not in ("session", "paper", "proposal", "score", "eli5", "preview", "agentic")
+        execution.kind
+        not in ("session", "paper", "proposal", "score", "eli5", "preview", "agentic")
         or not execution.run_id
         or not expected_locator
         or project_collaboration._current_write_transaction() is not None

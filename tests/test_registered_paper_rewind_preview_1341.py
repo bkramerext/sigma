@@ -315,7 +315,9 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                     expired_preview = await client.post(
                         f"{url}/{paper_id}/markdown-preview", json=payload
                     )
-                    self.assertIn(expired_preview.status_code, (400, 409, 503), expired_preview.text)
+                    self.assertIn(
+                        expired_preview.status_code, (400, 409, 503), expired_preview.text
+                    )
                     clock.return_value = fixture.observation_time
                     self.assertEqual(ledger(), before_preview)
                     self.assertEqual(policy_calls, calls_before)
