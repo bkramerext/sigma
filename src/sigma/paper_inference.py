@@ -180,6 +180,47 @@ def auxiliary_schema(identity: PaperAuxiliaryIdentity) -> str:
     }[identity.kind]
 
 
+def require_settled_preview(identity: PaperAuxiliaryIdentity, usage: Mapping[str, Any]) -> None:
+    """Require a real joined, non-conflicting receipt for the accepted preview."""
+    from sigma import cloud_research, cloud_workspaces
+
+    attempt = usage.get("accepted_attempt")
+    workspace = cloud_workspaces.current()
+    if not valid_attempt_metadata(attempt) or workspace is None:
+        raise ProjectError("Paper preview receipt requires reconciliation.")
+    with cloud_research._transaction() as db:
+        row = db.execute(
+            "SELECT p.state,p.conflict,p.receipt_digest,p.charged_units,c.status,"
+            "r.state,r.invalid,p.observed_input,p.observed_output,r.input_tokens,r.output_tokens "
+            "FROM provider_attempts_v1 p JOIN calls c ON c.call_id=p.attempt_id "
+            "AND c.workspace_id=p.workspace_id AND c.session_id=p.job_id "
+            "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
+            "AND r.digest=p.receipt_digest "
+            "JOIN admitted_auxiliary_jobs_v1 a ON a.job_id=p.job_id "
+            "AND a.workspace_id=p.workspace_id "
+            "WHERE p.attempt_id=? AND a.workspace_id=? AND a.owner=? "
+            "AND a.project_id=? AND a.kind='preview' AND a.operation_id=?",
+            (
+                attempt["attempt_id"],
+                workspace.workspace_id,
+                workspace.verified_subject,
+                identity.project_id,
+                identity.operation_id,
+            ),
+        ).fetchone()
+        if (
+            row is None
+            or tuple(row)[:2] != ("settled", 0)
+            or row[2] is None
+            or row[3] is None
+            or tuple(row)[4:7] != ("usage_estimated", "terminal", 0)
+            or row[7] is None
+            or row[8] is None
+            or tuple(row)[7:9] != tuple(row)[9:11]
+        ):
+            raise ProjectError("Paper preview receipt requires reconciliation.")
+
+
 AuxiliaryLifecycle = Callable[[PaperAuxiliaryIdentity], AbstractAsyncContextManager[Resolver]]
 
 
