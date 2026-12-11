@@ -111,7 +111,7 @@ async def _request(
     }:
         raise PersonalInferenceUnavailable("Unsupported model operation.")
     socket_path = await _socket(principal)
-    headers: dict[str, str] = {}
+    headers: dict[str, str] = {"Accept-Encoding": "identity"}
     if personal_browser.sign_in_preview_enabled():
         seed = os.environ.get("SIGMA_AUTH_POC_RPC_SEED", "")
         if not _BINDING.fullmatch(seed):
@@ -137,20 +137,32 @@ async def _request(
             timeout=max(65.0, timeout_seconds + 30.0),
             headers=headers,
         ) as client:
-            if method == "GET":
-                response = await client.get(endpoint)
-            else:
+            encoded = None
+            if method == "POST":
                 encoded = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()
                 if len(encoded) > _MAX_REQUEST:
                     raise PersonalInferenceUnavailable("Personal request is too large.")
-                response = await client.post(
-                    endpoint,
-                    content=encoded,
-                    headers={"Content-Type": "application/json"},
-                )
-            if response.status_code != 200 or len(response.content) > _MAX_REPLY:
-                raise PersonalInferenceUnavailable("Personal model worker denied the request.")
-            data = response.json()
+            async with client.stream(
+                method,
+                endpoint,
+                content=encoded,
+                headers={"Content-Type": "application/json"} if encoded is not None else None,
+            ) as response:
+                if response.status_code != 200:
+                    raise PersonalInferenceUnavailable("Personal model worker denied the request.")
+                encoding = response.headers.get("content-encoding", "identity")
+                if encoding.strip().lower() != "identity":
+                    raise PersonalInferenceUnavailable("Unexpected worker reply encoding.")
+                reply = bytearray()
+                async for chunk in response.aiter_raw():
+                    if len(chunk) > _MAX_REPLY - len(reply):
+                        raise PersonalInferenceUnavailable(
+                            "Personal model worker reply is too large."
+                        )
+                    reply.extend(chunk)
+                data = json.loads(reply)
+    except PersonalInferenceUnavailable:
+        raise
     except (httpx.HTTPError, OSError, ValueError, TypeError) as exc:
         raise PersonalInferenceUnavailable("Personal model worker is unavailable.") from exc
     if not isinstance(data, dict):
