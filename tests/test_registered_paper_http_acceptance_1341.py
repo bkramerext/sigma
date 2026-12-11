@@ -94,8 +94,14 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
 
         return patch.object(paper_inference, "dispatch_openai", side_effect=adapter)
 
+    def assert_denial_observed(self, fixture):
+        raise AssertionError("No provider denial assertion supplied")
+
+    def configure_denial(self, fixture, denial):
+        raise AssertionError(f"Unsupported fixture denial: {denial}")
+
     async def exercise_paper(
-        self, *, recover_score, interrupt=False, real_pdf=False, cancel=False
+        self, *, recover_score, interrupt=False, real_pdf=False, cancel=False, denial=None
     ):
         compiler_environment = {
             name: os.environ[name]
@@ -289,6 +295,19 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
                     self.assertEqual(sends, [])
                     app.state.registered_execution_budget_policy = policy
+                    if denial is not None:
+                        self.configure_denial(fixture, denial)
+                        response = await client.post(url, json=generation)
+                        if response.status_code == 200:
+                            self.assertEqual(events_from(response)[-1]["type"], "error")
+                        else:
+                            self.assertIn(response.status_code, (400, 409, 503), response.text)
+                        self.assertEqual(sends, [])
+                        with cloud_research._transaction() as db:
+                            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+                        self.assertEqual(read_as_owner(papers.list_papers, path), [])
+                        self.assert_denial_observed(fixture)
+                        return
                     if cancel:
                         self.assertTrue(interrupt)
                         task = asyncio.create_task(client.post(url, json=generation))

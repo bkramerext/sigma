@@ -1,12 +1,13 @@
 """Registered Gemini paper HTTP acceptance; all provider I/O is synthetic."""
 
 import hashlib
+import hmac
 import json
 import os
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from decimal import Decimal
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -24,7 +25,6 @@ from sigma.inference_adapter import Limits
 from sigma.inference_vertex import dispatch_vertex
 from sigma.provider_inventory import _VERTEX_LIST, _VERTEX_RESOURCE
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
-from sigma.provider_vertex_evidence import VertexEntitlement
 
 
 class GeminiPaperFixture(SponsoredRouteTests):
@@ -57,6 +57,8 @@ class GeminiPaperFixture(SponsoredRouteTests):
             }
         )
         self.entitlements = []
+        self.denial = None
+        self.denial_observed = False
 
         def google_http(request):
             if str(request.url).split("?", 1)[0] == _VERTEX_LIST:
@@ -97,6 +99,7 @@ class GeminiPaperFixture(SponsoredRouteTests):
             self.assertEqual(self.access.project_id, "first-project")
             self.assertEqual(self.access.location, "global")
         self.registration = ProviderRegistration(root, vertex_source=self.entitlement)
+        self.observation_time = int(time.time())
 
     async def entitlement(self, wire, lease):
         binding = wire.binding
@@ -126,10 +129,50 @@ class GeminiPaperFixture(SponsoredRouteTests):
         self.assertEqual(lease.credential["access_token"], self.access.access_token)
         self.assertEqual(hashlib.sha256(wire.body).hexdigest(), wire.body_sha256)
         self.entitlements.append((binding.attempt_id, wire.body_sha256))
-        now = int(time.time())
-        # A deliberately synthetic positive entitlement, not a production grant
-        # or a claim that IAM/publisher listing establishes model access.
-        return VertexEntitlement(binding, now, now + 60)
+        # Exercise the actual independently authenticated source from C's
+        # registration PR. The observation is fixture-only, independently
+        # scoped to the confirmed connection and saved SIGMA project.
+        from sigma.provider_release_policy import (
+            SignedVertexObservation,
+            VerifiedVertexGrantSource,
+            VertexGrantObservation,
+        )
+
+        observation = VertexGrantObservation(
+            self.owner,
+            self.view.project.id,
+            self.connection,
+            self.access.account_subject,
+            self.access.project_id,
+            self.access.location,
+            self.access.credential_generation,
+            "gemini-3.5-flash",
+            "high",
+            self.observation_time,
+            self.observation_time + 300,
+            "synthetic-verified-generation-observation",
+            "successful_generation",
+        )
+        if self.denial == "billing_project":
+            observation = replace(observation, billing_project="other-project")
+        elif self.denial == "credential_generation":
+            observation = replace(observation, authorization_generation="expired-generation")
+        elif self.denial == "expired":
+            observation = replace(observation, expires_at=self.observation_time)
+        key = b"fixture-only-verifier-key-00000000"
+        signature = hmac.new(key, observation.canonical(), hashlib.sha256).hexdigest()
+        if self.denial == "signature":
+            signature = "0" * 64
+        observations = () if self.denial == "missing" else (
+            SignedVertexObservation(observation, signature),
+        )
+        source = VerifiedVertexGrantSource(verifier_key=key, observations=observations)
+        try:
+            result = await source(wire, lease)
+        except ValueError:
+            self.denial_observed = True
+            raise
+        return result
 
     async def select(self):
         app = FastAPI()
@@ -279,6 +322,17 @@ class GeminiPaperHTTPAcceptance(RegisteredPaperHTTPAcceptance):
                 self.assertEqual(binding["connection_id"], fixture.connection)
                 self.assertEqual(binding["billing_project"], "first-project")
                 self.assertEqual(binding["inference_principal"], fixture.access.account_subject)
+
+    def configure_denial(self, fixture, denial):
+        fixture.denial = denial
+
+    def assert_denial_observed(self, fixture):
+        self.assertTrue(fixture.denial_observed)
+
+    async def test_missing_or_mismatched_entitlement_cannot_send(self):
+        for denial in ("missing", "billing_project", "credential_generation", "expired", "signature"):
+            with self.subTest(denial=denial):
+                await self.exercise_paper(recover_score=False, denial=denial)
 
     async def test_generation_score_explanation_and_cached_http_replay(self):
         await self.exercise_paper(recover_score=False, real_pdf=True)
