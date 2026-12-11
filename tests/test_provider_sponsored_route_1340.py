@@ -414,6 +414,19 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 2,
             )
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 2)
+            db.execute("DELETE FROM calls WHERE call_id=?", (first.binding.attempt_id,))
+        with self.assertRaisesRegex(
+            projects.ProjectError, "Auxiliary history requires reconciliation"
+        ):
+            async with lifecycle(resume=True):
+                self.fail("Orphaned attempt evidence must block continuation")
+        with cloud_research._transaction() as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM provider_attempts_v1 WHERE job_id=?", (job_id,)
+                ).fetchone()[0],
+                2,
+            )
 
     async def test_registered_paper_atomic_marker_denial(self):
         await self.select()
