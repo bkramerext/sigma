@@ -1270,9 +1270,12 @@ class RegisteredPaperAcceptance(SponsoredRouteTests):
                 assert marker["owner"] == self.owner and marker["project_id"] == project_id
                 assert marker["workspace_id"] == "workspace" and marker["kind"] == "paper"
                 job_id = marker["job_id"]
-                assert db.execute(
-                    "SELECT status FROM jobs WHERE session_id=?", (job_id,)
-                ).fetchone()[0] == "running"
+                assert (
+                    db.execute("SELECT status FROM jobs WHERE session_id=?", (job_id,)).fetchone()[
+                        0
+                    ]
+                    == "running"
+                )
             select = self.registration.paper_selection(self.browser)
             selection = await select(project_id, path)
             assert selection.connection_id == self.connection
@@ -1335,7 +1338,10 @@ class RegisteredPaperAcceptance(SponsoredRouteTests):
                                         {
                                             "type": "output_text",
                                             "text": json.dumps(
-                                                {"paragraphs": ["Accepted section."], "examples": []}
+                                                {
+                                                    "paragraphs": ["Accepted section."],
+                                                    "examples": [],
+                                                }
                                             ),
                                         }
                                     ],
@@ -1413,9 +1419,10 @@ class RegisteredPaperAcceptance(SponsoredRouteTests):
                 ):
                     assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 2
         with cloud_research._transaction() as db:
-            assert db.execute(
-                "SELECT status FROM jobs WHERE session_id=?", (job_id,)
-            ).fetchone()[0] == "terminal"
+            assert (
+                db.execute("SELECT status FROM jobs WHERE session_id=?", (job_id,)).fetchone()[0]
+                == "terminal"
+            )
 
 
 class RegisteredProviderBoundaryTests(SponsoredRouteTests):
@@ -1424,9 +1431,7 @@ class RegisteredProviderBoundaryTests(SponsoredRouteTests):
         old_lease = await old_route.authority.resolve(old_route.binding)
         app = FastAPI()
         app.include_router(self.registration.router())
-        budget = ExecutionBudget(
-            4, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50)
-        )
+        budget = ExecutionBudget(4, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
         research = self.registration.research_resolver(self.browser, budget)
         paper = self.registration.paper_selection(self.browser)
         with patch.object(cloud_auth, "_raw_session", return_value=self.raw):
