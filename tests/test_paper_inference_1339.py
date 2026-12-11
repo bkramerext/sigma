@@ -846,6 +846,199 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed, generated)
         forbidden.assert_not_awaited()
 
+    async def test_native_legacy_extraction_reduction_replay(self):
+        from papers_part1 import fast_package
+
+        from sigma import editorial_guide
+
+        package, plan = fast_package()
+        package["editorial_guide"] = editorial_guide.frozen_snapshot()
+        guide = package["editorial_guide"]["markdown"]
+        project_id = package["project_id"]
+        project_ref, session_ref = [item["id"] for item in package["sources"]]
+        _, digest = papers._validate_frozen_snapshot(package, project_id)
+        state = papers._new_work(digest, project_id, "b" * 64, OPENAI.model, "high")
+        calls = []
+        authorities = []
+        receipts = {}
+
+        async def resolve(candidate_id, _path, stage):
+            self.assertEqual(candidate_id, project_id)
+            self.assertIn(
+                stage,
+                {
+                    "sigma_paper_evidence_batch",
+                    "sigma_paper_evidence_reduction",
+                    "sigma_long_paper_plan",
+                    "sigma_long_paper_section",
+                },
+            )
+            binding = replace(
+                VERTEX if stage == "sigma_paper_evidence_reduction" else OPENAI,
+                project=project_id,
+                attempt_id=f"legacy-{len(calls) + 1}",
+            )
+            calls.append(stage)
+            authority = AsyncMock()
+            authorities.append(authority)
+            receipts[binding.attempt_id] = paper_inference.PaperAttempt.from_binding(binding).metadata()
+            if binding.family == "vertex":
+                authority.resolve.return_value = CredentialLease(
+                    binding, {"access_token": "fixture-legacy-reduction-secret"}
+                )
+
+                async def vertex(request):
+                    self.assertIn(
+                        "The exact proof construction remains conditional", request.content.decode()
+                    )
+                    result = papers.EvidenceBatchResult(
+                        notes=[
+                            papers.EvidenceNote(
+                                statement="The recorded candidate remains conditional.",
+                                kind="limitation",
+                                evidence_refs=[project_ref, session_ref],
+                            )
+                        ],
+                        conflicts_or_gaps=[],
+                    )
+                    return httpx2.Response(
+                        200,
+                        json={
+                            "responseId": binding.attempt_id,
+                            "modelVersion": binding.model,
+                            "candidates": [
+                                {
+                                    "content": {
+                                        "role": "model",
+                                        "parts": [{"text": result.model_dump_json()}],
+                                    },
+                                    "finishReason": "STOP",
+                                }
+                            ],
+                            "usageMetadata": {
+                                "promptTokenCount": 100,
+                                "candidatesTokenCount": 20,
+                                "totalTokenCount": 120,
+                            },
+                        },
+                    )
+
+                return paper_inference.PaperRoute(
+                    binding, authority, CAPABILITY, vertex_transport=httpx2.MockTransport(vertex)
+                )
+
+            authority.resolve.return_value = CredentialLease(
+                binding,
+                {"mode": "api_key", "status": "connected", "token": "fixture-legacy-wire-secret"},
+            )
+
+            async def transport(request):
+                payload = json.loads(request.content)
+                self.assertIn(guide, payload["instructions"])
+                self.assertEqual(payload["text"]["format"]["name"], stage)
+                data = json.loads(payload["input"])
+                if stage == "sigma_paper_evidence_batch":
+                    result = papers.EvidenceBatchResult(
+                        notes=[
+                            papers.EvidenceNote(
+                                statement="A candidate mathematical bound is recorded.",
+                                kind="result",
+                                evidence_refs=[project_ref],
+                            ),
+                            papers.EvidenceNote(
+                                statement="The exact proof construction remains conditional.",
+                                kind="limitation",
+                                evidence_refs=[session_ref],
+                            ),
+                            papers.EvidenceNote(
+                                statement="Independent proof verification has not been performed.",
+                                kind="negative",
+                                evidence_refs=[session_ref],
+                            ),
+                        ],
+                        conflicts_or_gaps=[],
+                        covered_field_refs=[field["field_ref"] for field in data["fields"]],
+                    )
+                elif stage == "sigma_long_paper_plan":
+                    result = plan
+                else:
+                    result = papers.LongSectionDraft(
+                        paragraphs=["The recorded candidate remains conditional."]
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "model": binding.model,
+                        "status": "completed",
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [
+                                    {"type": "output_text", "text": result.model_dump_json()}
+                                ],
+                            }
+                        ],
+                        "usage": {"input_tokens": 100, "output_tokens": 50},
+                    },
+                )
+
+            return paper_inference.PaperRoute(
+                binding, authority, openai_transport=httpx.MockTransport(transport)
+            )
+
+        async def generate():
+            return await papers._generate_long_draft(
+                package,
+                {"identity": "fixture", "mode": "api_key", "token": "unused"},
+                {"model": OPENAI.model, "reasoning_effort": OPENAI.effort},
+                state,
+                lambda _value: None,
+                project_id=project_id,
+                structured_fast_path=False,
+            )
+
+        with (
+            paper_inference.use_route(resolve),
+            patch("sigma.papers.login_activity.require_execution_access"),
+            patch.object(papers, "MAX_PLANNER_INDEX_BYTES", 250),
+            patch(
+                "sigma.papers._paper_connection_at_dispatch",
+                side_effect=AssertionError("legacy fallback"),
+            ),
+        ):
+            generated, count, batches = await generate()
+        self.assertEqual(batches, 1)
+        self.assertEqual(
+            calls,
+            [
+                "sigma_paper_evidence_batch",
+                "sigma_paper_evidence_reduction",
+                "sigma_long_paper_plan",
+                *(["sigma_long_paper_section"] * len(plan.sections)),
+            ],
+        )
+        self.assertEqual(count, len(calls))
+        self.assertEqual(list(state["evidence_attempts"].values()), [receipts["legacy-1"]])
+        self.assertEqual(list(state["reduction_attempts"].values()), [receipts["legacy-2"]])
+        self.assertEqual(state["plan_attempt"], receipts["legacy-3"])
+        self.assertEqual(len(state["section_attempts"]), len(plan.sections))
+        self.assertEqual(
+            {a["attempt_id"] for a in state["section_attempts"].values()},
+            set(receipts) - {"legacy-1", "legacy-2", "legacy-3"},
+        )
+        for authority in authorities:
+            authority.before_dispatch.assert_awaited_once()
+            authority.finish.assert_awaited_once()
+        forbidden = AsyncMock(side_effect=AssertionError("accepted evidence replayed"))
+        with (
+            paper_inference.use_route(forbidden),
+            patch.object(papers, "MAX_PLANNER_INDEX_BYTES", 250),
+        ):
+            resumed, resumed_count, _ = await generate()
+        self.assertEqual(resumed, generated)
+        self.assertEqual(resumed_count, count)
+        forbidden.assert_not_awaited()
+
     async def test_projectless_standalone_rejects_project_admission_before_auth(self):
         from sigma import standalone_paper_score
 
