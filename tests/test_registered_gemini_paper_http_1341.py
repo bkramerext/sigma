@@ -1,0 +1,292 @@
+"""Registered Gemini paper HTTP acceptance; all provider I/O is synthetic."""
+
+import hashlib
+import json
+import os
+import time
+from contextlib import contextmanager
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+
+import httpx
+import httpx2
+from fastapi import FastAPI
+from test_gemini_connection import GeminiConnectionTests
+from test_provider_sponsored_route_1340 import SponsoredRouteTests
+from test_registered_paper_http_acceptance_1341 import RegisteredPaperHTTPAcceptance
+
+from sigma import cloud_auth, cloud_research, cloud_workspaces, gemini_connection, paper_inference
+from sigma.inference_adapter import Limits
+from sigma.inference_vertex import dispatch_vertex
+from sigma.provider_inventory import _VERTEX_LIST, _VERTEX_RESOURCE
+from sigma.provider_registration import ExecutionBudget, ProviderRegistration
+from sigma.provider_vertex_evidence import VertexEntitlement
+
+
+class GeminiPaperFixture(SponsoredRouteTests):
+    async def asyncSetUp(self):
+        self.real_principal = cloud_auth.current_principal
+        await super().asyncSetUp()
+        workspace = cloud_workspaces.current()
+        assert workspace is not None
+        self.google = GeminiConnectionTests(
+            "test_singleton_requires_confirmation_secondary_account_and_encrypted_storage"
+        )
+        await self.google.asyncSetUp()
+        root = workspace.path
+        key = root / "gemini-fixture-vault-key"
+        key.write_bytes(b"g" * 32)
+        key.chmod(0o600)
+        client_id = "987654321-fixture.apps.googleusercontent.com"
+        secret = "fixture-secret"
+        origin = cloud_auth.config().origin
+        assert origin is not None
+        self.google.config = gemini_connection.OAuthConfig(
+            client_id, secret, origin + "/api/ai/auth/callback/gemini"
+        )
+        os.environ.update(
+            {
+                "GOOGLE_GEMINI_OAUTH_CLIENT_ID": client_id,
+                "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET": secret,
+                "SIGMA_GEMINI_VAULT_KEY_FILE": str(key),
+                "SIGMA_CLOUD_USER_TOKEN_BUDGET": "20000000",
+            }
+        )
+        self.entitlements = []
+
+        def google_http(request):
+            if str(request.url).split("?", 1)[0] == _VERTEX_LIST:
+                self.assertEqual(request.headers["Authorization"], "Bearer fixture-access")
+                return httpx.Response(
+                    200, json={"publisherModels": [{"name": _VERTEX_RESOURCE}]}
+                )
+            return self.google.google(request)
+
+        # Replace only the metadata/OAuth HTTP client in its own module; keep
+        # service_for_verified_principal, vault, role and generation checks real.
+        module_httpx = SimpleNamespace(**vars(httpx))
+        module_httpx.AsyncClient = lambda **kw: httpx.AsyncClient(
+            transport=httpx.MockTransport(google_http), **kw
+        )
+        metadata_transport = patch.object(gemini_connection, "httpx", module_httpx)
+        metadata_transport.start()
+        self.addCleanup(metadata_transport.stop)
+        assert self.principal is not None
+        async with gemini_connection.service_for_verified_principal(
+            self.principal, browser_binding=self.raw
+        ) as service:
+            started = await service.begin(self.raw)
+            self.google.nonce = parse_qs(urlsplit(started["authorization_url"]).query)["nonce"][0]
+            result = await service.finish(
+                self.raw, started["state"], started["state"], code="fixture-code"
+            )
+            confirmed = await service.confirm(
+                result["pending_id"],
+                self.raw,
+                "first-project",
+                "global",
+                operation_id=str(uuid4()),
+            )
+            self.connection = confirmed["connection_id"]
+            self.access = await service.access(self.connection)
+            self.assertEqual(self.access.account_subject, self.google.subject)
+            self.assertEqual(self.access.project_id, "first-project")
+            self.assertEqual(self.access.location, "global")
+        self.registration = ProviderRegistration(root, vertex_source=self.entitlement)
+
+    async def entitlement(self, wire, lease):
+        binding = wire.binding
+        self.assertEqual(lease.binding, binding)
+        self.assertEqual(
+            (
+                binding.owner,
+                binding.connection_id,
+                binding.inference_principal,
+                binding.billing_project,
+                binding.location,
+                binding.authorization_generation,
+                binding.model,
+                binding.effort,
+            ),
+            (
+                self.owner,
+                self.connection,
+                self.access.account_subject,
+                self.access.project_id,
+                self.access.location,
+                self.access.credential_generation,
+                "gemini-3.5-flash",
+                "high",
+            ),
+        )
+        self.assertEqual(lease.credential["access_token"], self.access.access_token)
+        self.assertEqual(hashlib.sha256(wire.body).hexdigest(), wire.body_sha256)
+        self.entitlements.append((binding.attempt_id, wire.body_sha256))
+        now = int(time.time())
+        # A deliberately synthetic positive entitlement, not a production grant
+        # or a claim that IAM/publisher listing establishes model access.
+        return VertexEntitlement(binding, now, now + 60)
+
+    async def select(self):
+        app = FastAPI()
+        app.include_router(self.registration.router())
+        app.middleware("http")(cloud_auth.middleware)
+        workspace = cloud_workspaces.current()
+        assert workspace is not None
+        prefix = "/api/ai/providers"
+        with (
+            patch.object(cloud_auth, "current_principal", self.real_principal),
+            patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://localhost:9999",
+                cookies={"sigma_session": self.raw},
+                headers={"Origin": "http://localhost:9999"},
+            ) as client:
+                inventory = await client.get(prefix)
+                self.assertEqual(inventory.status_code, 200, inventory.text)
+                chosen = await client.post(
+                    prefix + "/select",
+                    json={
+                        "operation_id": str(uuid4()),
+                        "expected_revision": inventory.json()["revision"],
+                        "connection_id": self.connection,
+                    },
+                )
+                self.assertEqual(chosen.status_code, 200, chosen.text)
+                self.assertEqual(chosen.json()["status"], "applied")
+                catalog = await client.get(f"{prefix}/{self.connection}/models")
+                self.assertEqual(catalog.status_code, 200, catalog.text)
+                selected = await client.put(
+                    f"{prefix}/{self.connection}/preferences",
+                    json={
+                        "operation_id": str(uuid4()),
+                        "expected_revision": catalog.json()["revision"],
+                        "model_id": "gemini-3.5-flash",
+                        "thinking_id": "high",
+                    },
+                )
+                self.assertEqual(selected.status_code, 200, selected.text)
+                self.assertEqual(selected.json()["status"], "applied")
+                current = await client.get(prefix)
+                self.assertEqual(current.json()["effective_connection_id"], self.connection)
+
+
+class GeminiPaperHTTPAcceptance(RegisteredPaperHTTPAcceptance):
+    def make_fixture(self):
+        return GeminiPaperFixture("test_registered_paper_rejects_inflated_output_cap")
+
+    def execution_budget(self):
+        # Each Vertex call conservatively reserves the full documented context.
+        # Synthetic trusted caps are deliberately explicit; no production quota.
+        return ExecutionBudget(
+            12, 20000000, Decimal(100), "all_provider", Limits(30, 4000000, 2000000, 128000)
+        )
+
+    async def cleanup_fixture(self, fixture):
+        try:
+            if hasattr(fixture, "google"):
+                await fixture.google.client.aclose()
+                fixture.google.tmp.cleanup()
+        finally:
+            fixture.doCleanups()
+
+    @contextmanager
+    def provider_transport(self, fixture, respond):
+        async def adapter(binding, **kwargs):
+            stage = {
+                "PaperDraft": "sigma_research_paper",
+                "TeXProofreadResult": "sigma_tex_proofread_patches",
+                "ProjectPaperJudgment": "sigma_paper_score_v4",
+                "PaperJudgment": "sigma_paper_score_v4",
+                "Explanation": "sigma_paper_eli5_v2",
+            }[kwargs["schema"].__name__]
+
+            async def handler(request):
+                self.assertEqual(request.url.host, "aiplatform.googleapis.com")
+                self.assertIn("/projects/first-project/locations/global/", request.url.path)
+                self.assertIn("gemini-3.5-flash", request.url.path)
+                self.assertEqual(request.headers["Authorization"], "Bearer fixture-access")
+                digest = hashlib.sha256(request.content).hexdigest()
+                self.assertIn((binding.attempt_id, digest), fixture.entitlements)
+                with cloud_research._transaction() as db:
+                    row = db.execute(
+                        "SELECT state,wire_sha,input_bound,funding FROM provider_attempts_v1 "
+                        "WHERE attempt_id=?",
+                        (binding.attempt_id,),
+                    ).fetchone()
+                    self.assertEqual(tuple(row), ("intent", digest, 1048576, "google_project"))
+                response = {
+                    "responseId": binding.attempt_id,
+                    "modelVersion": binding.model,
+                    "candidates": [
+                        {
+                            "content": {"role": "model", "parts": [{"text": respond(stage)}]},
+                            "finishReason": "STOP",
+                        }
+                    ],
+                    "usageMetadata": {
+                        "promptTokenCount": 100,
+                        "candidatesTokenCount": 50,
+                        "totalTokenCount": 150,
+                    },
+                }
+                if kwargs.get("stream"):
+                    return httpx2.Response(
+                        200,
+                        headers={"Content-Type": "text/event-stream"},
+                        content=("data: " + json.dumps(response) + "\n\n").encode(),
+                    )
+                return httpx2.Response(200, json=response)
+
+            kwargs["transport"] = httpx2.MockTransport(handler)
+            return await dispatch_vertex(binding, **kwargs)
+
+        with (
+            patch.object(paper_inference, "dispatch_vertex", side_effect=adapter),
+            patch.object(
+                paper_inference, "dispatch_openai", side_effect=AssertionError("Provider fallback")
+            ),
+        ):
+            yield
+
+    def assert_provider_rows(self, rows, fixture):
+        for row in rows:
+            self.assertEqual(
+                tuple(row)[4:], ("settled", "google_project", 100, 50, "terminal", 100, 50)
+            )
+        with cloud_research._transaction() as db:
+            for row in rows:
+                attempt = row[3]
+                charge = db.execute(
+                    "SELECT p.held_units,p.charged_units,c.amount_usd,c.maximum_liability_usd,"
+                    "b.binding_json FROM provider_attempts_v1 p "
+                    "JOIN calls c ON c.call_id=p.attempt_id "
+                    "JOIN provider_binding_evidence_v1 b ON b.attempt_id=p.attempt_id "
+                    "WHERE p.attempt_id=?",
+                    (attempt,),
+                ).fetchone()
+                self.assertGreater(charge[0], 0)
+                self.assertGreater(charge[1], 0)
+                self.assertEqual(tuple(charge)[2:4], (0, 0))
+                binding = json.loads(charge[4])
+                self.assertEqual(binding["owner"], fixture.owner)
+                self.assertEqual(binding["connection_id"], fixture.connection)
+                self.assertEqual(binding["billing_project"], "first-project")
+                self.assertEqual(binding["inference_principal"], fixture.access.account_subject)
+
+    async def test_generation_score_explanation_and_cached_http_replay(self):
+        await self.exercise_paper(recover_score=False, real_pdf=True)
+
+    async def test_published_score_failure_recovers_without_regenerating_pdf(self):
+        await self.exercise_paper(recover_score=True, real_pdf=True)
+
+    async def test_changed_cap_cannot_mutate_interrupted_paper(self):
+        await self.exercise_paper(
+            recover_score=False, interrupt=True, real_pdf=True, cancel=True
+        )
