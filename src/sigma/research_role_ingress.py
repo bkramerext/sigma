@@ -18,6 +18,7 @@ from pydantic_ai.messages import ModelRequest
 
 from sigma import research_admitted_evidence as admitted_evidence
 from sigma import research_sessions as rs
+from sigma.context_optimization import admitted as optimization
 from sigma.inference_adapter import (
     AttemptAuthority,
     AttemptReceipt,
@@ -52,19 +53,14 @@ def _semantic_request(record: dict[str, Any], role: str, context: dict[str, Any]
 
     Do not label this as actual provider wire. The authority separately records
     the exact wire of each new physical attempt. Legacy exact-wire experiments
-    and optimized representations must keep their existing execution path.
+    must keep their existing execution path. Optional optimization is applied
+    separately to the input of each newly admitted attempt.
     """
     if role not in {"investigator", "skeptic"}:
         raise ProjectError("Unknown research role.")
     if rs.rq_bounded_admission.KEY in record:
         raise ProjectError("This research checkpoint requires its existing bounded transport.")
-    if "context_optimization_config" in record:
-        from sigma.context_optimization import OptimizationConfig
-
-        if OptimizationConfig.from_snapshot(record["context_optimization_config"]).enabled:
-            raise ProjectError(
-                "This research checkpoint requires its existing optimized transport."
-            )
+    optimization.frozen_config(record)
     semantic = rs._role_request_payload(record, role, context, semantic_only=True)
     rs._assert_safe_role_request(semantic)
     return semantic
@@ -111,6 +107,7 @@ class _RoleAuthority:
     inner: AttemptAuthority
     semantic: dict[str, Any]
     wire_evidence: list[dict[str, Any]]
+    prepared: optimization.AdmittedInput
 
     def _check(self, lease: CredentialLease, body: bytes | None = None) -> None:
         source = json.loads(self.semantic["input"])
@@ -135,7 +132,11 @@ class _RoleAuthority:
     ) -> None:
         self._check(lease, wire.body)
         projection = admitted_evidence.observe_wire(
-            wire.body, wire.binding.family, self.semantic, wire.binding.attempt_id
+            wire.body,
+            wire.binding.family,
+            self.semantic,
+            wire.binding.attempt_id,
+            prepared=self.prepared,
         )
         await self.inner.before_dispatch(wire, lease, claim_id)
         self.wire_evidence.append(projection)
@@ -259,6 +260,12 @@ async def dispatch_saved_role(
         max_request_bytes=min(rs._agent_wire_guard_bytes(record), route.limits.max_request_bytes),
         max_response_bytes=min(rs.MAX_RESEARCH_RESPONSE_BYTES, route.limits.max_response_bytes),
     )
+    config = optimization.frozen_config(record)
+    prepared_input = await optimization.prepare(semantic["input"], config, binding.model)
+    remaining = rs._call_timeout_seconds(record)
+    if remaining <= 0:
+        raise ProjectError("Research deadline expired before dispatch.")
+    limits = replace(limits, timeout_seconds=min(remaining, limits.timeout_seconds))
     observations: list[InferenceObservation] = []
 
     def observe(event: InferenceObservation) -> None:
@@ -267,7 +274,7 @@ async def dispatch_saved_role(
             on_observation(event)
 
     wire_evidence: list[dict[str, Any]] = []
-    authority = _RoleAuthority(route.authority, semantic, wire_evidence)
+    authority = _RoleAuthority(route.authority, semantic, wire_evidence, prepared_input)
     transcript_digest = None
     try:
         if binding.family == "vertex":
@@ -275,7 +282,7 @@ async def dispatch_saved_role(
             text = await dispatch_vertex_raw(
                 binding,
                 capability=route.vertex_capability,
-                messages=[ModelRequest.user_text_prompt(semantic["input"])],
+                messages=[ModelRequest.user_text_prompt(prepared_input.text)],
                 json_schema=semantic["text"]["format"]["schema"],
                 schema_name=semantic["text"]["format"]["name"],
                 limits=limits,
@@ -289,6 +296,7 @@ async def dispatch_saved_role(
                 "store": False,
                 "reasoning": {"effort": binding.effort},
                 **semantic,
+                "input": prepared_input.text,
             }
             if binding.kind == "chatgpt":
                 payload["stream"] = True
@@ -342,7 +350,11 @@ async def dispatch_saved_role(
     if len(wire_evidence) != 1 or wire_evidence[0]["wire_sha256"] != observation.request_sha256:
         raise ProjectError("Research accepted wire evidence is unavailable.")
     latest, current_step = _saved_step(path, binding, role)
-    if current_step != step or semantic_checkpoint(latest, role, context) != checkpoint:
+    if (
+        current_step != step
+        or semantic_checkpoint(latest, role, context) != checkpoint
+        or optimization.frozen_config(latest) != config
+    ):
         raise ProjectError("Research semantic checkpoint changed during dispatch.")
     try:
         data = json.loads(text)
