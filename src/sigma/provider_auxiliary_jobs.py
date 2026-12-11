@@ -184,11 +184,14 @@ def start_auxiliary(
         with cloud_research._transaction() as db:
             _schema(db)
             _budget_schema(db)
-            if kind == "agentic" and db.execute(
-                "SELECT 1 FROM admitted_auxiliary_jobs_v1 WHERE kind='agentic' "
-                "AND operation_id=?",
-                (operation_id,),
-            ).fetchone():
+            if (
+                kind == "agentic"
+                and db.execute(
+                    "SELECT 1 FROM admitted_auxiliary_jobs_v1 WHERE kind='agentic' "
+                    "AND operation_id=?",
+                    (operation_id,),
+                ).fetchone()
+            ):
                 raise projects.ProjectError("Agentic run already admitted.")
             previous = db.execute(
                 "SELECT a.job_id,a.owner,a.locator,a.reservation_owner,j.status,"

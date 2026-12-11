@@ -12,7 +12,11 @@ from sigma.agentic import AdmittedAgenticRoute, AdmittedAgenticRun, AgenticAttem
 from sigma.provider_auxiliary_jobs import AuxiliaryJob, _check, finish_auxiliary, start_auxiliary
 from sigma.provider_inventory import _live_policy
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
-from sigma.provider_project_fence import ExecutionIdentity, execution_locator, project_admission_fence
+from sigma.provider_project_fence import (
+    ExecutionIdentity,
+    execution_locator,
+    project_admission_fence,
+)
 from sigma.provider_resolver import AttemptRequest, RouteResolver
 
 if TYPE_CHECKING:
@@ -36,11 +40,14 @@ def _schema(db):
 def check_agentic_attempt(db, job: AuxiliaryJob, attempt_id: str) -> None:
     """Runs inside the actual provider claim transaction."""
     _schema(db)
-    if db.execute(
-        "SELECT 1 FROM admitted_agentic_attempts_v1 "
-        "WHERE attempt_id=? AND job_id=? AND lifetime=?",
-        (attempt_id, job.job_id, job.lifetime),
-    ).fetchone() is None:
+    if (
+        db.execute(
+            "SELECT 1 FROM admitted_agentic_attempts_v1 "
+            "WHERE attempt_id=? AND job_id=? AND lifetime=?",
+            (attempt_id, job.job_id, job.lifetime),
+        ).fetchone()
+        is None
+    ):
         raise projects.ProjectError("Agentic attempt has no durable intent.")
 
 
@@ -150,7 +157,9 @@ def agentic_run_scope(
                             (identity.attempt_id,),
                         ).fetchone()
                     ):
-                        raise projects.ProjectError("Agentic attempt is out of sequence or replayed.")
+                        raise projects.ProjectError(
+                            "Agentic attempt is out of sequence or replayed."
+                        )
                     db.execute(
                         "INSERT INTO admitted_agentic_attempts_v1 VALUES(?,?,?,?,?)",
                         (

@@ -470,7 +470,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     self.fail("Different role must not consume the saved intent")
             async with owned.lifecycle(first) as route:
                 lease = await route.authority.resolve(route.binding)
-                await route.authority.before_dispatch(self.wire(route.binding), lease, "agentic-one")
+                await route.authority.before_dispatch(
+                    self.wire(route.binding), lease, "agentic-one"
+                )
                 with self.assertRaisesRegex(
                     cloud_research.CloudResearchUnavailable, "already claimed"
                 ):
@@ -488,7 +490,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             owned.record_intent(second)
             async with owned.lifecycle(second) as route:
                 lease = await route.authority.resolve(route.binding)
-                await route.authority.before_dispatch(self.wire(route.binding), lease, "agentic-two")
+                await route.authority.before_dispatch(
+                    self.wire(route.binding), lease, "agentic-two"
+                )
                 # Simulate cancellation after wire claim: finally must retain liability.
         with cloud_research._transaction() as db:
             row = db.execute(
