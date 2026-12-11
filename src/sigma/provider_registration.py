@@ -48,6 +48,11 @@ class ExecutionBudget:
     cost_scope: Literal["all_provider", "metered"]
     limits: Limits
 
+    def auxiliary_budget(
+        self,
+    ) -> tuple[int, int, Literal["all_provider", "metered"], Decimal | None]:
+        return self.call_limit, self.token_limit, self.cost_scope, self.cost_limit
+
 
 class ProviderRegistration:
     def __init__(self, state_directory: Path) -> None:
@@ -123,7 +128,15 @@ class ProviderRegistration:
                 )
                 if reservation.get("project_id") != project_id:
                     raise projects.ProjectError("Proposal project identity changed.")
-                job = start_auxiliary(browser, project_id, locator, request_id, "proposal", owner)
+                job = start_auxiliary(
+                    browser,
+                    project_id,
+                    locator,
+                    request_id,
+                    "proposal",
+                    owner,
+                    budget=budget.auxiliary_budget(),
+                )
             try:
 
                 def require_intent(binding):
@@ -165,11 +178,24 @@ class ProviderRegistration:
         project_path: str,
         run_id: str,
         budget: ExecutionBudget,
+        continue_paper: bool = False,
     ):
-        execution = ExecutionIdentity("paper", run_id)
+        published = paper_inference.current_automatic_score()
+        if published is not None and not continue_paper:
+            raise projects.ProjectError("Published scoring requires funded continuation.")
+        execution = ExecutionIdentity("paper", run_id, published)
         locator = execution_locator(browser, project_path)
         with project_admission_fence(browser, project_id, project_path, execution, locator):
-            job = start_auxiliary(browser, project_id, locator, run_id, "paper", browser.owner)
+            job = start_auxiliary(
+                browser,
+                project_id,
+                locator,
+                run_id,
+                "paper",
+                browser.owner,
+                budget=budget.auxiliary_budget(),
+                continue_paper=continue_paper,
+            )
         try:
             yield self.paper_resolver(
                 browser,
@@ -182,6 +208,73 @@ class ProviderRegistration:
             )
         finally:
             finish_auxiliary(job)
+
+    def paper_auxiliary(
+        self, browser: BrowserAuthority, budget: ExecutionBudget
+    ) -> paper_inference.PaperAuxiliaryAdmission:
+        resolver = self._resolver(browser)
+
+        @asynccontextmanager
+        async def lifecycle(identity: paper_inference.PaperAuxiliaryIdentity):
+            if identity.kind not in ("score", "eli5"):
+                raise projects.ProjectError("Paper auxiliary operation unavailable.")
+            execution = ExecutionIdentity(identity.kind, identity.operation_id)
+            locator = execution_locator(browser, identity.path)
+            with project_admission_fence(
+                browser, identity.project_id, identity.path, execution, locator
+            ):
+                paper_inference.require_auxiliary_intent(identity)
+                job = start_auxiliary(
+                    browser,
+                    identity.project_id,
+                    locator,
+                    identity.operation_id,
+                    identity.kind,
+                    browser.owner,
+                    budget=budget.auxiliary_budget(),
+                )
+            try:
+
+                async def resolve(project_id: str | None, path: str | None, schema: str):
+                    expected = (
+                        "sigma_paper_score_v4"
+                        if identity.kind == "score"
+                        else "sigma_paper_eli5_v2"
+                    )
+                    if (project_id, path, schema) != (identity.project_id, identity.path, expected):
+                        raise projects.ProjectError("Paper auxiliary operation changed.")
+                    route = await resolver.route(
+                        AttemptRequest(
+                            identity.project_id,
+                            identity.path,
+                            job.job_id,
+                            identity.operation_id,
+                            budget.call_limit,
+                            budget.token_limit,
+                            budget.cost_limit,
+                            budget.cost_scope,
+                            execution,
+                        ),
+                        require_intent=lambda binding: paper_inference.require_auxiliary_intent(
+                            identity
+                        ),
+                        auxiliary_job=job,
+                    )
+                    if route.binding.kind != "chatgpt_sponsored" or (
+                        route.binding.effective_openai_mode() != "api_key"
+                    ):
+                        raise projects.ProjectError(
+                            "Paper auxiliary provider awaits reviewed execution parity."
+                        )
+                    return paper_inference.PaperRoute(
+                        route.binding, route.authority, limits=budget.limits
+                    )
+
+                yield resolve
+            finally:
+                finish_auxiliary(job)
+
+        return paper_inference.PaperAuxiliaryAdmission(self.paper_selection(browser), lifecycle)
 
     def paper_selection(self, browser: BrowserAuthority) -> paper_inference.SelectionResolver:
         resolver = self._resolver(browser)
@@ -214,6 +307,11 @@ class ProviderRegistration:
         async def resolve(candidate_id: str | None, candidate_path: str | None, schema: str):
             if candidate_id != project_id or candidate_path != project_path or not schema:
                 raise projects.ProjectError("Paper execution binding changed.")
+            published = paper_inference.current_automatic_score()
+            if published is not None and (
+                schema != "sigma_paper_score_v4" or auxiliary_job is None
+            ):
+                raise projects.ProjectError("Published run permits only its registered score.")
             route = await resolver.route(
                 AttemptRequest(
                     project_id,
@@ -224,7 +322,7 @@ class ProviderRegistration:
                     budget.token_limit,
                     budget.cost_limit,
                     budget.cost_scope,
-                    ExecutionIdentity("paper", run_id),
+                    ExecutionIdentity("paper", run_id, published),
                 ),
                 auxiliary_job=auxiliary_job,
             )

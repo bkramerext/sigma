@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from sigma import cloud_research, cloud_sponsor, projects
@@ -27,6 +28,7 @@ class AuxiliaryJob:
     kind: str
     reservation_owner: str
     key: str
+    lifetime: str
 
 
 def _schema(db):
@@ -45,6 +47,19 @@ def _schema(db):
     """)
 
 
+def _budget_schema(db):
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS admitted_auxiliary_budget_v1 (
+            job_id TEXT PRIMARY KEY,
+            call_limit INTEGER NOT NULL,
+            token_limit INTEGER NOT NULL,
+            cost_scope TEXT NOT NULL,
+            cost_limit_units INTEGER NOT NULL,
+            lifetime TEXT NOT NULL
+        )
+    """)
+
+
 def start_auxiliary(
     browser: BrowserAuthority,
     project_id: str,
@@ -52,12 +67,31 @@ def start_auxiliary(
     operation_id: str,
     kind: str,
     reservation_owner: str,
+    *,
+    budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
+    continue_paper: bool = False,
 ) -> AuxiliaryJob:
     """Caller holds canonical project authorization and logical reservation fence."""
-    if kind not in ("proposal", "paper") or not all(
+    if kind not in ("proposal", "paper", "score", "eli5") or not all(
         (project_id, locator, operation_id, reservation_owner)
     ):
         raise projects.ProjectError("Auxiliary execution identity unavailable.")
+    call_limit, token_limit, cost_scope, cost_limit = budget
+    if (
+        type(call_limit) is not int
+        or call_limit < 1
+        or type(token_limit) is not int
+        or token_limit < 1
+        or cost_scope not in ("all_provider", "metered")
+        or cost_limit is None
+        or not cost_limit.is_finite()
+        or cost_limit <= 0
+        or (continue_paper and kind != "paper")
+    ):
+        raise projects.ProjectError("Auxiliary budget unavailable.")
+    from sigma.provider_admission import _units
+
+    budget_row = (call_limit, token_limit, cost_scope, _units(cost_limit))
     with role_fence(browser) as live:
         eligible, _ = _live_policy(live)
         if not eligible or cloud_sponsor.inference_provider() != "api_key":
@@ -77,16 +111,22 @@ def start_auxiliary(
             kind,
             reservation_owner,
             key,
+            uuid4().hex,
         )
         with cloud_research._transaction() as db:
             _schema(db)
+            _budget_schema(db)
             previous = db.execute(
-                "SELECT a.job_id,a.owner,a.locator,j.status,j.workspace_id,j.project_id,"
+                "SELECT a.job_id,a.owner,a.locator,a.reservation_owner,j.status,"
+                "j.workspace_id,j.project_id,"
                 "j.project_relpath,j.idempotency_key,j.job_kind,j.session_slot "
                 "FROM admitted_auxiliary_jobs_v1 a LEFT JOIN jobs j ON a.job_id=j.session_id "
                 "WHERE a.workspace_id=? AND a.project_id=? AND a.kind=? AND a.operation_id=?",
                 (workspace_id, project_id, kind, operation_id),
             ).fetchone()
+            resume = False
+            if continue_paper and previous is None:
+                raise projects.ProjectError("Paper continuation requires an existing funded job.")
             if previous is not None:
                 previous_id = previous["job_id"]
                 if (
@@ -99,14 +139,70 @@ def start_auxiliary(
                     or previous["idempotency_key"] != key
                     or previous["job_kind"] != "auxiliary"
                     or previous["session_slot"] != 0
-                    or db.execute(
-                        "SELECT 1 FROM calls WHERE session_id=?", (previous_id,)
-                    ).fetchone()
                 ):
                     raise projects.ProjectError("Auxiliary operation already admitted.")
-                # Only a clean, terminal, never-claimed job may be replaced.
-                db.execute("DELETE FROM admitted_auxiliary_jobs_v1 WHERE job_id=?", (previous_id,))
-                db.execute("DELETE FROM jobs WHERE session_id=?", (previous_id,))
+                has_calls = db.execute(
+                    "SELECT 1 FROM calls WHERE session_id=?", (previous_id,)
+                ).fetchone()
+                attempts_exist = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_attempts_v1'"
+                ).fetchone()
+                if (
+                    attempts_exist
+                    and db.execute(
+                        "SELECT 1 FROM provider_attempts_v1 p LEFT JOIN calls c "
+                        "ON p.attempt_id=c.call_id AND p.workspace_id=c.workspace_id "
+                        "AND p.job_id=c.session_id "
+                        "LEFT JOIN provider_binding_evidence_v1 b ON p.attempt_id=b.attempt_id "
+                        "LEFT JOIN provider_receipt_evidence_v1 r "
+                        "ON p.attempt_id=r.attempt_id AND p.receipt_digest=r.digest "
+                        "WHERE p.job_id=? AND (c.call_id IS NULL OR b.attempt_id IS NULL "
+                        "OR p.state!='settled' OR p.conflict=1 OR r.attempt_id IS NULL)",
+                        (previous_id,),
+                    ).fetchone()
+                ):
+                    raise projects.ProjectError("Auxiliary history requires reconciliation.")
+                if continue_paper:
+                    saved = db.execute(
+                        "SELECT call_limit,token_limit,cost_scope,cost_limit_units "
+                        "FROM admitted_auxiliary_budget_v1 WHERE job_id=?",
+                        (previous_id,),
+                    ).fetchone()
+                    if (
+                        previous["reservation_owner"] != reservation_owner
+                        or saved is None
+                        or tuple(saved) != budget_row
+                        or db.execute(
+                            "SELECT 1 FROM calls WHERE session_id=? "
+                            "AND status IN ('reserved','unknown')",
+                            (previous_id,),
+                        ).fetchone()
+                        or (
+                            has_calls
+                            and db.execute(
+                                "SELECT 1 FROM calls c LEFT JOIN provider_attempts_v1 p "
+                                "ON c.call_id=p.attempt_id AND c.workspace_id=p.workspace_id "
+                                "AND c.session_id=p.job_id "
+                                "WHERE c.session_id=? AND (p.attempt_id IS NULL "
+                                "OR p.state!='settled' OR p.conflict=1 "
+                                "OR c.status!='usage_estimated')",
+                                (previous_id,),
+                            ).fetchone()
+                        )
+                    ):
+                        raise projects.ProjectError("Paper continuation requires reconciliation.")
+                    job = replace(job, job_id=previous_id)
+                    resume = True
+                elif has_calls:
+                    raise projects.ProjectError("Auxiliary operation already admitted.")
+                else:
+                    db.execute(
+                        "DELETE FROM admitted_auxiliary_budget_v1 WHERE job_id=?", (previous_id,)
+                    )
+                    db.execute(
+                        "DELETE FROM admitted_auxiliary_jobs_v1 WHERE job_id=?", (previous_id,)
+                    )
+                    db.execute("DELETE FROM jobs WHERE session_id=?", (previous_id,))
             if (
                 quota.global_cap_units is None
                 or quota.user_cap_units is None
@@ -129,6 +225,17 @@ def start_auxiliary(
             ):
                 raise projects.ProjectError("Auxiliary funding allowance exhausted.")
             now = cloud_research._now()
+            if resume:
+                db.execute(
+                    "UPDATE jobs SET status='running',process_epoch=?,updated_at=? "
+                    "WHERE session_id=?",
+                    (cloud_research._PROCESS_EPOCH, now, job.job_id),
+                )
+                db.execute(
+                    "UPDATE admitted_auxiliary_budget_v1 SET lifetime=? WHERE job_id=?",
+                    (job.lifetime, job.job_id),
+                )
+                return job
             db.execute(
                 "INSERT INTO jobs(session_id,workspace_id,project_id,idempotency_key,"
                 "status,created_at,updated_at,project_relpath,process_epoch,session_slot,"
@@ -157,6 +264,10 @@ def start_auxiliary(
                     reservation_owner,
                 ),
             )
+            db.execute(
+                "INSERT INTO admitted_auxiliary_budget_v1 VALUES(?,?,?,?,?,?)",
+                (job.job_id, *budget_row, job.lifetime),
+            )
         return job
 
 
@@ -175,18 +286,38 @@ def check_auxiliary_binding(
     ):
         raise projects.ProjectError("Auxiliary attempt binding changed.")
     _check(db, job, ("running",))
+    from sigma.provider_admission import _units
+
+    budget = db.execute(
+        "SELECT call_limit,token_limit,cost_scope,cost_limit_units "
+        "FROM admitted_auxiliary_budget_v1 WHERE job_id=?",
+        (job.job_id,),
+    ).fetchone()
+    if budget is None or tuple(budget) != (
+        policy.call_limit,
+        policy.token_limit,
+        policy.cost_scope,
+        _units(policy.cost_limit) if policy.cost_limit is not None else None,
+    ):
+        raise projects.ProjectError("Auxiliary budget changed.")
 
 
 def _check(db, job: AuxiliaryJob, states: tuple[str, ...]):
     _schema(db)
+    _budget_schema(db)
     row = db.execute(
         "SELECT owner,workspace_id,project_id,locator,operation_id,kind,reservation_owner "
         "FROM admitted_auxiliary_jobs_v1 WHERE job_id=?",
         (job.job_id,),
     ).fetchone()
     current = db.execute("SELECT * FROM jobs WHERE session_id=?", (job.job_id,)).fetchone()
+    lifetime = db.execute(
+        "SELECT lifetime FROM admitted_auxiliary_budget_v1 WHERE job_id=?", (job.job_id,)
+    ).fetchone()
     if (
-        row is None
+        lifetime is None
+        or lifetime[0] != job.lifetime
+        or row is None
         or tuple(row)
         != (
             job.owner,

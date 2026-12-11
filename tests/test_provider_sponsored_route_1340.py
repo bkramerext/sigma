@@ -342,6 +342,92 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 db.execute("SELECT COUNT(*) FROM admitted_auxiliary_jobs_v1").fetchone()[0], 1
             )
 
+    async def test_registered_paper_continuation_preserves_budget_history_and_lifetime(self):
+        await self.select()
+        run_id = str(uuid4())
+        path, project_id = self.view.path, self.view.project.id
+        project_collaboration.reserve_execution_run(
+            path, "paper", run_id, 0, model="gpt-6.1-sol", thinking="high"
+        )
+        budget = ExecutionBudget(2, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
+
+        def lifecycle(selected_budget=budget, *, resume=False):
+            return self.registration.paper_lifecycle(
+                self.browser,
+                project_id=project_id,
+                project_path=path,
+                run_id=run_id,
+                budget=selected_budget,
+                continue_paper=resume,
+            )
+
+        async def settle(route, claim_id):
+            lease = await route.authority.resolve(route.binding)
+            await route.authority.before_dispatch(self.wire(route.binding), lease, claim_id)
+            await route.authority.finish(
+                route.binding, AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0)), claim_id
+            )
+
+        async with lifecycle() as resolver:
+            first = await resolver(project_id, path, "Fixture")
+            stale = await resolver(project_id, path, "Fixture")
+            await settle(first, "first-paper-claim")
+        with cloud_research._transaction() as db:
+            job_id = db.execute("SELECT job_id FROM admitted_auxiliary_jobs_v1").fetchone()[0]
+            lifetime = db.execute("SELECT lifetime FROM admitted_auxiliary_budget_v1").fetchone()[0]
+        with self.assertRaisesRegex(
+            projects.ProjectError, "Paper continuation requires reconciliation"
+        ):
+            async with lifecycle(replace(budget, call_limit=3), resume=True):
+                self.fail("Continuation must not increase its saved budget")
+        async with lifecycle(resume=True) as resolver:
+            with cloud_research._transaction() as db:
+                self.assertEqual(
+                    db.execute("SELECT job_id FROM admitted_auxiliary_jobs_v1").fetchone()[0],
+                    job_id,
+                )
+                self.assertNotEqual(
+                    db.execute("SELECT lifetime FROM admitted_auxiliary_budget_v1").fetchone()[0],
+                    lifetime,
+                )
+            stale_lease = await stale.authority.resolve(stale.binding)
+            with self.assertRaisesRegex(projects.ProjectError, "Auxiliary job ownership changed"):
+                await stale.authority.before_dispatch(
+                    self.wire(stale.binding), stale_lease, "stale-lifetime"
+                )
+            second = await resolver(project_id, path, "Fixture")
+            await settle(second, "second-paper-claim")
+            third = await resolver(project_id, path, "Fixture")
+            lease = await third.authority.resolve(third.binding)
+            with self.assertRaisesRegex(
+                cloud_research.CloudResearchUnavailable, "Project call or token cap"
+            ):
+                await third.authority.before_dispatch(
+                    self.wire(third.binding), lease, "third-paper-claim"
+                )
+        with cloud_research._transaction() as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM provider_attempts_v1 WHERE job_id=? AND state='settled'",
+                    (job_id,),
+                ).fetchone()[0],
+                2,
+            )
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 2)
+            db.execute("DELETE FROM calls WHERE call_id=?", (first.binding.attempt_id,))
+        with self.assertRaisesRegex(
+            projects.ProjectError, "Auxiliary history requires reconciliation"
+        ):
+            async with lifecycle(resume=True):
+                self.fail("Orphaned attempt evidence must block continuation")
+        with cloud_research._transaction() as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM provider_attempts_v1 WHERE job_id=?", (job_id,)
+                ).fetchone()[0],
+                2,
+            )
+
     async def test_registered_paper_atomic_marker_denial(self):
         await self.select()
         run_id = str(uuid4())
