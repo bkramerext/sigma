@@ -10,7 +10,8 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -1177,6 +1178,85 @@ def _proposal_text(raw: dict[str, Any]) -> str:
     if len(texts) != 1:
         raise ProjectError("Provider returned an invalid proposal; no strategy was saved.")
     return texts[0]
+
+
+AdmittedProposalLifecycle = Callable[
+    [str, str, str, str], AbstractAsyncContextManager[AdmittedProposalRoute]
+]
+
+
+async def run_admitted_strategy_inference(
+    path: str,
+    project_id: str,
+    request_id: str,
+    lifecycle: AdmittedProposalLifecycle,
+) -> dict[str, Any]:
+    """Server-only logical mutation entrypoint; no route or payer from the browser.
+
+    The registration-owned lifecycle prepares an exact auxiliary job and
+    revalidates the reservation at durable wire intent. It retains uncertain
+    liability on exit. Replay and candidate recovery must never open a job.
+    """
+    from sigma import memory_guard
+
+    action, record = begin_admitted_inference(path, project_id, request_id)
+    if action == "return":
+        return inference_status(path, project_id, request_id)
+    if action == "commit":
+        return commit_inference_candidate(path, request_id, record)
+    if action == "uncertain":
+        raise ProjectError("Inference may already have reached the provider; no retry was sent.")
+    if action == "in_progress":
+        raise ProjectError("Inference is already being processed; no retry was sent.")
+    if action != "run":
+        raise ProjectError("Invalid admitted inference reservation.")
+
+    owner = record["owner"]
+
+    async def execute():
+        async with lifecycle(path, project_id, request_id, owner) as route:
+            return await generate_proposal(
+                path,
+                expected_project_id=project_id,
+                infer_strategy=True,
+                request_id=request_id,
+                inference_owner=owner,
+                admitted_route=route,
+            )
+
+    task = asyncio.create_task(execute())
+    try:
+        register_request(request_id, task)
+    except BaseException:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+    try:
+        memory_guard.track_task(task)
+        return await task
+    except asyncio.CancelledError:
+        # The child is terminal before updating the reservation. A pre-wire
+        # Stop is cancelled; a dispatched attempt remains conservatively
+        # uncertain unless the adapter already persisted a terminal result.
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        fail_inference(path, request_id, owner, uncertain=True)
+        with project_write_lock(path, advance_revision=False):
+            _, ledger = _inference_ledger_locked(path)
+            current = ledger["requests"].get(_inference_key(request_id))
+            if (
+                isinstance(current, dict)
+                and current.get("owner") == owner
+                and current.get("status") == "reserved"
+            ):
+                current["status"] = "cancelled"
+                _write_inference_ledger_locked(path, ledger)
+        raise
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        unregister_request(request_id, task)
 
 
 async def generate_proposal(
