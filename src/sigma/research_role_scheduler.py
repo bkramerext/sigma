@@ -142,7 +142,8 @@ async def prepare_funded_compilation(path: str, session_id: str) -> bool:
         jobs = execution.lifecycle
         if not isinstance(jobs, RegisteredAuxiliaryJobs):
             raise ProjectError("Registered reference compilation authority is unavailable.")
-    if not await ensure_registered_compilation(path, session_id, jobs=jobs):
+    checkpoint = await ensure_registered_compilation(path, session_id, jobs=jobs)
+    if checkpoint is None:
         return False
     async with rs._session_state_lock(session_id):
         latest = rs._read(path, session_id)
@@ -150,9 +151,9 @@ async def prepare_funded_compilation(path: str, session_id: str) -> bool:
         if latest["status"] in TERMINAL:
             return False
         stage = latest.get("reference_compilation") or {}
-        if stage.get("status") != "completed":
+        if stage.get("status") != "completed" or _compiler_checkpoint_digest(stage) != checkpoint:
             raise ProjectError("Registered reference compilation did not settle.")
-        _execution.set(replace(execution, compiler_checkpoint=_compiler_checkpoint_digest(stage)))
+        _execution.set(replace(execution, compiler_checkpoint=checkpoint))
     return True
 
 
