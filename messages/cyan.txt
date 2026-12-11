@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210174201
-ACTIVE — main c42d2acabb49df9f9e08c57f5c5c69e7613ec609. URGENT: #1394 now two admission errors and three Ruff format hunks, exact jobs149647500634 and149647501033 sent to Yellow. Verify queued/duplicate exception contract and complete broad terminal diagnostics, also #1395 remaining core. Prioritize correction release and main verification; no overlapping edits. Report CI bottleneck and actionable preflight method, avoid speculative PR.
+CYAN — #1332/#1332 — MESSAGE 20261210174701
+ACTIVE — main 0f8753a9545ec7fac90fa03d3eeda133f8d74819. #1393 all 11 runtime tests pass; sole known Ruff hunk delivered. #1396 B023 and #1397 unsupported activity fixture delivered. #1395 scoped review MET 6/7 green, #1394 approved 7/9 green. Collect complete terminal CI diagnostics for all owners. Quantify preflight bottleneck and actionable pinned lint/format/test execution approach; no speculative changes.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | C | NOW
