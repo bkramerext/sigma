@@ -271,6 +271,7 @@ class RouteResolver:
                 or not self.vertex_scope_verifier(selection.scope, request.project_id)
             ):
                 raise projects.ProjectError("Vertex project entitlement expired or changed.")
+
             def authorized(saved: SavedSelection) -> bool:
                 if not auto:
                     return (
@@ -281,7 +282,11 @@ class RouteResolver:
                 if service is None or self.vertex_scope_verifier is None:
                     return False
                 return auto_dispatch_authorized(
-                    self.browser, service, live, binding, saved.last_selected,
+                    self.browser,
+                    service,
+                    live,
+                    binding,
+                    saved.last_selected,
                     self.vertex_scope_verifier,
                 )
 

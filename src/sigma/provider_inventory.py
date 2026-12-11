@@ -493,7 +493,9 @@ def auto_dispatch_authorized(
     ]
     if binding.kind == "chatgpt_sponsored":
         options.append(
-            ConnectionOption(browser.owner, binding.connection_id, "chatgpt_sponsored", "available", True)
+            ConnectionOption(
+                browser.owner, binding.connection_id, "chatgpt_sponsored", "available", True
+            )
         )
     preferences: dict[Kind, str] = {}
     for kind, identifier in last_selected:
