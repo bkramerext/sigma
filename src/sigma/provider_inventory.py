@@ -25,6 +25,7 @@ from sigma.inference_vertex import VertexCapability
 from sigma.openai_connection import AuthContext, models, sponsored_auth_context
 from sigma.provider_catalog_cache import CatalogCache, CatalogRows
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole, role_fence
+from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
 from sigma.provider_router import ProviderSnapshot, SnapshotFence, VerifiedSession
 from sigma.provider_routing import (
     CatalogScope,
@@ -523,6 +524,7 @@ def make_snapshot_fence(
     cache: CatalogCache,
     *,
     vertex_scope_verifier: VertexScopeVerifier | None = None,
+    personal_source: VerifiedPersonalBoundSource | None = None,
 ) -> SnapshotFence:
     """Request/task-scoped resolver, not a mounted production route.
 
@@ -531,6 +533,17 @@ def make_snapshot_fence(
     a selectable mutation. Other provider transports remain unavailable
     to this inactive adapter, never silently substitute a new credential.
     """
+
+    def personal_supported(scope: CatalogScope | None) -> bool:
+        from sigma import personal_browser
+
+        return (
+            personal_source is not None
+            and cloud_auth.config().local
+            and not personal_browser.enabled()
+            and scope is not None
+            and personal_source.verifies_scope(scope)
+        )
 
     @asynccontextmanager
     async def fence(session: VerifiedSession, connection_id: str | None):
@@ -565,6 +578,9 @@ def make_snapshot_fence(
                     and vertex_scope_verifier is not None
                     and vertex_scope_verifier(row.scope, None)
                 )
+                supported = supported or (
+                    row.option.kind == "chatgpt" and personal_supported(row.scope)
+                )
                 options.append(
                     row.option if supported else replace(row.option, health="unavailable")
                 )
@@ -580,6 +596,26 @@ def make_snapshot_fence(
                     (capability, replace(evidence, access_verified=True))
                     if capability.model_id == _VERTEX_MODEL and evidence.scope == current.scope
                     else (capability, evidence)
+                    for capability, evidence in catalog
+                )
+            if current is not None and current.option.kind == "chatgpt":
+                scope = current.scope
+                verified_catalog = tuple(
+                    (
+                        replace(
+                            capability,
+                            efforts=tuple(
+                                (effort, label)
+                                for effort, label in capability.efforts
+                                if personal_source is not None
+                                and scope is not None
+                                and personal_source.verifies_scope(
+                                    scope, None, capability.model_id, effort
+                                )
+                            ),
+                        ),
+                        evidence,
+                    )
                     for capability, evidence in catalog
                 )
             return ProviderSnapshot(
@@ -627,6 +663,14 @@ def make_snapshot_fence(
 
             async with credential_fence(browser, "chatgpt_sponsored") as fresh:
                 scope = context_scope(browser, "chatgpt_sponsored", fresh)
+                with role_fence(browser) as live:
+                    yield snapshot(live, DiscoveredConnection(selected.option, scope))
+            return
+        if selected.option.kind == "chatgpt" and personal_supported(selected.scope):
+            from sigma.provider_openai_authority import context_scope, credential_fence
+
+            async with credential_fence(browser, "chatgpt") as fresh:
+                scope = context_scope(browser, "chatgpt", fresh)
                 with role_fence(browser) as live:
                     yield snapshot(live, DiscoveredConnection(selected.option, scope))
             return

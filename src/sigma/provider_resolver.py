@@ -25,6 +25,7 @@ from sigma.provider_inventory import (
 )
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole, GeminiAttemptAuthority
 from sigma.provider_openai_authority import OpenAIAttemptAuthority
+from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
 from sigma.provider_pricing import reviewed_openai_bounds
 from sigma.provider_project_fence import (
     ExecutionIdentity,
@@ -143,6 +144,7 @@ class RouteResolver:
         *,
         vertex_source: EntitlementSource | None = None,
         vertex_scope_verifier: VertexScopeVerifier | None = None,
+        personal_source: VerifiedPersonalBoundSource | None = None,
     ) -> None:
         self.browser = browser
         self.store = store
@@ -150,6 +152,7 @@ class RouteResolver:
         self.policy_factory = policy_factory
         self.vertex_source = vertex_source
         self.vertex_scope_verifier = vertex_scope_verifier
+        self.personal_source = personal_source
 
     async def selection(self, project_id: str, project_path: str) -> SelectedProvider:
         # Read-only preflight, same verified project identity; no attempt ID.
@@ -167,13 +170,26 @@ class RouteResolver:
             if str(exc) != message:
                 message = "Verified provider selection is unavailable."
             raise projects.ProjectError(message) from None
-        if self.vertex_scope_verifier is not None:
+        if self.vertex_scope_verifier is not None or self.personal_source is not None:
             saved = self.store.initialize(self.browser.owner)
             if (
                 saved.requested not in (None, selected.connection_id)
                 or saved.revision != selected.selection_revision
             ):
                 raise projects.ProjectError("Saved provider selection changed.")
+            if (
+                self.personal_source is not None
+                and saved.requested is None
+                and selected.kind != "chatgpt"
+            ):
+                raise projects.ProjectError("Select an explicit provider pending Personal Auto fencing.")
+        if selected.kind == "chatgpt" and (
+            self.personal_source is None
+            or not self.personal_source.verifies_scope(
+                selected.scope, project_id, selected.model, selected.effort
+            )
+        ):
+            raise projects.ProjectError("No verified Personal project output-bound evidence.")
         if selected.kind == "gemini" and (
             self.vertex_source is None
             or self.vertex_scope_verifier is None
@@ -296,6 +312,14 @@ class RouteResolver:
                 raise projects.ProjectError("Vertex project entitlement expired or changed.")
 
             def authorized(saved: SavedSelection) -> bool:
+                if self.personal_source is not None:
+                    # Personal is highest priority. Its actual credential and
+                    # exact cap are checked under the same claim fence. Until
+                    # lower routes hold the competing Personal store lock,
+                    # never approve their Auto dispatch with this source.
+                    return binding.kind == "chatgpt" and self.personal_source.verifies_scope(
+                        selection.scope, request.project_id, binding.model, binding.effort
+                    )
                 if not auto:
                     return (
                         binding.kind == "chatgpt_sponsored"
@@ -345,7 +369,8 @@ class RouteResolver:
                 policy,
                 project_fence=project_fence,
                 selection_fence=selection_fence,
-                require_competing_vertex_vault=auto,
+                require_competing_vertex_vault=auto and binding.kind != "chatgpt",
+                personal_bound_verifier=self.personal_source,
             )
         return AdmittedRoute(binding, authority)
 

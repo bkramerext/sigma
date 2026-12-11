@@ -20,6 +20,7 @@ from pathlib import Path
 from sigma import cloud_research, projects
 from sigma.inference_adapter import CredentialLease, InferenceBinding, WireAdmission
 from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
 from sigma.provider_project_fence import execution_locator
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_routing import CatalogScope
@@ -268,6 +269,7 @@ def prepare_release_components(
     *,
     grants: tuple[ExecutionGrant, ...],
     vertex_source: VerifiedVertexGrantSource | None = None,
+    personal_source: VerifiedPersonalBoundSource | None = None,
 ) -> ReleaseComponents:
     require_explicit_quota_configuration()
     budget_policy = ExplicitBudgetPolicy(grants)
@@ -276,6 +278,7 @@ def prepare_release_components(
             state_directory,
             vertex_source=vertex_source,
             vertex_scope_verifier=vertex_source.verifies_scope if vertex_source else None,
+            personal_source=personal_source,
         ),
         budget_policy,
     )
