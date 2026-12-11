@@ -1,10 +1,11 @@
 """Actual signed-in paper HTTP acceptance with offline registered provider transport."""
 
+import asyncio
 import hashlib
 import json
 import os
 import unittest
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import AsyncMock, patch
@@ -41,7 +42,69 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
     async def test_changed_cap_cannot_mutate_interrupted_paper(self):
         await self.exercise_paper(recover_score=False, interrupt=True)
 
-    async def exercise_paper(self, *, recover_score, interrupt=False, real_pdf=False):
+    def make_fixture(self):
+        return sponsored_fixture.SponsoredRouteTests(
+            "test_registered_paper_rejects_inflated_output_cap"
+        )
+
+    async def select_fixture(self, fixture):
+        await fixture.select()
+
+    def execution_budget(self):
+        return ExecutionBudget(
+            12, 1000000, Decimal(4), "metered", Limits(30, 4000000, 2000000, 128000)
+        )
+
+    async def cleanup_fixture(self, fixture):
+        fixture.doCleanups()
+
+    def assert_provider_rows(self, rows, fixture, db):
+        for row in rows:
+            self.assertEqual(tuple(row)[4:], ("settled", "sponsored", 100, 50, "terminal", 100, 50))
+
+    def provider_transport(self, fixture, respond) -> AbstractContextManager:
+        async def handler(request):
+            stage = json.loads(request.content)["text"]["format"]["name"]
+            self.assertEqual(
+                request.headers["Authorization"], "Bearer fixture-provider-key-123456789"
+            )
+            answer = respond(stage)
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "model": "gpt-6.1-sol",
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [{"type": "output_text", "text": answer}],
+                        }
+                    ],
+                    "usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 50,
+                        "input_tokens_details": {"cached_tokens": 0},
+                        "output_tokens_details": {"reasoning_tokens": 0},
+                    },
+                },
+            )
+
+        async def adapter(prepared, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            return await dispatch_openai(prepared, **kwargs)
+
+        return patch.object(paper_inference, "dispatch_openai", side_effect=adapter)
+
+    def assert_denial_observed(self, fixture) -> None:
+        raise AssertionError("No provider denial assertion supplied")
+
+    def configure_denial(self, fixture, denial) -> None:
+        raise AssertionError(f"Unsupported fixture denial: {denial}")
+
+    async def exercise_paper(
+        self, *, recover_score, interrupt=False, real_pdf=False, cancel=False, denial=None
+    ):
+        original_environment = dict(os.environ)
         compiler_environment = {
             name: os.environ[name]
             for name in ("SIGMA_TECTONIC", "SIGMA_STATE_DIR")
@@ -49,16 +112,14 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
         }
         real_score_context = paper_scores._context
         current_principal = cloud_auth.current_principal
-        fixture = sponsored_fixture.SponsoredRouteTests(
-            "test_registered_paper_rejects_inflated_output_cap"
-        )
+        fixture = self.make_fixture()
         try:
             await fixture.asyncSetUp()
             if real_pdf:
                 self.assertIn("SIGMA_TECTONIC", compiler_environment)
                 self.assertIn("SIGMA_STATE_DIR", compiler_environment)
                 os.environ.update(compiler_environment)
-            await fixture.select()
+            await self.select_fixture(fixture)
             path, project_id = fixture.view.path, fixture.view.project.id
             workspace = cloud_workspaces.current()
             assert workspace is not None
@@ -66,9 +127,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
             run_id = uuid4().hex
             with cloud_research._transaction() as db:
                 db.execute("DELETE FROM jobs WHERE session_id=?", (fixture.run_id,))
-            budget = ExecutionBudget(
-                12, 1000000, Decimal(4), "metered", Limits(30, 4000000, 2000000, 128000)
-            )
+            budget = self.execution_budget()
             authored = draft(ref=f"project:{project_id}")
             explanation = (
                 "## The question\nWhat does the saved evidence establish?\n\n"
@@ -81,6 +140,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
             policy_calls = []
             automatic_failure = []
             interrupted = False
+            entered = asyncio.Event()
             selected_budget = budget
             real_generate = papers.generate
             app = FastAPI()
@@ -98,45 +158,17 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
 
             app.state.registered_execution_budget_policy = policy
 
-            async def handler(request):
-                stage = json.loads(request.content)["text"]["format"]["name"]
-                self.assertEqual(
-                    request.headers["Authorization"], "Bearer fixture-provider-key-123456789"
-                )
+            def respond(stage):
                 sends.append(stage)
                 if stage == "sigma_research_paper":
-                    answer = authored.model_dump_json()
-                elif stage == "sigma_tex_proofread_patches":
-                    answer = '{"corrections":[]}'
-                elif stage == "sigma_paper_score_v4":
-                    answer = project_judgment().model_dump_json()
-                elif stage == "sigma_paper_eli5_v2":
-                    answer = json.dumps({"markdown": explanation})
-                else:
-                    raise AssertionError(stage)
-                return httpx.Response(
-                    200,
-                    json={
-                        "status": "completed",
-                        "model": "gpt-6.1-sol",
-                        "output": [
-                            {
-                                "type": "message",
-                                "content": [{"type": "output_text", "text": answer}],
-                            }
-                        ],
-                        "usage": {
-                            "input_tokens": 100,
-                            "output_tokens": 50,
-                            "input_tokens_details": {"cached_tokens": 0},
-                            "output_tokens_details": {"reasoning_tokens": 0},
-                        },
-                    },
-                )
-
-            async def adapter(prepared, **kwargs):
-                kwargs["transport"] = httpx.MockTransport(handler)
-                return await dispatch_openai(prepared, **kwargs)
+                    return authored.model_dump_json()
+                if stage == "sigma_tex_proofread_patches":
+                    return '{"corrections":[]}'
+                if stage == "sigma_paper_score_v4":
+                    return project_judgment().model_dump_json()
+                if stage == "sigma_paper_eli5_v2":
+                    return json.dumps({"markdown": explanation})
+                raise AssertionError(stage)
 
             async def generate(*args, **kwargs):
                 original_progress = kwargs["progress"]
@@ -146,6 +178,9 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     await original_progress(event)
                     if interrupt and not interrupted and event["stage"] == "validation":
                         interrupted = True
+                        if cancel:
+                            entered.set()
+                            await asyncio.Event().wait()
                         raise ProjectError("Fixture interruption after accepted authoring")
 
                 return await real_generate(*args, **{**kwargs, "progress": progress})
@@ -216,7 +251,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                 ),
                 nullcontext() if real_pdf else patch.object(papers, "require_publication_fonts"),
                 patch.object(papers, "generate", side_effect=generate),
-                patch.object(paper_inference, "dispatch_openai", side_effect=adapter),
+                self.provider_transport(fixture, respond),
                 patch.object(
                     papers.paper_writing_sources,
                     "select",
@@ -262,12 +297,46 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
                     self.assertEqual(sends, [])
                     app.state.registered_execution_budget_policy = policy
-                    response = await client.post(url, json=generation)
+                    if denial is not None:
+                        self.configure_denial(fixture, denial)
+                        app.state.provider_registration = fixture.registration
+                        response = await client.post(url, json=generation)
+                        if response.status_code == 200:
+                            self.assertEqual(events_from(response)[-1]["type"], "error")
+                        else:
+                            self.assertIn(response.status_code, (400, 409, 503), response.text)
+                        self.assertEqual(sends, [])
+                        with cloud_research._transaction() as db:
+                            self.assertEqual(
+                                db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0
+                            )
+                        self.assertEqual(read_as_owner(papers.list_papers, path), [])
+                        self.assert_denial_observed(fixture)
+                        return
+                    if cancel:
+                        self.assertTrue(interrupt)
+                        task = asyncio.create_task(client.post(url, json=generation))
+                        try:
+                            await asyncio.wait_for(entered.wait(), timeout=30)
+                            stopped = await client.post(
+                                f"{url}/cancel", json={**payload, "run_id": run_id}
+                            )
+                            self.assertEqual(stopped.status_code, 200, stopped.text)
+                            self.assertTrue(stopped.json()["cancelled"])
+                            response = await asyncio.wait_for(task, timeout=30)
+                        finally:
+                            if not task.done():
+                                task.cancel()
+                                await asyncio.gather(task, return_exceptions=True)
+                    else:
+                        response = await client.post(url, json=generation)
                     self.assertEqual(response.status_code, 200, response.text)
                     events = events_from(response)
                     if interrupt:
                         self.assertEqual(events[-1]["type"], "error", events[-1])
-                        self.assertIn("Fixture interruption", events[-1]["error"])
+                        self.assertIn(
+                            "cancelled" if cancel else "Fixture interruption", events[-1]["error"]
+                        )
                         self.assertEqual(sends, ["sigma_research_paper"])
                         before_ledger = ledger()
                         self.assertEqual(len(before_ledger), 1)
@@ -283,22 +352,62 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(
                             before_work["one_shot_attempt"]["attempt_id"], before_ledger[0][3]
                         )
-                        selected_budget = replace(budget, call_limit=13)
-                        rejected = await client.post(url, json=generation)
-                        self.assertIn(rejected.status_code, (400, 409), rejected.text)
-                        self.assertEqual(
-                            read_as_owner(
-                                project_collaboration.execution_run, path, "paper", run_id
+
+                        def cap_snapshot():
+                            with cloud_research._transaction() as db:
+                                return {
+                                    table: [
+                                        tuple(row)
+                                        for row in db.execute(
+                                            f"SELECT * FROM {table} ORDER BY rowid"
+                                        )
+                                    ]
+                                    for table in (
+                                        "jobs",
+                                        "calls",
+                                        "admitted_auxiliary_jobs_v1",
+                                        "admitted_auxiliary_budget_v1",
+                                        "provider_job_caps_v1",
+                                        "provider_attempts_v1",
+                                        "provider_binding_evidence_v1",
+                                        "provider_receipt_evidence_v1",
+                                    )
+                                }
+
+                        before_caps = cap_snapshot()
+                        assert budget.cost_limit is not None
+                        for changed in (
+                            replace(budget, call_limit=budget.call_limit + 1),
+                            replace(budget, token_limit=budget.token_limit + 1),
+                            replace(budget, cost_limit=budget.cost_limit + Decimal("0.01")),
+                            replace(
+                                budget,
+                                cost_scope=(
+                                    "metered"
+                                    if budget.cost_scope == "all_provider"
+                                    else "all_provider"
+                                ),
                             ),
-                            before_run,
-                        )
-                        with papers.paper_run_scope(run_id):
-                            self.assertEqual(read_as_owner(papers._load_work, path), before_work)
+                        ):
+                            selected_budget = changed
+                            rejected = await client.post(url, json=generation)
+                            self.assertIn(rejected.status_code, (400, 409), rejected.text)
                             self.assertEqual(
-                                read_as_owner(papers.progress_status, path), before_progress
+                                read_as_owner(
+                                    project_collaboration.execution_run, path, "paper", run_id
+                                ),
+                                before_run,
                             )
-                        self.assertEqual(ledger(), before_ledger)
-                        self.assertEqual(sends, ["sigma_research_paper"])
+                            with papers.paper_run_scope(run_id):
+                                self.assertEqual(
+                                    read_as_owner(papers._load_work, path), before_work
+                                )
+                                self.assertEqual(
+                                    read_as_owner(papers.progress_status, path), before_progress
+                                )
+                            self.assertEqual(ledger(), before_ledger)
+                            self.assertEqual(cap_snapshot(), before_caps)
+                            self.assertEqual(sends, ["sigma_research_paper"])
                         selected_budget = budget
                         response = await client.post(url, json=generation)
                         self.assertEqual(response.status_code, 200, response.text)
@@ -307,7 +416,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual({row[0] for row in ledger()}, {before_ledger[0][0]})
                     self.assertEqual(events[-1]["type"], "complete", events[-1])
                     paper_id = events[-1]["result"]["paper_id"]
-                    self.assertEqual(policy_calls, [("paper", run_id)] * (3 if interrupt else 1))
+                    self.assertEqual(policy_calls, [("paper", run_id)] * (6 if interrupt else 1))
                     self.assertEqual(sends.count("sigma_research_paper"), 1)
                     self.assertEqual(sends.count("sigma_paper_score_v4"), 0 if recover_score else 1)
                     published = read_as_owner(papers.get_paper, path, paper_id)
@@ -344,7 +453,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(explained.json()["markdown"], explanation)
                     self.assertEqual(
                         [kind for kind, _ in policy_calls],
-                        ["paper"] * (3 if interrupt else 1) + ["score", "eli5"],
+                        ["paper"] * (6 if interrupt else 1) + ["score", "eli5"],
                     )
                     before = (list(sends), list(policy_calls))
                     del app.state.registered_execution_budget_policy
@@ -383,13 +492,14 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     {r[0]: r[3] for r in rows if r[0] in {"score", "eli5"}}, expected_attempts
                 )
-                for row in rows:
-                    self.assertEqual(
-                        tuple(row)[4:], ("settled", "sponsored", 100, 50, "terminal", 100, 50)
-                    )
+                self.assert_provider_rows(rows, fixture, db)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], len(rows))
         finally:
-            fixture.doCleanups()
+            try:
+                await self.cleanup_fixture(fixture)
+            finally:
+                os.environ.clear()
+                os.environ.update(original_environment)
 
 
 if __name__ == "__main__":

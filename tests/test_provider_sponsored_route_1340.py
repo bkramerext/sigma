@@ -1312,7 +1312,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         curation = intent("obligation_curation", "branch.1")
         unsent = intent("obligation_curation", "branch.2")
         with (
-            self.assertRaisesRegex(projects.ProjectError, "not durably registered|ownership changed"),
+            self.assertRaisesRegex(
+                projects.ProjectError, "not durably registered|ownership changed"
+            ),
             scope(compiler),
         ):
             self.fail("A legacy job cannot authorize auxiliary inference")
@@ -1335,9 +1337,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(projects.ProjectError, "budget changed"):
                 claim(compiler.attempt_id, compiler, calls=4)
             binding = claim(compiler.attempt_id, compiler)
-            with self.assertRaisesRegex(
-                cloud_research.CloudResearchUnavailable, "already claimed"
-            ):
+            with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "already claimed"):
                 claim(compiler.attempt_id, compiler)
             settle(binding)
         with self.assertRaisesRegex(projects.ProjectError, "claim identity changed"):
@@ -1350,11 +1350,10 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError), scope(curation):
             claim(curation.attempt_id, curation)
             raise asyncio.CancelledError
-        with scope(unsent):
-            with self.assertRaisesRegex(
-                cloud_research.CloudResearchUnavailable, "call or token cap"
-            ):
-                claim(unsent.attempt_id, unsent)
+        with scope(unsent), self.assertRaisesRegex(
+            cloud_research.CloudResearchUnavailable, "call or token cap"
+        ):
+            claim(unsent.attempt_id, unsent)
         with self.assertRaisesRegex(projects.ProjectError, "claim identity changed"):
             claim(unsent.attempt_id, unsent)
         with (

@@ -187,7 +187,8 @@ def _register_research_auxiliary_intent(
                         "SELECT 1 FROM calls WHERE call_id=?", (intent.attempt_id,)
                     ).fetchone()
                     or db.execute(
-                        "SELECT 1 FROM provider_attempts_v1 WHERE attempt_id=?", (intent.attempt_id,)
+                        "SELECT 1 FROM provider_attempts_v1 WHERE attempt_id=?",
+                        (intent.attempt_id,)
                     ).fetchone()
                 ):
                     raise projects.ProjectError("Research auxiliary task already registered.")
@@ -294,7 +295,9 @@ def check_research_auxiliary_claim(db, policy: AdmissionPolicy, binding: Inferen
     ).fetchone()
     if intent is None:
         if saved is not None:
-            raise projects.ProjectError("Research auxiliary claim requires exact registered intent.")
+            raise projects.ProjectError(
+                "Research auxiliary claim requires exact registered intent."
+            )
         return
     locator = policy.project_relpath
     if (
