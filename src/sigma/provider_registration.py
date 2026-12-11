@@ -176,7 +176,19 @@ class ProviderRegistration:
         budget: ExecutionBudget,
         funding: AuxiliaryFunding = "sponsored",
     ) -> FundedResearchJobs:
-        return FundedResearchJobs(browser, budget.auxiliary_budget(), funding=funding)
+        def auxiliary_lifecycle(
+            intent: ResearchAuxiliaryIntent, *, verify_checkpoint: Callable[[], None]
+        ):
+            return self.research_auxiliary_lifecycle(
+                browser, budget, intent, verify_checkpoint=verify_checkpoint
+            )
+
+        return FundedResearchJobs(
+            browser,
+            budget.auxiliary_budget(),
+            funding=funding,
+            auxiliary_lifecycle=auxiliary_lifecycle,
+        )
 
     def research_resolver(
         self, browser: BrowserAuthority, budget: ExecutionBudget
