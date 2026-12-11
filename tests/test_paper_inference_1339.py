@@ -1335,6 +1335,177 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         resolver.assert_not_awaited()
         selection.assert_not_awaited()
 
+    async def test_registered_paper_resume_preserves_funded_job_and_scores(self):
+        from decimal import Decimal
+        from uuid import uuid4
+
+        from paper_scores import project_judgment
+        from papers_part1 import draft, mock_pdf_inspection
+        from test_provider_sponsored_route_1340 import SponsoredRouteTests
+
+        from sigma import cloud_research, paper_scores, project_collaboration
+        from sigma.inference_adapter import dispatch_openai
+        from sigma.provider_registration import ExecutionBudget
+
+        # Reuse the real signed-in sponsored-registration fixture, not a
+        # synthetic authority. Its setup is explicitly executed in this task.
+        fixture = SponsoredRouteTests("test_registered_paper_rejects_inflated_output_cap")
+        try:
+            await fixture.asyncSetUp()
+            await fixture.select()
+            path, project_id = fixture.view.path, fixture.view.project.id
+            run_id = str(uuid4())
+            reservation = project_collaboration.reserve_execution_run(
+                path, "paper", run_id, 0, model="gpt-6.1-sol", thinking="high"
+            )
+            assert reservation is not None
+            budget = ExecutionBudget(
+                12, 500000, Decimal("2.5"), "metered", Limits(15, 200000, 20000, 12000)
+            )
+            authored = draft(f"project:{project_id}")
+            sends = []
+
+            async def handler(request):
+                payload = json.loads(request.content)
+                stage = payload["text"]["format"]["name"]
+                sends.append(stage)
+                if stage == "sigma_research_paper":
+                    answer = authored.model_dump_json()
+                elif stage == "sigma_tex_proofread_patches":
+                    answer = '{"corrections":[]}'
+                elif stage == "sigma_paper_score_v4":
+                    answer = project_judgment().model_dump_json()
+                else:
+                    raise AssertionError(stage)
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "completed",
+                        "model": "gpt-6.1-sol",
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [{"type": "output_text", "text": answer}],
+                            }
+                        ],
+                        "usage": {
+                            "input_tokens": 100,
+                            "output_tokens": 50,
+                            "input_tokens_details": {"cached_tokens": 0},
+                            "output_tokens_details": {"reasoning_tokens": 0},
+                        },
+                    },
+                )
+
+            async def adapter(prepared, **kwargs):
+                kwargs["transport"] = httpx.MockTransport(handler)
+                return await dispatch_openai(prepared, **kwargs)
+
+            def ledger():
+                with cloud_research._transaction() as db:
+                    return [
+                        dict(row)
+                        for row in db.execute(
+                            "SELECT a.job_id,a.operation_id,a.owner,a.workspace_id,a.project_id,"
+                            "p.attempt_id,p.funding,p.state,p.charged_units,p.observed_input,"
+                            "p.observed_output FROM admitted_auxiliary_jobs_v1 a "
+                            "JOIN provider_attempts_v1 p ON p.job_id=a.job_id "
+                            "WHERE a.operation_id=? ORDER BY p.attempt_id",
+                            (run_id,),
+                        )
+                    ]
+
+            async def stop_after_authoring(event):
+                if event["stage"] == "validation":
+                    raise ProjectError("registered fixture interruption")
+
+            async def generate(progress=None):
+                with papers.paper_run_scope(run_id, number=reservation["number"]):
+                    async with fixture.registration.paper_lifecycle(
+                        fixture.browser,
+                        project_id=project_id,
+                        project_path=path,
+                        run_id=run_id,
+                        budget=budget,
+                    ) as resolve:
+                        with (
+                            paper_inference.use_selection(
+                                fixture.registration.paper_selection(fixture.browser)
+                            ),
+                            paper_inference.use_route(resolve),
+                        ):
+                            return await papers.generate(
+                                path,
+                                fixture.connection,
+                                project_id,
+                                progress=progress,
+                                automatically_score_paper=True,
+                                editorial_attention="none",
+                            )
+
+            with (
+                patch.object(paper_inference, "dispatch_openai", side_effect=adapter),
+                patch.object(papers, "auth_context", side_effect=AssertionError("legacy auth")),
+                patch.object(papers, "configuration", side_effect=AssertionError("legacy config")),
+                patch.object(
+                    papers.paper_writing_sources,
+                    "select",
+                    new=AsyncMock(return_value=([], "unavailable")),
+                ),
+                patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+                patch.object(paper_scores, "_context", return_value={"pdf": "fixture"}),
+                mock_pdf_inspection(),
+            ):
+                with self.assertRaisesRegex(ProjectError, "registered fixture interruption"):
+                    await generate(stop_after_authoring)
+                before = ledger()
+                self.assertEqual(sends, ["sigma_research_paper"])
+                self.assertEqual(len(before), 1)
+                self.assertEqual(before[0]["state"], "settled")
+                with papers.paper_run_scope(run_id, number=reservation["number"]):
+                    saved = papers._load_work(path)
+                assert saved is not None
+                self.assertEqual(saved["one_shot_attempt"]["attempt_id"], before[0]["attempt_id"])
+
+                result = await generate()
+
+            record = papers.get_paper(path, result["paper_id"])
+            self.assertEqual(sends.count("sigma_research_paper"), 1)
+            self.assertEqual(sends.count("sigma_paper_score_v4"), 1)
+            self.assertIsNotNone(record["score"])
+            self.assertEqual(record["generation"]["one_shot_attempt"], saved["one_shot_attempt"])
+            after = ledger()
+            self.assertEqual(len(after), len(sends))
+            self.assertEqual({row["job_id"] for row in after}, {before[0]["job_id"]})
+            self.assertIn(before[0], after)
+            for row in after:
+                self.assertEqual(row["operation_id"], run_id)
+                self.assertEqual(row["owner"], fixture.owner)
+                self.assertEqual(row["workspace_id"], "workspace")
+                self.assertEqual(row["project_id"], project_id)
+                self.assertEqual(row["funding"], "sponsored")
+                self.assertEqual(row["state"], "settled")
+                self.assertEqual(row["observed_input"], 100)
+                self.assertEqual(row["observed_output"], 50)
+                self.assertGreater(row["charged_units"], 0)
+            self.assertEqual(
+                record["score"]["provider_attempt"]["attempt_id"],
+                next(
+                    row["attempt_id"]
+                    for row in after
+                    if row["attempt_id"] == record["score"]["provider_attempt"]["attempt_id"]
+                ),
+            )
+            with cloud_research._transaction() as db:
+                self.assertEqual(
+                    db.execute(
+                        "SELECT COUNT(*) FROM calls WHERE session_id=?", (before[0]["job_id"],)
+                    ).fetchone()[0],
+                    len(after),
+                )
+        finally:
+            fixture.doCleanups()
+
     async def test_installed_resolver_fails_closed(self):
         resolver = AsyncMock(side_effect=ProjectError("admission denied"))
         with (
