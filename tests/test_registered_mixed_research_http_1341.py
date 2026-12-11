@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import unittest
+from copy import deepcopy
 from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import patch
@@ -33,6 +34,9 @@ from sigma.provider_admission import _read_tariff, _units
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_registration import ExecutionBudget
 from sigma.provider_settlement_proof import read_research_settlement
+from sigma.research_adaptive_iteration_records import _committed_pairs
+from sigma.research_admitted_evidence import FIELD, accepted_evidence, settled_evidence
+from sigma.research_iteration import AcceptedRole, PairObservation, Scope
 
 
 class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
@@ -331,12 +335,118 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(
                             hold["token_reservation"], hold["input_bound"] + hold["output_bound"]
                         )
+                    token = cloud_auth._CURRENT_PRINCIPAL.set(fixture.principal)
+                    try:
+                        saved_before = rs._read(path, run_id)
+                        lifecycle = registration.research_jobs(
+                            fixture.browser, budget=budget, funding="sponsored"
+                        )
+                        verified = lifecycle.verified_budget(path, saved_before)
+                        self.assertEqual(verified, budget.auxiliary_budget())
+                        self.assertEqual(len(saved_before["artifacts"]), 1)
+                        artifact = saved_before["artifacts"][0]
+                        checkpoint = artifact["iteration_checkpoint"]
+                        roles = [
+                            next(
+                                step
+                                for step in saved_before["steps"]
+                                if step["id"] == checkpoint[f"{role}_step_id"]
+                            )
+                            for role in ("investigator", "skeptic")
+                        ]
+                        self.assertEqual(
+                            [step["provenance"]["provider"] for step in roles],
+                            ["openai", "vertex"],
+                        )
+
+                        def settled(step):
+                            return settled_evidence(
+                                step,
+                                path=path,
+                                project_id=project_id,
+                                session_id=run_id,
+                                budget=verified,
+                            )
+
+                        scope = Scope(run_id, strategy.id, 2)
+                        pair = PairObservation(
+                            scope,
+                            AcceptedRole(scope, "investigator", "next-investigator"),
+                            AcceptedRole(scope, "skeptic", "next-skeptic"),
+                        )
+                        if unknown_vertex:
+                            self.assertEqual(settled(roles[0]), roles[0][FIELD])
+                            self.assertIsNotNone(accepted_evidence(roles[1]))
+                            self.assertIsNone(settled(roles[1]))
+                            self.assertEqual(
+                                _committed_pairs(saved_before, pair, settled_reader=settled), []
+                            )
+                        else:
+                            for step in roles:
+                                self.assertEqual(settled(step), step[FIELD])
+                            self.assertEqual(_committed_pairs(saved_before, pair), [])
+                            self.assertEqual(
+                                len(_committed_pairs(saved_before, pair, settled_reader=settled)), 1
+                            )
+                            skeptic_id = roles[1]["id"]
+                            for field, replacement in (
+                                ("claim_id", "different-claim"),
+                                (
+                                    "usage",
+                                    {
+                                        **roles[1]["inference_observation"]["usage"],
+                                        "input_tokens": 121,
+                                    },
+                                ),
+                            ):
+                                tampered = deepcopy(saved_before)
+                                step = next(s for s in tampered["steps"] if s["id"] == skeptic_id)
+                                step["inference_observation"][field] = replacement
+                                self.assertIsNone(settled(step))
+                                self.assertEqual(
+                                    _committed_pairs(tampered, pair, settled_reader=settled), []
+                                )
+                            # A terminal observation is not itself durable settlement.
+                            # Simulate a retained unknown hold in the isolated ledger,
+                            # without changing the actual accepted semantic checkpoint.
+                            with cloud_research._transaction() as db:
+                                original_state = db.execute(
+                                    "SELECT state FROM provider_attempts_v1 WHERE attempt_id=?",
+                                    (skeptic_id,),
+                                ).fetchone()[0]
+                                self.assertEqual(original_state, "settled")
+                                db.execute(
+                                    "UPDATE provider_attempts_v1 SET state='unknown' WHERE attempt_id=?",
+                                    (skeptic_id,),
+                                )
+                            try:
+                                self.assertIsNotNone(accepted_evidence(roles[1]))
+                                self.assertIsNone(settled(roles[1]))
+                                self.assertEqual(
+                                    _committed_pairs(saved_before, pair, settled_reader=settled), []
+                                )
+                    finally:
+                            with cloud_research._transaction() as db:
+                                db.execute(
+                                    "UPDATE provider_attempts_v1 SET state=? WHERE attempt_id=?",
+                                    (original_state, skeptic_id),
+                                )
+                        self.assertEqual(
+                            len(_committed_pairs(saved_before, pair, settled_reader=settled)), 1
+                        )
+                    finally:
+                        cloud_auth._CURRENT_PRINCIPAL.reset(token)
                     await select(client, sponsored, "gpt-6.1-sol")
                     if unknown_vertex:
                         budget = replace(original_budget, call_limit=7)
                         denied = await client.post(control, json={"path": path, "action": "resume"})
                         self.assertIn(denied.status_code, (400, 409, 503), denied.text)
                         self.assertEqual(ledger_snapshot(), (original_cap, before))
+                        token = cloud_auth._CURRENT_PRINCIPAL.set(fixture.principal)
+                        try:
+                            self.assertEqual(rs._read(path, run_id), saved_before)
+                        finally:
+                            cloud_auth._CURRENT_PRINCIPAL.reset(token)
                         self.assertEqual(len(sends), 3)
                         budget = original_budget
                     resumed = True
@@ -366,6 +476,11 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(final_cap, original_cap)
                     self.assertEqual(after[:3], before)
                     self.assertEqual(len(after), original_budget.call_limit)
+                    replay = await client.post(f"{url}/start", json=payload)
+                    self.assertEqual(replay.status_code, 200, replay.text)
+                    self.assertEqual(replay.json()["id"], run_id)
+                    self.assertEqual(len(sends), 6)
+                    self.assertEqual(ledger_snapshot(), (final_cap, after))
                     # ASGI middleware restores its request principal on return.
                     # Historical proof must be read in the verified owner context,
                     # not by the unauthenticated test client task.
