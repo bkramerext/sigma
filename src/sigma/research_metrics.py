@@ -19,6 +19,7 @@ from importlib.util import find_spec
 from threading import Lock
 from typing import Any
 
+from sigma import research_admitted_evidence
 from sigma import session_observability as obs
 from sigma.context_optimization import OptimizationConfig, mixed, pipeline, wire_context
 from sigma.context_optimization import diagnostics as optimization_diagnostics
@@ -723,6 +724,7 @@ def project(
         except ValueError:
             pass
     credited_optimization_ids: set[str] = set()
+    recorded_optimization_ids: set[str] = set()
     audits: dict[tuple[str, str], dict[str, Any]] = {}
     for step in expanded_steps:
         identifier = _identifier(step)
@@ -837,6 +839,17 @@ def project(
             measurement = _measurement_for_verified_wire(optimization_config, expanded)
             if measurement is not None:
                 entry["context_optimization"] = measurement
+        if (
+            optimization_config is not None
+            and role in ("investigator", "skeptic")
+            and identifier is not None
+            and identifier not in recorded_optimization_ids
+            and identifier not in credited_optimization_ids
+        ):
+            recorded = research_admitted_evidence.recorded_optimization(row, optimization_config)
+            if recorded is not None:
+                recorded_optimization_ids.add(identifier)
+                entry["recorded_context_optimization"] = recorded
         if role == "skeptic" and row.get("status") == "completed":
             if (
                 verified_wire

@@ -1068,5 +1068,101 @@ class RegisteredContextPreparationTests(unittest.IsolatedAsyncioTestCase):
             admitted.frozen_config({"context_optimization_config": {"version": 99}})
 
 
+    async def test_registered_projection_validation_and_diagnostics_are_not_raw_wire_credit(self):
+        original = json.dumps({"objective": "Preserve evidence", "rows": list(range(30))})
+        config = OptimizationConfig(compact_json=True)
+        prepared = await admitted.prepare(original, config, "gpt-6.1-sol")
+        self.assertEqual(prepared.status, "applied")
+        semantic = {
+            "input": original,
+            "instructions": "Keep evidence.",
+            "text": {"format": {"name": "research_investigator"}},
+        }
+        body = json.dumps(
+            {"input": prepared.text, "instructions": semantic["instructions"]}
+        ).encode()
+        evidence = research_admitted_evidence.observe_wire(
+            body, "openai", semantic, "attempt", prepared=prepared
+        )
+        step = {
+            "id": "attempt",
+            "role": "investigator",
+            "status": "completed",
+            "inference_admission_version": 1,
+            "semantic_checkpoint": {
+                "version": 1,
+                "role": "investigator",
+                "sha256": evidence["semantic_sha256"],
+            },
+            "provenance": {
+                "attempt_id": "attempt",
+                "provider": "openai",
+                "model": "gpt-6.1-sol",
+            },
+            "inference_observation": {
+                "attempt_id": "attempt",
+                "provider": "openai",
+                "model": "gpt-6.1-sol",
+                "claim_id": "claim",
+                "receipt_state": "terminal",
+                "request_sha256": evidence["wire_sha256"],
+                "request_bytes": len(body),
+            },
+            research_admitted_evidence.FIELD: evidence,
+        }
+        recorded = research_admitted_evidence.recorded_optimization(step, config)
+        assert recorded is not None
+        self.assertGreater(recorded["saved_context_bytes"], 0)
+        summary = diagnostics.summarize(
+            config,
+            [{"role": "investigator", "recorded_context_optimization": recorded}],
+            complete=True,
+        )
+        self.assertEqual(summary["measured_attempts"], 0)
+        self.assertFalse(summary["coverage_complete"])
+        self.assertIsNone(summary["saved_context_bytes"])
+        self.assertIsNone(summary["saved_request_bytes"])
+        self.assertIsNone(summary["saved_tokens"])
+        self.assertEqual(summary["recorded_projection"]["attempts"], 1)
+        self.assertEqual(
+            summary["recorded_projection"]["saved_context_bytes"],
+            recorded["saved_context_bytes"],
+        )
+        self.assertIsNone(
+            research_admitted_evidence.recorded_optimization(
+                step, OptimizationConfig.for_new_session()
+            )
+        )
+        proof = evidence["context_optimization"]
+        for field, value in (
+            ("version", True),
+            ("final_context_bytes", -1),
+            ("baseline_context_bytes", True),
+            ("actual_context_sha256", proof["baseline_context_sha256"]),
+            ("status", "fallback"),
+            ("saved_tokens", 12),
+        ):
+            modified = {**evidence, "context_optimization": {**proof, field: value}}
+            modified["projection_sha256"] = research_admitted_evidence._digest(
+                {key: item for key, item in modified.items() if key != "projection_sha256"}
+            )
+            self.assertIsNone(
+                research_admitted_evidence.accepted_evidence(
+                    {**step, research_admitted_evidence.FIELD: modified}
+                )
+            )
+        receipt = {**step["inference_observation"], "request_bytes": 1}
+        self.assertIsNone(
+            research_admitted_evidence.recorded_optimization(
+                {**step, "inference_observation": receipt}, config
+            )
+        )
+        self.assertIsNone(
+            research_admitted_evidence.recorded_optimization(
+                {**step, "observability_conflict": True}, config
+            )
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
