@@ -220,8 +220,10 @@ def start_auxiliary(
         (project_id, locator, operation_id, reservation_owner)
     ):
         raise projects.ProjectError("Auxiliary execution identity unavailable.")
-    if (continue_paper or require_new_paper) and kind != "paper" or (
-        continue_paper and require_new_paper
+    if (
+        (continue_paper or require_new_paper)
+        and kind != "paper"
+        or (continue_paper and require_new_paper)
     ):
         raise projects.ProjectError("Auxiliary budget unavailable.")
     budget_row = _budget_values(budget)
