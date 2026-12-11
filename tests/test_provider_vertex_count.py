@@ -42,9 +42,7 @@ class VertexCountTests(unittest.TestCase):
                 **extra,
             }
         ).encode()
-        return WireAdmission(
-            self.binding, hashlib.sha256(body).hexdigest(), len(body), 100, body
-        )
+        return WireAdmission(self.binding, hashlib.sha256(body).hexdigest(), len(body), 100, body)
 
     def test_preserves_system_and_schema_and_observes_only(self):
         wire = self.wire()
