@@ -109,7 +109,8 @@ class FundedResearchJobs:
                     or (
                         not quota.unlimited_admin
                         and (
-                            cloud_research._user_call_amount_units(db, owner) >= quota.user_cap_units
+                            cloud_research._user_call_amount_units(db, owner)
+                            >= quota.user_cap_units
                             or cloud_research._user_call_tokens(db, owner)
                             >= quota.user_token_budget
                         )
@@ -186,10 +187,13 @@ class FundedResearchJobs:
             if job is None:
                 # Stop before admission did not consume a queue slot.
                 return
-            if (
-                job["process_epoch"] != cloud_research._PROCESS_EPOCH
-                or job["status"]
-                not in ("queued", "running", "stopping", "paused", "terminal", "interrupted")
+            if job["process_epoch"] != cloud_research._PROCESS_EPOCH or job["status"] not in (
+                "queued",
+                "running",
+                "stopping",
+                "paused",
+                "terminal",
+                "interrupted",
             ):
                 raise projects.ProjectError("Funded research worker ownership changed.")
             # The caller has left provider I/O and holds the worker lock.
