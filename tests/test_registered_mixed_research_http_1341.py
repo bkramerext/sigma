@@ -308,6 +308,16 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(hold["conflict"], 0)
                         self.assertEqual(hold["amount_usd"], 0)
                         self.assertEqual(hold["maximum_liability_usd"], 0)
+                        with cloud_research._transaction() as db:
+                            terminal = db.execute(
+                                "SELECT state,input_tokens,output_tokens,cached_input_tokens,"
+                                "reasoning_output_tokens,invalid FROM provider_receipt_evidence_v1 "
+                                "WHERE attempt_id=? AND state='terminal'",
+                                (hold["attempt_id"],),
+                            ).fetchall()
+                        self.assertEqual(
+                            [tuple(row) for row in terminal], [("terminal", 120, 80, None, 0, 0)]
+                        )
                         self.assertEqual(
                             hold["held_units"],
                             _units(
