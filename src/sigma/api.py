@@ -104,7 +104,7 @@ if TYPE_CHECKING:
     from sigma.paper_inference import PaperAuxiliaryAdmission
     from sigma.provider_lifecycle import BrowserAuthority
     from sigma.provider_registration import ExecutionBudget, ProviderRegistration
-    from sigma.research_role_scheduler import AdmittedSelection
+    from sigma.provider_router import SelectedProvider
 
 
 async def cloud_workspace_scope(request: HTTPConnection) -> AsyncIterator[None]:
@@ -271,22 +271,26 @@ async def _registered_research_selection(
     browser: "BrowserAuthority",
     project_id: str,
     path: str,
-) -> "AdmittedSelection":
-    from sigma.provider_inventory import make_snapshot_fence
-    from sigma.provider_router import VerifiedSession, read_selection
-    from sigma.research_role_scheduler import AdmittedSelection
+) -> "SelectedProvider":
+    selected = await registration._resolver(browser).selection(project_id, path)
+    registration.funding_for(selected)
+    return selected
 
-    view = inspect_project(path)
-    if view.project.id != project_id:
-        raise ProjectError("Project identity changed.")
-    selected = await read_selection(
-        registration.store,
-        make_snapshot_fence(browser, registration.cache),
-        VerifiedSession(browser.owner, browser.generation),
-    )
-    if selected.kind != "chatgpt_sponsored":
-        raise ProjectError("Research provider awaits reviewed execution parity.")
-    return AdmittedSelection(selected.connection_id, selected.model, selected.effort)
+
+def _registered_expected_mode(selected: "SelectedProvider") -> str:
+    return "gemini" if selected.kind == "gemini" else "api_key"
+
+
+async def _require_unchanged_registered_selection(
+    registration: "ProviderRegistration",
+    browser: "BrowserAuthority",
+    project_id: str,
+    path: str,
+    selected: "SelectedProvider",
+) -> None:
+    current = await _registered_research_selection(registration, browser, project_id, path)
+    if current != selected:
+        raise ProjectError("AI connection or model changed before admission.")
 
 
 def _require_provider_execution_context(request: Request) -> None:
@@ -1796,6 +1800,8 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
     registered = _provider_execution_context(request)
     verified_view = None
     registered_config = None
+    registered_funding = None
+    registered_selection: SelectedProvider | None = None
     if registered is None:
         verified_view = await require_cloud_inference_binding(
             body.expected_binding, body.expected_project_id, body.path
@@ -1807,7 +1813,11 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
         view = await run_in_threadpool(inspect_project, body.path)
         if view.project.id != body.expected_project_id:
             raise ProjectError("Project identity changed.")
-        selected = await registration.paper_selection(browser)(view.project.id, view.path)
+        selected = await _registered_research_selection(
+            registration, browser, view.project.id, view.path
+        )
+        registered_funding = registration.funding_for(selected)
+        registered_selection = selected
         if selected.connection_id != body.expected_binding:
             raise ProjectError("AI connection changed. Reopen the paper and retry.")
         body = body.model_copy(update={"path": view.path})
@@ -1849,11 +1859,15 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
     if registered is not None:
         if run_id is None:
             raise ProjectError("Registered paper reservation is unavailable.")
-        _, browser = registered
+        registration, browser = registered
+        assert registered_selection is not None
         # Missing trusted funding must fail before any durable reservation,
         # queue receipt, or provider task. The lifecycle revalidates the cap.
         registered_budget = await _registered_research_budget(
             request, browser, body.expected_project_id, body.path, "paper", run_id
+        )
+        await _require_unchanged_registered_selection(
+            registration, browser, body.expected_project_id, body.path, registered_selection
         )
     resume_stopped = False
     if shared:
@@ -1896,7 +1910,7 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             from sigma.provider_project_fence import execution_locator
 
             _, browser = registered
-            assert registered_budget is not None
+            assert registered_budget is not None and registered_funding is not None
             try:
                 validate_paper_continuation_budget(
                     browser,
@@ -1904,6 +1918,7 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
                     execution_locator(browser, body.path),
                     run_id,
                     budget=registered_budget.auxiliary_budget(),
+                    funding=registered_funding,
                 )
             except ProjectError as exc:
                 raise HTTPException(409, "Paper continuation requires reconciliation.") from exc
@@ -2711,15 +2726,26 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
             budget = await _registered_research_budget(
                 request, browser, body.expected_project_id, body.path, "start", body.idempotency_key
             )
+            try:
+                await _require_unchanged_registered_selection(
+                    registration, browser, body.expected_project_id, body.path, selection
+                )
+            except ProjectError as exc:
+                # Selection changed during trusted funding: no session or diagnostic mutation.
+                raise HTTPException(409, "AI selection changed before admission.") from exc
             result = await research_role_scheduler.start_admitted_session(
                 body.path,
                 body.strategy_id,
                 body.idempotency_key,
                 body.expected_project_id,
                 body.expected_binding,
-                selection=selection,
+                selection=research_role_scheduler.AdmittedSelection(
+                    selection.connection_id, selection.model, selection.effort
+                ),
                 resolver=registration.research_resolver(browser, budget),
-                lifecycle=registration.research_jobs(browser, budget=budget),
+                lifecycle=registration.research_jobs(
+                    browser, budget=budget, funding=registration.funding_for(selection)
+                ),
                 expected_limits=body.expected_limits,
                 strategy_ids=body.strategy_ids,
                 continue_using_saved_type_settings=body.continue_using_saved_type_settings,
@@ -2818,11 +2844,19 @@ async def research_control_view(session_id: str, body: ResearchControlRequest, r
                 project_id = checkpoint.get("project_id")
                 if not isinstance(project_id, str) or not project_id:
                     raise ProjectError("Admitted research project identity is unavailable.")
+                selected = await _registered_research_selection(
+                    registration, browser, project_id, body.path
+                )
                 budget = await _registered_research_budget(
                     request, browser, project_id, body.path, "resume", session_id
                 )
+                await _require_unchanged_registered_selection(
+                    registration, browser, project_id, body.path, selected
+                )
                 resolver = registration.research_resolver(browser, budget)
-                lifecycle = registration.research_jobs(browser, budget=budget)
+                lifecycle = registration.research_jobs(
+                    browser, budget=budget, funding=registration.funding_for(selected)
+                )
             result = await research_role_scheduler.control_admitted_session(
                 body.path,
                 session_id,
@@ -3463,10 +3497,14 @@ async def strategy_inference_view(body: ProposalRequest, request: Request):
             selection = await _registered_research_selection(
                 registration, browser, project_id, path
             )
-            if selection.connection_id != body.expected_binding or body.expected_mode != "api_key":
+            expected_mode = _registered_expected_mode(selection)
+            if selection.connection_id != body.expected_binding or body.expected_mode != expected_mode:
                 raise ProjectError("AI account or billing mode changed before admission.")
             budget = await _registered_research_budget(
                 request, browser, project_id, path, "proposal", operation
+            )
+            await _require_unchanged_registered_selection(
+                registration, browser, project_id, path, selection
             )
             async with registration.proposal_lifecycle(browser, budget)(
                 path, project_id, operation, owner
@@ -3575,7 +3613,7 @@ class ProposalCancelRequest(BaseModel):
 
 
 @app.get("/api/projects/proposals/config")
-async def proposal_config(path: str | None = None, purpose: str | None = None):
+async def proposal_config(request: Request, path: str | None = None, purpose: str | None = None):
     principal = cloud_auth.current_principal()
     if principal is not None and principal.role == "guest":
         view = inspect_project(path) if path else None
@@ -3592,6 +3630,32 @@ async def proposal_config(path: str | None = None, purpose: str | None = None):
         }
     if purpose is not None and purpose != "markdown":
         raise ProjectError("Unknown proposal configuration purpose")
+    registered = _provider_execution_context(request)
+    if registered is not None:
+        if not path:
+            raise ProjectError("Registered AI configuration requires a project.")
+        registration, browser = registered
+        view = await run_in_threadpool(inspect_project, path)
+        selected = await _registered_research_selection(
+            registration, browser, view.project.id, view.path
+        )
+        return {
+            "provider": selected.family,
+            "mode": _registered_expected_mode(selected),
+            "binding": selected.connection_id,
+            "project_id": view.project.id,
+            "model": selected.model,
+            "reasoning_effort": selected.effort,
+            "available": purpose is None,
+            "message": (
+                "Selected connection and model are eligible; execution requires funding."
+                if purpose is None
+                else "Registered Markdown execution awaits reviewed parity."
+            ),
+            "connection": {"status": "connected", "guidance": "Verified selection."},
+            "timeout_seconds": proposals.TIMEOUT_SECONDS,
+            "max_context_characters": proposals.MAX_CONTEXT,
+        }
     # Markdown uses the same live user-scoped Model/Thinking selection as research.
     # Never freeze it here: the client uses these values to decide whether
     # an existing Markdown preview needs refreshing on the next button click.
@@ -3685,8 +3749,6 @@ async def agentic_proposal_view(body: ProposalRequest, request: Request):
     from starlette.types import Send
 
     from sigma.agentic import AgenticRunScope
-    from sigma.provider_inventory import make_snapshot_fence
-    from sigma.provider_router import VerifiedSession, read_selection
 
     registered = _provider_execution_context(request)
     run_scope: AgenticRunScope | None = None
@@ -3709,15 +3771,15 @@ async def agentic_proposal_view(body: ProposalRequest, request: Request):
             raise HTTPException(503, "Registered agentic funding is unavailable.")
 
         async def require_selection():
-            selected = await read_selection(
-                registration.store,
-                make_snapshot_fence(browser, registration.cache),
-                VerifiedSession(browser.owner, browser.generation),
+            selected = await _registered_research_selection(
+                registration, browser, body.expected_project_id, body.path
             )
             if selected.connection_id != body.expected_binding:
                 raise ProjectError("AI connection changed. Reopen the project and retry.")
 
-        await require_selection()
+            return selected
+
+        initial_selection = await require_selection()
 
         @asynccontextmanager
         async def funded_run(path: str, project_id: str, run_id: str, call_limit: int):
@@ -3732,7 +3794,9 @@ async def agentic_proposal_view(body: ProposalRequest, request: Request):
                 raise ProjectError("Registered agentic funding is unavailable.") from None
             if budget.call_limit != call_limit:
                 raise ProjectError("Registered agentic budget does not match the frozen run limit.")
-            await require_selection()
+            await _require_unchanged_registered_selection(
+                registration, browser, project_id, path, initial_selection
+            )
             async with registration.agentic_run_scope(browser, budget)(
                 path, project_id, run_id, call_limit
             ) as admitted:
