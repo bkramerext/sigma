@@ -171,12 +171,16 @@ class PaperAuxiliaryAdmission:
     @asynccontextmanager
     async def scope(self, identity: PaperAuxiliaryIdentity, expected_binding: str):
         async with self.lifecycle(identity) as resolve:
-            async def exact_route(project_id, path, schema):
+            async def exact_route(
+                project_id: str | None, path: str | None, schema: str
+            ) -> PaperRoute:
                 expected_schema = (
                     "sigma_paper_score_v4" if identity.kind == "score" else "sigma_paper_eli5_v2"
                 )
                 if (project_id, path, schema) != (
-                    identity.project_id, identity.path, expected_schema
+                    identity.project_id,
+                    identity.path,
+                    expected_schema,
                 ):
                     raise ProjectError("Paper auxiliary operation changed.")
                 route = await resolve(project_id, path, schema)
@@ -191,6 +195,35 @@ class PaperAuxiliaryAdmission:
 
             with use_selection(self.selection), use_route(exact_route):
                 yield
+
+
+@dataclass(frozen=True)
+class PaperAutomaticScoreIdentity:
+    """Permit only scoring of the already published artifact in this run."""
+
+    project_id: str
+    path: str
+    run_id: str
+    paper_id: str
+    pdf_sha256: str
+
+
+_automatic_score: ContextVar[PaperAutomaticScoreIdentity | None] = ContextVar(
+    "sigma_paper_automatic_score", default=None
+)
+
+
+@contextmanager
+def automatic_score_scope(identity: PaperAutomaticScoreIdentity) -> Iterator[None]:
+    token = _automatic_score.set(identity)
+    try:
+        yield
+    finally:
+        _automatic_score.reset(token)
+
+
+def current_automatic_score() -> PaperAutomaticScoreIdentity | None:
+    return _automatic_score.get()
 
 
 def has_admitted_route() -> bool:

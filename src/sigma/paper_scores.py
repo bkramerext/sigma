@@ -832,8 +832,8 @@ async def score_paper(
     funded_scope = (
         "auxiliary"
         if auxiliary is not None
-        else "generation"
-        if origin == "automatic" and paper_inference.has_admitted_route()
+        else f"admitted-{origin}"
+        if paper_inference.has_admitted_route()
         else "legacy"
     )
     log = logging.getLogger("sigma.lifecycle")

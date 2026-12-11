@@ -56,7 +56,7 @@ Do not invent findings, proofs, measurements, citations, or independent verifica
 
 
 _tasks: dict[tuple[str, str, str], asyncio.Task[str]] = {}
-_auxiliary_tasks: set[tuple[str, str, str]] = set()
+_auxiliary_tasks: dict[tuple[str, str, str], str] = {}
 _lock = asyncio.Lock()
 
 
@@ -314,10 +314,12 @@ async def explain(
             memory_guard.track_task(task)
             _tasks[key] = task
             if auxiliary is not None:
-                _auxiliary_tasks.add(key)
+                _auxiliary_tasks[key] = expected_binding
             else:
-                _auxiliary_tasks.discard(key)
-        elif (key in _auxiliary_tasks) != (auxiliary is not None):
+                _auxiliary_tasks.pop(key, None)
+        elif (key in _auxiliary_tasks) != (auxiliary is not None) or (
+            auxiliary is not None and _auxiliary_tasks.get(key) != expected_binding
+        ):
             raise ProjectError("Explanation is active under another execution.")
     try:
         return await asyncio.shield(task)
@@ -330,4 +332,4 @@ async def explain(
             async with _lock:
                 if _tasks.get(key) is task:
                     _tasks.pop(key, None)
-                    _auxiliary_tasks.discard(key)
+                    _auxiliary_tasks.pop(key, None)
