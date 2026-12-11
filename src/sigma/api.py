@@ -9,7 +9,7 @@ import secrets
 import sqlite3
 import stat
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import asdict, replace
 from io import BytesIO
@@ -1481,12 +1481,29 @@ def paper_rewind_options(
 
 
 @app.post("/api/projects/papers/{paper_id}/rewind")
-async def paper_rewind_view(paper_id: str, body: PaperRewindRequest):
+async def paper_rewind_view(paper_id: str, body: PaperRewindRequest, request: Request):
     from sigma import paper_rewind
 
-    await require_cloud_inference_binding(
-        body.expected_binding, body.expected_project_id, body.path
-    )
+    registered = _provider_execution_context(request)
+    account: Mapping[str, Any]
+    config: dict[str, Any]
+    selected: SelectedProvider | None = None
+    if registered is None:
+        await require_cloud_inference_binding(
+            body.expected_binding, body.expected_project_id, body.path
+        )
+    else:
+        memory_guard.require_capacity()
+        registration, browser = registered
+        view = inspect_project(body.path)
+        if view.project.id != body.expected_project_id:
+            raise ProjectError("Project identity changed.")
+        selected = await _registered_research_selection(
+            registration, browser, view.project.id, view.path
+        )
+        if selected.connection_id != body.expected_binding:
+            raise ProjectError("AI connection changed. Reopen the paper and retry.")
+        body = body.model_copy(update={"path": view.path})
     # An authorized member may start a NEW run from a published Paper,
     # without changing the original publication.
     # Validate the immutable source before allocating a new collaborator run.
@@ -1496,8 +1513,23 @@ async def paper_rewind_view(paper_id: str, body: PaperRewindRequest):
         or source["snapshot_sha256"] != body.expected_snapshot_sha256
     ):
         raise ProjectError("Published Paper changed; reopen before restarting.")
-    account = await auth_context()
-    config = await papers.configuration(view=inspect_project(body.path), context=account)
+    if registered is None:
+        legacy_account = await auth_context()
+        account = legacy_account
+        config = await papers.configuration(view=inspect_project(body.path), context=legacy_account)
+    else:
+        assert selected is not None
+        account = {
+            "mode": "admitted",
+            "identity": selected.connection_id,
+            "family": selected.family,
+        }
+        config = {
+            "available": True,
+            "binding": selected.connection_id,
+            "model": selected.model,
+            "reasoning_effort": selected.effort,
+        }
     if not config["available"]:
         raise ProjectError(config["message"])
     shared = cloud_workspaces.current() is not None
@@ -1736,8 +1768,10 @@ async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Reque
 
 
 @app.post("/api/projects/papers/{paper_id}/markdown-preview")
-async def paper_markdown_preview_view(paper_id: str, body: PaperScoreRequest):
+async def paper_markdown_preview_view(paper_id: str, body: PaperScoreRequest, request: Request):
     """AI formatting is a non-destructive view of the immutable saved paper."""
+    if _provider_execution_context(request) is not None:
+        raise HTTPException(503, "Registered paper Markdown preview is unavailable.")
     await require_cloud_inference_binding(
         body.expected_binding, body.expected_project_id, body.path
     )
@@ -1891,6 +1925,8 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             registration, browser, body.expected_project_id, body.path, registered_selection
         )
     resume_stopped = False
+    continue_funded_paper = False
+    fresh_rewind = False
     if shared:
         assert run_id is not None
         admission_view = (
@@ -1926,6 +1962,7 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
         resume_stopped = bool(
             previous and previous.get("status") in {"cancelled", "failed", "interrupted", "stopped"}
         )
+        continue_funded_paper = resume_stopped
         if registered is not None and existing is not None and resume_stopped:
             from sigma.provider_auxiliary_jobs import validate_paper_continuation_budget
             from sigma.provider_project_fence import execution_locator
@@ -1933,14 +1970,29 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             _, browser = registered
             assert registered_budget is not None and registered_funding is not None
             try:
-                validate_paper_continuation_budget(
+                with papers.paper_run_scope(run_id):
+                    work = await run_in_threadpool(papers._load_work, body.path)
+                    queued = await run_in_threadpool(papers._read_queue_status, body.path)
+                # Display progress maps a saved paused rewind seed to interrupted.
+                # Only a pristine server-created seed may lack a funded job.
+                seed = bool(
+                    work is not None
+                    and work.get("rewind_origin")
+                    and work.get("provider_calls") == 0
+                    and work.get("progress", {}).get("status") == "paused"
+                    and work.get("progress", {}).get("run_id") == run_id
+                    and queued is None
+                )
+                continue_funded_paper = validate_paper_continuation_budget(
                     browser,
                     body.expected_project_id,
                     execution_locator(browser, body.path),
                     run_id,
                     budget=registered_budget.auxiliary_budget(),
                     funding=registered_funding,
+                    allow_unfunded_rewind=seed,
                 )
+                fresh_rewind = not continue_funded_paper
             except ProjectError as exc:
                 raise HTTPException(409, "Paper continuation requires reconciliation.") from exc
         reservation = await run_in_threadpool(
@@ -1986,7 +2038,8 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             project_path=body.path,
             run_id=run_id,
             budget=registered_budget,
-            continue_paper=resume_stopped,
+            continue_paper=continue_funded_paper,
+            require_new_paper=fresh_rewind,
         ) as resolver:
             with (
                 paper_inference.use_selection(registration.paper_selection(browser)),
@@ -3501,9 +3554,7 @@ async def _registered_proposal_preview(
 
     @asynccontextmanager
     async def lifecycle(path: str, project_id: str, operation: str, owner: str):
-        selection = await _registered_research_selection(
-            registration, browser, project_id, path
-        )
+        selection = await _registered_research_selection(registration, browser, project_id, path)
         if (
             selection.connection_id != body.expected_binding
             or body.expected_mode != _registered_expected_mode(selection)
@@ -3565,9 +3616,7 @@ async def _registered_proposal_preview(
 async def strategy_suggestion_view(body: ProposalRequest, request: Request):
     registered = _provider_execution_context(request)
     if registered is not None:
-        return await _registered_proposal_preview(
-            body, request, *registered, suggestion_only=True
-        )
+        return await _registered_proposal_preview(body, request, *registered, suggestion_only=True)
     await require_cloud_inference_binding(
         body.expected_binding, body.expected_project_id, body.path
     )
@@ -3782,9 +3831,7 @@ async def proposal_config(
 async def proposal_view(body: ProposalRequest, request: Request):
     registered = _provider_execution_context(request)
     if registered is not None:
-        return await _registered_proposal_preview(
-            body, request, *registered, suggestion_only=False
-        )
+        return await _registered_proposal_preview(body, request, *registered, suggestion_only=False)
     await require_cloud_inference_binding(
         body.expected_binding, body.expected_project_id, body.path
     )

@@ -160,6 +160,19 @@ def check_ci_rebalance_inventory() -> None:
         # reverse the complete preserved serial recipe to the original baseline.
         production = _restore_mailbox_push_filter(_read(path))
         if kind == "core":
+            # #1341: reverse the exact registered rewind boundary step.
+            rewind_boundary = (
+                "      - name: Mandatory registered paper rewind boundary\n"
+                "        if: ${{ always() && matrix.shard == '8' }}\n"
+                "        shell: bash scripts/ci_timed_step.sh default "
+                "mandatory-registered-paper-rewind-boundary {0}\n"
+                "        run: uv run --locked --no-sync python "
+                "tests/test_registered_paper_rewind_preview_1341.py\n"
+            )
+            following_rewind = "      - name: Mandatory auxiliary funding portability\n"
+            production = _replace_once(
+                production, rewind_boundary + following_rewind, following_rewind
+            )
             # #1341: reverse the exact unknown-liability acceptance step.
             unknown_liability = (
                 "      - name: Mandatory registered paper unknown liability\n"
