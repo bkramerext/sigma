@@ -3,21 +3,28 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sigma import cloud_research, cloud_sponsor, projects
+from sigma import cloud_research, projects
 from sigma.agentic import AdmittedAgenticRoute, AdmittedAgenticRun, AgenticAttempt, AgenticRunScope
-from sigma.provider_auxiliary_jobs import AuxiliaryJob, _check, finish_auxiliary, start_auxiliary
-from sigma.provider_inventory import _live_policy
-from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
+from sigma.provider_auxiliary_jobs import (
+    AuxiliaryFunding,
+    AuxiliaryJob,
+    _check,
+    _funding_quota,
+    finish_auxiliary,
+    start_auxiliary,
+)
+from sigma.provider_lifecycle import BrowserAuthority, role_fence
 from sigma.provider_project_fence import (
     ExecutionIdentity,
     execution_locator,
     project_admission_fence,
 )
-from sigma.provider_resolver import AttemptRequest, RouteResolver
+from sigma.provider_resolver import AdmittedRoute, AttemptRequest, RouteResolver
 
 if TYPE_CHECKING:
     from sigma.inference_adapter import InferenceBinding
@@ -68,9 +75,21 @@ def _validate_identity(job: AuxiliaryJob, path: str, identity: AgenticAttempt) -
 
 
 def agentic_run_scope(
-    browser: BrowserAuthority, budget: ExecutionBudget, resolver: RouteResolver
+    browser: BrowserAuthority,
+    budget: ExecutionBudget,
+    resolver: RouteResolver,
+    *,
+    funding: AuxiliaryFunding = "sponsored",
+    adapt_route: Callable[[AdmittedRoute], AdmittedAgenticRoute] | None = None,
 ) -> AgenticRunScope:
-    """Bind the domain-generated run to exactly one cumulative funded job."""
+    """Bind one run to cumulative caps, with server-reviewed route adaptation.
+
+    Funding is the initial verified selection, not a browser-provided grant.
+    Later physical attempts still resolve and authorize their exact selection.
+    The default adapter admits only the already-reviewed sponsored API route.
+    """
+    if funding != "sponsored" and adapt_route is None:
+        raise projects.ProjectError("Agentic provider awaits reviewed execution parity.")
 
     @asynccontextmanager
     async def scope(path: str, project_id: str, run_id: str, call_limit: int):
@@ -98,6 +117,7 @@ def agentic_run_scope(
                     "agentic",
                     browser.owner,
                     budget=budget.auxiliary_budget(),
+                    funding=funding,
                 )
             owned_job = job
 
@@ -116,10 +136,7 @@ def agentic_run_scope(
                     role_fence(browser) as live,
                     cloud_research._transaction() as db,
                 ):
-                    eligible, _forced = _live_policy(live)
-                    if not eligible or cloud_sponsor.inference_provider() != "api_key":
-                        raise projects.ProjectError("Agentic funding authorization unavailable.")
-                    quota = locked_job_quota(live, browser.owner, "sponsored")
+                    quota = _funding_quota(live, browser.owner, funding, budget.cost_scope)
                     if quota.workspace.workspace_id != owned_job.workspace_id:
                         raise projects.ProjectError("Agentic workspace changed.")
                     _check(db, owned_job, ("running",))
@@ -224,13 +241,25 @@ def agentic_run_scope(
                         require_intent=require_intent,
                         auxiliary_job=owned_job,
                     )
-                    if route.binding.kind != "chatgpt_sponsored" or (
-                        route.binding.effective_openai_mode() != "api_key"
-                    ):
-                        raise projects.ProjectError(
-                            "Agentic provider awaits reviewed execution parity."
+                    if adapt_route is None:
+                        if route.binding.kind != "chatgpt_sponsored" or (
+                            route.binding.effective_openai_mode() != "api_key"
+                        ):
+                            raise projects.ProjectError(
+                                "Agentic provider awaits reviewed execution parity."
+                            )
+                        admitted = AdmittedAgenticRoute(
+                            route.binding, route.authority, limits=budget.limits
                         )
-                    yield AdmittedAgenticRoute(route.binding, route.authority, limits=budget.limits)
+                    else:
+                        admitted = adapt_route(route)
+                        if (
+                            admitted.binding != route.binding
+                            or admitted.authority is not route.authority
+                            or admitted.limits != budget.limits
+                        ):
+                            raise projects.ProjectError("Agentic route authority changed.")
+                    yield admitted
                 finally:
                     # A route that escaped its exact physical attempt scope
                     # cannot subsequently authorize dispatch.

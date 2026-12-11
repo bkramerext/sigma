@@ -3762,7 +3762,10 @@ class AdaptiveAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 await self._exercise_ambiguous_http_dispatch(arm)
 
     async def _exercise_ambiguous_http_dispatch(self, arm):
-        with TemporaryDirectory() as directory:
+        async with AsyncExitStack() as cleanup:
+            directory = cleanup.enter_context(TemporaryDirectory())
+            # Drain independent transcript writes before removing the project.
+            cleanup.push_async_callback(asyncio.to_thread, session_log.flush)
             path = Path(directory) / "combined-unknown.sigma"
             view, strategy, credential, config = await setup(path)
             self.configure(path, cap=3)

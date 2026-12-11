@@ -198,6 +198,7 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
             except Exception as exc:
                 failures.append((type(exc).__name__, project_diagnostics.sanitize(str(exc))))
                 raise
+
         assessment = {
             "assessment": "Independent review",
             "dimensions": {
