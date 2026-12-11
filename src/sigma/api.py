@@ -9,7 +9,7 @@ import secrets
 import sqlite3
 import stat
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import asdict, replace
 from io import BytesIO
@@ -1481,12 +1481,41 @@ def paper_rewind_options(
 
 
 @app.post("/api/projects/papers/{paper_id}/rewind")
-async def paper_rewind_view(paper_id: str, body: PaperRewindRequest):
+async def paper_rewind_view(paper_id: str, body: PaperRewindRequest, request: Request):
     from sigma import paper_rewind
 
-    await require_cloud_inference_binding(
-        body.expected_binding, body.expected_project_id, body.path
-    )
+    registered = _provider_execution_context(request)
+    account: Mapping[str, Any]
+    if registered is None:
+        await require_cloud_inference_binding(
+            body.expected_binding, body.expected_project_id, body.path
+        )
+        legacy_account = await auth_context()
+        account = legacy_account
+        config = await papers.configuration(view=inspect_project(body.path), context=legacy_account)
+    else:
+        memory_guard.require_capacity()
+        registration, browser = registered
+        view = inspect_project(body.path)
+        if view.project.id != body.expected_project_id:
+            raise ProjectError("Project identity changed.")
+        selected = await _registered_research_selection(
+            registration, browser, view.project.id, view.path
+        )
+        if selected.connection_id != body.expected_binding:
+            raise ProjectError("AI connection changed. Reopen the paper and retry.")
+        body = body.model_copy(update={"path": view.path})
+        account = {
+            "mode": "admitted",
+            "identity": selected.connection_id,
+            "family": selected.family,
+        }
+        config = {
+            "available": True,
+            "binding": selected.connection_id,
+            "model": selected.model,
+            "reasoning_effort": selected.effort,
+        }
     # An authorized member may start a NEW run from a published Paper,
     # without changing the original publication.
     # Validate the immutable source before allocating a new collaborator run.
@@ -1496,8 +1525,6 @@ async def paper_rewind_view(paper_id: str, body: PaperRewindRequest):
         or source["snapshot_sha256"] != body.expected_snapshot_sha256
     ):
         raise ProjectError("Published Paper changed; reopen before restarting.")
-    account = await auth_context()
-    config = await papers.configuration(view=inspect_project(body.path), context=account)
     if not config["available"]:
         raise ProjectError(config["message"])
     shared = cloud_workspaces.current() is not None
@@ -1736,8 +1763,10 @@ async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Reque
 
 
 @app.post("/api/projects/papers/{paper_id}/markdown-preview")
-async def paper_markdown_preview_view(paper_id: str, body: PaperScoreRequest):
+async def paper_markdown_preview_view(paper_id: str, body: PaperScoreRequest, request: Request):
     """AI formatting is a non-destructive view of the immutable saved paper."""
+    if _provider_execution_context(request) is not None:
+        raise HTTPException(503, "Registered paper Markdown preview is unavailable.")
     await require_cloud_inference_binding(
         body.expected_binding, body.expected_project_id, body.path
     )

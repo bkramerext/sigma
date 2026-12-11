@@ -237,6 +237,49 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                         work["rewind_origin"]["pdf_sha256"], described["source_pdf_sha256"]
                     )
                     unchanged()
+                    # A valid seed is not an admitted attempt. First Play must
+                    # obtain new funding, not reconcile a nonexistent old job.
+                    play = {
+                        **generation,
+                        "run_id": rewind_id,
+                        "expected_snapshot_sha256": seeded.json()["snapshot_sha256"],
+                    }
+                    denied_play = await client.post(url, json=play)
+                    self.assertEqual(denied_play.status_code, 503, denied_play.text)
+                    unchanged()
+                    with papers.paper_run_scope(rewind_id):
+                        self.assertEqual(read_as_owner(papers._load_work, path), work)
+                    application.state.registered_execution_budget_policy = policy
+                    blocked_preview = await client.post(
+                        f"{url}/{paper_id}/markdown-preview", json=payload
+                    )
+                    self.assertEqual(blocked_preview.status_code, 503, blocked_preview.text)
+                    unchanged()
+                    rebuilt = await client.post(url, json=play)
+                    self.assertEqual(rebuilt.status_code, 200, rebuilt.text)
+                    finished = events(rebuilt)[-1]
+                    self.assertEqual(finished["type"], "complete", finished)
+                    second_id = finished["result"]["paper_id"]
+                    self.assertNotEqual(second_id, paper_id)
+                    self.assertEqual(read_as_owner(papers.get_paper, path, paper_id), original)
+                    self.assertEqual(read_as_owner(papers.get_pdf, path, paper_id), pdf)
+                    self.assertEqual(policy_calls, [("paper", run_id), ("paper", rewind_id)])
+                    self.assertEqual(sends.count("sigma_research_paper"), 1)
+                    with cloud_research._transaction() as db:
+                        rows = db.execute(
+                            "SELECT a.kind,a.operation_id,a.job_id,p.attempt_id,p.state,p.funding,"
+                            "p.observed_input,p.observed_output,j.status,r.input_tokens,r.output_tokens "
+                            "FROM admitted_auxiliary_jobs_v1 a "
+                            "JOIN provider_attempts_v1 p ON p.job_id=a.job_id "
+                            "JOIN jobs j ON j.session_id=a.job_id "
+                            "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
+                            "AND r.digest=p.receipt_digest WHERE a.project_id=?",
+                            (project_id,),
+                        ).fetchall()
+                        self.assertEqual(len(rows), len(sends))
+                        self.assertEqual({(r[0], r[1]) for r in rows}, set(policy_calls))
+                        self.assertEqual(len({r[2] for r in rows}), 2)
+                        helper.assert_provider_rows(rows, fixture, db)
         finally:
             try:
                 await helper.cleanup_fixture(fixture)
