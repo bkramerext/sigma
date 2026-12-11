@@ -17,6 +17,7 @@ from uuid import uuid4
 from sigma import cloud_auth, cloud_workspaces, projects
 from sigma.inference_adapter import AttemptAuthority, InferenceBinding, WireAdmission
 from sigma.provider_admission import AdmissionPolicy
+from sigma.provider_inventory import supported_dispatch_kinds
 from sigma.provider_lifecycle import BrowserAuthority, GeminiAttemptAuthority
 from sigma.provider_openai_authority import OpenAIAttemptAuthority
 from sigma.provider_pricing import reviewed_openai_bounds
@@ -193,6 +194,10 @@ class RouteResolver:
                     selection.preference_revision,
                     binding.model,
                     binding.effort,
+                    auto_authorized=lambda: (
+                        binding.kind == "chatgpt_sponsored"
+                        and supported_dispatch_kinds() == frozenset({"chatgpt_sponsored"})
+                    ),
                 ):
                     yield
             except ValueError as exc:

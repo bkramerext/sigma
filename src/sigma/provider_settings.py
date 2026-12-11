@@ -7,6 +7,7 @@ this store. No credentials, provider tokens, project data or ledger rows.
 import hashlib
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -170,6 +171,8 @@ class ProviderSettings:
         preference_revision: str,
         model: str,
         effort: str,
+        *,
+        auto_authorized: Callable[[], bool] | None = None,
     ):
         """Hold saved intent stable through the durable dispatch claim."""
         with self._write() as db:
@@ -180,6 +183,11 @@ class ProviderSettings:
                 or selection.revision == "0"
                 or selection.unresolved_legacy is not None
                 or selection.requested not in (None, connection_id)
+                or (
+                    selection.requested is None
+                    and auto_authorized is not None
+                    and not auto_authorized()
+                )
                 or preference.revision != preference_revision
                 or preference.model_id != model
                 or preference.thinking_id != effort

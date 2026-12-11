@@ -66,6 +66,10 @@ def role_fence(authority: BrowserAuthority) -> Iterator[FencedRole]:
 
 
 def locked_quota(live: FencedRole, binding: InferenceBinding) -> FencedQuota:
+    return locked_job_quota(live, binding.owner, binding.funding)
+
+
+def locked_job_quota(live: FencedRole, owner: str, funding: str) -> FencedQuota:
     """Resolve quota entirely from the already-locked auth DB.
 
     No auth helper opening another connection or materializing user state.
@@ -78,8 +82,8 @@ def locked_quota(live: FencedRole, binding: InferenceBinding) -> FencedQuota:
     if (
         workspace is None
         or workspace.guest
-        or workspace.verified_subject != binding.owner
-        or principal.subject != binding.owner
+        or workspace.verified_subject != owner
+        or principal.subject != owner
         or workspace.email != principal.email
     ):
         raise ProjectError("Verified provider workspace required.")
@@ -92,16 +96,16 @@ def locked_quota(live: FencedRole, binding: InferenceBinding) -> FencedQuota:
         (not cfg.local and cloud_auth.force_sponsored_mode_enabled())
         or (cfg.local and cloud_auth._local_sponsored_test_mode(cfg))
     )
-    if forced and binding.funding != "sponsored":
+    if forced and funding != "sponsored":
         raise ProjectError("Sponsored connection required by account policy.")
-    if binding.funding == "sponsored" and not eligible:
+    if funding == "sponsored" and not eligible:
         raise ProjectError("Sponsored provider is not authorized.")
     unlimited = principal.role == "admin"
     explicit = bool(os.environ.get("SIGMA_CLOUD_GLOBAL_SPEND_CEILING_USD", "").strip())
     local_default = cfg.local and eligible and not explicit
     exempt = local_default and not cloud_workspaces.enabled() and unlimited
     global_units = user_units = None
-    if binding.funding == "sponsored":
+    if funding == "sponsored":
         global_limit = (
             cloud_research.LOCAL_PILOT_MONTHLY_SPEND_USD
             if local_default

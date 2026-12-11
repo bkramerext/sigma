@@ -24,6 +24,8 @@ from sigma import (
     paper_inference,
     project_collaboration,
     projects,
+    provider_resolver,
+    research_role_ingress,
 )
 from sigma.inference_adapter import (
     AttemptReceipt,
@@ -245,6 +247,145 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 response = await client.get("/api/ai/providers")
                 self.assertEqual(response.status_code, 401)
 
+    async def test_funded_registered_queue_stop_and_no_legacy_adoption(self):
+        lifecycle = self.registration.research_jobs(self.browser)
+        record = {
+            "id": self.run_id,
+            "idempotency_key": "funded-owned",
+            "project_id": self.view.project.id,
+            "project_path": self.view.path,
+            "inference_admission_version": research_role_ingress.VERSION,
+            "status": "stopped",
+        }
+        with self.assertRaisesRegex(projects.ProjectError, "ownership changed"):
+            lifecycle.prepare_and_claim(self.view.path, record, 1)
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
+        lifecycle.finish(self.view.path, record)
+        competing = {**record, "id": str(uuid4()), "idempotency_key": "competitor"}
+        self.assertTrue(lifecycle.prepare_and_claim(self.view.path, competing, 1))
+        self.assertFalse(lifecycle.prepare_and_claim(self.view.path, record, 1))
+        self.assertEqual(cloud_research.job_status(self.run_id), "queued")
+        lifecycle.finish(self.view.path, record)
+        lifecycle.finish(self.view.path, record)
+        self.assertEqual(cloud_research.job_status(self.run_id), "paused")
+        lifecycle.finish(self.view.path, competing)
+        self.assertTrue(lifecycle.prepare_and_claim(self.view.path, record, 1))
+        self.assertEqual(cloud_research.job_status(self.run_id), "running")
+        lifecycle.finish(self.view.path, {**record, "status": "completed"})
+        self.assertEqual(cloud_research.job_status(self.run_id), "terminal")
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
+    async def test_registered_funded_unknown_hold_on_worker_exit(self):
+        lifecycle = self.registration.research_jobs(self.browser)
+        record = {
+            "id": self.run_id,
+            "idempotency_key": "funded-unknown",
+            "project_id": self.view.project.id,
+            "project_path": self.view.path,
+            "inference_admission_version": research_role_ingress.VERSION,
+            "status": "interrupted",
+        }
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
+        self.assertTrue(lifecycle.prepare_and_claim(self.view.path, record, 1))
+        route = await self.select()
+        lease = await route.authority.resolve(route.binding)
+        await route.authority.before_dispatch(self.wire(route.binding), lease, "claim")
+        with cloud_research._transaction() as db:
+            before = db.execute("SELECT held_units,token_hold FROM provider_attempts_v1").fetchone()
+            self.assertIsNotNone(before)
+        # Save/receipt interruption: no outcome is known and the worker is exiting.
+        lifecycle.finish(self.view.path, record)
+        self.assertEqual(cloud_research.job_status(self.run_id), "interrupted")
+        with cloud_research._transaction() as db:
+            row = db.execute(
+                "SELECT state,held_units,token_hold FROM provider_attempts_v1"
+            ).fetchone()
+            self.assertEqual(tuple(row), ("unknown", *tuple(before)))
+            self.assertEqual(db.execute("SELECT status FROM calls").fetchone()[0], "unknown")
+        self.assertTrue(lifecycle.prepare_and_claim(self.view.path, record, 1))
+        with self.assertRaisesRegex(
+            cloud_research.CloudResearchUnavailable, "Provider attempt already claimed"
+        ):
+            await route.authority.before_dispatch(self.wire(route.binding), lease, "replay")
+        lifecycle.finish(self.view.path, record)
+
+    async def test_auto_rejects_changed_reviewed_dispatch_priority(self):
+        route = await self.select()
+        lease = await route.authority.resolve(route.binding)
+        with (
+            patch.object(
+                provider_resolver,
+                "supported_dispatch_kinds",
+                return_value=frozenset({"chatgpt", "chatgpt_sponsored"}),
+            ),
+            self.assertRaisesRegex(projects.ProjectError, "Saved provider selection changed"),
+        ):
+            await route.authority.before_dispatch(self.wire(route.binding), lease, "claim")
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
+    async def test_registered_funded_job_lifecycle(self):
+        record = {
+            "id": self.run_id,
+            "idempotency_key": "funded-lifecycle",
+            "project_id": self.view.project.id,
+            "project_path": self.view.path,
+            "mode": "api_key",
+            "cost_status": "available",
+            "call_limit": 10,
+            "duration_limit_minutes": 10,
+            "maximum_estimated_cost_usd": 0.25,
+            "max_concurrent_sessions": 1,
+        }
+        # Replace the direct ledger fixture with the actual admission path.
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
+        cloud_research.prepare_job(record)
+        self.assertEqual(cloud_research.job_status(self.run_id), "queued")
+        await self.select()
+        budget = ExecutionBudget(10, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
+        resolver = self.registration.research_resolver(self.browser, budget)
+        identity = RoleIdentity(
+            self.view.path,
+            self.view.project.id,
+            self.run_id,
+            "strategy",
+            "investigator",
+            1,
+            "funded-attempt",
+        )
+        route = await resolver(identity)
+        lease = await route.authority.resolve(route.binding)
+        with self.assertRaisesRegex(
+            cloud_research.CloudResearchUnavailable, "Provider attempt has no active authorized job"
+        ):
+            await route.authority.before_dispatch(self.wire(route.binding), lease, "queued-claim")
+        self.assertTrue(cloud_research.claim_job(self.run_id, project_limit=1))
+        self.assertFalse(cloud_research.claim_job(self.run_id, project_limit=1))
+        await route.authority.before_dispatch(self.wire(route.binding), lease, "running-claim")
+        cloud_research.sync_job({**record, "status": "stopped"})
+        self.assertEqual(cloud_research.job_status(self.run_id), "stopping")
+        successor = await resolver(replace(identity, attempt_id="stopped-attempt"))
+        successor_lease = await successor.authority.resolve(successor.binding)
+        with self.assertRaisesRegex(
+            cloud_research.CloudResearchUnavailable, "Provider attempt has no active authorized job"
+        ):
+            await successor.authority.before_dispatch(
+                self.wire(successor.binding), successor_lease, "stopped-claim"
+            )
+        await route.authority.finish(
+            route.binding,
+            AttemptReceipt("terminal", UsageObservation(123, 17, 2, 0), 200),
+            "running-claim",
+        )
+        cloud_research.release_job(self.run_id, paused=True)
+        self.assertEqual(cloud_research.job_status(self.run_id), "paused")
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
+
     async def test_registered_paper_rejects_inflated_output_cap(self):
         await self.select()
         budget = ExecutionBudget(10, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
@@ -282,6 +423,32 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             )
         with cloud_research._transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
+    async def test_registered_router_rejects_other_owner(self):
+        app = FastAPI()
+        app.include_router(self.registration.router())
+        other_raw = uuid4().hex
+        other_email = "other@example.invalid"
+        with cloud_auth._db(cloud_auth.config()) as db:
+            db.execute(
+                "INSERT INTO grants(kind,value,role,active,updated_at) VALUES ('email',?,'member',1,?)",
+                (other_email, cloud_auth._now()),
+            )
+            login_sessions.issue(
+                db, other_raw, "other-owner", other_email, cloud_auth._now(), persistent=True
+            )
+        other = BrowserAuthority.verify(other_raw)
+        self.assertNotEqual(other.owner, self.owner)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost:9999"
+        ) as client:
+            with patch.object(cloud_auth, "_raw_session", side_effect=[self.raw, other_raw]):
+                response = await client.get("/api/ai/providers")
+            self.assertEqual(response.status_code, 401)
+            with patch.object(cloud_auth, "_raw_session", return_value=other_raw):
+                response = await client.get("/api/ai/providers")
+            self.assertEqual(response.status_code, 401)
 
     async def test_registered_router_rejects_changed_browser_proof(self):
         app = FastAPI()
