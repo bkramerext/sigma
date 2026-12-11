@@ -15,6 +15,9 @@ on:
       - 'src/sigma/provider_auxiliary_jobs.py'
       - 'tests/test_registered_paper_http_acceptance_1341.py'
       - 'src/sigma/provider_inventory.py'
+      - 'src/sigma/provider_release_policy.py'
+      - 'src/sigma/provider_routing.py'
+      - 'src/sigma/gemini_connection.py'
       - 'src/sigma/provider_resolver.py'
       - 'src/sigma/provider_vertex_preflight.py'
       - 'src/sigma/provider_vertex_evidence.py'
@@ -74,7 +77,9 @@ jobs:
           import unittest
           sys.path.insert(0, "tests")
           from test_registered_gemini_paper_http_1341 import GeminiPaperHTTPAcceptance
-          suite = unittest.defaultTestLoader.loadTestsFromTestCase(GeminiPaperHTTPAcceptance)
+          class RealPDF(GeminiPaperHTTPAcceptance):
+              real_pdf = True
+          suite = unittest.defaultTestLoader.loadTestsFromTestCase(RealPDF)
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           raise SystemExit(0 if result.wasSuccessful() else 1)
           PY

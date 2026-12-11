@@ -297,6 +297,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     app.state.registered_execution_budget_policy = policy
                     if denial is not None:
                         self.configure_denial(fixture, denial)
+                        app.state.provider_registration = fixture.registration
                         response = await client.post(url, json=generation)
                         if response.status_code == 200:
                             self.assertEqual(events_from(response)[-1]["type"], "error")

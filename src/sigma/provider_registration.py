@@ -11,6 +11,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 
 from sigma import (
+    agentic,
     cloud_auth,
     paper_inference,
     projects,
@@ -19,13 +20,19 @@ from sigma import (
     research_role_scheduler,
 )
 from sigma.inference_adapter import Limits
+from sigma.provider_agentic_lifecycle import agentic_run_scope
 from sigma.provider_auxiliary_jobs import (
+    AuxiliaryFunding,
     AuxiliaryJob,
     finish_auxiliary,
     start_auxiliary,
 )
 from sigma.provider_catalog_cache import CatalogCache
-from sigma.provider_inventory import make_snapshot_fence
+from sigma.provider_inventory import (
+    VertexScopeVerifier,
+    make_snapshot_fence,
+    reviewed_vertex_capability,
+)
 from sigma.provider_job_lifecycle import FundedResearchJobs
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_project_fence import (
@@ -33,9 +40,10 @@ from sigma.provider_project_fence import (
     execution_locator,
     project_admission_fence,
 )
-from sigma.provider_resolver import AttemptRequest, RouteResolver, reviewed_policy
-from sigma.provider_router import SnapshotFence, VerifiedSession, make_provider_router
+from sigma.provider_resolver import AdmittedRoute, AttemptRequest, RouteResolver, reviewed_policy
+from sigma.provider_router import SelectedProvider, SnapshotFence, VerifiedSession, make_provider_router
 from sigma.provider_settings import ProviderSettings
+from sigma.provider_vertex_preflight import EntitlementSource
 
 
 @dataclass(frozen=True)
@@ -55,9 +63,17 @@ class ExecutionBudget:
 
 
 class ProviderRegistration:
-    def __init__(self, state_directory: Path) -> None:
+    def __init__(
+        self,
+        state_directory: Path,
+        *,
+        vertex_source: EntitlementSource | None = None,
+        vertex_scope_verifier: VertexScopeVerifier | None = None,
+    ) -> None:
         self.store = ProviderSettings(state_directory / "provider-settings.sqlite3")
         self.cache = CatalogCache()
+        self._vertex_source = vertex_source
+        self._vertex_scope_verifier = vertex_scope_verifier if vertex_source is not None else None
 
     def _request_fence(self, request: Request, session: VerifiedSession) -> SnapshotFence:
         try:
@@ -66,7 +82,28 @@ class ProviderRegistration:
             raise HTTPException(401, "Verified SIGMA session required.") from None
         if (browser.owner, browser.generation) != (session.owner, session.generation):
             raise HTTPException(401, "Verified SIGMA session changed.")
-        return make_snapshot_fence(browser, self.cache)
+        return self.snapshot_fence(browser)
+
+    def snapshot_fence(self, browser: BrowserAuthority) -> SnapshotFence:
+        return make_snapshot_fence(
+            browser, self.cache, vertex_scope_verifier=self._vertex_scope_verifier
+        )
+
+    @staticmethod
+    def funding_for(selected: SelectedProvider) -> AuxiliaryFunding:
+        if selected.kind == "chatgpt_sponsored":
+            return "sponsored"
+        if selected.kind == "gemini":
+            return "google_project"
+        raise projects.ProjectError("Selected provider awaits reviewed execution parity.")
+
+    def _capability(self, route: AdmittedRoute):
+        binding = route.binding
+        if binding.kind == "gemini" and self._vertex_source is not None:
+            return reviewed_vertex_capability(binding)
+        if binding.kind == "chatgpt_sponsored" and binding.effective_openai_mode() == "api_key":
+            return None
+        raise projects.ProjectError("Selected provider awaits reviewed execution parity.")
 
     def router(self) -> APIRouter:
         return make_provider_router(self.store, request_fence=self._request_fence)
@@ -75,14 +112,40 @@ class ProviderRegistration:
         return RouteResolver(
             browser,
             self.store,
-            make_snapshot_fence(browser, self.cache),
+            self.snapshot_fence(browser),
             lambda request, wire, principal: reviewed_policy(browser, request, wire, principal),
+            vertex_source=self._vertex_source,
+            vertex_scope_verifier=self._vertex_scope_verifier,
         )
 
+    def agentic_run_scope(
+        self, browser: BrowserAuthority, budget: ExecutionBudget
+    ) -> agentic.AgenticRunScope:
+        resolver = self._resolver(browser)
+
+        @asynccontextmanager
+        async def scope(path: str, project_id: str, run_id: str, call_limit: int):
+            funding = self.funding_for(await resolver.selection(project_id, path))
+
+            def adapt(route: AdmittedRoute) -> agentic.AdmittedAgenticRoute:
+                return agentic.AdmittedAgenticRoute(
+                    route.binding, route.authority, capability=self._capability(route),
+                    limits=budget.limits
+                )
+
+            lifecycle = agentic_run_scope(
+                browser, budget, resolver, funding=funding, adapt_route=adapt
+            )
+            async with lifecycle(path, project_id, run_id, call_limit) as admitted:
+                yield admitted
+
+        return scope
+
     def research_jobs(
-        self, browser: BrowserAuthority, *, budget: ExecutionBudget
+        self, browser: BrowserAuthority, *, budget: ExecutionBudget,
+        funding: AuxiliaryFunding = "sponsored"
     ) -> FundedResearchJobs:
-        return FundedResearchJobs(browser, budget.auxiliary_budget())
+        return FundedResearchJobs(browser, budget.auxiliary_budget(), funding=funding)
 
     def research_resolver(
         self, browser: BrowserAuthority, budget: ExecutionBudget
@@ -107,12 +170,9 @@ class ProviderRegistration:
                     identity, binding
                 ),
             )
-            if route.binding.kind != "chatgpt_sponsored" or (
-                route.binding.effective_openai_mode() != "api_key"
-            ):
-                raise projects.ProjectError("Research provider awaits reviewed execution parity.")
             return research_role_ingress.ResearchRoleRoute(
-                route.binding, route.authority, budget.limits
+                route.binding, route.authority, budget.limits,
+                vertex_capability=self._capability(route)
             )
 
         return resolve
@@ -124,6 +184,7 @@ class ProviderRegistration:
         async def lifecycle(path: str, project_id: str, request_id: str, owner: str):
             execution = ExecutionIdentity("proposal", request_id)
             locator = execution_locator(browser, path)
+            funding = self.funding_for(await resolver.selection(project_id, path))
             with project_admission_fence(browser, project_id, path, execution, locator):
                 reservation = proposals._require_admitted_request_locked(
                     path, request_id, owner, "reserved"
@@ -138,6 +199,7 @@ class ProviderRegistration:
                     "proposal",
                     owner,
                     budget=budget.auxiliary_budget(),
+                    funding=funding,
                 )
             try:
 
@@ -159,13 +221,9 @@ class ProviderRegistration:
                     require_intent=require_intent,
                     auxiliary_job=job,
                 )
-                if route.binding.kind != "chatgpt_sponsored" or (
-                    route.binding.effective_openai_mode() != "api_key"
-                ):
-                    raise projects.ProjectError(
-                        "Proposal provider awaits reviewed execution parity."
-                    )
-                yield proposals.AdmittedProposalRoute(route.binding, route.authority, budget.limits)
+                yield proposals.AdmittedProposalRoute(
+                    route.binding, route.authority, budget.limits, capability=self._capability(route)
+                )
             finally:
                 finish_auxiliary(job)
 
@@ -187,6 +245,7 @@ class ProviderRegistration:
             raise projects.ProjectError("Published scoring requires funded continuation.")
         execution = ExecutionIdentity("paper", run_id, published)
         locator = execution_locator(browser, project_path)
+        funding = self.funding_for(await self._resolver(browser).selection(project_id, project_path))
         with project_admission_fence(browser, project_id, project_path, execution, locator):
             job = start_auxiliary(
                 browser,
@@ -197,6 +256,7 @@ class ProviderRegistration:
                 browser.owner,
                 budget=budget.auxiliary_budget(),
                 continue_paper=continue_paper,
+                funding=funding,
             )
         try:
             yield self.paper_resolver(
@@ -222,6 +282,7 @@ class ProviderRegistration:
                 raise projects.ProjectError("Paper auxiliary operation unavailable.")
             execution = ExecutionIdentity(identity.kind, identity.operation_id)
             locator = execution_locator(browser, identity.path)
+            funding = self.funding_for(await resolver.selection(identity.project_id, identity.path))
             with project_admission_fence(
                 browser, identity.project_id, identity.path, execution, locator
             ):
@@ -234,6 +295,7 @@ class ProviderRegistration:
                     identity.kind,
                     browser.owner,
                     budget=budget.auxiliary_budget(),
+                    funding=funding,
                 )
             try:
 
@@ -262,14 +324,9 @@ class ProviderRegistration:
                         ),
                         auxiliary_job=job,
                     )
-                    if route.binding.kind != "chatgpt_sponsored" or (
-                        route.binding.effective_openai_mode() != "api_key"
-                    ):
-                        raise projects.ProjectError(
-                            "Paper auxiliary provider awaits reviewed execution parity."
-                        )
                     return paper_inference.PaperRoute(
-                        route.binding, route.authority, limits=budget.limits
+                        route.binding, route.authority, capability=self._capability(route),
+                        limits=budget.limits
                     )
 
                 yield resolve
@@ -328,10 +385,9 @@ class ProviderRegistration:
                 ),
                 auxiliary_job=auxiliary_job,
             )
-            if route.binding.kind != "chatgpt_sponsored" or (
-                route.binding.effective_openai_mode() != "api_key"
-            ):
-                raise projects.ProjectError("Paper provider awaits reviewed execution parity.")
-            return paper_inference.PaperRoute(route.binding, route.authority, limits=budget.limits)
+            return paper_inference.PaperRoute(
+                route.binding, route.authority, capability=self._capability(route),
+                limits=budget.limits
+            )
 
         return resolve
