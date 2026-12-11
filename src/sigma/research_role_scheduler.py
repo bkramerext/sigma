@@ -164,9 +164,7 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
         raise ProjectError("Research reference checkpoint is unavailable.")
 
 
-def _valid_iteration_dispatch(
-    record: dict[str, Any], step: dict[str, Any], saved: Any
-) -> bool:
+def _valid_iteration_dispatch(record: dict[str, Any], step: dict[str, Any], saved: Any) -> bool:
     """Validate durable role/action identity without reconstructing historical context."""
     if not isinstance(saved, dict):
         return False
@@ -700,9 +698,9 @@ def _running_step(
 
 # This expectation belongs to the task performing the physical claim. The
 # registered B4 fence must execute synchronously within that same claim.
-_expected_intent: ContextVar[
-    tuple[RoleIdentity, dict[str, Any], dict[str, Any] | None] | None
-] = ContextVar("research_expected_intent", default=None)
+_expected_intent: ContextVar[tuple[RoleIdentity, dict[str, Any], dict[str, Any] | None] | None] = (
+    ContextVar("research_expected_intent", default=None)
+)
 
 
 def require_saved_role_intent(identity: RoleIdentity, binding: InferenceBinding) -> None:

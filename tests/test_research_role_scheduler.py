@@ -603,9 +603,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         await self._exercise_supervisor_checkpoint(modern=True)
 
     async def test_modern_dispatch_checkpoint_rejects_tampered_action(self):
-        path, session_id = await self._start_fixture(
-            {"supervisor_mode": "none", "turn_limit": 2}
-        )
+        path, session_id = await self._start_fixture({"supervisor_mode": "none", "turn_limit": 2})
         record = rs._read(path, session_id)
         strategy_id = record["strategy_runs"][0]["strategy_id"]
         step = {
