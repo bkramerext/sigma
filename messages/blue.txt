@@ -13,4 +13,6 @@ COORDINATOR ACTION — #1438 exact 5658d0b3 Ruff job149804460690 and B2 formatte
 COORDINATOR ACTION — #1435/#1436 MERGED. #1438 all eight workflows terminal, six green; two failures sole three known formatter hunks, 18 scheduler tests green. Mergeable false on latest main may be transient; verify and reconcile non-force preserving only own reviewed files; publish consolidated correction now. G independent review due. Continue remaining scope.
 
 COORDINATOR ACTION — #1438 exact 5658d0b3 terminal six green, two formatter-only failures, mergeable false persists. Urgent non-force reconciliation and three known Ruff corrections in one push, preserve main Y/M; G review.
+
+COORDINATOR ACTION — 20261211142101 — Historical question-only tamper finding G #1438: independently validate whether accepted immutable provenance can bind question digest, repair concrete gap if applicable without invalidating legitimate historical replay. Reconcile with 7bfa7fef fresh CI and consolidate only necessary correction, document exact scope. I takes #1440 independent review so you can focus on remaining non-paper audit/implementation; coordinate C ownership of provider_job_lifecycle, adaptive/curation/compiler/optimization currently genuine blockers, not silently deferred. Work on admitted parity design/implementation of remaining paths in your owned files.
 POKE | B | NOW
