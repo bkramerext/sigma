@@ -16,6 +16,7 @@ import httpx
 from fastapi import FastAPI
 
 from sigma import (
+    agentic,
     api,
     cloud_auth,
     cloud_research,
@@ -25,6 +26,7 @@ from sigma import (
     project_collaboration,
     projects,
     proposals,
+    research_sessions,
 )
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.provider_inventory import make_snapshot_fence, opaque_connection_id
@@ -75,13 +77,13 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.browser = BrowserAuthority.verify(self.raw)
         self.principal = cloud_auth.resolve_session(self.raw)
         assert self.principal is not None
-        for target, name, value in (
-            (cloud_workspaces, "storage_root", root),
-            (api, "_PROVIDER_RELEASE_READY", True),
-        ):
+        for target, name, value in ((cloud_workspaces, "storage_root", root),):
             fixture = patch.object(target, name, return_value=value)
             fixture.start()
             self.addCleanup(fixture.stop)
+        ready = patch.object(api, "_PROVIDER_RELEASE_READY", True)
+        ready.start()
+        self.addCleanup(ready.stop)
         # The actual request dependency must resolve the same durable mapping.
         token = cloud_workspaces.bind(self.principal)
         self.addCleanup(cloud_workspaces.reset, token)
@@ -154,6 +156,7 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(result["status"], "applied")
         self.application = FastAPI()
+        self.application.exception_handlers.update(api.app.exception_handlers)
         self.application.router.routes.extend(api.app.router.routes)
         self.application.state.provider_registration = self.registration
         self.application.state.provider_registration_enabled = True
@@ -318,6 +321,320 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 db.execute("SELECT COUNT(*) FROM admitted_auxiliary_jobs_v1").fetchone()[0], 1
             )
+
+    async def test_registered_agentic_http_admission_and_durable_receipts(self):
+        # Exercise actual signed-in HTTP, registered job and adapter, not a fake lifecycle.
+        call_limit = research_sessions.get_limits(self.view.path)["model_calls"]
+        budget = ExecutionBudget(
+            call_limit, 1000000, Decimal("0.25"), "metered", Limits(5, 200000, 20000, 1000)
+        )
+        policy_calls = []
+        sends = []
+        selected_budget = budget
+        candidate = {
+            "title": "Synthetic mechanism",
+            "summary": "Test an independent mechanism.",
+            "approach": "Investigate the synthetic bridge.",
+            "first_tests": "Check the toy case.",
+            "assumptions": "Assume the fixture.",
+            "failure_modes": "Reject unsupported transfer.",
+            "mechanism": "A synthetic bridge with independent conditions.",
+            "evidence_boundary": "No real theorem is claimed.",
+            "prior_finding_ids": [],
+        }
+        review = {
+            "assessment": "distinct",
+            "public_summary": "The toy mechanism is distinct.",
+            "mechanism_comparison": "The candidate uses a different toy condition.",
+            "objections": ["Check the toy boundary."],
+            "missing_obligations": "No actual transfer has been established.",
+            "revision_needed": False,
+        }
+
+        async def policy(browser, project_id, path, operation, operation_id):
+            self.assertEqual(browser, self.browser)
+            self.assertEqual(
+                (project_id, path, operation), (self.view.project.id, self.view.path, "agentic")
+            )
+            self.assertEqual(len(operation_id), 32)
+            policy_calls.append(operation_id)
+            return selected_budget
+
+        async def adapter(prepared, **kwargs):
+            binding = prepared.admission.binding
+
+            async def handler(request):
+                with cloud_research._transaction() as db:
+                    row = db.execute(
+                        "SELECT a.operation_id,i.role,i.call_index,p.state "
+                        "FROM admitted_agentic_attempts_v1 i "
+                        "JOIN admitted_auxiliary_jobs_v1 a ON a.job_id=i.job_id "
+                        "JOIN provider_attempts_v1 p ON p.attempt_id=i.attempt_id "
+                        "WHERE i.attempt_id=?",
+                        (binding.attempt_id,),
+                    ).fetchone()
+                    self.assertEqual(
+                        tuple(row),
+                        (
+                            binding.operation_id,
+                            "explore" if not sends else "challenge",
+                            len(sends) + 1,
+                            "intent",
+                        ),
+                    )
+                if sends:
+                    self.assertIn(candidate["mechanism"], request.content.decode())
+                value = review if sends else candidate
+                sends.append(binding.attempt_id)
+                return httpx.Response(
+                    200,
+                    json={
+                        "model": binding.model,
+                        "status": "completed",
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [{"type": "output_text", "text": json.dumps(value)}],
+                            }
+                        ],
+                        "usage": {
+                            "input_tokens": 100,
+                            "output_tokens": 10,
+                            "input_tokens_details": {"cached_tokens": 0},
+                            "output_tokens_details": {"reasoning_tokens": 0},
+                        },
+                    },
+                )
+
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+
+        def events(response):
+            self.assertEqual(response.status_code, 200, response.text)
+            return [
+                json.loads(line.removeprefix("data: "))
+                for line in response.text.splitlines()
+                if line.startswith("data: ")
+            ]
+
+        payload = {
+            "path": self.view.path,
+            "expected_project_id": self.view.project.id,
+            "expected_binding": self.connection,
+            "seed": "Synthetic direction",
+        }
+        url = "/api/projects/proposals/agentic"
+        runs_url = f"{url}/runs"
+        with (
+            patch.object(agentic, "dispatch_openai", side_effect=adapter),
+            patch.object(agentic, "auth_context", side_effect=AssertionError("Legacy auth")),
+            patch.object(
+                agentic, "configuration", side_effect=AssertionError("Legacy configuration")
+            ),
+            patch.object(
+                api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy API")
+            ),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=self.application),
+                base_url="http://localhost:9999",
+                cookies={"sigma_session": self.raw},
+                headers={"Origin": "http://localhost:9999"},
+            ) as client:
+                before = await client.get(runs_url, params={"path": self.view.path})
+                self.assertEqual(before.status_code, 200, before.text)
+                denied = await client.post(
+                    url, json=payload, headers={"Origin": "https://invalid.example"}
+                )
+                self.assertEqual(denied.status_code, 403, denied.text)
+                missing = await client.post(url, json=payload)
+                self.assertEqual(missing.status_code, 503, missing.text)
+                self.assertEqual(policy_calls, [])
+                self.application.state.registered_execution_budget_policy = policy
+                selected_budget = ExecutionBudget(
+                    call_limit + 1,
+                    1000000,
+                    Decimal("0.25"),
+                    "metered",
+                    budget.limits,
+                )
+                failed = events(await client.post(url, json=payload))
+                self.assertEqual(failed[-1]["type"], "run.failed")
+                self.assertEqual(sends, [])
+                unchanged = await client.get(runs_url, params={"path": self.view.path})
+                self.assertEqual(unchanged.json(), before.json())
+                with cloud_research._transaction() as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
+                selected_budget = budget
+                completed = events(await client.post(url, json=payload))
+                self.assertEqual(completed[-1]["type"], "run.completed", completed)
+                run_id = completed[-1]["run_id"]
+                self.assertEqual(policy_calls, [failed[-1]["run_id"], run_id])
+                self.assertEqual(len(set(sends)), 2)
+                saved = await client.get(
+                    runs_url, params={"path": self.view.path, "run_id": run_id}
+                )
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual(saved.json()["terminal"]["status"], "completed")
+                self.assertEqual([step["attempt_id"] for step in saved.json()["steps"]], sends)
+                # Reading terminal evidence is not a new provider execution.
+                del self.application.state.registered_execution_budget_policy
+                replay = await client.get(
+                    runs_url, params={"path": self.view.path, "run_id": run_id}
+                )
+                self.assertEqual(replay.json(), saved.json())
+                self.assertEqual(len(sends), 2)
+        with cloud_research._transaction() as db:
+            rows = db.execute(
+                "SELECT a.owner,a.workspace_id,a.project_id,a.operation_id,j.status,"
+                "i.attempt_id,i.role,i.call_index,p.state,r.input_tokens,r.output_tokens "
+                "FROM admitted_auxiliary_jobs_v1 a JOIN jobs j ON a.job_id=j.session_id "
+                "JOIN admitted_agentic_attempts_v1 i ON i.job_id=a.job_id "
+                "JOIN provider_attempts_v1 p ON p.attempt_id=i.attempt_id "
+                "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
+                "AND r.digest=p.receipt_digest ORDER BY i.call_index"
+            ).fetchall()
+            self.assertEqual(
+                [tuple(row) for row in rows],
+                [
+                    (
+                        self.owner,
+                        self.workspace_id,
+                        self.view.project.id,
+                        run_id,
+                        "terminal",
+                        attempt_id,
+                        role,
+                        index,
+                        "settled",
+                        100,
+                        10,
+                    )
+                    for index, (attempt_id, role) in enumerate(
+                        zip(sends, ("explore", "challenge"), strict=True), 1
+                    )
+                ],
+            )
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 2)
+
+    async def test_registered_agentic_http_disconnect_retains_claim(self):
+        call_limit = research_sessions.get_limits(self.view.path)["model_calls"]
+        budget = ExecutionBudget(
+            call_limit, 1000000, Decimal("0.25"), "metered", Limits(30, 200000, 20000, 1000)
+        )
+        entered = asyncio.Event()
+        disconnect = asyncio.Event()
+        policy_calls = []
+        sends = []
+
+        async def policy(browser, project_id, path, operation, operation_id):
+            self.assertEqual(browser, self.browser)
+            self.assertEqual(
+                (project_id, path, operation), (self.view.project.id, self.view.path, "agentic")
+            )
+            policy_calls.append(operation_id)
+            return budget
+
+        async def adapter(prepared, **kwargs):
+            async def handler(request):
+                sends.append(prepared.admission.binding.attempt_id)
+                entered.set()
+                await asyncio.Event().wait()
+                raise AssertionError("Disconnected wire must not complete")
+
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+
+        self.application.state.registered_execution_budget_policy = policy
+        payload = json.dumps(
+            {
+                "path": self.view.path,
+                "expected_project_id": self.view.project.id,
+                "expected_binding": self.connection,
+            }
+        ).encode()
+        url = "/api/projects/proposals/agentic"
+        # ASGI 2.3 exposes the actual HTTP disconnect listener, unlike buffered
+        # ASGITransport, which cannot deliver disconnect during a live stream.
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": url,
+            "raw_path": url.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [
+                (b"host", b"localhost:9999"),
+                (b"origin", b"http://localhost:9999"),
+                (b"cookie", f"sigma_session={self.raw}".encode()),
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(payload)).encode()),
+            ],
+            "client": ("127.0.0.1", 12345),
+            "server": ("localhost", 9999),
+        }
+        received = False
+        messages = []
+
+        async def receive():
+            nonlocal received
+            if not received:
+                received = True
+                return {"type": "http.request", "body": payload, "more_body": False}
+            await disconnect.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            messages.append(message)
+
+        with (
+            patch.object(agentic, "dispatch_openai", side_effect=adapter),
+            patch.object(agentic, "auth_context", side_effect=AssertionError("Legacy auth")),
+            patch.object(
+                api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy API")
+            ),
+        ):
+            task = asyncio.create_task(self.application(scope, receive, send))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5)
+                disconnect.set()
+                await asyncio.wait_for(task, timeout=5)
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            self.assertEqual(len(policy_calls), 1)
+            self.assertEqual(len(sends), 1)
+            self.assertTrue(
+                any(
+                    row["type"] == "http.response.start" and row["status"] == 200
+                    for row in messages
+                )
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=self.application),
+                base_url="http://localhost:9999",
+                cookies={"sigma_session": self.raw},
+                headers={"Origin": "http://localhost:9999"},
+            ) as client:
+                saved = await client.get(
+                    f"{url}/runs",
+                    params={"path": self.view.path, "run_id": policy_calls[0]},
+                )
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual(saved.json()["terminal"]["status"], "cancelled")
+                self.assertEqual(len(sends), 1)
+        with cloud_research._transaction() as db:
+            row = db.execute(
+                "SELECT a.operation_id,j.status,c.status "
+                "FROM admitted_auxiliary_jobs_v1 a JOIN jobs j ON a.job_id=j.session_id "
+                "JOIN calls c ON c.session_id=a.job_id WHERE c.call_id=?",
+                (sends[0],),
+            ).fetchone()
+            self.assertEqual(tuple(row), (policy_calls[0], "terminal", "unknown"))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
 
 
 if __name__ == "__main__":
