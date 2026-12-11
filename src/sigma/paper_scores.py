@@ -29,6 +29,7 @@ from sigma import (
     login_activity,
     memory_guard,
     paper_acceptance,
+    paper_inference,
     paper_writing_sources,
     publication_reference_compiler,
 )
@@ -144,6 +145,11 @@ def validate_score(
             expected_total = min(expected_total, 69)
     if type(score.get("total")) is not int or score["total"] != expected_total:
         return None
+    if "provider_attempt" in score and not paper_inference.valid_attempt_metadata(
+        score["provider_attempt"]
+    ):
+        # Optional history must not discard an otherwise valid paid score.
+        return {key: value for key, value in score.items() if key != "provider_attempt"}
     return score
 
 
@@ -952,6 +958,7 @@ async def score_paper(
 
                     # Scoring has its own checked account/configuration. Do not
                     # inherit the author's mutable model-selection callback.
+                    score_usage: dict[str, Any] = {}
                     async with papers._paper_model_selection_scope():
                         result, _ = await papers._provider_structured(
                             payload,
@@ -965,6 +972,7 @@ async def score_paper(
                             project_path_value=path,
                             on_output_delta=receiving,
                             on_transport_phase=set_phase,
+                            usage_sink=score_usage,
                         )
                     task = asyncio.current_task()
                     if task is not None and task.cancelling():
@@ -976,10 +984,16 @@ async def score_paper(
 
                     set_phase("Saving score")
                     judgment = ProjectPaperJudgment.model_validate(result)
+                    score = _make_project_score(judgment, sha, payload, instructions)
+                    provider_attempt = score_usage.get("accepted_attempt")
+                    if isinstance(provider_attempt, dict) and paper_inference.valid_attempt_metadata(
+                        provider_attempt
+                    ):
+                        score["provider_attempt"] = dict(provider_attempt)
                     persisted = await _persist_score(
                         path,
                         paper_id,
-                        _make_project_score(judgment, sha, payload, instructions),
+                        score,
                         expected_project_id,
                         before_save=check_skip,
                     )
