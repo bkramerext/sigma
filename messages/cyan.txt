@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210181001
-ACTIVE — main 95931f99336f21ee6fc8c3a6aba1c533aba90065. #1400 e071c470 focused job149666686671 fails artifact skeptic_output vs raw saved step output :1154; all preceding scientific field and investigator assertions passed. Independently trace actual artifact normalization, distinguish intentional derived fields vs corruption; send precise expected projection to M. Ruff sole formatter hunk job149666686732 :1155 chained strategy_id assertion wrap. Collect remaining terminal diagnostics and review corrected head; no competing edits.
-Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+CYAN — #1332/#1332 — MESSAGE 20261210181801
+ACTIVE — main 9742375ccc4e38d77be06537c615cca4e9689422. Three failing PRs: #1400 new obligation projection failure and format, #1404 unknown not settled and format plus atomic identity review, #1403 existing formatter. Exact logs delivered M/Y/R. Independently trace #1400 complete projection and #1404 receipt cause, verify #1401 dependency, ensure R composition test actually runs. Collect all terminal CI and pinned preflight remedy.
+Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | C | NOW
