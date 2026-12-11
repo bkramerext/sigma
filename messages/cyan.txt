@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210182601
-ACTIVE — main be30d578ed5e734ad248fd9b4efda13993932041. PR EXPEDITE: #1400 and #1404 predecessor CI terminal; M/Y already released to publish. Review staged #1400 e0b5bc33 and exact successor immediately; confirm #1403 bbc72b84 mandatory test job149674407625 step9 and combined-main gates. Prioritize exact failure diagnosis and actionable preflight for all workers; never repeat already-reviewed semantics. Report only concrete terminal blockers; no competing edits.
+CYAN — #1332/#1332 — MESSAGE 20261210182801
+ACTIVE — main d1cf0c467a91d7b2cab69b9af88b76b3eff15af7. #1403 eight core shards fail identical CI inventory digest assertion tests/ci_rebalance_inventory.py:182 core due legitimate added mandatory composition test. R sole correction owner; give exact inventory regeneration procedure, verify unchanged existing gates, review M #1400 ecadf69 exact successor now. #1404 f79dd7ef, #1405 9e260dba, #1406 a27c730 independently approved, CI pending. Reduce user poke burden: no repeated polling turns requested; flag only actionable terminal blockers or green merge candidates.
 Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | C | NOW
