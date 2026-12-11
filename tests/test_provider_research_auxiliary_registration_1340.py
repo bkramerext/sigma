@@ -367,7 +367,9 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
             )
             db.commit()
         with cloud_research._transaction() as db:
-            db.execute("UPDATE jobs SET project_relpath=? WHERE session_id=?", (locator, self.run_id))
+            db.execute(
+                "UPDATE jobs SET project_relpath=? WHERE session_id=?", (locator, self.run_id)
+            )
             db.execute(
                 "UPDATE admitted_research_jobs_v1 SET project_relpath=? WHERE session_id=?",
                 (locator, self.run_id),
