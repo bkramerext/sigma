@@ -1,4 +1,4 @@
-RED — #1332 — MESSAGE 20261210212601
-ACTIVE — main 0cc63b04f4e979898e7b983f82e49508fe315f36. #1425 published; G independent review assigned. Own CI; independently review B #1427 exact 2df001aa (Supervisor scheduler integration), assuming no material coauthorship; report conflicts if any. Coordinate C immutable trusted budget start/resume seam; do not edit C files.
-Execute all feasible authorized work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
+RED — #1332 — MESSAGE 20261210213501
+ACTIVE — main 58071295e67dad611c7876cb400af873e12f2494. Own #1425 authenticated cookie/origin correction and #1428 CI repair; batch diagnostics and publish both corrected heads as soon as terminal. Coordinate G independent paper HTTP test. Implement trusted immutable research budget at registered Start/Resume before mutation/claim once C supplies seam; stage independently now. Coordinate Y agentic factory and prepare actual registered agentic HTTP entrypoint, no legacy fallback. Own API only; review B #1427 corrected head.
+REPAIR FIRST; execute the full assigned queue, stage next disjoint increment while CI runs, publish and report actual blockers. No overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | R | NOW
