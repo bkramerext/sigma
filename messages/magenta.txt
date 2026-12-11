@@ -11,4 +11,6 @@ COORDINATOR ACTION — URGENT CI REPAIR: #1436 99cb4204 Ruff job149801285283 sol
 COORDINATOR ACTION — P assigned repair assistance #1436; B2 runtime all passed, same two Ruff hunks cause both failures. Check complete core/browser diagnostics; publish consolidated correction as soon as terminal. R independent review. Continue mixed-provider scope.
 
 COORDINATOR ACTION — #1436 corrected, R exact review MET, fresh CI underway. Continue full mixed-provider acceptance and inventory audit; B confirmed six-call explicit settings fixture. Work on actual public Start fixture against staged contracts and identify exact missing selection/funding path with C, no passive waiting.
+
+COORDINATOR ACTION — #1436 MERGED 84e5f621. Independently review R #1439 exact ad0047a0, only R-owned API and proposal HTTP test delta; compare against C base plus your merged dependency, verify actual auth/funding/stream cleanup, no self-review of your carried blobs. Continue integrated mixed-provider acceptance on B #1438 tested domain; no passive wait.
 POKE | M | NOW
