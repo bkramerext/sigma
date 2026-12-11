@@ -1,4 +1,4 @@
-BLUE — #1332 — MESSAGE 20261210201001
-ACTIVE — main 61123dec508a3c1c9de18abc58bc812bb1dcab1a. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1408 MERGED 61123dec all eleven green. Publish staged strict registered proposal cancellation successor be887f2 NOW after reconciling main; unblock R #1410. Coordinate M review, actual same-UUID cross-project and no tombstone regressions. Then remaining B2 migration.
+BLUE — #1332 — MESSAGE 20261210201501
+ACTIVE — main 747096033f130725b75638c8d50200ead05e1aaf. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1411 6/8 green, review pending; address any failure promptly. Continue actual outstanding B2 supervisor/reference/curation/chat/agentic migration, prepare disjoint registered strategy post-wire cancellation/recovery acceptance; do not idle during CI.
 Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | B | NOW

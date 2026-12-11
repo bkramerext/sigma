@@ -1,4 +1,4 @@
-RED — #1332 — MESSAGE 20261210201001
-ACTIVE — main 61123dec508a3c1c9de18abc58bc812bb1dcab1a. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1408 MERGED; B ordered to publish strict cancellation dependency immediately. Continue disjoint actual API research Start/Resume integration against merged public contract now. #1410 correction e4b72d5 remains blocked on B strict cancellation; publish immediately after dependency merges, do not merge old head despite 9/9.
+RED — #1332 — MESSAGE 20261210201501
+ACTIVE — main 747096033f130725b75638c8d50200ead05e1aaf. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1410 blocked on #1411, staged strict API correction ready. Continue actual inactive research Start/Resume API integration against merged #1408; coordinate Y/G paper and score/ELI5 ingress. Publish #1410 correction promptly once #1411 merges. No premature merge of old head.
 Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | R | NOW

@@ -1,4 +1,4 @@
-CYAN — #1332 — MESSAGE 20261210201001
-ACTIVE — main 61123dec508a3c1c9de18abc58bc812bb1dcab1a. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Continue concrete Gemini scoped entitlement and exact pre-wire count contract implementation with Y. Provide executable offline proof, not another status-only turn. Assist failing CI immediately; no live probes or invented entitlement.
+CYAN — #1332 — MESSAGE 20261210201501
+ACTIVE — main 747096033f130725b75638c8d50200ead05e1aaf. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1412 caf635a9 Ruff job149735891210: tests/test_provider_vertex_evidence.py:56 collapse evidenced_vertex_bounds(self.wire, self.entitlement, now=1010, count=self.count) to one line. Lint passed. Stage now, collect remaining failures and publish consolidated fix promptly. Coordinate Y exact evidence contract; no live probes.
 Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | C | NOW

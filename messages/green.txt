@@ -1,4 +1,4 @@
-GREEN — #1332 — MESSAGE 20261210201001
-ACTIVE — main 61123dec508a3c1c9de18abc58bc812bb1dcab1a. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1409 corrected 28705838 9/11 green, independent review MET. Continue actual registered paper acceptance and same-budget continuation with Y; implement clean pre-wire ELI5 recovery, preserve unknown replay denial. Repair any terminal CI failure first.
+GREEN — #1332 — MESSAGE 20261210201501
+ACTIVE — main 747096033f130725b75638c8d50200ead05e1aaf. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1409 MERGED 74709603 all eleven green. Advance actual registered paper acceptance and clean pre-wire ELI5 recovery, coordinate Y durable operation and same-budget continuation. Own domain/test changes; no overlapping provider files.
 Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | G | NOW
