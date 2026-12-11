@@ -429,7 +429,8 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                             finally:
                                 with cloud_research._transaction() as db:
                                     db.execute(
-                                        "UPDATE provider_attempts_v1 SET state=? WHERE attempt_id=?",
+                                        "UPDATE provider_attempts_v1 SET state=? "
+                                        "WHERE attempt_id=?",
                                         (original_state, skeptic_id),
                                     )
                             self.assertEqual(
