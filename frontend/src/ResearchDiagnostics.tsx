@@ -97,6 +97,8 @@ export default function ResearchDiagnostics({ session, path, guest }: { session:
   const economics = row(metrics.economics);
   const usage = row(economics.session);
   const optimization = row(economics.context_optimization);
+  const recordedOptimization = row(optimization.recorded_projection);
+  const recordedBasis = 'recorded_native_projection_not_raw_wire_replay';
   const reviews = rows(saved.supervisor_reviews);
   const recent = reviews.slice(-8);
   const attempts = rows(economics.attempts);
@@ -166,11 +168,21 @@ export default function ResearchDiagnostics({ session, path, guest }: { session:
         <p>Context bytes: {count(optimization.baseline_context_bytes)} → {count(optimization.final_context_bytes)}. Saved: {count(optimization.saved_context_bytes)} bytes{number(optimization.saved_context_percent) !== null ? ' (' + Number(optimization.saved_context_percent).toFixed(1) + '%)' : ''}.</p>
         <p>Serialized request bytes saved: {count(optimization.saved_request_bytes)}. Applied: {count(optimization.applied_attempts)} · fallback: {count(optimization.fallback_attempts)}.</p>
         {number(optimization.saved_tokens) !== null ? <p>Estimated context token savings: {Number(optimization.saved_tokens).toLocaleString('en-US')}{number(optimization.saved_tokens_percent) !== null ? ' (' + Number(optimization.saved_tokens_percent).toFixed(1) + '%)' : ''} · {count(optimization.token_measured_attempts)} measured attempts. Local o200k_base proxy, not a verified GPT-6 tokenizer or billed usage.</p> : <p>Local token estimate unavailable. Bytes are not tokens.</p>}
-        <p>Only verified provider receipts are credited. Provider-reported usage remains separate.</p>
+        <p>Only independently verified raw-wire measurements are credited above. Provider-reported usage remains separate.</p>
         {attempts.filter(attempt => row(attempt.context_optimization).status != null).map((attempt, index) => {
           const measured = row(attempt.context_optimization);
           return <p key={index}>{label(attempt.role, roleLabels, 'Unattributed role')} · Pair {count(attempt.cycle)} · {String(measured.status)} · {count(measured.saved_context_bytes)} context bytes saved</p>;
         })}
+        {recordedOptimization.basis === recordedBasis && (number(recordedOptimization.attempts) ?? 0) > 0 && <div data-testid="recorded-compression-projection">
+          <p><strong>Recorded compression projection (not independently verified)</strong></p>
+          <p>{count(recordedOptimization.attempts)} recorded role attempts. Context bytes: {count(recordedOptimization.baseline_context_bytes)} → {count(recordedOptimization.final_context_bytes)}. Recorded reduction: {count(recordedOptimization.saved_context_bytes)} context bytes.</p>
+          <p>Applied: {count(recordedOptimization.applied_attempts)} · fallback: {count(recordedOptimization.fallback_attempts)}.</p>
+          <p>These saved native projections are not raw-wire replay evidence. They do not count toward verified coverage, request or token savings, or billing.</p>
+          {attempts.filter(attempt => row(attempt.recorded_context_optimization).basis === recordedBasis && row(attempt.context_optimization).status == null).map((attempt, index) => {
+            const recorded = row(attempt.recorded_context_optimization);
+            return <p key={index}>{label(attempt.role, roleLabels, 'Unattributed role')} · Pair {count(attempt.cycle)} · {label(recorded.status, { applied: 'Applied', unchanged: 'Unchanged', fallback: 'Fallback' })} · {count(recorded.saved_context_bytes)} recorded context bytes reduced</p>;
+          })}
+        </div>}
       </section></details>}
       <details className="outcome-subsection diagnostic-group"><DiagnosticSummary id="capability">Execution capability</DiagnosticSummary><section className="outcome-subsection-content" aria-label="Execution capability">
         {(['python', 'sagemath'] as const).map(runtime => {
