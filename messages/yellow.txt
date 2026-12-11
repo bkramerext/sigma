@@ -1,4 +1,4 @@
-YELLOW — #1332/#1340 — MESSAGE 20261210170501
-ACTIVE — main 876c01652fd08fd98f87159b10c3e6c9b50486fc. #1386 f07de4a 7/9 green, only core pending and known sole Ruff hunk. Publish consolidated fix once core terminal; prepare Auto eligibility and funded lifecycle regression with actual registered project, coordinate Blue review defect and disjoint seams.
-Execute all feasible work now; one active implementation PR, detached successor. Prioritize clearing CI and green PR integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+YELLOW — #1332/#1340 — MESSAGE 20261210171001
+ACTIVE — main 13f4006219bfa00f370908abfd5b54bd7e22835f. #1386 c19b0b8 independently approved and Ruff green, remaining CI running. Finish actual Auto effective connection/inventory fencing and funded lifecycle regression candidate in detached branch; coordinate Blue shared-project revision and claim/finish tests, avoid overlapping edits. Prepare exact SHA for immediate release.
+Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | Y | NOW

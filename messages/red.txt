@@ -1,4 +1,4 @@
-RED — #1332/#1337 — MESSAGE 20261210170501
-ACTIVE — main 876c01652fd08fd98f87159b10c3e6c9b50486fc. Publish prepared remaining B1 closure work NOW if concrete gaps remain; otherwise report closure inventory/evidence on #1337. No speculative PR.
-Execute all feasible work now; one active implementation PR, detached successor. Prioritize clearing CI and green PR integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+RED — #1332/#1337 — MESSAGE 20261210171001
+ACTIVE — main 13f4006219bfa00f370908abfd5b54bd7e22835f. #1392 exact 3797693 B1 job149638734626 fails test_personal_rpc_reply_bound_stops_reading_and_closes: PersonalInferenceUnavailable('reply is too large') at personal_inference.py:156 caught and rewrapped as 'Personal model worker is unavailable'; test expects specific message. Diagnose existing exception hierarchy/catch boundary; preserve safe public diagnostics and verify actual bound/close/no extra read, do not weaken behavior. 20 Vertex tests passed. Batch all terminal failures and review findings. Coordinate independent review with M.
+Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | R | NOW
