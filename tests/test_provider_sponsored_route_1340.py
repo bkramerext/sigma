@@ -338,6 +338,32 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         with cloud_research._transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
 
+    async def test_registered_router_rejects_other_owner(self):
+        app = FastAPI()
+        app.include_router(self.registration.router())
+        other_raw = uuid4().hex
+        other_email = "other@example.invalid"
+        with cloud_auth._db(cloud_auth.config()) as db:
+            db.execute(
+                "INSERT INTO grants(kind,value,role,active,updated_at) VALUES ('email',?,'member',1,?)",
+                (other_email, cloud_auth._now()),
+            )
+            login_sessions.issue(
+                db, other_raw, "other-owner", other_email, cloud_auth._now(), persistent=True
+            )
+        other = BrowserAuthority.verify(other_raw)
+        self.assertNotEqual(other.owner, self.owner)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost:9999"
+        ) as client:
+            with patch.object(cloud_auth, "_raw_session", side_effect=[self.raw, other_raw]):
+                response = await client.get("/api/ai/providers")
+            self.assertEqual(response.status_code, 401)
+            with patch.object(cloud_auth, "_raw_session", return_value=other_raw):
+                response = await client.get("/api/ai/providers")
+            self.assertEqual(response.status_code, 401)
+
     async def test_registered_router_rejects_changed_browser_proof(self):
         app = FastAPI()
         app.include_router(self.registration.router())
