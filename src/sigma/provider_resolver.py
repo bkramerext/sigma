@@ -151,11 +151,14 @@ class RouteResolver:
         view = projects.inspect_project(project_path)
         if view.project.id != project_id:
             raise projects.ProjectError("Project identity changed.")
-        selected = await read_selection(
-            self.store,
-            self.snapshot,
-            VerifiedSession(self.browser.owner, self.browser.generation),
-        )
+        try:
+            selected = await read_selection(
+                self.store,
+                self.snapshot,
+                VerifiedSession(self.browser.owner, self.browser.generation),
+            )
+        except ValueError:
+            raise projects.ProjectError("Verified provider selection is unavailable.") from None
         if self.vertex_scope_verifier is not None:
             saved = self.store.initialize(self.browser.owner)
             if (

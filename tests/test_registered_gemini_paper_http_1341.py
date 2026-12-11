@@ -241,6 +241,7 @@ def make_gemini_fixture():
 
     return GeminiPaperFixture("test_registered_paper_rejects_inflated_output_cap")
 
+
 class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
     real_pdf = False
 
@@ -302,6 +303,8 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
                     "usageMetadata": {
                         "promptTokenCount": 100,
                         "candidatesTokenCount": 50,
+                        "thoughtsTokenCount": 0,
+                        "cachedContentTokenCount": 0,
                         "totalTokenCount": 150,
                     },
                 }
