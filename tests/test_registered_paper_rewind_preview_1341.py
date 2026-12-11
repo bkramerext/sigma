@@ -22,6 +22,8 @@ from sigma import (
     papers,
     project_collaboration,
 )
+from sigma.provider_accounting import maximum_liability
+from sigma.provider_admission import _read_tariff, _units
 from sigma.provider_release_policy import VerifiedVertexGrantSource
 
 
@@ -63,6 +65,7 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
             preview_text = ""
             expire_during_policy = False
             ambiguous_preview = False
+            claims: list[tuple[str, int]] = []
             payload = {
                 "path": path,
                 "expected_project_id": project_id,
@@ -108,6 +111,26 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                     return '{"corrections":[]}'
                 if stage == "sigma_paper_preview_markdown":
                     if ambiguous_preview:
+                        with cloud_research._transaction() as db:
+                            claim = db.execute(
+                                "SELECT p.attempt_id,p.held_units,p.tariff,p.input_bound,"
+                                "p.output_bound FROM provider_attempts_v1 p "
+                                "JOIN admitted_auxiliary_jobs_v1 a ON a.job_id=p.job_id "
+                                "WHERE a.project_id=? AND a.kind='preview' AND p.state='intent'",
+                                (project_id,),
+                            ).fetchone()
+                            assert claim is not None
+                            self.assertEqual(
+                                claim["held_units"],
+                                _units(
+                                    maximum_liability(
+                                        _read_tariff(claim["tariff"]),
+                                        claim["input_bound"],
+                                        claim["output_bound"],
+                                    )
+                                ),
+                            )
+                            claims.append((claim["attempt_id"], claim["held_units"]))
                         raise httpx2.ReadError("Synthetic ambiguous preview transport failure")
                     return json.dumps({"body": preview_text})
                 raise AssertionError(stage)
@@ -322,7 +345,9 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                     expired_preview = await client.post(
                         f"{url}/{paper_id}/markdown-preview", json=payload
                     )
-                    self.assertIn(expired_preview.status_code, (400, 409, 503), expired_preview.text)
+                    self.assertIn(
+                        expired_preview.status_code, (400, 409, 503), expired_preview.text
+                    )
                     clock.return_value = fixture.observation_time
                     self.assertEqual(ledger(), before_preview)
                     self.assertEqual(policy_calls, calls_before)
@@ -383,18 +408,35 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                     failed_operation = policy_calls[-1][1]
                     with cloud_research._transaction() as db:
                         row = db.execute(
-                            "SELECT p.state,p.held_units,p.charged_units,c.status,j.status "
+                            "SELECT p.attempt_id,p.state,p.held_units,p.charged_units,"
+                            "p.receipt_digest,c.status,j.status,c.amount_usd,c.maximum_liability_usd "
                             "FROM provider_attempts_v1 p "
                             "JOIN calls c ON c.call_id=p.attempt_id "
                             "JOIN jobs j ON j.session_id=p.job_id "
                             "WHERE p.operation_id=?",
                             (failed_operation,),
                         ).fetchone()
-                        self.assertIsNotNone(row)
-                        self.assertEqual(row[0], "unknown")
-                        self.assertGreater(row[1], 0)
-                        self.assertIsNone(row[2])
-                        self.assertEqual(tuple(row)[3:], ("unknown", "terminal"))
+                        assert row is not None
+                        self.assertEqual(row["state"], "unknown")
+                        self.assertGreater(row["held_units"], 0)
+                        self.assertEqual(claims, [(row["attempt_id"], row["held_units"])])
+                        self.assertIsNone(row["charged_units"])
+                        self.assertIsNone(row["receipt_digest"])
+                        self.assertEqual(tuple(row)[5:], ("unknown", "terminal", 0, 0))
+                        receipts = db.execute(
+                            "SELECT state,input_tokens,output_tokens,reasoning_output_tokens "
+                            "FROM provider_receipt_evidence_v1 WHERE attempt_id=?",
+                            (row["attempt_id"],),
+                        ).fetchall()
+                        self.assertEqual(
+                            [tuple(receipt) for receipt in receipts],
+                            [("unknown", None, None, None)],
+                        )
+                    marker = papers._paper_dir(path) / f".{paper_id}.preview-attempt"
+                    self.assertEqual(
+                        json.loads(marker.read_text())["operation_id"], failed_operation
+                    )
+                    marker_bytes = marker.read_bytes()
                     after_failure = (
                         ledger(), list(sends), list(policy_calls), list(fixture.entitlements)
                     )
@@ -404,6 +446,7 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         (ledger(), sends, policy_calls, fixture.entitlements), after_failure
                     )
+                    self.assertEqual(marker.read_bytes(), marker_bytes)
                     self.assertEqual(read_as_owner(papers.get_paper, path, paper_id), original)
                     self.assertEqual(read_as_owner(papers.get_pdf, path, paper_id), pdf)
         finally:
