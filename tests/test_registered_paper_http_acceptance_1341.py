@@ -7,9 +7,8 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
-from fastapi import FastAPI
-
 import test_provider_sponsored_route_1340 as sponsored_fixture
+from fastapi import FastAPI
 from paper_scores import project_judgment
 from papers_part1 import draft, mock_pdf_inspection
 
@@ -184,9 +183,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     denied_funding = await client.post(url, json=generation)
                     self.assertEqual(denied_funding.status_code, 503, denied_funding.text)
                     self.assertIsNone(
-                        project_collaboration.execution_run(
-                            path, "paper", run_id, missing_ok=True
-                        )
+                        project_collaboration.execution_run(path, "paper", run_id, missing_ok=True)
                     )
                     with cloud_research._transaction() as db:
                         self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
@@ -203,9 +200,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     paper_id = events[-1]["result"]["paper_id"]
                     self.assertEqual(policy_calls, [("paper", run_id)])
                     self.assertEqual(sends.count("sigma_research_paper"), 1)
-                    self.assertEqual(
-                        sends.count("sigma_paper_score_v4"), 0 if recover_score else 1
-                    )
+                    self.assertEqual(sends.count("sigma_paper_score_v4"), 0 if recover_score else 1)
                     published = papers.get_paper(path, paper_id)
                     pdf_sha = published["pdf_sha256"]
                     if recover_score:
