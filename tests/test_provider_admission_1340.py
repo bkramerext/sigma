@@ -319,5 +319,53 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.rows("new-attempt")[0]["model"], "new-model")
 
 
+
+class SavedIntentFenceTests(unittest.TestCase):
+    def test_selection_revision_rejects_stale_claim(self):
+        from sigma.provider_routing import CatalogScope, ModelEvidence, ReviewedCapability
+        from sigma.provider_settings import ProviderSettings
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = ProviderSettings(Path(directory) / "settings.sqlite")
+            selection = store.initialize("owner")
+            scope = CatalogScope(
+                "owner", "connection", "openai", "principal", None, None, "g", "r"
+            )
+            capability = ReviewedCapability("model", "Model", (("high", "High"),), True, True)
+            evidence = ModelEvidence(scope, "model", True, True, "available")
+            receipt = store.mutate(
+                "owner",
+                "session",
+                "preference",
+                action="preference",
+                expected_revision="0",
+                connection_id="connection",
+                verified_connections={"connection": "chatgpt"},
+                model_id="model",
+                thinking_id="high",
+                current_scope=scope,
+                capability=capability,
+                evidence=evidence,
+            )
+            self.assertEqual(receipt["status"], "applied")
+            with store.dispatch_fence(
+                "owner", "connection", selection.revision, "1", "model", "high"
+            ):
+                pass
+            store.mutate(
+                "owner",
+                "session",
+                "select",
+                action="select",
+                expected_revision=selection.revision,
+                connection_id="other",
+                verified_connections={"other": "chatgpt"},
+            )
+            with self.assertRaisesRegex(ValueError, "Saved provider selection changed"):
+                with store.dispatch_fence(
+                    "owner", "connection", selection.revision, "1", "model", "high"
+                ):
+                    self.fail("Stale claim admitted")
+
 if __name__ == "__main__":
     unittest.main()
