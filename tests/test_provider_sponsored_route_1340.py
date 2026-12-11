@@ -519,9 +519,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(quota.global_cap_units)
                     self.assertIsNone(quota.user_cap_units)
                     with self.assertRaisesRegex(projects.ProjectError, "budget changed"):
-                        reserve_intent(
-                            wire, "changed", replace(policy, call_limit=3), quota=quota
-                        )
+                        reserve_intent(wire, "changed", replace(policy, call_limit=3), quota=quota)
                     reserve_intent(wire, "fixture-claim", policy, quota=quota)
                 with cloud_research._transaction() as db:
                     row = db.execute(
@@ -586,9 +584,11 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             for funding in fundings:
                 with self.assertRaisesRegex(projects.ProjectError, "Sponsored connection required"):
                     start(funding)
-        with patch.dict(os.environ, {"SIGMA_CLOUD_SPONSORED_ENABLED": "0"}):
-            with self.assertRaisesRegex(projects.ProjectError, "funding authorization"):
-                start("sponsored")
+        with (
+            patch.dict(os.environ, {"SIGMA_CLOUD_SPONSORED_ENABLED": "0"}),
+            self.assertRaisesRegex(projects.ProjectError, "funding authorization"),
+        ):
+            start("sponsored")
         with patch.dict(os.environ, {"SIGMA_CLOUD_USER_TOKEN_BUDGET": "100"}):
             for funding in fundings:
                 with self.assertRaisesRegex(projects.ProjectError, "allowance exhausted"):
@@ -604,9 +604,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         )
         paper_execution = ExecutionIdentity("paper", paper_run)
         with patch.dict(os.environ, {"SIGMA_CLOUD_SPONSORED_ENABLED": "0"}):
-            with project_admission_fence(
-                self.browser, project_id, path, paper_execution, locator
-            ):
+            with project_admission_fence(self.browser, project_id, path, paper_execution, locator):
                 paper_job = start_auxiliary(
                     self.browser,
                     project_id,
@@ -630,9 +628,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     budget=(3, 100000, "metered", Decimal("0.25")),
                     funding="google_project",
                 )
-            with project_admission_fence(
-                self.browser, project_id, path, paper_execution, locator
-            ):
+            with project_admission_fence(self.browser, project_id, path, paper_execution, locator):
                 resumed = start_auxiliary(
                     self.browser,
                     project_id,
