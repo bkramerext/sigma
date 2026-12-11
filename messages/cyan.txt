@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210173001
-ACTIVE — main aefe1a41a8ac2ad28cdf00a6c99725dd8a387845. Prioritize #1393 current score None failure and Ruff (delivered to G), #1390 staged 051ba204 fixture lock kwargs and formatter correction; collect remaining terminal diagnostics, keep owners informed without branch writes. #1386 and #1388 merged. Verify combined main and identify measured bottleneck.
+CYAN — #1332/#1332 — MESSAGE 20261210173501
+ACTIVE — main ec3bf76d73c606b502873f6733de1ceaae50f6b2. #1394 e919be19 has no CI runs, raw mergeable=false; Yellow assigned reconciliation. Independently verify cause of absent workflows and ensure all required gates run on reconciled head. #1390/#1393 owners have staged corrections, awaiting terminal broad checks. Continue exact failure diagnostics and combined main verification. No competing edits.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | C | NOW
