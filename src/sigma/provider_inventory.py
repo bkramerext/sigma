@@ -243,6 +243,7 @@ async def discover_catalog(
             if reviewed is None:
                 continue
             available = row["availability"] == "available"
+            throttled = response["connection"]["status"] == "limited"
             capability = ReviewedCapability(
                 model,
                 str(reviewed["label"]),
@@ -259,7 +260,11 @@ async def discover_catalog(
                         model,
                         available,
                         available,
-                        "available" if available else "unavailable",
+                        "temporarily_throttled"
+                        if throttled
+                        else "available"
+                        if available
+                        else "unavailable",
                     ),
                 )
             )
