@@ -245,6 +245,61 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 response = await client.get("/api/ai/providers")
                 self.assertEqual(response.status_code, 401)
 
+    async def test_registered_funded_job_lifecycle(self):
+        record = {
+            "id": self.run_id,
+            "idempotency_key": "funded-lifecycle",
+            "project_id": self.view.project.id,
+            "project_path": self.view.path,
+            "mode": "api_key",
+            "cost_status": "available",
+            "call_limit": 10,
+            "duration_limit_minutes": 10,
+            "maximum_estimated_cost_usd": 0.25,
+            "max_concurrent_sessions": 1,
+        }
+        # Replace the direct ledger fixture with the actual admission path.
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
+        cloud_research.prepare_job(record)
+        self.assertEqual(cloud_research.job_status(self.run_id), "queued")
+        await self.select()
+        budget = ExecutionBudget(10, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
+        resolver = self.registration.research_resolver(self.browser, budget)
+        identity = RoleIdentity(
+            self.view.path,
+            self.view.project.id,
+            self.run_id,
+            "strategy",
+            "investigator",
+            1,
+            "funded-attempt",
+        )
+        route = await resolver(identity)
+        lease = await route.authority.resolve(route.binding)
+        with self.assertRaises(projects.ProjectError):
+            await route.authority.before_dispatch(self.wire(route.binding), lease, "queued-claim")
+        self.assertTrue(cloud_research.claim_job(self.run_id, project_limit=1))
+        self.assertFalse(cloud_research.claim_job(self.run_id, project_limit=1))
+        await route.authority.before_dispatch(self.wire(route.binding), lease, "running-claim")
+        cloud_research.sync_job({**record, "status": "stopped"})
+        self.assertEqual(cloud_research.job_status(self.run_id), "stopping")
+        successor = await resolver(replace(identity, attempt_id="stopped-attempt"))
+        successor_lease = await successor.authority.resolve(successor.binding)
+        with self.assertRaises(projects.ProjectError):
+            await successor.authority.before_dispatch(
+                self.wire(successor.binding), successor_lease, "stopped-claim"
+            )
+        await route.authority.finish(
+            route.binding,
+            AttemptReceipt("terminal", UsageObservation(123, 17, 2, 0), 200),
+            "running-claim",
+        )
+        cloud_research.release_job(self.run_id, paused=True)
+        self.assertEqual(cloud_research.job_status(self.run_id), "paused")
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
+
     async def test_registered_paper_rejects_inflated_output_cap(self):
         await self.select()
         budget = ExecutionBudget(10, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
