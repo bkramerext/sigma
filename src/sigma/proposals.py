@@ -461,6 +461,22 @@ async def cancel_inference(path: str, project_id: str, request_id: str) -> dict[
                 record["status"] = "cancelled"
             elif status == "dispatched":
                 record["cancel_requested"] = True
+            elif status == "provider_completed" and record.get("mode") == _ADMITTED_MODE:
+                # The provider may be settled but its candidate is not a
+                # committed strategy yet. A lock-winning cancellation must
+                # prevent a later recovery from accepting that candidate.
+                if _strategy_for_request(path, request_id) is None:
+                    record.update(status="cancelled", cancel_requested=True)
+                    for field in (
+                        "candidate",
+                        "returned_model",
+                        "returned_provider",
+                        "returned_effort",
+                        "context_hash",
+                        "strategy_snapshot",
+                        "project_settings",
+                    ):
+                        record.pop(field, None)
             ledger["requests"][key] = record
             _write_inference_ledger_locked(path, ledger)
     if status == "not_found":
@@ -1078,7 +1094,7 @@ def _capture_inference_response(
 
 @dataclass(frozen=True)
 class AdmittedProposalRoute:
-    """Server-only route for a nonmutating proposal or suggestion."""
+    """Server-only route for a proposal, suggestion, or durable inference."""
 
     binding: InferenceBinding
     authority: AttemptAuthority
