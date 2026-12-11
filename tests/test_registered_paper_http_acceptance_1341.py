@@ -137,6 +137,15 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
 
                 return await real_generate(*args, **{**kwargs, "progress": progress})
 
+            def read_as_owner(fn, *args, **kwargs):
+                # Test-side disk inspection only; the HTTP client never inherits
+                # this context. Its identity comes from the issued cookie.
+                token = cloud_auth._CURRENT_PRINCIPAL.set(fixture.principal)
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    cloud_auth._CURRENT_PRINCIPAL.reset(token)
+
             def ledger():
                 with cloud_research._transaction() as db:
                     return [
@@ -224,7 +233,13 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     denied_funding = await client.post(url, json=generation)
                     self.assertEqual(denied_funding.status_code, 503, denied_funding.text)
                     self.assertIsNone(
-                        project_collaboration.execution_run(path, "paper", run_id, missing_ok=True)
+                        read_as_owner(
+                            project_collaboration.execution_run,
+                            path,
+                            "paper",
+                            run_id,
+                            missing_ok=True,
+                        )
                     )
                     with cloud_research._transaction() as db:
                         self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
@@ -240,10 +255,13 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                         before_ledger = ledger()
                         self.assertEqual(len(before_ledger), 1)
                         self.assertEqual(before_ledger[0][4], "settled")
-                        before_run = project_collaboration.execution_run(path, "paper", run_id)
+                        before_run = read_as_owner(
+                            project_collaboration.execution_run, path, "paper", run_id
+                        )
+                        assert before_run is not None
                         with papers.paper_run_scope(run_id):
-                            before_work = papers._load_work(path)
-                            before_progress = papers.progress_status(path)
+                            before_work = read_as_owner(papers._load_work, path)
+                            before_progress = read_as_owner(papers.progress_status, path)
                         assert before_work is not None
                         self.assertEqual(
                             before_work["one_shot_attempt"]["attempt_id"], before_ledger[0][3]
@@ -252,11 +270,12 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                         rejected = await client.post(url, json=generation)
                         self.assertIn(rejected.status_code, (400, 409), rejected.text)
                         self.assertEqual(
-                            project_collaboration.execution_run(path, "paper", run_id), before_run
+                            read_as_owner(project_collaboration.execution_run, path, "paper", run_id),
+                            before_run,
                         )
                         with papers.paper_run_scope(run_id):
-                            self.assertEqual(papers._load_work(path), before_work)
-                            self.assertEqual(papers.progress_status(path), before_progress)
+                            self.assertEqual(read_as_owner(papers._load_work, path), before_work)
+                            self.assertEqual(read_as_owner(papers.progress_status, path), before_progress)
                         self.assertEqual(ledger(), before_ledger)
                         self.assertEqual(sends, ["sigma_research_paper"])
                         selected_budget = budget
@@ -270,7 +289,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(policy_calls, [("paper", run_id)] * (3 if interrupt else 1))
                     self.assertEqual(sends.count("sigma_research_paper"), 1)
                     self.assertEqual(sends.count("sigma_paper_score_v4"), 0 if recover_score else 1)
-                    published = papers.get_paper(path, paper_id)
+                    published = read_as_owner(papers.get_paper, path, paper_id)
                     pdf_sha = published["pdf_sha256"]
                     if recover_score:
                         self.assertEqual(automatic_failure, [pdf_sha])
@@ -288,7 +307,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(denied_score.status_code, 503, denied_score.text)
                         self.assertEqual(denied_eli5.status_code, 503, denied_eli5.text)
                         self.assertEqual(sends, prior)
-                        self.assertIsNone(papers.get_paper(path, paper_id)["score"])
+                        self.assertIsNone(read_as_owner(papers.get_paper, path, paper_id)["score"])
                         app.state.registered_execution_budget_policy = policy
                     manual = await client.post(score_url, json={**payload, "force": True})
                     self.assertEqual(manual.status_code, 200, manual.text)
@@ -308,15 +327,15 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(cached_score.json(), manual.json())
                     self.assertEqual(cached_eli5.json(), explained.json())
                     self.assertEqual((sends, policy_calls), before)
-                    final = papers.get_paper(path, paper_id)
-                    saved = papers._read_one(path, paper_id)
+                    final = read_as_owner(papers.get_paper, path, paper_id)
+                    saved = read_as_owner(papers._read_one, path, paper_id)
                     self.assertEqual(final["pdf_sha256"], pdf_sha)
                     expected_attempts = {
                         "score": manual.json()["score"]["provider_attempt"]["attempt_id"],
                         "eli5": saved["eli5"]["provider_attempt"]["attempt_id"],
                     }
                     self.assertEqual(sends.count("sigma_research_paper"), 1)
-                    self.assertEqual(len(papers.list_papers(path)), 1)
+                    self.assertEqual(len(read_as_owner(papers.list_papers, path)), 1)
 
             with cloud_research._transaction() as db:
                 rows = db.execute(
