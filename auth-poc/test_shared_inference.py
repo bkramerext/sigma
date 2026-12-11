@@ -12,7 +12,9 @@ import hashlib
 import hmac
 import json
 import os
+import stat
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -58,11 +60,12 @@ async def verify() -> None:
     original_client = httpx.AsyncClient
     rotated = False
     expiry_override = None
+    other_authorized = False
 
     async def fake_account() -> tuple[dict, str | None]:
         current_workspace = ai_store.directory().name
         account_scopes.append(current_workspace)
-        if current_workspace == A:
+        if current_workspace == A or (other_authorized and current_workspace == B):
             async with ai_store.transaction() as state:
                 state["active"] = ACCOUNT_ID
                 state["accounts"][ACCOUNT_ID] = {
@@ -140,6 +143,17 @@ async def verify() -> None:
             assert result["response"]["model"] == MODEL
             assert len(upstream_calls) == 1
 
+            duplicate = await client.post("/v1/response", json=payload(), headers=headers(A))
+            assert duplicate.status_code == 409, duplicate.text
+            assert len(upstream_calls) == 1
+            # The same ID cannot bypass the fence by changing the wire or
+            # dropping the cap. Existing legacy requests still accept new IDs.
+            changed = payload()
+            del changed["payload"]["max_output_tokens"]
+            duplicate = await client.post("/v1/response", json=changed, headers=headers(A))
+            assert duplicate.status_code == 409, duplicate.text
+            assert len(upstream_calls) == 1
+
             wrong_scope = await client.post(
                 "/v1/response", json=payload(), headers=headers(B)
             )
@@ -172,15 +186,85 @@ async def verify() -> None:
             assert len(upstream_calls) == 1
 
             rotated = True
-            denied = await client.post("/v1/response", json=payload(), headers=headers(A))
+            denied = await client.post(
+                "/v1/response", json={**payload(), "request_id": "a" * 32}, headers=headers(A)
+            )
             assert denied.status_code == 409, denied.text
             assert len(upstream_calls) == 1
 
             rotated = False
             for expiry_override in (float("nan"), float("inf"), float("-inf"), True, False, 0):
-                denied = await client.post("/v1/response", json=payload(), headers=headers(A))
+                denied = await client.post(
+                    "/v1/response", json={**payload(), "request_id": "a" * 32}, headers=headers(A)
+                )
                 assert denied.status_code == 409, denied.text
                 assert len(upstream_calls) == 1
+
+            expiry_override = None
+            same = {**payload(), "request_id": "b" * 32}
+            replies = await asyncio.gather(
+                client.post("/v1/response", json=same, headers=headers(A)),
+                client.post("/v1/response", json=same, headers=headers(A)),
+            )
+            assert sorted(reply.status_code for reply in replies) == [200, 409]
+            assert len(upstream_calls) == 2
+
+            # Another authenticated workspace owns an independent replay
+            # namespace. Its claim cannot consume or recover A's claim.
+            other_authorized = True
+            independent = await client.post("/v1/response", json=same, headers=headers(B))
+            assert independent.status_code == 200, independent.text
+            assert len(upstream_calls) == 3
+
+            base = Path(os.environ["SIGMA_PERSONAL_SHARED_WORKSPACES"])
+            ledger = base / A / "model-attempts.sqlite"
+            saved = ledger.with_suffix(".fixture-backup")
+            fresh = {**payload(), "request_id": "c" * 32}
+            ledger.rename(saved)
+            try:
+                ledger.symlink_to(saved)
+                denied = await client.post("/v1/response", json=fresh, headers=headers(A))
+                assert denied.status_code == 503, denied.text
+                assert len(upstream_calls) == 3
+                ledger.unlink()
+                ledger.mkdir(mode=0o700)
+                denied = await client.post("/v1/response", json=fresh, headers=headers(A))
+                assert denied.status_code == 503, denied.text
+                assert len(upstream_calls) == 3
+                ledger.rmdir()
+            finally:
+                if ledger.is_symlink():
+                    ledger.unlink()
+                elif ledger.is_dir():
+                    ledger.rmdir()
+                saved.rename(ledger)
+
+            # Failed durability acknowledgement must not send upstream. If
+            # the transaction was already committed, the ID remains consumed.
+            real_fsync = os.fsync
+
+            def fail_workspace_sync(fd):
+                info = os.fstat(fd)
+                if stat.S_ISDIR(info.st_mode) and info.st_ino == ledger.parent.stat().st_ino:
+                    raise OSError("synthetic workspace directory sync failure")
+                return real_fsync(fd)
+
+            # Avoid changing account state while the targeted directory sync
+            # failure is injected; the actual credential lock still runs.
+            snapshot = (
+                {"status": "verified", "binding": BINDING, "models": [MODEL]},
+                "synthetic-private-token",
+            )
+            with (
+                patch.object(model_gateway, "_verified_account", return_value=snapshot),
+                patch.object(model_gateway.os, "fsync", side_effect=fail_workspace_sync),
+            ):
+                denied = await client.post("/v1/response", json=fresh, headers=headers(A))
+                assert denied.status_code == 503, denied.text
+                assert len(upstream_calls) == 3
+            duplicate = await client.post("/v1/response", json=fresh, headers=headers(A))
+            assert duplicate.status_code == 409, duplicate.text
+            assert len(upstream_calls) == 3
 
     print("PASS scoped Personal model RPC, provider endpoint, no cross-user fallback")
 

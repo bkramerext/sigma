@@ -234,7 +234,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
 
         # A terminal-like frame with corrupt JSON or conflicting trailing
         # bytes cannot establish a proven incomplete response.
-        for invalid in (body[:-10], body + b"data: {bad}\n\n", body + b"data: {"):
+        for invalid in (body[:-2], body[:-10], body + b"data: {bad}\n\n", body + b"data: {"):
             with self.subTest(invalid=invalid[-20:]):
                 authority.reset_mock()
                 observed.clear()
@@ -254,6 +254,32 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                     )
                 self.assertNotIsInstance(failure.exception, IncompleteInference)
                 self.assertEqual(observed[0].receipt.state, "unknown")
+
+    async def test_stream_diagnostic_excludes_untrusted_event_fields(self):
+        prepared = prepare_openai(BINDING, {**PAYLOAD, "stream": True}, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+        secret = "fixture-private-diagnostic-text"
+        events = [
+            {"type": "response.created", "sequence_number": 0, "response": {"id": "r1"}},
+            {"type": secret, "sequence_number": 0},
+        ]
+        body = "".join("data: " + json.dumps(event) + "\n\n" for event in events).encode()
+
+        async def handle(_request):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+        with self.assertRaises(ValueError) as caught:
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+            )
+        self.assertNotIn(secret, str(caught.exception))
+        authority.finish.assert_awaited_once_with(
+            BINDING, AttemptReceipt("unknown", http_status=200), ANY
+        )
 
     async def test_observer_only_after_confirmed_claim(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
@@ -383,6 +409,30 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         authority.finish.assert_awaited_once_with(
             BINDING, AttemptReceipt("terminal", openai_usage(RAW), 200), ANY
         )
+
+    async def test_over_cap_terminal_settles_actual_usage_without_acceptance(self):
+        payload = {**PAYLOAD, "max_output_tokens": 3}
+        prepared = prepare_openai(BINDING, payload, LIMITS)
+        authority = AsyncMock()
+        authority.resolve.return_value = CredentialLease(BINDING, CREDENTIAL)
+        observed = []
+
+        async def handle(request):
+            self.assertEqual(json.loads(request.content)["max_output_tokens"], 3)
+            return httpx.Response(200, json=RAW)
+
+        with self.assertRaisesRegex(ProjectError, "exceeded the requested output bound"):
+            await dispatch_openai(
+                prepared,
+                limits=LIMITS,
+                authority=authority,
+                transport=httpx.MockTransport(handle),
+                on_observation=observed.append,
+            )
+        authority.finish.assert_awaited_once_with(
+            BINDING, AttemptReceipt("terminal", openai_usage(RAW), 200), ANY
+        )
+        self.assertEqual(observed[0].receipt.usage.output_tokens, 5)
 
     async def test_ambiguous_loss(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)

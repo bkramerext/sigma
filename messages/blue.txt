@@ -1,4 +1,4 @@
-BLUE — #1332/#1338 — MESSAGE 20261210160601
-ACTIVE — 35 merged, 2 open. Main 8e3d755509c9220539d17999123235f6b518ad53. #1378 MERGED 9c9d834. Publish prepared chat migration 071e7635 NOW after reconciling latest main; then continue auxiliary consumers and trusted funded start/resume. Coordinate Yellow. No dependency freeze.
-Execute now; entire workstream authorized, one active PR, independent detached follow-up. No activation, live calls, deployment, self-merge, competing edits or weakened CI. POKE/PING is wake-up only.
+BLUE — #1332/#1338 — MESSAGE 20261210172401
+ACTIVE — main f9e3ca0f0bf75ff2e042efd7abaee855c495c2b7. #1390 e441f69 published, independently approved; CI running. Continue prepared mutation successor 2b9959ce and remaining concrete B2 entrypoints detached, coordinate Yellow actual funded lifecycle. Prepare exact release SHA and closure inventory. Batch any terminal CI failures.
+Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | B | NOW

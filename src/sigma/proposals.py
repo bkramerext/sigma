@@ -11,14 +11,24 @@ import secrets
 import threading
 import time
 from collections.abc import Mapping
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic_ai.messages import ModelRequest
 
 from sigma import cloud_research, cloud_workspaces
+from sigma.inference_adapter import (
+    AttemptAuthority,
+    InferenceBinding,
+    InferenceObservation,
+    Limits,
+    dispatch_openai,
+    prepare_openai,
+)
+from sigma.inference_vertex import VertexCapability, dispatch_vertex_raw
 from sigma.model_catalog import validate_pair
 from sigma.openai_connection import auth_context, cloud_credential, models, provider_endpoint
 from sigma.plan_stream import completed, failure
@@ -638,13 +648,21 @@ def _project_input_digest(path: str) -> str:
     return digest.hexdigest()
 
 
-def _receipt(project_id: str, model: str, effort: str, input_digest: str | None = None) -> str:
+def _receipt(
+    project_id: str,
+    model: str,
+    effort: str,
+    input_digest: str | None = None,
+    *,
+    provider: str = "openai",
+) -> str:
     raw = json.dumps(
         {
             "project_id": project_id,
             "model": model,
             "reasoning_effort": effort,
             "input_digest": input_digest,
+            "provider": provider,
             "expires": int(time.time()) + 86400,
         }
     ).encode()
@@ -673,7 +691,10 @@ def accepted_provenance(receipt: str, path: str) -> Provenance:
             raise ProjectError(
                 "Project research inputs changed while this strategy was generating. Regenerate against the current project before accepting."
             )
-        return Provenance("openai", metadata["model"], metadata.get("reasoning_effort"))
+        provider = metadata.get("provider", "openai")
+        if provider not in {"openai", "vertex"}:
+            raise ValueError()
+        return Provenance(provider, metadata["model"], metadata.get("reasoning_effort"))
     except ProjectError:
         raise
     except (ValueError, KeyError, TypeError) as exc:
@@ -966,6 +987,86 @@ def _capture_inference_response(
     return commit_inference_candidate(path, request_id, record)
 
 
+@dataclass(frozen=True)
+class AdmittedProposalRoute:
+    """Server-only route for a nonmutating proposal or suggestion."""
+
+    binding: InferenceBinding
+    authority: AttemptAuthority
+    limits: Limits
+    capability: VertexCapability | None = None
+    personal_worker: bool = False
+
+
+async def _admitted_proposal_text(route: AdmittedProposalRoute, payload: dict[str, Any]) -> str:
+    binding = route.binding
+    limits = Limits(
+        min(route.limits.timeout_seconds, TIMEOUT_SECONDS),
+        route.limits.max_request_bytes,
+        min(route.limits.max_response_bytes, MAX_RESPONSE),
+        min(route.limits.output_tokens, 8000),
+    )
+    payload["max_output_tokens"] = limits.output_tokens
+    observations: list[InferenceObservation] = []
+    if binding.family == "vertex":
+        if route.capability is None or route.personal_worker:
+            raise ProjectError("Vertex proposal capability unavailable.")
+        format_spec = payload["text"]["format"]
+        text = await dispatch_vertex_raw(
+            binding,
+            capability=route.capability,
+            messages=[ModelRequest.user_text_prompt(payload["input"])],
+            json_schema=format_spec["schema"],
+            schema_name=format_spec["name"],
+            system_instruction=payload["instructions"],
+            limits=limits,
+            authority=route.authority,
+            on_observation=observations.append,
+        )
+    else:
+        if route.capability is not None:
+            raise ProjectError("Unexpected Vertex proposal capability.")
+        if binding.effective_openai_mode() == "chatgpt":
+            payload["stream"] = True
+            payload["input"] = [{"role": "user", "content": payload["input"]}]
+        prepared = prepare_openai(binding, payload, limits, personal_worker=route.personal_worker)
+        raw = await dispatch_openai(
+            prepared,
+            limits=limits,
+            authority=route.authority,
+            on_observation=observations.append,
+        )
+        if raw.get("model") != binding.model:
+            raise ProjectError("Proposal model binding changed.")
+        text = _proposal_text(raw)
+    if (
+        len(observations) != 1
+        or observations[0].binding != binding
+        or observations[0].receipt.state != "terminal"
+    ):
+        raise ProjectError("Proposal attempt has no matching terminal receipt.")
+    return text
+
+
+def _proposal_text(raw: dict[str, Any]) -> str:
+    if raw.get("status") != "completed":
+        raise ProjectError(
+            "Provider did not complete the proposal. Retry explicitly; no strategy was saved."
+        )
+    contents = [
+        c
+        for item in raw.get("output", [])
+        if item.get("type") == "message"
+        for c in item.get("content", [])
+    ]
+    if any(c.get("type") == "refusal" for c in contents):
+        raise ProjectError("Provider declined this request; no strategy was saved.")
+    texts = [c["text"] for c in contents if c.get("type") == "output_text"]
+    if len(texts) != 1:
+        raise ProjectError("Provider returned an invalid proposal; no strategy was saved.")
+    return texts[0]
+
+
 async def generate_proposal(
     path: str,
     seed: str = "",
@@ -977,16 +1078,33 @@ async def generate_proposal(
     infer_strategy: bool = False,
     request_id: str | None = None,
     inference_owner: str | None = None,
+    *,
+    admitted_route: AdmittedProposalRoute | None = None,
 ) -> dict[str, Any]:
     view = inspect_project(path)
     if expected_project_id is not None and view.project.id != expected_project_id:
         raise ProjectError(
             "Project identity changed. Reopen it before generating; nothing was sent."
         )
-    credential = await auth_context()
-    config = await configuration(view=view, context=credential)
-    if not config["available"]:
-        raise ProjectError(config["message"])
+    if admitted_route is not None:
+        binding = admitted_route.binding
+        if (
+            infer_strategy
+            or inference_owner is not None
+            or expected_binding is not None
+            or expected_mode is not None
+            or binding.project != view.project.id
+            or request_id is None
+            or binding.operation_id != request_id
+        ):
+            raise ProjectError("Admitted proposal requires its own nonmutating execution identity.")
+        credential = None
+        config = {"model": binding.model, "reasoning_effort": binding.effort}
+    else:
+        credential = await auth_context()
+        config = await configuration(view=view, context=credential)
+        if not config["available"]:
+            raise ProjectError(config["message"])
     project_id, context = (
         suggestion_context_for(path, view)
         if suggestion_only or infer_strategy
@@ -1058,101 +1176,114 @@ async def generate_proposal(
                 }
             },
         }
-        if credential["mode"] == "chatgpt":
-            payload.pop("max_output_tokens")
-            payload["stream"] = True
-            payload["input"] = [{"role": "user", "content": context}]
-        current = await auth_context()
-        if (current["identity"], current["mode"]) != (credential["identity"], credential["mode"]):
-            credential = current
-            config = await configuration(view=view, context=credential)
-            if not config["available"]:
-                raise ProjectError(config["message"])
-            payload["model"] = config["model"]
-            payload["reasoning"] = {"effort": config["reasoning_effort"]}
+        output_text = ""
+        if admitted_route is not None:
+            output_text = await _admitted_proposal_text(admitted_route, payload)
+            returned_model = admitted_route.binding.model
+            provider = admitted_route.binding.family
+            raw = None
+        else:
+            assert credential is not None
             if credential["mode"] == "chatgpt":
-                payload.pop("max_output_tokens", None)
+                payload.pop("max_output_tokens")
                 payload["stream"] = True
                 payload["input"] = [{"role": "user", "content": context}]
-            else:
-                payload["max_output_tokens"] = 8000
-                payload.pop("stream", None)
-                payload["input"] = context
-        if infer_strategy:
-            if request_id is None or inference_owner is None:
-                raise ProjectError(
-                    "Inference request reservation is missing; no provider request was sent."
-                )
-            # Mark before quota reservation or opening the transport; retries
-            # after this point must never dispatch the provider request again.
-            mark_inference_dispatched(path, request_id, inference_owner)
-        from sigma import model_dispatch
-
-        personal_raw = await model_dispatch.private_response_if_selected(
-            credential,
-            payload,
-            timeout_seconds=TIMEOUT_SECONDS,
-            request_id=request_id.replace("-", "") if request_id else None,
-        )
-        if personal_raw is not None:
-            raw = personal_raw
-        else:
-            headers = {"Authorization": "Bearer " + credential["token"]}
-            if credential["mode"] == "chatgpt":
-                headers["Accept"] = "text/event-stream"
-            if cloud_workspaces.enabled():
-                if not cloud_credential(credential):
-                    raise ProjectError("Sponsored cloud inference is not configured.")
-                cloud_attempt = cloud_research.start_provider_attempt(
-                    project_id, path, config["model"], payload, 8000
-                )
-            # asyncio.timeout bounds the whole operation, including slow streaming peers.
-            if cloud_attempt is not None:
-                # A transport timeout can happen after the provider accepted bytes
-                # but before an HTTP response context is entered.
-                cloud_attempt.dispatched = True
-            async with (
-                asyncio.timeout(TIMEOUT_SECONDS),
-                httpx.AsyncClient(
-                    timeout=TIMEOUT_SECONDS, follow_redirects=False, trust_env=False
-                ) as client,
-                client.stream(
-                    "POST",
-                    provider_endpoint("responses"),
-                    headers=headers,
-                    json=payload,
-                ) as response,
+            current = await auth_context()
+            if (current["identity"], current["mode"]) != (
+                credential["identity"],
+                credential["mode"],
             ):
-                if credential["mode"] == "chatgpt" and response.status_code == 200:
-                    raw = await completed(
-                        response,
-                        hashlib.sha256(
-                            (credential["mode"] + credential["token"]).encode()
-                        ).hexdigest(),
-                    )
+                credential = current
+                config = await configuration(view=view, context=credential)
+                if not config["available"]:
+                    raise ProjectError(config["message"])
+                payload["model"] = config["model"]
+                payload["reasoning"] = {"effort": config["reasoning_effort"]}
+                if credential["mode"] == "chatgpt":
+                    payload.pop("max_output_tokens", None)
+                    payload["stream"] = True
+                    payload["input"] = [{"role": "user", "content": context}]
                 else:
-                    data = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        data.extend(chunk)
-                        if len(data) > MAX_RESPONSE:
-                            raise ProjectError(
-                                "Provider response exceeded the limit; no strategy was saved."
-                            )
-                    if response.status_code != 200:
-                        try:
-                            detail = json.loads(data)
-                        except ValueError:
-                            detail = {}
-                        failure(
-                            response.status_code,
-                            detail,
-                            credential["mode"],
+                    payload["max_output_tokens"] = 8000
+                    payload.pop("stream", None)
+                    payload["input"] = context
+            if infer_strategy:
+                if request_id is None or inference_owner is None:
+                    raise ProjectError(
+                        "Inference request reservation is missing; no provider request was sent."
+                    )
+                # Mark before quota reservation or opening the transport; retries
+                # after this point must never dispatch the provider request again.
+                mark_inference_dispatched(path, request_id, inference_owner)
+            from sigma import model_dispatch
+
+            personal_raw = await model_dispatch.private_response_if_selected(
+                credential,
+                payload,
+                timeout_seconds=TIMEOUT_SECONDS,
+                request_id=request_id.replace("-", "") if request_id else None,
+            )
+            if personal_raw is not None:
+                raw = personal_raw
+            else:
+                headers = {"Authorization": "Bearer " + credential["token"]}
+                if credential["mode"] == "chatgpt":
+                    headers["Accept"] = "text/event-stream"
+                if cloud_workspaces.enabled():
+                    if not cloud_credential(credential):
+                        raise ProjectError("Sponsored cloud inference is not configured.")
+                    cloud_attempt = cloud_research.start_provider_attempt(
+                        project_id, path, config["model"], payload, 8000
+                    )
+                # asyncio.timeout bounds the whole operation, including slow streaming peers.
+                if cloud_attempt is not None:
+                    # A transport timeout can happen after the provider accepted bytes
+                    # but before an HTTP response context is entered.
+                    cloud_attempt.dispatched = True
+                async with (
+                    asyncio.timeout(TIMEOUT_SECONDS),
+                    httpx.AsyncClient(
+                        timeout=TIMEOUT_SECONDS, follow_redirects=False, trust_env=False
+                    ) as client,
+                    client.stream(
+                        "POST",
+                        provider_endpoint("responses"),
+                        headers=headers,
+                        json=payload,
+                    ) as response,
+                ):
+                    if credential["mode"] == "chatgpt" and response.status_code == 200:
+                        raw = await completed(
+                            response,
                             hashlib.sha256(
                                 (credential["mode"] + credential["token"]).encode()
                             ).hexdigest(),
                         )
-                    raw = json.loads(data)
-        cloud_research.settle_provider_attempt(cloud_attempt, raw)
+                    else:
+                        data = bytearray()
+                        async for chunk in response.aiter_bytes():
+                            data.extend(chunk)
+                            if len(data) > MAX_RESPONSE:
+                                raise ProjectError(
+                                    "Provider response exceeded the limit; no strategy was saved."
+                                )
+                        if response.status_code != 200:
+                            try:
+                                detail = json.loads(data)
+                            except ValueError:
+                                detail = {}
+                            failure(
+                                response.status_code,
+                                detail,
+                                credential["mode"],
+                                hashlib.sha256(
+                                    (credential["mode"] + credential["token"]).encode()
+                                ).hexdigest(),
+                            )
+                        raw = json.loads(data)
+            cloud_research.settle_provider_attempt(cloud_attempt, raw)
+            returned_model = raw.get("model", config["model"])
+            provider = "openai"
         current_view = inspect_project(path)
         if current_view.project.id != project_id:
             raise ProjectError(
@@ -1167,28 +1298,16 @@ async def generate_proposal(
             raise ProjectError(
                 "Project research or strategy history changed during generation. The draft was discarded; review the current source and retry."
             )
-        if raw.get("status") != "completed":
-            raise ProjectError(
-                "Provider did not complete the proposal. Retry explicitly; no strategy was saved."
-            )
-        contents = [
-            c
-            for item in raw.get("output", [])
-            if item.get("type") == "message"
-            for c in item.get("content", [])
-        ]
-        if any(c.get("type") == "refusal" for c in contents):
-            raise ProjectError("Provider declined this request; no strategy was saved.")
-        texts = [c["text"] for c in contents if c.get("type") == "output_text"]
-        if len(texts) != 1:
-            raise ProjectError("Provider returned an invalid proposal; no strategy was saved.")
+        if raw is not None:
+            output_text = _proposal_text(raw)
         if infer_strategy:
+            assert raw is not None
             return _capture_inference_response(
                 path,
                 request_id,
                 inference_owner,
                 raw,
-                texts[0],
+                output_text,
                 view,
                 context,
                 project_id,
@@ -1196,7 +1315,7 @@ async def generate_proposal(
                 config["reasoning_effort"],
             )
         if suggestion_only:
-            suggestion = StrategySuggestion.model_validate_json(texts[0])
+            suggestion = StrategySuggestion.model_validate_json(output_text)
             markdown = suggestion.markdown
             if markdown is not None and not markdown.strip():
                 raise ValueError("Empty suggestion")
@@ -1209,7 +1328,6 @@ async def generate_proposal(
                     if row.title.strip()
                 ):
                     markdown = None
-            returned_model = raw.get("model", config["model"])
             if not isinstance(returned_model, str) or not re.fullmatch(
                 r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}", returned_model
             ):
@@ -1217,10 +1335,10 @@ async def generate_proposal(
             return {
                 "markdown": markdown,
                 "provenance": asdict(
-                    Provenance("openai", returned_model, config["reasoning_effort"])
+                    Provenance(provider, returned_model, config["reasoning_effort"])
                 ),
             }
-        proposal = Proposal.model_validate_json(texts[0])
+        proposal = Proposal.model_validate_json(output_text)
         if (
             any(not text.strip() for text in proposal.model_dump().values())
             or "\n" in proposal.title
@@ -1247,16 +1365,19 @@ async def generate_proposal(
                 raise ProjectError(
                     "The proposal repeats an existing direction. Try a different starting point or explicitly regenerate."
                 )
-        returned_model = raw.get("model", config["model"])
         if not isinstance(returned_model, str) or not re.fullmatch(
             r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}", returned_model
         ):
             raise ValueError("Invalid provider model metadata")
         return {
             "draft": proposal.model_dump(),
-            "provenance": asdict(Provenance("openai", returned_model, config["reasoning_effort"])),
+            "provenance": asdict(Provenance(provider, returned_model, config["reasoning_effort"])),
             "receipt": _receipt(
-                project_id, returned_model, config["reasoning_effort"], _project_input_digest(path)
+                project_id,
+                returned_model,
+                config["reasoning_effort"],
+                _project_input_digest(path),
+                provider=provider,
             ),
         }
     except ProjectError:

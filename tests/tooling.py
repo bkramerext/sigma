@@ -2,8 +2,10 @@
 
 import json
 import os
+import runpy
 import signal
 import subprocess
+import sys
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -84,8 +86,72 @@ def check_macos_report_font_setup() -> None:
         assert fonts not in [item.args[0] for item in run.call_args_list]
 
 
+def check_ci_preflight_contract() -> None:
+    """Preflight batches failures, pins tools and supports a dependency-free guard."""
+    entry = ROOT / "scripts" / "ci_preflight.py"
+    main = runpy.run_path(str(entry))["main"]
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "tests").mkdir()
+        (root / "tests" / "fixture.py").touch()
+        (root / "uv.lock").write_text('[[package]]\nname = "ruff"\nversion = "0.17.1"\n')
+        seen = []
+
+        def record(command):
+            assert os.environ["SIGMA_CLOUD_AUTH_ENABLED"] == "false"
+            assert "SIGMA_CLOUD_BOOTSTRAP_ADMIN_EMAIL" not in os.environ
+            seen.append(command)
+            return "check" not in command
+
+        with (
+            patch.dict(main.__globals__, {"ROOT": root, "run": record}),
+            patch.dict(
+                os.environ,
+                {
+                    "SIGMA_CLOUD_AUTH_ENABLED": "true",
+                    "SIGMA_CLOUD_BOOTSTRAP_ADMIN_EMAIL": "fixture@example.invalid",
+                },
+            ),
+            redirect_stdout(StringIO()),
+            redirect_stderr(StringIO()),
+        ):
+            with patch.object(sys, "argv", [str(entry), "--test", "tests/fixture.py"]):
+                assert main() == 1
+            assert seen[0] == ["python3", "tests/ci_rebalance_inventory.py"]
+            assert seen[1][:4] == ["uvx", "--from", "ruff==0.17.1", "ruff"]
+            assert seen[1][4] == "check"
+            assert seen[2][4:6] == ["format", "--check"]
+            assert seen[3] == ["uv", "run", "--locked", "pyright"]
+            assert seen[4] == ["uv", "run", "--locked", "python", "tests/fixture.py"]
+            assert len(seen) == 5
+            seen.clear()
+            with patch.object(sys, "argv", [str(entry), "--ruff-only"]):
+                assert main() == 1
+            assert len(seen) == 2 and seen[0][4] == "check" and seen[1][4] == "format"
+            seen.clear()
+            (root / "uv.lock").unlink()
+            with patch.object(sys, "argv", [str(entry), "--inventory-only"]):
+                assert main() == 0
+            assert seen == [["python3", "tests/ci_rebalance_inventory.py"]]
+            seen.clear()
+            for args in (
+                ["--inventory-only", "--ruff-only"],
+                ["--inventory-only", "--test", "tests/fixture.py"],
+                ["--test", "../outside.py"],
+            ):
+                with patch.object(sys, "argv", [str(entry), *args]):
+                    try:
+                        main()
+                    except SystemExit as exc:
+                        assert exc.code == 2
+                    else:
+                        raise AssertionError("Invalid preflight arguments accepted")
+            assert not seen
+
+
 def check_failures() -> None:
     check_ci_rebalance_inventory()
+    check_ci_preflight_contract()
     check_zstd_setup()
     check_macos_report_font_setup()
     assert _safe_independent_test_step(

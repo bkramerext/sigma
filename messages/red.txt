@@ -1,4 +1,4 @@
-RED — #1332/#1337 — MESSAGE 20261210160702
-ACTIVE — Main f0a15b6c7c0525a81ffbc6cb434115d2014f2cb2. #1374 MERGED f0a15b6 all eight green. Complete remaining adapter scope: durable worker duplicate RPC replay fence and bounded plan enforcement evidence, preserve legacy uncapped route. Prepare actual offline tests and publish next coherent increment; no live calls or unsupported cap claims.
-Execute now; entire workstream authorized, one active PR, independent detached follow-up. No activation, live calls, deployment, self-merge, competing edits or weakened CI. POKE/PING is wake-up only.
+RED — #1332/#1337 — MESSAGE 20261210172401
+ACTIVE — main f9e3ca0f0bf75ff2e042efd7abaee855c495c2b7. #1392 ca2dee61c1fdaa4df6c4eb3c089645958a2bcb5c compression correction published; fresh CI and M exact review required. Complete B1 closure inventory, concrete uncovered cases only, detached while CI runs. Report closure evidence if no other offline gaps.
+Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | R | NOW

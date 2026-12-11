@@ -559,7 +559,7 @@ def _decode(raw: Any) -> Project:
                             if version >= 6
                             else {"provider", "model"}
                         )
-                        or provenance["provider"] != "openai"
+                        or provenance["provider"] not in ("openai", "vertex")
                     ):
                         raise ProjectError("Invalid generation provenance")
                     _text(provenance["model"], "Model", 100)

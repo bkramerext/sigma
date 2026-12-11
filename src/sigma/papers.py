@@ -5450,6 +5450,28 @@ def _valid_section_attempts(work: Mapping[str, Any], sections: Mapping[str, Any]
     }
 
 
+def _normalize_phase_attempts(work: dict[str, Any]) -> None:
+    for phase in ("evidence_attempts", "reduction_attempts", "proofreading_completed_attempts"):
+        if phase not in work:
+            continue
+        attempts = work[phase]
+        work[phase] = (
+            {
+                key: attempt
+                for key, attempt in attempts.items()
+                if isinstance(key, str)
+                and key.isascii()
+                and key.isdecimal()
+                and len(key) <= 20
+                and not key.startswith("0")
+                and 1 <= int(key) <= work["provider_calls_total"]
+                and paper_inference.valid_attempt_metadata(attempt)
+            }
+            if isinstance(attempts, dict) and len(attempts) <= MAX_LONG_PAPER_CALLS
+            else {}
+        )
+
+
 def _load_work(path: str) -> dict[str, Any] | None:
     # The reset receipt is authoritative until another Play is accepted;
     # stale disk checkpoints must not resurrect the previous generation.
@@ -5503,6 +5525,9 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "one_shot_attempt",
         "plan_attempt",
         "section_attempts",
+        "evidence_attempts",
+        "reduction_attempts",
+        "proofreading_completed_attempts",
         "editorial_restart_draft",
         "editorial_stage_version",
         "editorial_revision",
@@ -5992,6 +6017,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         value.pop("plan_attempt")
     if "section_attempts" in value:
         value["section_attempts"] = _valid_section_attempts(value, sections)
+    _normalize_phase_attempts(value)
     proofreading = value.get("proofreading")
     if proofreading is not None:
         if (
@@ -7876,6 +7902,8 @@ async def restart_unfinished_step(
                 "reduction_source_refs_omitted",
                 "conflict_notes",
                 "conflict_note_count",
+                "evidence_attempts",
+                "reduction_attempts",
             ):
                 if field in work:
                     next_work[field] = work[field]
@@ -7938,6 +7966,10 @@ async def restart_unfinished_step(
             next_work["checkpoint_revalidate_pending"] = True
         if stage == "pdf":
             next_work["proofread_ready"] = work["proofread_ready"]
+            if work.get("proofreading_completed_attempts"):
+                next_work["proofreading_completed_attempts"] = dict(
+                    work["proofreading_completed_attempts"]
+                )
             if "paper_render_revision" in work:
                 next_work["paper_render_revision"] = work["paper_render_revision"]
         now = _now()
@@ -13010,6 +13042,14 @@ def _stage_section_attempt(
         candidate["section_attempts"] = attempts
 
 
+def _retain_sequential_attempt(state: dict[str, Any], field: str, usage: Mapping[str, Any]) -> None:
+    attempt = usage.get("accepted_attempt")
+    if isinstance(attempt, dict) and paper_inference.valid_attempt_metadata(attempt):
+        # These phases are sequential; the lifetime call index is
+        # already durably reserved and survives explicit rewind.
+        state.setdefault(field, {})[str(state["provider_calls_total"])] = dict(attempt)
+
+
 async def _generate_long_draft(
     package: dict[str, Any],
     binding: Mapping[str, Any],
@@ -13409,6 +13449,7 @@ process metadata is not a substitute for findings."""
                 schema_name="sigma_paper_evidence_batch",
                 max_input_bytes=evidence_input_limit,
             )
+            evidence_usage: dict[str, Any] = {}
             result, _ = await _provider_structured(
                 batch,
                 binding,
@@ -13419,6 +13460,7 @@ process metadata is not a substitute for findings."""
                 max_input_bytes=evidence_input_limit,
                 project_id=project_id,
                 project_path_value=project_path_value,
+                usage_sink=evidence_usage,
             )
             parsed = EvidenceBatchResult.model_validate(result)
             batch_refs = {field["source_ref"] for field in batch["fields"]}
@@ -13478,6 +13520,7 @@ process metadata is not a substitute for findings."""
                     "provider_calls": calls,
                 }
             )
+            _retain_sequential_attempt(state, "evidence_attempts", evidence_usage)
             save_state(state)
             if progress:
                 await progress("evidence", batch_index + 1, len(batches), "milestone")
@@ -13526,6 +13569,7 @@ commissioned questions, deliverables, material reasoning, and qualifications whe
                 input_value=reduction_input,
                 schema_name="sigma_paper_evidence_reduction",
             )
+            reduction_usage: dict[str, Any] = {}
             reduced, _ = await _provider_structured(
                 reduction_input,
                 binding,
@@ -13535,6 +13579,7 @@ commissioned questions, deliverables, material reasoning, and qualifications whe
                 response_model=EvidenceBatchResult,
                 project_id=project_id,
                 project_path_value=project_path_value,
+                usage_sink=reduction_usage,
             )
             reduced_result = EvidenceBatchResult.model_validate(reduced)
             allowed_refs = {ref for item in group for ref in item.evidence_refs}
@@ -13560,6 +13605,7 @@ commissioned questions, deliverables, material reasoning, and qualifications whe
                     "reduction_source_refs_omitted": recorded_omissions,
                 }
             )
+            _retain_sequential_attempt(state, "reduction_attempts", reduction_usage)
             save_state(state)
             if progress:
                 await progress("consolidation", None, None, "milestone")
@@ -15670,7 +15716,9 @@ async def _proofread_tex_single_pass(
         try:
             proofread_input = _bounded_proofread_input(chunk, index, total, checkpoint, state)
             response: BaseModel | None = None
+            proofread_usage: dict[str, Any] = {}
             for attempt_number in range(1, 4):
+                proofread_usage.clear()
                 attempts[index] = "dispatched"
                 checkpoint["provider_calls_attempted"] += 1
                 state["provider_calls_total"] = int(state.get("provider_calls_total", 0)) + 1
@@ -15700,6 +15748,7 @@ async def _proofread_tex_single_pass(
                         max_input_bytes=MAX_PROVIDER_INPUT_BYTES,
                         project_id=project_id,
                         project_path_value=project_path_value,
+                        usage_sink=proofread_usage,
                     )
                     if state.get("optional_stages", {}).get("proofreading") == "pending":
                         raise asyncio.CancelledError
@@ -15792,6 +15841,10 @@ async def _proofread_tex_single_pass(
                 checkpoint["ai_performed"] or not rejected_patches or accepted_categories
             )
             checkpoint["corrections"].extend(accepted_categories)
+            if not rejected_patches or accepted_categories:
+                _retain_sequential_attempt(
+                    state, "proofreading_completed_attempts", proofread_usage
+                )
             if rejected_patches:
                 message = (
                     f"Proofreading chunk {index + 1} "
@@ -16654,12 +16707,58 @@ def _save_one_shot_attempt(work: dict[str, Any], accepted_attempt: dict[str, str
         work["one_shot_attempt"] = dict(accepted_attempt)
 
 
+def _accepted_editorial_attempts(work: Mapping[str, Any]) -> dict[str, Any]:
+    """Expose completed editorial unit receipts without publishing their raw usage."""
+    phases: dict[str, Any] = {}
+    for field in ("editorial_revision", "editorial_document"):
+        checkpoint = work.get(field)
+        if not isinstance(checkpoint, dict):
+            continue
+        units = checkpoint.get("units", {})
+        if not isinstance(units, dict):
+            continue
+        completed: dict[str, Any] = {}
+        for key, unit in units.items():
+            if not isinstance(unit, dict) or not unit.get("result_sha256"):
+                continue
+            attempts = unit.get("attempts")
+            if not isinstance(attempts, list) or not attempts:
+                continue
+            last = attempts[-1]
+            if not isinstance(last, dict) or last.get("status") != "complete":
+                continue
+            usage = last.get("usage")
+            if not isinstance(usage, dict):
+                continue
+            attempt = usage.get("accepted_attempt")
+            if isinstance(attempt, dict) and paper_inference.valid_attempt_metadata(attempt):
+                completed[key] = dict(attempt)
+        if completed:
+            phases[field] = completed
+    return phases
+
+
+def _proofreading_attempt_provenance(work: Mapping[str, Any]) -> dict[str, Any]:
+    attempts = work.get("proofreading_completed_attempts")
+    return {"proofreading_completed_attempts": dict(attempts)} if attempts else {}
+
+
 def _accepted_authoring_provenance(work: Mapping[str, Any]) -> dict[str, Any]:
-    return {
+    result = {
         key: work[key]
-        for key in ("one_shot_attempt", "plan_attempt", "section_attempts")
+        for key in (
+            "one_shot_attempt",
+            "plan_attempt",
+            "section_attempts",
+            "evidence_attempts",
+            "reduction_attempts",
+        )
         if work.get(key)
     }
+    editorial = _accepted_editorial_attempts(work)
+    if editorial:
+        result["editorial_completed_attempts"] = editorial
+    return result
 
 
 async def _generate_impl(
@@ -19149,6 +19248,7 @@ async def _generate_impl(
             record["generation"]["editorial_provider_calls"] = int(
                 work.get("editorial_provider_calls", 0)
             )
+        record["generation"].update(_proofreading_attempt_provenance(work))
         record["generation"]["optional_stages"] = dict(work.get("optional_stages", {}))
         if "editorial_skip_diagnostic" in work:
             record["editorial_skip_diagnostic"] = work["editorial_skip_diagnostic"]

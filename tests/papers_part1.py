@@ -1188,6 +1188,12 @@ def test_tex_proofreader_three_passes_with_early_convergence() -> None:
         async def provider(_payload, *_args, **_kwargs):
             nonlocal calls
             calls += 1
+            _kwargs["usage_sink"]["accepted_attempt"] = {
+                "provider": "vertex" if calls % 2 else "openai",
+                "model": "fixture",
+                "effort": "high",
+                "attempt_id": f"proofread-{calls}",
+            }
             corrections = []
             if calls <= 2:
                 symbol = "alpha" if calls == 1 else "beta"
@@ -1226,9 +1232,21 @@ def test_tex_proofreader_three_passes_with_early_convergence() -> None:
         assert checkpoint["status"] == "complete"
         assert r"$\alpha+\beta=3$" in result
         assert calls == 3
+        durable = papers._load_work(str(path))
+        assert durable is not None
+        receipts = durable["proofreading_completed_attempts"]
+        assert set(receipts) == {"1", "2", "3"}
+        assert [receipts[str(i)]["provider"] for i in range(1, 4)] == [
+            "vertex",
+            "openai",
+            "vertex",
+        ]
+        state.clear()
+        state.update(durable)
         again, _ = asyncio.run(run())
         assert again == result
         assert calls == 3
+        assert state["proofreading_completed_attempts"] == receipts
 
 
 def _assert_proofreading_resume_after_revised_pass(legacy_revision: int) -> None:
@@ -4677,6 +4695,13 @@ def test_long_index_reduction_resumes_and_preserves_session_conflicts() -> None:
             nonlocal reductions, cancel_second_reduction
             schema_name = kwargs.get("schema_name")
             if response_model is papers.EvidenceBatchResult:
+                index = state["provider_calls_total"]
+                kwargs["usage_sink"]["accepted_attempt"] = {
+                    "provider": "vertex" if index % 2 else "openai",
+                    "model": f"fixture-model-{index % 2}",
+                    "effort": "high",
+                    "attempt_id": f"attempt-{index}",
+                }
                 if schema_name == "sigma_paper_evidence_reduction":
                     reductions += 1
                     if reductions == 2 and cancel_second_reduction:
@@ -4803,6 +4828,10 @@ def test_long_index_reduction_resumes_and_preserves_session_conflicts() -> None:
             else:
                 raise AssertionError("The second reduction group should be interrupted")
             assert state["reduction_next_group"] == 1
+            assert set(state["evidence_attempts"]) == {"1"}
+            assert set(state["reduction_attempts"]) == {"2"}
+            assert state["evidence_attempts"]["1"]["provider"] == "vertex"
+            assert state["reduction_attempts"]["2"]["provider"] == "openai"
             extracted = [
                 papers.EvidenceNote.model_validate(item) for item in state["reduction_input"]
             ]
@@ -4817,6 +4846,9 @@ def test_long_index_reduction_resumes_and_preserves_session_conflicts() -> None:
             reductions_before_resume = reductions
             draft_result, calls, _ = await run()
         assert reductions - reductions_before_resume == 1
+        assert set(state["evidence_attempts"]) == {"1"}
+        assert set(state["reduction_attempts"]) == {"2", "4"}
+        assert state["reduction_attempts"]["4"]["attempt_id"] == "attempt-4"
         assert calls == state["provider_calls"]
         assert state["reduction_source_refs_omitted"] == ["session:negative"]
         assert state["reduction_note_compaction_events"] >= 1

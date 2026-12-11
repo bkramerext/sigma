@@ -385,6 +385,37 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             assert call is not None
             self.assertEqual(call.kwargs["limits"], trusted)
 
+    def test_editorial_provenance_only_includes_completed_receipts(self):
+        attempt = paper_inference.PaperAttempt.from_binding(OPENAI).metadata()
+        other = paper_inference.PaperAttempt.from_binding(VERTEX).metadata()
+
+        def unit(status, metadata):
+            return {
+                "result_sha256": "fixture",
+                "attempts": [{"status": status, "usage": {"accepted_attempt": metadata}}],
+            }
+
+        work = {
+            "editorial_revision": {
+                "units": {
+                    "local-1": unit("complete", attempt),
+                    "local-2": unit("dispatched", other),
+                    "local-3": unit("unavailable", other),
+                    "local-4": unit("complete", {"invalid": True}),
+                }
+            },
+            "editorial_document": {"units": {"document-1": unit("complete", other)}},
+        }
+        self.assertEqual(
+            papers._accepted_authoring_provenance(work),
+            {
+                "editorial_completed_attempts": {
+                    "editorial_revision": {"local-1": attempt},
+                    "editorial_document": {"document-1": other},
+                }
+            },
+        )
+
     async def test_installed_resolver_fails_closed(self):
         resolver = AsyncMock(side_effect=ProjectError("admission denied"))
         with (

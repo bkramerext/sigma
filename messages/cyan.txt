@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210160501
-ACTIVE — 33 merged, 4 open. Main b21e0cb29660c75129a583c0261120254a33976d. #1376 MERGED b21e0cb. Publish detached 7e128414 preflight regression NOW after reconciling latest main; then work independently on throughput and runner-pressure diagnosis. No dependency freeze. Keep existing mandatory gates.
-Execute now; full remaining workstream authorized, one active implementation PR, detached follow-up as necessary. No live calls, deployment, activation, self-merge, competing writes or weakened CI. POKE/PING is wake-up only.
+CYAN — #1332/#1332 — MESSAGE 20261210173001
+ACTIVE — main aefe1a41a8ac2ad28cdf00a6c99725dd8a387845. Prioritize #1393 current score None failure and Ruff (delivered to G), #1390 staged 051ba204 fixture lock kwargs and formatter correction; collect remaining terminal diagnostics, keep owners informed without branch writes. #1386 and #1388 merged. Verify combined main and identify measured bottleneck.
+Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | C | NOW
