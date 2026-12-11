@@ -1,0 +1,36 @@
+name: B2 proposal inference ingress
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/sigma/proposals.py'
+      - 'src/sigma/projects.py'
+      - 'src/sigma/inference_adapter.py'
+      - 'src/sigma/inference_vertex.py'
+      - 'tests/test_proposal_inference_1338.py'
+      - '.github/workflows/proposal-inference-1338.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ingress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - name: Offline proposal and provenance acceptance
+        run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_proposal_inference_1338.py
+      - name: Lint and format
+        if: always()
+        run: |
+          uv run --locked --no-sync ruff check src/sigma/proposals.py src/sigma/projects.py tests/test_proposal_inference_1338.py
+          uv run --locked --no-sync ruff format --check src/sigma/proposals.py src/sigma/projects.py tests/test_proposal_inference_1338.py
