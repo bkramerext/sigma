@@ -15842,7 +15842,9 @@ async def _proofread_tex_single_pass(
             )
             checkpoint["corrections"].extend(accepted_categories)
             if not rejected_patches or accepted_categories:
-                _retain_sequential_attempt(state, "proofreading_completed_attempts", proofread_usage)
+                _retain_sequential_attempt(
+                    state, "proofreading_completed_attempts", proofread_usage
+                )
             if rejected_patches:
                 message = (
                     f"Proofreading chunk {index + 1} "
