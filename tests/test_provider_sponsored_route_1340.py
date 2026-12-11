@@ -1431,9 +1431,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         await route.authority.finish(binding, AttemptReceipt("unknown"), "proof-claim")
         self.assertIsNone(read_research_settlement(**args))
         usage = UsageObservation(40, 10, 0, 0)
-        await route.authority.finish(
-            binding, AttemptReceipt("terminal", usage, 200), "proof-claim"
-        )
+        await route.authority.finish(binding, AttemptReceipt("terminal", usage, 200), "proof-claim")
         proof = read_research_settlement(**args)
         assert proof is not None
         self.assertEqual(proof.usage, usage)
@@ -1535,6 +1533,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     openai_mode=None,
                 )
             else:
+                assert intent is not None
                 binding = replace(route.binding, attempt_id=intent.attempt_id)
             wire = self.wire(binding)
             policy = AdmissionPolicy(

@@ -94,13 +94,16 @@ def _read(
         return None
     # A compiler/curation attempt cannot serve as an accepted role proof:
     # the saved role identity must be unique and distinct from auxiliary slots.
-    if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' "
-        "AND name='admitted_research_auxiliary_intents_v1'"
-    ).fetchone() and db.execute(
-        "SELECT 1 FROM admitted_research_auxiliary_intents_v1 WHERE attempt_id=?",
-        (attempt_id,),
-    ).fetchone():
+    if (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='admitted_research_auxiliary_intents_v1'"
+        ).fetchone()
+        and db.execute(
+            "SELECT 1 FROM admitted_research_auxiliary_intents_v1 WHERE attempt_id=?",
+            (attempt_id,),
+        ).fetchone()
+    ):
         return None
     snapshot = db.execute(
         "SELECT binding_json,session_generation FROM provider_binding_evidence_v1 "
@@ -196,9 +199,7 @@ def _read(
         outgoing,
         incoming + outgoing,
         sponsor_amount,
-        row["held_units"] / cloud_research.USD_UNITS
-        if binding.funding == "sponsored"
-        else 0,
+        row["held_units"] / cloud_research.USD_UNITS if binding.funding == "sponsored" else 0,
     ):
         return None
     return ResearchSettlementProof(
