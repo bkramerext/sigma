@@ -258,12 +258,15 @@ def reserve_intent(
             from sigma.provider_auxiliary_jobs import check_auxiliary_binding
 
             check_auxiliary_binding(db, policy.auxiliary_job, policy, binding)
-        elif db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' "
-            "AND name='admitted_auxiliary_jobs_v1'"
-        ).fetchone() and db.execute(
-            "SELECT 1 FROM admitted_auxiliary_jobs_v1 WHERE job_id=?", (policy.job_id,)
-        ).fetchone():
+        elif (
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='admitted_auxiliary_jobs_v1'"
+            ).fetchone()
+            and db.execute(
+                "SELECT 1 FROM admitted_auxiliary_jobs_v1 WHERE job_id=?", (policy.job_id,)
+            ).fetchone()
+        ):
             raise _ERROR("Auxiliary job requires exact registered authority.")
         if (
             db.execute("SELECT 1 FROM calls WHERE call_id=?", (binding.attempt_id,)).fetchone()

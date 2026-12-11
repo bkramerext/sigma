@@ -105,9 +105,7 @@ def start_auxiliary(
                 ):
                     raise projects.ProjectError("Auxiliary operation already admitted.")
                 # Only a clean, terminal, never-claimed job may be replaced.
-                db.execute(
-                    "DELETE FROM admitted_auxiliary_jobs_v1 WHERE job_id=?", (previous_id,)
-                )
+                db.execute("DELETE FROM admitted_auxiliary_jobs_v1 WHERE job_id=?", (previous_id,))
                 db.execute("DELETE FROM jobs WHERE session_id=?", (previous_id,))
             if (
                 quota.global_cap_units is None

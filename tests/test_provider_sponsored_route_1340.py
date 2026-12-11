@@ -321,14 +321,16 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             proposals._mark_admitted_dispatched(path, request_id, retry["owner"], route.binding)
             lease = await route.authority.resolve(route.binding)
             with cloud_research._transaction() as db:
-                db.execute(
-                    "UPDATE admitted_auxiliary_jobs_v1 SET reservation_owner='wrong-owner'"
-                )
+                db.execute("UPDATE admitted_auxiliary_jobs_v1 SET reservation_owner='wrong-owner'")
             try:
-                with self.assertRaisesRegex(projects.ProjectError, "Auxiliary job ownership changed"):
+                with self.assertRaisesRegex(
+                    projects.ProjectError, "Saved provider selection changed"
+                ) as caught:
                     await route.authority.before_dispatch(
                         self.wire(route.binding), lease, "tampered-marker"
                     )
+                self.assertIsInstance(caught.exception.__cause__, projects.ProjectError)
+                self.assertEqual(str(caught.exception.__cause__), "Auxiliary job ownership changed.")
                 with cloud_research._transaction() as db:
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
             finally:
@@ -358,17 +360,19 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             with cloud_research._transaction() as db:
                 db.execute("UPDATE admitted_auxiliary_jobs_v1 SET operation_id='wrong-operation'")
             try:
-                with self.assertRaisesRegex(projects.ProjectError, "Auxiliary job ownership changed"):
+                with self.assertRaisesRegex(
+                    projects.ProjectError, "Saved provider selection changed"
+                ) as caught:
                     await route.authority.before_dispatch(
                         self.wire(route.binding), lease, "tampered-marker"
                     )
+                self.assertIsInstance(caught.exception.__cause__, projects.ProjectError)
+                self.assertEqual(str(caught.exception.__cause__), "Auxiliary job ownership changed.")
                 with cloud_research._transaction() as db:
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
             finally:
                 with cloud_research._transaction() as db:
-                    db.execute(
-                        "UPDATE admitted_auxiliary_jobs_v1 SET operation_id=?", (run_id,)
-                    )
+                    db.execute("UPDATE admitted_auxiliary_jobs_v1 SET operation_id=?", (run_id,))
         with cloud_research._transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
 
