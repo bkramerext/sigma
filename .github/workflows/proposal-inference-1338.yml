@@ -9,6 +9,13 @@ on:
       - 'src/sigma/inference_adapter.py'
       - 'src/sigma/inference_vertex.py'
       - 'tests/test_proposal_inference_1338.py'
+      - 'tests/test_registered_proposal_lifecycle_1338.py'
+      - 'tests/test_provider_sponsored_route_1340.py'
+      - 'src/sigma/provider_auxiliary_jobs.py'
+      - 'src/sigma/provider_registration.py'
+      - 'src/sigma/provider_admission.py'
+      - 'src/sigma/provider_resolver.py'
+      - 'src/sigma/provider_project_fence.py'
       - '.github/workflows/proposal-inference-1338.yml'
 
 permissions:
@@ -29,8 +36,11 @@ jobs:
       - run: uv sync --locked
       - name: Offline proposal and provenance acceptance
         run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_proposal_inference_1338.py
+      - name: Offline registered proposal lifecycle acceptance
+        if: always()
+        run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_registered_proposal_lifecycle_1338.py
       - name: Lint and format
         if: always()
         run: |
-          uv run --locked --no-sync ruff check src/sigma/proposals.py src/sigma/projects.py tests/test_proposal_inference_1338.py
-          uv run --locked --no-sync ruff format --check src/sigma/proposals.py src/sigma/projects.py tests/test_proposal_inference_1338.py
+          uv run --locked --no-sync ruff check src/sigma/proposals.py src/sigma/projects.py tests/test_proposal_inference_1338.py tests/test_registered_proposal_lifecycle_1338.py
+          uv run --locked --no-sync ruff format --check src/sigma/proposals.py src/sigma/projects.py tests/test_proposal_inference_1338.py tests/test_registered_proposal_lifecycle_1338.py
