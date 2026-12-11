@@ -96,6 +96,47 @@ def _budget_values(
     return call_limit, token_limit, cost_scope, _units(cost_limit)
 
 
+def _precheck_paper_history(db, job_id: str) -> None:
+    """Read-only mirror of the claim-time history fence; no legacy adoption."""
+    has_calls = db.execute("SELECT 1 FROM calls WHERE session_id=?", (job_id,)).fetchone()
+    tables = {
+        row[0]
+        for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+            "('provider_attempts_v1','provider_binding_evidence_v1',"
+            "'provider_receipt_evidence_v1')"
+        )
+    }
+    if not tables and not has_calls:
+        return
+    if (
+        len(tables) != 3
+        or db.execute(
+            "SELECT 1 FROM provider_attempts_v1 p LEFT JOIN calls c "
+            "ON p.attempt_id=c.call_id AND p.workspace_id=c.workspace_id "
+            "AND p.job_id=c.session_id "
+            "LEFT JOIN provider_binding_evidence_v1 b ON p.attempt_id=b.attempt_id "
+            "LEFT JOIN provider_receipt_evidence_v1 r "
+            "ON p.attempt_id=r.attempt_id AND p.receipt_digest=r.digest "
+            "WHERE p.job_id=? AND (c.call_id IS NULL OR b.attempt_id IS NULL "
+            "OR p.state!='settled' OR p.conflict=1 OR r.attempt_id IS NULL)",
+            (job_id,),
+        ).fetchone()
+    ):
+        raise projects.ProjectError("Auxiliary history requires reconciliation.")
+    if (
+        db.execute(
+            "SELECT 1 FROM calls c LEFT JOIN provider_attempts_v1 p "
+            "ON c.call_id=p.attempt_id AND c.workspace_id=p.workspace_id "
+            "AND c.session_id=p.job_id "
+            "WHERE c.session_id=? AND (p.attempt_id IS NULL "
+            "OR p.state!='settled' OR p.conflict=1 OR c.status!='usage_estimated')",
+            (job_id,),
+        ).fetchone()
+    ):
+        raise projects.ProjectError("Paper continuation requires reconciliation.")
+
+
 def validate_paper_continuation_budget(
     browser: BrowserAuthority,
     project_id: str,
@@ -105,7 +146,7 @@ def validate_paper_continuation_budget(
     budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None],
     funding: AuxiliaryFunding = "sponsored",
 ) -> None:
-    """Read-only cap precheck before reopening the domain reservation.
+    """Read-only cap and history precheck before reopening the domain reservation.
 
     Caller verifies the canonical project locator and continuation intent.
     This is not dispatch authority: start_auxiliary rechecks all ownership,
@@ -128,7 +169,7 @@ def validate_paper_continuation_budget(
             previous = db.execute(
                 "SELECT a.owner,a.locator,a.reservation_owner,j.status,j.workspace_id,"
                 "j.project_id,j.project_relpath,j.idempotency_key,j.job_kind,j.session_slot,"
-                "b.call_limit,b.token_limit,b.cost_scope,b.cost_limit_units "
+                "b.call_limit,b.token_limit,b.cost_scope,b.cost_limit_units,a.job_id "
                 "FROM admitted_auxiliary_jobs_v1 a LEFT JOIN jobs j ON a.job_id=j.session_id "
                 "LEFT JOIN admitted_auxiliary_budget_v1 b ON a.job_id=b.job_id "
                 "WHERE a.workspace_id=? AND a.project_id=? AND a.kind='paper' AND a.operation_id=?",
@@ -150,9 +191,10 @@ def validate_paper_continuation_budget(
                     "auxiliary",
                     0,
                 )
-                or tuple(previous)[10:] != budget_row
+                or tuple(previous)[10:14] != budget_row
             ):
                 raise projects.ProjectError("Paper continuation requires reconciliation.")
+            _precheck_paper_history(db, previous["job_id"])
 
 
 def start_auxiliary(

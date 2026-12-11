@@ -169,29 +169,26 @@ class FundedResearchJobs:
                 ).fetchone():
                     raise projects.ProjectError("Funded research has an unsettled reservation.")
                 if (
-                    (
-                        self.funding == "sponsored"
-                        and (
-                            quota.global_cap_units is None
-                            or quota.user_cap_units is None
-                            or (
-                                not quota.global_cap_exempt
-                                and cloud_research._global_call_amount_units_for_window(
-                                    db, quota.global_window_start, include_exempt=quota.include_exempt
-                                )
-                                >= quota.global_cap_units
+                    self.funding == "sponsored"
+                    and (
+                        quota.global_cap_units is None
+                        or quota.user_cap_units is None
+                        or (
+                            not quota.global_cap_exempt
+                            and cloud_research._global_call_amount_units_for_window(
+                                db, quota.global_window_start, include_exempt=quota.include_exempt
                             )
-                            or (
-                                not quota.unlimited_admin
-                                and cloud_research._user_call_amount_units(db, owner)
-                                >= quota.user_cap_units
-                            )
+                            >= quota.global_cap_units
+                        )
+                        or (
+                            not quota.unlimited_admin
+                            and cloud_research._user_call_amount_units(db, owner)
+                            >= quota.user_cap_units
                         )
                     )
-                    or (
-                        not quota.unlimited_admin
-                        and cloud_research._user_call_tokens(db, owner) >= quota.user_token_budget
-                    )
+                ) or (
+                    not quota.unlimited_admin
+                    and cloud_research._user_call_tokens(db, owner) >= quota.user_token_budget
                 ):
                     raise projects.ProjectError("Funded research allowance exhausted.")
                 if job is None or job["status"] != "queued":
