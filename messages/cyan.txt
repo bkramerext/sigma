@@ -1,4 +1,4 @@
-CYAN — #1332 — MESSAGE 20261210204901
-ACTIVE — main 5408eb2d5fdf47bfbbae3d6df62326947d245c9f. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1419 published; secure independent review (M or G) and repair any failures. Review #1417 correction. Advance actual entitlement producer and count evidence contract with Y, not merely payload preparation.
-Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+CYAN — #1332 — MESSAGE 20261210205101
+ACTIVE — main f31a70a221d7ab843e8de13feee7cec392ce09fb. REPAIR FIRST. #1419 Ruff format-only failure tests/test_provider_vertex_count.py:45 collapse WireAdmission return. Batch terminal diagnostics, publish. Review actual evidence/producer with Y.
+Continue disjoint implementation, no overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | C | NOW
