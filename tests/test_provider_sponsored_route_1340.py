@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI
+from pydantic import BaseModel
 
 from sigma import (
     cloud_auth,
@@ -20,6 +21,7 @@ from sigma import (
     cloud_workspaces,
     login_sessions,
     openai_connection,
+    paper_inference,
     project_collaboration,
     projects,
 )
@@ -240,6 +242,65 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     db.execute("DELETE FROM sessions WHERE subject=?", (self.owner,))
                 response = await client.get("/api/ai/providers")
                 self.assertEqual(response.status_code, 401)
+
+    async def test_registered_paper_rejects_inflated_output_cap(self):
+        await self.select()
+        budget = ExecutionBudget(
+            10, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50)
+        )
+        resolver = self.registration.paper_resolver(
+            self.browser,
+            project_id=self.view.project.id,
+            project_path=self.view.path,
+            run_id=str(uuid4()),
+            job_id=str(uuid4()),
+            budget=budget,
+        )
+        with self.assertRaisesRegex(projects.ProjectError, "Paper execution binding changed"):
+            await resolver("wrong-project", self.view.path, "Fixture")
+        route = await resolver(self.view.project.id, self.view.path, "Fixture")
+        self.assertEqual(route.limits, budget.limits)
+        self.assertEqual(
+            paper_inference._effective_limits(route, {"max_output_tokens": 20}, 90, 9000),
+            Limits(10, 4096, 4096, 20),
+        )
+
+        class Fixture(BaseModel):
+            value: str
+
+        with self.assertRaisesRegex(projects.ProjectError, "trusted admission limit"):
+            await paper_inference.dispatch(
+                route,
+                {
+                    "model": route.binding.model,
+                    "reasoning": {"effort": route.binding.effort},
+                    "max_output_tokens": 51,
+                },
+                Fixture,
+                90,
+                9000,
+            )
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
+    async def test_registered_router_rejects_changed_browser_proof(self):
+        app = FastAPI()
+        app.include_router(self.registration.router())
+        second_raw = uuid4().hex
+        with cloud_auth._db(cloud_auth.config()) as db:
+            login_sessions.issue(
+                db, second_raw, self.owner, self.email, cloud_auth._now(), persistent=True
+            )
+        second = BrowserAuthority.verify(second_raw)
+        self.assertNotEqual(second.generation, self.browser.generation)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost:9999") as client:
+            with patch.object(cloud_auth, "_raw_session", side_effect=[self.raw, second_raw]):
+                response = await client.get("/api/ai/providers")
+            self.assertEqual(response.status_code, 401)
+            with patch.object(cloud_auth, "_raw_session", return_value=self.raw):
+                response = await client.get("/api/ai/providers")
+            self.assertEqual(response.status_code, 200)
 
     async def test_wrong_token_mode_owner_and_revoke_before_claim(self):
         route = await self.select()
