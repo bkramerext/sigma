@@ -263,10 +263,11 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
                 task = asyncio.create_task(client.post(url, json=self.payload(cancel_id)))
                 try:
                     await asyncio.wait_for(entered.wait(), timeout=5)
-                    reserved = proposals.inference_status(
-                        self.view.path, self.view.project.id, cancel_id
-                    )
-                    self.assertEqual(reserved["status"], "reserved")
+                    status_params = self.payload(cancel_id)
+                    del status_params["expected_mode"]
+                    reserved = await client.get(f"{url}/status", params=status_params)
+                    self.assertEqual(reserved.status_code, 200, reserved.text)
+                    self.assertEqual(reserved.json()["status"], "reserved")
                     cancelled = await client.post(
                         "/api/projects/proposals/cancel", json=self.payload(cancel_id)
                     )
@@ -280,10 +281,9 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.gather(task, return_exceptions=True)
                 self.assertEqual(len(sends), 1)
                 self.assertEqual(calls, [request_id, cancel_id])
-        self.assertEqual(
-            proposals.inference_status(self.view.path, self.view.project.id, cancel_id)["status"],
-            "cancelled",
-        )
+                persisted = await client.get(f"{url}/status", params=status_params)
+                self.assertEqual(persisted.status_code, 200, persisted.text)
+                self.assertEqual(persisted.json()["status"], "cancelled")
         with cloud_research._transaction() as db:
             rows = db.execute(
                 "SELECT a.owner,a.workspace_id,a.project_id,a.operation_id,a.kind,j.status,"
