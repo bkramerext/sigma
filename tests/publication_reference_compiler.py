@@ -292,6 +292,12 @@ def test_invalid_metering_does_not_corrupt_checkpoint_or_replay() -> None:
     async def exercise(path: Path) -> None:
         sources = [_source("https://example.org/style")]
         calls = 0
+        attempt = {
+            "provider": "vertex",
+            "model": "fixture-gemini",
+            "effort": "high",
+            "attempt_id": "compiler-unique-attempt",
+        }
 
         async def compile_once(*_args):
             nonlocal calls
@@ -306,6 +312,7 @@ def test_invalid_metering_does_not_corrupt_checkpoint_or_replay() -> None:
                     "cached_input_tokens": 12,
                     "output_tokens": 20,
                     "estimated_cost_usd": 0.01,
+                    "accepted_attempt": attempt,
                 },
             }
 
@@ -313,6 +320,7 @@ def test_invalid_metering_does_not_corrupt_checkpoint_or_replay() -> None:
         assert completed["status"] == "completed"
         assert completed["usage_status"] == "unknown"
         assert completed["provider_usage"] is None
+        assert completed["provider_attempt"] == attempt
         assert compiler.read(path, compiler.fingerprint("pid", "physics", sources)) == completed
         assert await compiler.ensure(path, "pid", "physics", sources, compile_once) == completed
         assert calls == 1
