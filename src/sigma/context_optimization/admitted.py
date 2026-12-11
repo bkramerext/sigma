@@ -73,3 +73,40 @@ async def prepare(original: str, config: OptimizationConfig, model: str) -> Admi
     # leaves the canonical input intact. No provider request occurs here.
     result = await prepare_bounded(work)
     return result if result is not None else fallback
+
+
+def valid_proof(value: Any, config: OptimizationConfig | None = None) -> bool:
+    """Validate a saved commitment's shape, not authenticity of imported history."""
+    if not isinstance(value, dict) or set(value) != {
+        "version",
+        "config",
+        "status",
+        "baseline_context_sha256",
+        "actual_context_sha256",
+        "baseline_context_bytes",
+        "final_context_bytes",
+    }:
+        return False
+    if type(value["version"]) is not int or value["version"] != 1:
+        return False
+    try:
+        saved = OptimizationConfig.from_snapshot(value["config"])
+    except ValueError:
+        return False
+    if not saved.enabled or (config is not None and saved != config):
+        return False
+    before, after = value["baseline_context_bytes"], value["final_context_bytes"]
+    if type(before) is not int or type(after) is not int or not 0 < after <= before <= 2**53 - 1:
+        return False
+    source, actual = value["baseline_context_sha256"], value["actual_context_sha256"]
+    if not all(
+        isinstance(digest, str)
+        and len(digest) == 64
+        and all(char in "0123456789abcdef" for char in digest)
+        for digest in (source, actual)
+    ):
+        return False
+    status = value["status"]
+    if status == "applied":
+        return source != actual
+    return status in ("unchanged", "fallback") and source == actual and before == after

@@ -339,6 +339,12 @@ def summarize(
         for entry in role_entries
         if isinstance(entry.get("context_optimization"), dict)
     ]
+    recorded = [
+        entry["recorded_context_optimization"]
+        for entry in role_entries
+        if isinstance(entry.get("recorded_context_optimization"), dict)
+        and not isinstance(entry.get("context_optimization"), dict)
+    ]
     baseline = sum(item["baseline_context_bytes"] for item in measured)
     final = sum(item["final_context_bytes"] for item in measured)
     token_rows = [item for item in measured if item["saved_tokens"] is not None]
@@ -351,6 +357,21 @@ def summarize(
         "scope": "investigator_skeptic_confirmed_receipts",
         "identified_role_attempts": len(role_entries),
         "measured_attempts": len(measured),
+        "recorded_projection": {
+            "basis": "recorded_native_projection_not_raw_wire_replay",
+            "attempts": len(recorded),
+            "baseline_context_bytes": (
+                sum(item["baseline_context_bytes"] for item in recorded) if recorded else None
+            ),
+            "final_context_bytes": (
+                sum(item["final_context_bytes"] for item in recorded) if recorded else None
+            ),
+            "saved_context_bytes": (
+                sum(item["saved_context_bytes"] for item in recorded) if recorded else None
+            ),
+            "applied_attempts": sum(item["status"] == "applied" for item in recorded),
+            "fallback_attempts": sum(item["status"] == "fallback" for item in recorded),
+        },
         "unmeasured_attempts": len(role_entries) - len(measured),
         "coverage_complete": complete and len(measured) == len(role_entries),
         "baseline_context_bytes": baseline if measured else None,
