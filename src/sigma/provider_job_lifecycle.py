@@ -132,9 +132,12 @@ class FundedResearchJobs:
                 or required_calls * units > cap_units
             ):
                 return False
-            with project_admission_fence(
-                self.browser, project_id, path, ExecutionIdentity("session", run_id), locator
-            ), role_fence(self.browser) as live:
+            with (
+                project_admission_fence(
+                    self.browser, project_id, path, ExecutionIdentity("session", run_id), locator
+                ),
+                role_fence(self.browser) as live,
+            ):
                 workspace = cloud_workspaces.current()
                 if workspace is None or workspace.verified_subject != live.principal.subject:
                     return False
@@ -143,7 +146,9 @@ class FundedResearchJobs:
                     db.row_factory = sqlite3.Row
                     db.execute("BEGIN")
                     job = self._check_job(
-                        db, (run_id, project_id, key, locator), self.browser.owner,
+                        db,
+                        (run_id, project_id, key, locator),
+                        self.browser.owner,
                         workspace.workspace_id,
                     )
                     if (
@@ -512,7 +517,9 @@ def _has_auxiliary_headroom(
             or row["conflict"] != 0
             or state not in ("intent", "unknown", "settled")
             or row["status"] != {
-                "intent": "reserved", "unknown": "unknown", "settled": "usage_estimated"
+                "intent": "reserved",
+                "unknown": "unknown",
+                "settled": "usage_estimated",
             }[state]
             or type(hold) is not int
             or hold < 0
