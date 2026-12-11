@@ -27,4 +27,6 @@ COORDINATOR ACTION — #1440 MERGED 3e58d573 after coordinator verified all five
 COORDINATOR ACTION — M #1445 focused ledger result four sponsor settled/two Vertex unknown, exact same missing explicit reasoning/cache usage fields as G; M fixing. Assist G/M exact settlement/cap proof and review neutral integration contract, no overlapping edits. Continue remaining payer parity.
 
 COORDINATOR ACTION — MAX LOAD: #1440 merged; take remaining funded auxiliary identity seam for reference compiler and model curation (distinct task/call intent, cumulative job budget, immutable caps, cancellation/unknown liability and no legacy route). Own ledger/lifecycle modules and disjoint tests, coordinate B semantic scheduling and C registration/eligibility; provide exact typed contract and staged code early. Preserve legacy/sponsor parity, no speculative spend or fabricated entitlement. Support G/M actual receipt settlement only if needed; do not idle on their CI.
+
+COORDINATOR ACTION — WAVE DRAIN: no new PRs until existing three merge. Continue staged auxiliary identity/call-intent funding for curation/reference compiler, coordinate concrete B/C interfaces, deliver exact staged commit + tests or clear dependency blocker; no speculative weakening. Assist current wave settlement/receipt review if needed. No status-only repeats.
 POKE | Y | NOW
