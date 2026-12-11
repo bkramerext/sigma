@@ -147,7 +147,12 @@ class RouteResolver:
             VerifiedSession(self.browser.owner, self.browser.generation),
         )
 
-    async def route(self, request: AttemptRequest) -> AdmittedRoute:
+    async def route(
+        self,
+        request: AttemptRequest,
+        *,
+        require_intent: Callable[[InferenceBinding], None] | None = None,
+    ) -> AdmittedRoute:
         if request.execution is None:
             raise projects.ProjectError("Verified project execution identity is required.")
         selection = await self.selection(request.project_id, request.project_path)
@@ -161,10 +166,14 @@ class RouteResolver:
         # Revalidate it under the actual project lock at intent time.
         locator = execution_locator(self.browser, request.project_path)
 
+        @contextmanager
         def project_fence():
-            return project_admission_fence(
+            with project_admission_fence(
                 self.browser, request.project_id, request.project_path, execution, locator
-            )
+            ):
+                if require_intent is not None:
+                    require_intent(binding)
+                yield
 
         def policy(wire: WireAdmission, principal: cloud_auth.Principal) -> AdmissionPolicy:
             if wire.binding != binding:
