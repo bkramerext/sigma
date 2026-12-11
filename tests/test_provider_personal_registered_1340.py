@@ -24,6 +24,7 @@ from sigma import (
     research_role_ingress,
 )
 from sigma.inference_adapter import Limits, dispatch_openai, prepare_openai
+from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_openai_authority import context_scope
 from sigma.provider_personal_evidence import (
@@ -121,6 +122,29 @@ class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
                 evidence=evidence,
             )
             self.assertEqual(result["status"], "applied")
+        sponsor = opaque_connection_id(
+            self.owner, "chatgpt_sponsored", "cloud_service_api_key:owner-hash"
+        )
+        async with snapshot_fence(session, sponsor) as snapshot:
+            assert snapshot.scope is not None
+            cap, evidence = next(
+                pair for pair in snapshot.models if pair[0].model_id == observation.model
+            )
+            result = store.mutate(
+                self.owner,
+                self.browser.generation,
+                str(uuid4()),
+                action="preference",
+                expected_revision="0",
+                connection_id=sponsor,
+                model_id=observation.model,
+                thinking_id=observation.effort,
+                verified_connections=_authorized(snapshot),
+                current_scope=snapshot.scope,
+                capability=cap,
+                evidence=evidence,
+            )
+            self.assertEqual(result["status"], "applied")
         selected = await resolver.selection(self.view.project.id, self.view.path)
         self.assertEqual(selected.kind, "chatgpt")
         self.assertEqual(self.registration.funding_for(selected), "personal")
@@ -144,6 +168,31 @@ class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
         with cloud_research._transaction() as db:
             db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
         self.assertTrue(jobs.prepare_and_claim(self.view.path, record, 1))
+        # A lower-priority sponsored lease obtained before evidence validity
+        # cannot claim after the real locked Personal grant regains eligibility.
+        now[0] = 980
+        stale_sponsor = await resolver.route(request)
+        self.assertEqual(stale_sponsor.binding.connection_id, sponsor)
+        sponsor_lease = await stale_sponsor.authority.resolve(stale_sponsor.binding)
+        sponsor_payload = {
+            "model": observation.model,
+            "store": False,
+            "reasoning": {"effort": observation.effort},
+            "max_output_tokens": 50,
+            "input": [{"role": "user", "content": "Fixture"}],
+        }
+        sponsor_wire = prepare_openai(
+            stale_sponsor.binding, sponsor_payload, budget.limits
+        ).admission
+        now[0] = 1000
+        with self.assertRaisesRegex(projects.ProjectError, "Saved provider selection changed"):
+            await stale_sponsor.authority.before_dispatch(
+                sponsor_wire, sponsor_lease, "stale-sponsor"
+            )
+        with cloud_research._transaction() as db:
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM provider_attempts_v1").fetchone()[0], 0
+            )
         route = await resolver.route(request)
         authority = route.authority
         self.assertEqual(route.binding.connection_id, scope.connection_id)

@@ -32,11 +32,14 @@ from sigma.provider_admission import AdmissionPolicy, finish_intent, reserve_int
 from sigma.provider_inventory import opaque_connection_id, openai_scope
 from sigma.provider_lifecycle import (
     BrowserAuthority,
+    PersonalCompetitionFence,
     ProjectFence,
     SelectionFence,
     locked_quota,
+    reject_personal_competition,
     role_fence,
 )
+from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
 from sigma.provider_routing import CatalogScope, ConnectionOption, Kind
 
 
@@ -148,6 +151,39 @@ async def credential_fence(browser: BrowserAuthority, kind: Kind) -> AsyncIterat
 
 
 @asynccontextmanager
+async def competing_personal_store(
+    browser: BrowserAuthority, source: VerifiedPersonalBoundSource
+) -> AsyncIterator[Callable[[], bool]]:
+    """Hold the real local writer lock across a lower-priority Auto claim."""
+    from sigma import personal_browser
+
+    workspace = _verified_workspace(browser)
+    if not cloud_auth.config().local or personal_browser.enabled():
+        # Hosted/worker Personal is intentionally not a registered candidate.
+        yield lambda: False
+        return
+    path = ai_store.personal_directory_for_subject(browser.owner)
+    denial: ProjectError | None = None
+    async with ai_store.transaction_at(path) as state:
+        # Only expected absence of a usable grant is ineligibility. Secure
+        # storage failures must abort the claim rather than authorize fallback.
+        def available() -> bool:
+            try:
+                context = _personal_context_from_state(workspace, state)
+            except ProjectError:
+                return False
+            scope = context_scope(browser, "chatgpt", context)
+            return source.verifies_scope(scope)
+
+        try:
+            yield available
+        except ProjectError as exc:
+            denial = exc
+    if denial is not None:
+        raise denial
+
+
+@asynccontextmanager
 async def competing_vertex_vault(
     browser: BrowserAuthority, required: bool
 ) -> AsyncIterator[gemini_connection.GeminiService | None]:
@@ -194,6 +230,7 @@ class OpenAIAttemptAuthority:
         selection_fence: SelectionFence | None = None,
         require_competing_vertex_vault: bool = False,
         personal_bound_verifier: Callable[[InferenceBinding, int], bool] | None = None,
+        personal_competition: PersonalCompetitionFence | None = None,
     ) -> None:
         self.browser = browser
         self.policy = policy
@@ -202,6 +239,7 @@ class OpenAIAttemptAuthority:
         self.selection_fence = selection_fence
         self.require_competing_vertex_vault = require_competing_vertex_vault
         self.personal_bound_verifier = personal_bound_verifier
+        self.personal_competition = personal_competition
 
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         workspace = _verified_workspace(self.browser)
@@ -293,6 +331,11 @@ class OpenAIAttemptAuthority:
         ):
             raise ProjectError("Selected plan transport awaits adapter parity.")
         async with (
+            (
+                self.personal_competition()
+                if self.personal_competition is not None
+                else nullcontext(lambda: False)
+            ) as competing_personal,
             competing_vertex_vault(self.browser, self.require_competing_vertex_vault) as service,
             credential_fence(self.browser, kind) as fresh,
         ):
@@ -305,6 +348,7 @@ class OpenAIAttemptAuthority:
                     else self.preference_fence()
                 ),
             ):
+                reject_personal_competition(live, competing_personal())
                 token = lease.credential.get("token")
                 if (
                     not isinstance(token, str)
