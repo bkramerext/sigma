@@ -117,13 +117,16 @@ def start_auxiliary(
             _schema(db)
             _budget_schema(db)
             previous = db.execute(
-                "SELECT a.job_id,a.owner,a.locator,a.reservation_owner,j.status,j.workspace_id,j.project_id,"
+                "SELECT a.job_id,a.owner,a.locator,a.reservation_owner,j.status,"
+                "j.workspace_id,j.project_id,"
                 "j.project_relpath,j.idempotency_key,j.job_kind,j.session_slot "
                 "FROM admitted_auxiliary_jobs_v1 a LEFT JOIN jobs j ON a.job_id=j.session_id "
                 "WHERE a.workspace_id=? AND a.project_id=? AND a.kind=? AND a.operation_id=?",
                 (workspace_id, project_id, kind, operation_id),
             ).fetchone()
             resume = False
+            if continue_paper and previous is None:
+                raise projects.ProjectError("Paper continuation requires an existing funded job.")
             if previous is not None:
                 previous_id = previous["job_id"]
                 if (
@@ -156,11 +159,18 @@ def start_auxiliary(
                             "AND status IN ('reserved','unknown')",
                             (previous_id,),
                         ).fetchone()
-                        or (has_calls and db.execute(
-                            "SELECT 1 FROM provider_attempts_v1 WHERE job_id=? "
-                            "AND (state!='settled' OR conflict=1)",
-                            (previous_id,),
-                        ).fetchone())
+                        or (
+                            has_calls
+                            and db.execute(
+                                "SELECT 1 FROM calls c LEFT JOIN provider_attempts_v1 p "
+                                "ON c.call_id=p.attempt_id AND c.workspace_id=p.workspace_id "
+                                "AND c.session_id=p.job_id "
+                                "WHERE c.session_id=? AND (p.attempt_id IS NULL "
+                                "OR p.state!='settled' OR p.conflict=1 "
+                                "OR c.status!='usage_estimated')",
+                                (previous_id,),
+                            ).fetchone()
+                        )
                     ):
                         raise projects.ProjectError("Paper continuation requires reconciliation.")
                     job = replace(job, job_id=previous_id)
@@ -168,12 +178,8 @@ def start_auxiliary(
                 elif has_calls:
                     raise projects.ProjectError("Auxiliary operation already admitted.")
                 else:
-                    db.execute(
-                        "DELETE FROM admitted_auxiliary_budget_v1 WHERE job_id=?", (previous_id,)
-                    )
-                    db.execute(
-                        "DELETE FROM admitted_auxiliary_jobs_v1 WHERE job_id=?", (previous_id,)
-                    )
+                    db.execute("DELETE FROM admitted_auxiliary_budget_v1 WHERE job_id=?", (previous_id,))
+                    db.execute("DELETE FROM admitted_auxiliary_jobs_v1 WHERE job_id=?", (previous_id,))
                     db.execute("DELETE FROM jobs WHERE session_id=?", (previous_id,))
             if (
                 quota.global_cap_units is None
