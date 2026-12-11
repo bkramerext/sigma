@@ -999,9 +999,9 @@ async def score_paper(
                     judgment = ProjectPaperJudgment.model_validate(result)
                     score = _make_project_score(judgment, sha, payload, instructions)
                     provider_attempt = score_usage.get("accepted_attempt")
-                    if isinstance(provider_attempt, dict) and paper_inference.valid_attempt_metadata(
-                        provider_attempt
-                    ):
+                    if isinstance(
+                        provider_attempt, dict
+                    ) and paper_inference.valid_attempt_metadata(provider_attempt):
                         score["provider_attempt"] = dict(provider_attempt)
                     persisted = await _persist_score(
                         path,

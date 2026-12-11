@@ -442,23 +442,34 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 await paper_inference.route_for("project", "/project", "sigma_research_paper")
 
     async def test_public_paper_resume_changes_provider_without_reauthoring(self):
+        from paper_scores import project_judgment
         from papers_part1 import draft, mock_pdf_inspection
 
+        from sigma import paper_scores
         from sigma.projects import initialize_project
 
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "provider-restart.sigma")
-            project_id = initialize_project(path, "Provider restart", "Preserve evidence.").project.id
+            project_id = initialize_project(
+                path, "Provider restart", "Preserve evidence."
+            ).project.id
             authored = draft(ref=f"project:{project_id}")
             old_binding = replace(OPENAI, project=project_id)
             new_binding = replace(VERTEX, project=project_id)
+            score_binding = replace(old_binding, attempt_id="score-final")
             old_authority = AsyncMock()
             new_authority = AsyncMock()
+            score_authority = AsyncMock()
             old_authority.resolve.return_value = CredentialLease(
-                old_binding, {"mode": "api_key", "status": "connected", "token": "synthetic"}
+                old_binding,
+                {"mode": "api_key", "status": "connected", "token": "fixture-author-secret-81"},
             )
-            new_authority.resolve.return_value = CredentialLease(
-                new_binding, {"access_token": "synthetic"}
+            new_authority.resolve.side_effect = lambda binding: CredentialLease(
+                binding, {"access_token": "fixture-proofreader-secret-82"}
+            )
+            score_authority.resolve.return_value = CredentialLease(
+                score_binding,
+                {"mode": "api_key", "status": "connected", "token": "fixture-score-secret-83"},
             )
 
             async def old_transport(_request):
@@ -505,13 +516,32 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             old_route = paper_inference.PaperRoute(
                 old_binding, old_authority, openai_transport=httpx.MockTransport(old_transport)
             )
-            new_route = paper_inference.PaperRoute(
-                new_binding,
-                new_authority,
-                CAPABILITY,
-                vertex_transport=httpx2.MockTransport(new_transport),
+            async def score_transport(_request):
+                return httpx.Response(
+                    200,
+                    json={
+                        "model": score_binding.model,
+                        "status": "completed",
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [
+                                    {
+                                        "type": "output_text",
+                                        "text": project_judgment().model_dump_json(),
+                                    }
+                                ],
+                            }
+                        ],
+                        "usage": {"input_tokens": 100, "output_tokens": 50},
+                    },
+                )
+
+            score_route = paper_inference.PaperRoute(
+                score_binding, score_authority, openai_transport=httpx.MockTransport(score_transport)
             )
             selected = old_binding
+            proofread_ids: list[str] = []
 
             async def selection(candidate_id, candidate_path):
                 self.assertEqual((candidate_id, candidate_path), (project_id, path))
@@ -528,8 +558,23 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 if selected is old_binding:
                     self.assertEqual(schema, "sigma_research_paper")
                     return old_route
+                if selected is score_binding:
+                    self.assertEqual(schema, "sigma_paper_score_v4")
+                    return score_route
                 self.assertEqual(schema, "sigma_tex_proofread_patches")
-                return new_route
+                attempt_id = f"proofread-{len(proofread_ids) + 1}"
+                proofread_ids.append(attempt_id)
+                return paper_inference.PaperRoute(
+                    replace(new_binding, attempt_id=attempt_id),
+                    new_authority,
+                    CAPABILITY,
+                    vertex_transport=httpx2.MockTransport(new_transport),
+                )
+
+            async def switch_at_scoring(event):
+                nonlocal selected
+                if event["stage"] == "scoring":
+                    selected = score_binding
 
             async def stop_after_authoring(event):
                 if event["stage"] == "validation":
@@ -547,6 +592,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                     new=AsyncMock(return_value=([], "unavailable")),
                 ),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+                patch.object(paper_scores, "_context", return_value={"pdf": "fixture"}),
                 mock_pdf_inspection(),
             ):
                 with self.assertRaisesRegex(ProjectError, "fixture interruption"):
@@ -568,7 +614,8 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                     path,
                     new_binding.connection_id,
                     project_id,
-                    automatically_score_paper=False,
+                    progress=switch_at_scoring,
+                    automatically_score_paper=True,
                     editorial_attention="none",
                 )
 
@@ -582,6 +629,21 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             )
             old_authority.before_dispatch.assert_awaited_once()
             self.assertGreater(new_authority.before_dispatch.await_count, 0)
+            self.assertEqual(generation["provider"], old_binding.family)
+            self.assertEqual(generation["model"], old_binding.model)
+            self.assertEqual(generation["reasoning_effort"], old_binding.effort)
+            self.assertEqual(generation["provider_summary_scope"], "accepted_authoring_attempt")
+            self.assertEqual(
+                record["score"]["provider_attempt"],
+                paper_inference.PaperAttempt.from_binding(score_binding).metadata(),
+            )
+            score_authority.before_dispatch.assert_awaited_once()
+            completed_ids = [
+                a["attempt_id"] for a in generation["proofreading_completed_attempts"].values()
+            ]
+            self.assertEqual(set(completed_ids), set(proofread_ids))
+            ids = [old_binding.attempt_id, *completed_ids, score_binding.attempt_id]
+            self.assertEqual(len(ids), len(set(ids)))
             self.assertIsNone(papers._load_work(path))
 
     async def test_installed_resolver_fails_closed(self):
