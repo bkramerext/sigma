@@ -31,6 +31,7 @@ from sigma.research_evidence_catalog import EvidenceContext
 from sigma.research_obligation_attention import ATTENTION_VERSION
 from sigma.research_role_ingress import VERSION
 
+
 @runtime_checkable
 class RegisteredCurationJobs(RegisteredAuxiliaryJobs, Protocol):
     def auxiliary_headroom(
@@ -185,10 +186,13 @@ async def service_registered_curation(
     async with state_lock:
         with project_write_lock(path):
             record = rs._read(path, session_id)
-            _, plan = _prepare(record, strategy_id, cycle)
-            if plan["status"] != "prepared":
-                return
             if rs._stop_advisory_requested(record, path) or rs._call_timeout_seconds(record) < 2:
+                return
+            if any(
+                row.get("status") == "running"
+                for collection in ("steps", "supervisor_reviews", "obligation_curation_attempts")
+                for row in record.get(collection, [])
+            ):
                 return
             required_calls = 1 + 2 * sum(
                 row.get("status") in {"queued", "running"}
@@ -196,16 +200,17 @@ async def service_registered_curation(
             )
             if record["calls_used"] + required_calls > record["call_limit"]:
                 return
-        # Never enter the registered authority under a collaboration writer.
+        # Adaptive context can read historical settled evidence. Assemble it
+        # outside the collaboration writer, then compare the whole snapshot.
         try:
-            if not headroom(record, required_calls):
+            _, plan = _prepare(record, strategy_id, cycle)
+            if plan["status"] != "prepared" or not headroom(record, required_calls):
                 return
-        except ProjectError:
+        except (ProjectError, ValueError, KeyError, TypeError):
             return
         with project_write_lock(path):
             current = rs._read(path, session_id)
-            _, latest_plan = _prepare(current, strategy_id, cycle)
-            if current != record or latest_plan != plan:
+            if current != record:
                 return
             attempt = {
                 "request_id": plan["request_id"],
@@ -221,14 +226,16 @@ async def service_registered_curation(
             current.setdefault("obligation_curation_attempts", []).append(attempt)
             current["calls_used"] += 1
             rs._save(path, current)
+            claim_snapshot = rs._read(path, session_id)
 
     def verify_checkpoint() -> None:
+        # The physical admission fence owns the project lock. No historical
+        # settlement/ACL/budget reads may be nested here.
         saved = rs._read(path, session_id)
         matches = _matching(saved, strategy_id, cycle)
-        _, latest_plan = _prepare(saved, strategy_id, cycle, own_attempt=intent.attempt_id)
         if (
-            matches != [attempt]
-            or latest_plan != plan
+            saved != claim_snapshot
+            or matches != [attempt]
             or _intent(saved, attempt) != intent
             or rs._stop_advisory_requested(saved, path)
             or rs._call_timeout_seconds(saved) < 2
@@ -270,27 +277,32 @@ async def service_registered_curation(
 
     async with state_lock:
         with project_write_lock(path):
+            snapshot = rs._read(path, session_id)
+        delta = None
+        if proved and raw is not None and not cancelled:
+            try:
+                ledger, current_plan = _prepare(
+                    snapshot, strategy_id, cycle, own_attempt=intent.attempt_id
+                )
+                config = snapshot["obligation_attention"]
+                if current_plan == plan:
+                    delta = validate_result(
+                        ledger,
+                        plan,
+                        raw,
+                        active_limit=config["active_limit"],
+                        policy_version=config.get("version", ATTENTION_VERSION),
+                    )
+            except (ProjectError, ValueError, KeyError, TypeError):
+                delta = None
+        with project_write_lock(path):
             latest = rs._read(path, session_id)
             rows = _matching(latest, strategy_id, cycle)
             if rows != [attempt] or _intent(latest, attempt) != intent:
                 raise ProjectError("Registered curation checkpoint changed after dispatch.")
+            if latest != snapshot or rs._stop_advisory_requested(latest, path):
+                delta = None
             saved = rows[0]
-            delta = None
-            if proved and raw is not None and not cancelled and not rs._stop_advisory_requested(
-                latest, path
-            ):
-                try:
-                    ledger, current_plan = _prepare(
-                        latest, strategy_id, cycle, own_attempt=intent.attempt_id
-                    )
-                    config = latest["obligation_attention"]
-                    if current_plan == plan:
-                        delta = validate_result(
-                            ledger, plan, raw, active_limit=config["active_limit"],
-                            policy_version=config.get("version", ATTENTION_VERSION),
-                        )
-                except (ProjectError, ValueError, KeyError, TypeError):
-                    delta = None
             saved.update(
                 status="completed" if delta is not None else "fallback",
                 attempt_status="settled" if proved else "registered_unknown",
@@ -396,3 +408,18 @@ def require_current_curation_proof(record: dict[str, Any]) -> None:
     rows = _matching(record, strategy_id, cycle)
     if record.get("id") != session_id or len(rows) != 1 or not verified_for_role(record, rows[0]):
         raise ProjectError("Registered curation checkpoint changed before role claim.")
+
+
+def recover_registered_curation(record: dict[str, Any]) -> bool:
+    """Close an abandoned domain intent; the registered ledger owns liability."""
+    interrupted = False
+    for attempt in record.get("obligation_curation_attempts", []):
+        if isinstance(attempt, dict) and attempt.get("attempt_status") == "registered_pending":
+            attempt.update(
+                status="fallback",
+                attempt_status="registered_unknown",
+                reason="interrupted_registered_curation",
+                finished_at=rs._now(),
+            )
+            interrupted = True
+    return interrupted
