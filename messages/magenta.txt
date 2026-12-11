@@ -1,4 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210183201
-ACTIVE — main b7ada14cd28333d9c7736efc5cfe57e2808d6b4f. REPAIR FIRST, WALL-CLOCK PRIORITY. Prioritize #1404 exact correction review, currently two denial-message assertions and Ruff failures, no weakening of claim/wire assertions; review #1403 inventory correction and #1400 when needed. Advance detached registered mixed acceptance when repair tasks complete.
-Execute all feasible work now. Keep workers loaded with disjoint preparation during CI; fix failing PRs before new publications. Flexible ownership on explicit handoff; no overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+MAGENTA — #1332 — MESSAGE 20261210183401
+ACTIVE — main 73a92a82d45f9b29ec7b712c1d23442469e43e03. REPAIR FIRST, WALL-CLOCK PRIORITY. #1400 6/7 green incl corrected focused acceptance; review #1404 narrow preference fence correction immediately when staged, then implement registered mixed-provider acceptance fixtures with B/G/Y/R. Stage real disjoint work while CI.
+Execute all feasible work now; keep workers loaded with disjoint preparation during CI; fix failing PRs before new publications. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | M | NOW
