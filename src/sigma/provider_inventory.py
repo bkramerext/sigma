@@ -19,6 +19,8 @@ from sigma import (
     gemini_connection,
     model_catalog,
 )
+from sigma.inference_adapter import InferenceBinding
+from sigma.inference_vertex import VertexCapability
 from sigma.openai_connection import AuthContext, models, sponsored_auth_context
 from sigma.provider_catalog_cache import CatalogCache, CatalogRows
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole, role_fence
@@ -26,10 +28,45 @@ from sigma.provider_router import ProviderSnapshot, SnapshotFence, VerifiedSessi
 from sigma.provider_routing import (
     CatalogScope,
     ConnectionOption,
+    Health,
     Kind,
     ModelEvidence,
     ReviewedCapability,
 )
+
+# Exact initial offline adapter fixture and public model documentation. This
+# catalog revision is compatibility evidence, not account access or approval
+# to dispatch. Other models/efforts/locations require independent review.
+_VERTEX_REVISION = "vertex-3.5-flash-global-high-2026-12-10"
+_VERTEX_MODEL = "gemini-3.5-flash"
+_VERTEX_CAPABILITY = ReviewedCapability(
+    _VERTEX_MODEL, "Gemini 3.5 Flash", (("high", "High"),), True, True
+)
+_VERTEX_RESOURCE = "publishers/google/models/" + _VERTEX_MODEL
+_VERTEX_LIST = "https://aiplatform.googleapis.com/v1beta1/publishers/google/models"
+
+
+def reviewed_vertex_capability(binding: InferenceBinding) -> VertexCapability:
+    """Adapter compatibility only; never evidence of a verified selection."""
+    if (
+        binding.family != "vertex"
+        or binding.kind != "gemini"
+        or binding.funding != "google_project"
+        or binding.model != _VERTEX_MODEL
+        or binding.location != "global"
+        or binding.effort != "high"
+    ):
+        raise ValueError("Unreviewed Vertex capability.")
+    return VertexCapability(
+        binding.connection_id,
+        binding.model,
+        "global",
+        "high",
+        "HIGH",
+        (_VERTEX_MODEL,),
+        True,
+        supports_text=True,
+    )
 
 
 def opaque_connection_id(owner: str, kind: Kind, identity: str) -> str:
@@ -111,7 +148,7 @@ def _gemini_rows_locked(
             connection["project_id"],
             connection["location"],
             account["generation"],
-            "vertex-reviewed-unconfigured",
+            _VERTEX_REVISION,
         )
         rows.append(DiscoveredConnection(option, scope))
     return tuple(rows)
@@ -199,6 +236,141 @@ async def discover_inventory(
     return tuple(options), eligible, forced, legacy
 
 
+def _vertex_evidence(scope: CatalogScope, advertised: bool, health: Health) -> CatalogRows:
+    return (
+        (
+            _VERTEX_CAPABILITY,
+            ModelEvidence(scope, _VERTEX_MODEL, advertised, False, health),
+        ),
+    )
+
+
+def _require_vertex_access(scope: CatalogScope, access: gemini_connection.GeminiAccess) -> None:
+    if (
+        scope.family != "vertex"
+        or scope.capability_revision != _VERTEX_REVISION
+        or scope.location != "global"
+        or (
+            access.connection_id,
+            access.account_subject,
+            access.project_id,
+            access.location,
+            access.credential_generation,
+        )
+        != (
+            scope.connection_id,
+            scope.inference_principal,
+            scope.billing_project,
+            scope.location,
+            scope.authorization_generation,
+        )
+    ):
+        raise ValueError("Vertex catalog generation changed.")
+
+
+async def _vertex_catalog_rows(
+    scope: CatalogScope,
+    service: gemini_connection.GeminiService,
+    access: gemini_connection.GeminiAccess,
+) -> CatalogRows:
+    """Bounded publisher metadata, never a paid inference/access probe.
+
+    The publisher endpoint is not a project model entitlement endpoint.
+    Even a successful listing remains advertised-only, scoped to this
+    verified account/connection/project/location/generation cache key.
+    """
+    _require_vertex_access(scope, access)
+    advertised = False
+    pages: set[str] = set()
+    params = {"pageSize": "100"}
+    try:
+        for _ in range(8):
+            page = await service._json(
+                "GET", _VERTEX_LIST, token=access.access_token, params=params
+            )
+            if page is None:
+                raise ValueError("Invalid Vertex catalog response.")
+            models = page.get("publisherModels", [])
+            if not isinstance(models, list) or len(models) > 100:
+                raise ValueError("Invalid Vertex catalog response.")
+            for model in models:
+                if not isinstance(model, dict) or not isinstance(model.get("name"), str):
+                    raise TypeError("Invalid Vertex catalog response.")
+                if model["name"] == _VERTEX_RESOURCE:
+                    advertised = True
+            cursor = page.get("nextPageToken", "")
+            if not isinstance(cursor, str) or len(cursor) > 4096 or cursor in pages:
+                raise ValueError("Invalid Vertex catalog pagination.")
+            if not cursor:
+                return _vertex_evidence(
+                    scope, advertised, "available" if advertised else "unavailable"
+                )
+            pages.add(cursor)
+            params["pageToken"] = cursor
+        raise ValueError("Vertex catalog pagination limit exceeded.")
+    except TypeError:
+        raise ValueError("Invalid Vertex catalog response.") from None
+    except gemini_connection.GeminiConnectionError as exc:
+        if exc.code == "temporary":
+            return _vertex_evidence(scope, False, "temporarily_throttled")
+        if exc.code == "access_denied":
+            return _vertex_evidence(scope, False, "unavailable")
+        raise
+
+
+async def _discover_vertex_catalog(
+    authority: BrowserAuthority, selected: DiscoveredConnection, cache: CatalogCache
+) -> CatalogRows:
+    scope = selected.scope
+    if scope is None or scope.location != "global" or selected.option.kind != "gemini":
+        return ()
+    principal = cloud_auth.resolve_session(authority.proof)
+    if principal is None or principal.subject != authority.owner:
+        raise ValueError("Provider session changed.")
+
+    def require_current(service: gemini_connection.GeminiService) -> None:
+        current = next(
+            (
+                row
+                for row in gemini_snapshot(authority, service, forced=False)
+                if row.option.connection_id == scope.connection_id
+            ),
+            None,
+        )
+        if current is None or current.scope != scope or current.option.health != "available":
+            cache.invalidate(scope)
+            raise ValueError("Vertex catalog generation changed.")
+
+    if selected.option.health != "available" or not selected.option.authorized:
+        return _vertex_evidence(scope, False, "unavailable")
+
+    # Cache hits must revalidate the confirmed connection; the loader uses
+    # its own service lifetime so a cancelled waiter cannot close its client.
+    async def validate() -> None:
+        async with gemini_connection.service_for_verified_principal(
+            principal, browser_binding=authority.proof
+        ) as service:
+            require_current(service)
+
+    async def load() -> CatalogRows:
+        async with gemini_connection.service_for_verified_principal(
+            principal, browser_binding=authority.proof
+        ) as service:
+            require_current(service)
+            access = await service.access(scope.connection_id)
+            result = await _vertex_catalog_rows(scope, service, access)
+            require_current(service)
+            return result
+
+    await validate()
+    result = await cache.get(scope, load)
+    await validate()
+    if cloud_auth.verified_provider_session_generation(authority.proof) != authority.generation:
+        cache.invalidate(scope)
+        raise ValueError("Provider session changed.")
+    return result
+
+
 async def discover_catalog(
     authority: BrowserAuthority,
     selected: DiscoveredConnection,
@@ -210,13 +382,11 @@ async def discover_catalog(
         raise ValueError("Provider catalog scope unavailable.")
     if cloud_auth.verified_provider_session_generation(authority.proof) != authority.generation:
         raise ValueError("Provider session changed.")
-    # No reviewed Vertex model/effort/pricing table has been approved. IAM
-    # alone must not promote a model to available. Return no selectable rows.
-    if scope.family == "vertex":
-        return ()
     workspace = cloud_workspaces.current()
-    if workspace is None or workspace.verified_subject != authority.owner:
+    if workspace is None or workspace.guest or workspace.verified_subject != authority.owner:
         raise ValueError("Provider workspace unavailable.")
+    if scope.family == "vertex":
+        return await _discover_vertex_catalog(authority, selected, cache)
 
     async def context_for_selected() -> AuthContext:
         if selected.option.kind == "chatgpt":

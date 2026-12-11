@@ -16864,6 +16864,21 @@ async def _automatic_score_binding(
     return str(selected[0]["identity"] if selected else initial_auth["identity"])
 
 
+@contextmanager
+def _automatic_score_execution_scope(
+    path: str, project_id: str, paper_id: str, pdf_sha256: str
+) -> Iterator[None]:
+    run_id = _paper_run_id.get()
+    if run_id is None or not paper_inference.has_admitted_route():
+        yield
+        return
+    identity = paper_inference.PaperAutomaticScoreIdentity(
+        project_id, path, run_id, paper_id, pdf_sha256
+    )
+    with paper_inference.automatic_score_scope(identity):
+        yield
+
+
 async def _generate_impl(
     path: str,
     expected_binding: str | None = None,
@@ -17598,14 +17613,17 @@ async def _generate_impl(
                         score_binding = await _automatic_score_binding(
                             view.project.id, path, initial_auth
                         )
-                        return await paper_scores.score_paper(
-                            path,
-                            paper_id,
-                            score_binding,
-                            view.project.id,
-                            origin="automatic",
-                            on_phase=report_score_phase,
-                        )
+                        with _automatic_score_execution_scope(
+                            path, view.project.id, paper_id, durable_record["pdf_sha256"]
+                        ):
+                            return await paper_scores.score_paper(
+                                path,
+                                paper_id,
+                                score_binding,
+                                view.project.id,
+                                origin="automatic",
+                                on_phase=report_score_phase,
+                            )
 
                     if work:
                         await _optional_paper_stage(path, work, "scoring", score)

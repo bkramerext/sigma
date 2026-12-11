@@ -14,7 +14,15 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Literal
 
-from sigma import cloud_auth, cloud_research, cloud_workspaces, project_collaboration, projects
+from sigma import (
+    cloud_auth,
+    cloud_research,
+    cloud_workspaces,
+    paper_inference,
+    papers,
+    project_collaboration,
+    projects,
+)
 from sigma.provider_lifecycle import BrowserAuthority
 
 
@@ -22,6 +30,7 @@ from sigma.provider_lifecycle import BrowserAuthority
 class ExecutionIdentity:
     kind: Literal["session", "paper", "proposal", "score", "eli5"]
     run_id: str
+    published_score: paper_inference.PaperAutomaticScoreIdentity | None = None
 
 
 def _workspace(browser: BrowserAuthority) -> cloud_workspaces.Workspace:
@@ -93,16 +102,47 @@ def project_admission_fence(
                         reservation is None
                         or (reservation["runner_hash"] or reservation["creator_hash"])
                         != workspace.subject_hash
-                        or reservation["status"] != "reserved"
                         or (
-                            reservation["artifact_id"] is not None
+                            execution.published_score is None
                             and (
-                                execution.kind != "session"
-                                or reservation["artifact_id"] != execution.run_id
+                                reservation["status"] != "reserved"
+                                or (
+                                    reservation["artifact_id"] is not None
+                                    and (
+                                        execution.kind != "session"
+                                        or reservation["artifact_id"] != execution.run_id
+                                    )
+                                )
+                            )
+                        )
+                        or (
+                            execution.published_score is not None
+                            and (
+                                execution.kind != "paper"
+                                or reservation["status"] != "complete"
+                                or reservation["artifact_id"] != execution.published_score.paper_id
                             )
                         )
                     ):
                         raise projects.ProjectError("Project execution reservation is unavailable.")
+                published = execution.published_score
+                if published is not None:
+                    if (
+                        execution.kind != "paper"
+                        or paper_inference.current_automatic_score() != published
+                        or (published.project_id, published.path, published.run_id)
+                        != (project_id, project_path, execution.run_id)
+                    ):
+                        raise projects.ProjectError("Published scoring execution changed.")
+                    artifact = papers._read_one(str(path), published.paper_id)
+                    if (
+                        artifact.get("project_id") != project_id
+                        or artifact.get("pdf_sha256") != published.pdf_sha256
+                        or artifact.get("score") is not None
+                        or not papers._valid_pdf_file(str(path), artifact)
+                    ):
+                        raise projects.ProjectError("Published scoring artifact changed.")
+                    papers.reject_skipped_automatic_score(str(path))
                 lease = db.execute(
                     "SELECT token,email,activity,expires_at FROM shared_leases WHERE path=?",
                     (str(path),),

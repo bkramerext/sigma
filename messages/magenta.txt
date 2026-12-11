@@ -1,3 +1,4 @@
-MAGENTA — #1332/#1341 — MESSAGE 20261210183601
-ACTIVE — main 0a47ccc9af1dd1bb7f45530581a14cae49b3a1e5. #1400 MERGED 0a47ccc9 all seven green. Immediately advance registered mixed-provider acceptance, own disjoint test implementation; support Y #1404 exact correction review first and R/B/G pending closure reviews. Existing #1400 verifies sponsored research only, not mixed provider or production activation. Prepare actual registered paper/research continuation and rejection evidence with Y/C/B/G/R. Keep fully loaded, prioritize failing PR repairs; no duplicate review or overlapping edits. No live calls, activation, deployment or self-merge.
+MAGENTA — #1332 — MESSAGE 20261210201501
+ACTIVE — main 747096033f130725b75638c8d50200ead05e1aaf. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Review #1411 dacd5d5c strict proposal cancellation immediately (blocks #1410); then #1412 caf635a9 entitlement and count evidence exact scope/replay/expiry/wire binding. Continue actual mixed-provider acceptance after reviews. No duplicate reviews.
+Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | M | NOW

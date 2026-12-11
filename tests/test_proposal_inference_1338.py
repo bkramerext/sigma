@@ -22,6 +22,110 @@ from sigma.projects import ProjectError, create_strategy, initialize_project, in
 
 
 class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_registered_cancellation_is_project_and_owner_scoped(self):
+        with TemporaryDirectory() as directory:
+            first = initialize_project(
+                Path(directory) / "first.sigma", "First project", "Find an approach"
+            )
+            second = initialize_project(
+                Path(directory) / "second.sigma", "Second project", "Find another approach"
+            )
+            request_id = str(uuid4())
+            first_entered = asyncio.Event()
+            second_entered = asyncio.Event()
+
+            async def unexpected_route() -> proposals.AdmittedProposalRoute:
+                raise AssertionError("Cancelled lifecycle unexpectedly resumed")
+
+            @asynccontextmanager
+            async def lifecycle(
+                path, _project, _operation, _owner
+            ) -> AsyncIterator[proposals.AdmittedProposalRoute]:
+                entered = first_entered if path == first.path else second_entered
+                entered.set()
+                await asyncio.Event().wait()
+                yield await unexpected_route()
+
+            first_task = asyncio.create_task(
+                proposals.run_admitted_strategy_inference(
+                    first.path, first.project.id, request_id, lifecycle
+                )
+            )
+            second_task = None
+            try:
+                await asyncio.wait_for(first_entered.wait(), timeout=5)
+                missing = await proposals.cancel_admitted_inference(
+                    second.path, second.project.id, request_id
+                )
+                self.assertEqual(missing, {"status": "not_found"})
+                self.assertFalse(first_task.done())
+                self.assertNotIn(proposals._request_key(request_id), proposals._cancelled_requests)
+                second_task = asyncio.create_task(
+                    proposals.run_admitted_strategy_inference(
+                        second.path, second.project.id, request_id, lifecycle
+                    )
+                )
+                await asyncio.wait_for(second_entered.wait(), timeout=5)
+                with self.assertRaisesRegex(ProjectError, "already being processed"):
+                    await proposals.run_admitted_strategy_inference(
+                        first.path, first.project.id, request_id, lifecycle
+                    )
+                stopped = await proposals.cancel_admitted_inference(
+                    second.path, second.project.id, request_id
+                )
+                self.assertEqual(stopped["status"], "cancelled")
+                with self.assertRaises(asyncio.CancelledError):
+                    await second_task
+                self.assertFalse(first_task.done())
+                self.assertEqual(
+                    proposals.inference_status(first.path, first.project.id, request_id)["status"],
+                    "reserved",
+                )
+                await proposals.cancel_admitted_inference(first.path, first.project.id, request_id)
+                with self.assertRaises(asyncio.CancelledError):
+                    await first_task
+            finally:
+                tasks = [first_task] if second_task is None else [first_task, second_task]
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def test_registered_cancellation_never_adopts_legacy_request(self):
+        with TemporaryDirectory() as directory:
+            view = initialize_project(
+                Path(directory) / "project.sigma", "Inference project", "Find an approach"
+            )
+            request_id = str(uuid4())
+            task = asyncio.create_task(asyncio.Event().wait())
+            proposals.register_request(request_id, task)
+            try:
+                missing = await proposals.cancel_admitted_inference(
+                    view.path, view.project.id, request_id
+                )
+                self.assertEqual(missing, {"status": "not_found"})
+                self.assertFalse(task.done())
+                proposals.begin_inference(
+                    view.path, view.project.id, request_id, "legacy-account", "api_key"
+                )
+                with self.assertRaisesRegex(ProjectError, "cancellation identity changed"):
+                    await proposals.cancel_admitted_inference(
+                        view.path, view.project.id, request_id
+                    )
+                self.assertFalse(task.done())
+                self.assertEqual(
+                    proposals.inference_status(view.path, view.project.id, request_id)["status"],
+                    "reserved",
+                )
+                legacy = await proposals.cancel_inference(view.path, view.project.id, request_id)
+                self.assertEqual(legacy["status"], "cancelled")
+                self.assertTrue(task.cancelled())
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                proposals.unregister_request(request_id, task)
+
     async def test_logical_mutation_lifecycle_skips_terminal_replay(self):
         with TemporaryDirectory() as directory:
             view = initialize_project(
@@ -121,6 +225,70 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(inspect_project(path).project.strategies), 1)
             authority.before_dispatch.assert_awaited_once()
             authority.finish.assert_awaited_once()
+
+    async def test_logical_mutation_in_progress_and_uncertain_skip_lifecycle(self):
+        with TemporaryDirectory() as directory:
+            view = initialize_project(
+                Path(directory) / "project.sigma", "Inference project", "Find an approach"
+            )
+            path = view.path
+            request_id = str(uuid4())
+            entered = asyncio.Event()
+
+            async def unexpected_route() -> proposals.AdmittedProposalRoute:
+                raise AssertionError("Blocked lifecycle unexpectedly resumed")
+
+            @asynccontextmanager
+            async def lifecycle(
+                _path, _project, _operation, _owner
+            ) -> AsyncIterator[proposals.AdmittedProposalRoute]:
+                entered.set()
+                await asyncio.Event().wait()
+                yield await unexpected_route()
+
+            def forbidden(*_args):
+                raise AssertionError("Replay opened another provider lifecycle")
+
+            task = asyncio.create_task(
+                proposals.run_admitted_strategy_inference(
+                    path, view.project.id, request_id, lifecycle
+                )
+            )
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5)
+                with self.assertRaisesRegex(ProjectError, "already being processed"):
+                    await proposals.run_admitted_strategy_inference(
+                        path, view.project.id, request_id, forbidden
+                    )
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+            uncertain_id = str(uuid4())
+            _, reserved = proposals.begin_admitted_inference(path, view.project.id, uncertain_id)
+            binding = InferenceBinding(
+                "owner",
+                view.project.id,
+                uncertain_id,
+                str(uuid4()),
+                "connection",
+                "openai",
+                "api_key",
+                "api_key",
+                "principal",
+                None,
+                None,
+                "generation",
+                "gpt-6.1-sol",
+                "low",
+            )
+            proposals._mark_admitted_dispatched(path, uncertain_id, reserved["owner"], binding)
+            proposals.fail_inference(path, uncertain_id, reserved["owner"], uncertain=True)
+            with self.assertRaisesRegex(ProjectError, "already have reached"):
+                await proposals.run_admitted_strategy_inference(
+                    path, view.project.id, uncertain_id, forbidden
+                )
+            self.assertFalse(inspect_project(path).project.strategies)
 
     async def test_logical_mutation_stop_during_lifecycle_never_dispatches(self):
         with TemporaryDirectory() as directory:
@@ -755,6 +923,75 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(action, "return")
             self.assertEqual(record["status"], "cancelled")
             self.assertFalse(inspect_project(path).project.strategies)
+
+    async def test_logical_mutation_recovers_candidate_without_lifecycle(self):
+        with TemporaryDirectory() as directory:
+            view = initialize_project(
+                Path(directory) / "project.sigma", "Inference project", "Find an approach"
+            )
+            path = view.path
+            request_id = str(uuid4())
+            _, reserved = proposals.begin_admitted_inference(path, view.project.id, request_id)
+            owner = reserved["owner"]
+            binding = InferenceBinding(
+                "owner",
+                view.project.id,
+                request_id,
+                str(uuid4()),
+                "connection",
+                "openai",
+                "api_key",
+                "api_key",
+                "principal",
+                None,
+                None,
+                "generation",
+                "gpt-6.1-sol",
+                "low",
+            )
+            candidate = {
+                "title": "Test a construction",
+                "summary": "Check a specific construction.",
+                "approach": "Construct an example and compare its boundary conditions.",
+            }
+            proposals._mark_admitted_dispatched(path, request_id, owner, binding)
+            _, context = proposals.suggestion_context_for(path, view)
+            project = view.project
+            proposals.record_inference_candidate(
+                path,
+                request_id,
+                owner,
+                candidate,
+                binding.model,
+                hashlib.sha256(context.encode()).hexdigest(),
+                (),
+                (
+                    project.id,
+                    project.title,
+                    project.problem,
+                    project.investigation_type,
+                    project.ai_model,
+                    project.reasoning_effort,
+                    project.difficulty.value if project.difficulty else None,
+                    project.show_advanced_outcome_details,
+                ),
+                provider=binding.family,
+                provider_effort=binding.effort,
+            )
+
+            def forbidden(*_args):
+                raise AssertionError("Recovery opened another provider lifecycle")
+
+            result = await proposals.run_admitted_strategy_inference(
+                path, project.id, request_id, forbidden
+            )
+            self.assertEqual(result["inference_status"], "completed")
+            self.assertEqual(result["strategy"]["provenance"]["provider"], "openai")
+            replay = await proposals.run_admitted_strategy_inference(
+                path, project.id, request_id, forbidden
+            )
+            self.assertEqual(replay["strategy"]["id"], result["strategy"]["id"])
+            self.assertEqual(len(inspect_project(path).project.strategies), 1)
 
     async def test_cancel_after_candidate_checkpoint_blocks_recovery_commit(self):
         with TemporaryDirectory() as directory:

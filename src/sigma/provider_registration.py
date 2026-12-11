@@ -178,7 +178,10 @@ class ProviderRegistration:
         budget: ExecutionBudget,
         continue_paper: bool = False,
     ):
-        execution = ExecutionIdentity("paper", run_id)
+        published = paper_inference.current_automatic_score()
+        if published is not None and not continue_paper:
+            raise projects.ProjectError("Published scoring requires funded continuation.")
+        execution = ExecutionIdentity("paper", run_id, published)
         locator = execution_locator(browser, project_path)
         with project_admission_fence(browser, project_id, project_path, execution, locator):
             job = start_auxiliary(
@@ -300,6 +303,11 @@ class ProviderRegistration:
         async def resolve(candidate_id: str | None, candidate_path: str | None, schema: str):
             if candidate_id != project_id or candidate_path != project_path or not schema:
                 raise projects.ProjectError("Paper execution binding changed.")
+            published = paper_inference.current_automatic_score()
+            if published is not None and (
+                schema != "sigma_paper_score_v4" or auxiliary_job is None
+            ):
+                raise projects.ProjectError("Published run permits only its registered score.")
             route = await resolver.route(
                 AttemptRequest(
                     project_id,
@@ -310,7 +318,7 @@ class ProviderRegistration:
                     budget.token_limit,
                     budget.cost_limit,
                     budget.cost_scope,
-                    ExecutionIdentity("paper", run_id),
+                    ExecutionIdentity("paper", run_id, published),
                 ),
                 auxiliary_job=auxiliary_job,
             )

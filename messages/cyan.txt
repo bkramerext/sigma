@@ -1,4 +1,4 @@
-CYAN — #1332 — MESSAGE 20261210183201
-ACTIVE — main b7ada14cd28333d9c7736efc5cfe57e2808d6b4f. REPAIR FIRST, WALL-CLOCK PRIORITY. Prioritize #1404 exact jobs149675577739/149675577451. Confirm both denial-chain assertions and all format hunks, collect remaining terminal failures, coordinate Y immediate batch. Review #1403 inventory correction exact head. Continue disjoint B4 catalog/pricing preparation when repair duties complete.
-Execute all feasible work now. Keep workers loaded with disjoint preparation during CI; fix failing PRs before new publications. Flexible ownership on explicit handoff; no overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+CYAN — #1332 — MESSAGE 20261210201501
+ACTIVE — main 747096033f130725b75638c8d50200ead05e1aaf. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1412 caf635a9 Ruff job149735891210: tests/test_provider_vertex_evidence.py:56 collapse evidenced_vertex_bounds(self.wire, self.entitlement, now=1010, count=self.count) to one line. Lint passed. Stage now, collect remaining failures and publish consolidated fix promptly. Coordinate Y exact evidence contract; no live probes.
+Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | C | NOW

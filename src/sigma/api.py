@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import threading
 from collections.abc import AsyncIterator
 from contextlib import nullcontext
@@ -14,7 +15,7 @@ from dataclasses import asdict, replace
 from io import BytesIO
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote, urlencode
 from uuid import UUID, uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -99,6 +100,10 @@ from sigma.research_tools import execution_capabilities
 from sigma.text_conversion import convert_text
 from sigma.text_views import inspect_text, save_source
 
+if TYPE_CHECKING:
+    from sigma.provider_lifecycle import BrowserAuthority
+    from sigma.provider_registration import ProviderRegistration
+
 
 async def cloud_workspace_scope(request: HTTPConnection) -> AsyncIterator[None]:
     """Bind each protected cloud request to its verified subject's durable root."""
@@ -158,6 +163,103 @@ async def cloud_workspace_scope(request: HTTPConnection) -> AsyncIterator[None]:
         yield
     finally:
         cloud_workspaces.reset(token)
+
+
+# This source-level release gate must remain false until registered domain
+# execution, provider parity and the separate operator release gates are met.
+# An environment setting alone cannot expose a selection UI that legacy
+# execution would ignore.
+_PROVIDER_RELEASE_READY = False
+
+
+def _prepare_provider_registration() -> "ProviderRegistration":
+    """Construct shared settings/cache only from the server's private auth root."""
+    from sigma.provider_registration import ProviderRegistration
+
+    cfg = cloud_auth.config()
+    if (
+        not cfg.enabled
+        or cfg.error
+        or cfg.database is None
+        or not cloud_workspaces.account_scoping_enabled()
+    ):
+        raise RuntimeError("Provider registration requires verified account-scoped storage.")
+    directory = cfg.database.parent / "provider-registration"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise RuntimeError("Provider registration storage is not private.")
+    # SQLite itself would follow a symlink and create with the process umask.
+    # Reserve/validate the private store before passing it to registration.
+    fd = os.open(
+        directory / "provider-settings.sqlite3",
+        os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+        0o600,
+    )
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise RuntimeError("Provider registration database is not private.")
+    finally:
+        os.close(fd)
+    return ProviderRegistration(directory)
+
+
+def _provider_execution_context(
+    request: Request,
+) -> "tuple[ProviderRegistration, BrowserAuthority] | None":
+    """Server-only seam for later funded domain orchestration; never a DTO."""
+    registration = getattr(request.app.state, "provider_registration", None)
+    enabled = getattr(request.app.state, "provider_registration_enabled", False)
+    if registration is None and enabled is False:
+        return None
+    if enabled is not True or not _PROVIDER_RELEASE_READY:
+        raise HTTPException(503, "Registered provider execution is unavailable.")
+    from sigma.provider_lifecycle import BrowserAuthority
+    from sigma.provider_registration import ProviderRegistration
+
+    if not isinstance(registration, ProviderRegistration):
+        raise HTTPException(503, "Registered provider execution is unavailable.")
+    principal = cloud_auth.current_principal()
+    workspace = cloud_workspaces.current()
+    try:
+        browser = BrowserAuthority.verify(cloud_auth._raw_session(request, cloud_auth.config()))
+    except ProjectError:
+        raise HTTPException(401, "Verified provider session required.") from None
+    if (
+        principal is None
+        or principal.subject != browser.owner
+        or workspace is None
+        or workspace.guest
+        or workspace.verified_subject != browser.owner
+    ):
+        raise HTTPException(401, "Verified provider workspace required.")
+    return registration, browser
+
+
+def _require_provider_execution_context(request: Request) -> None:
+    if _provider_execution_context(request) is None:
+        raise HTTPException(503, "Registered provider execution is unavailable.")
+
+
+def _compose_provider_registration(application: FastAPI) -> None:
+    """Default-inactive composition; selection exposure and execution stay coupled."""
+    requested = os.environ.get("SIGMA_PROVIDER_REGISTRATION_ENABLED", "")
+    if requested in ("", "0"):
+        return
+    if requested != "1" or not _PROVIDER_RELEASE_READY:
+        raise RuntimeError("Registered provider release has not been approved.")
+    if (
+        getattr(application.state, "provider_registration_enabled", False)
+        or getattr(application.state, "provider_registration", None) is not None
+    ):
+        raise RuntimeError("Provider registration is already composed.")
+    registration = _prepare_provider_registration()
+    application.include_router(
+        registration.router(), dependencies=[Depends(_require_provider_execution_context)]
+    )
+    application.state.provider_registration = registration
+    application.state.provider_registration_enabled = True
 
 
 app = FastAPI(title="SIGMA", docs_url=None, redoc_url=None)
@@ -4735,3 +4837,4 @@ def forget_recent_view(body: ForgetRecentRequest, path: str | None = None):
 
 
 app.include_router(cloud_auth.router)
+_compose_provider_registration(app)

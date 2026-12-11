@@ -50,6 +50,16 @@ _gate = threading.Lock()
 _receipt_key = secrets.token_bytes(32)
 _active_requests: dict[tuple[str, str], asyncio.Task] = {}
 _cancelled_requests: dict[tuple[str, str], float] = {}
+# Admitted logical requests are not legacy Generate requests. Their durable
+# reservation owner and canonical project are part of task identity.
+_admitted_requests: dict[tuple[str, str, str, str, str], asyncio.Task] = {}
+
+
+def _admitted_task_key(
+    path: str, project_id: str, request_id: str, owner: str
+) -> tuple[str, str, str, str, str]:
+    workspace, operation = _request_key(request_id)
+    return (workspace, str(project_path(path)), project_id, operation, owner)
 
 
 def _request_key(request_id: str) -> tuple[str, str]:
@@ -236,6 +246,14 @@ def begin_inference(
         record = ledger["requests"].get(key)
         recovered_strategy = _strategy_for_request(path, request_id)
         if recovered_strategy is not None:
+            if mode == _ADMITTED_MODE and (
+                not isinstance(record, dict)
+                or record.get("mode") != _ADMITTED_MODE
+                or record.get("binding") != _ADMITTED_MODE
+                or record.get("project_id") != project_id
+                or record.get("request_id") != request_id
+            ):
+                raise ProjectError("Admitted inference recovery identity is unavailable.")
             record = record or {
                 "project_id": project_id,
                 "binding": binding,
@@ -258,7 +276,24 @@ def begin_inference(
             status = record.get("status")
             if status in {"completed", "no_strategy", "cancelled"}:
                 return "return", record
-            if status == "reserved" and _request_key(request_id) not in _active_requests:
+            if status == "reserved":
+                if mode == _ADMITTED_MODE:
+                    owner = record.get("owner")
+                    if (
+                        not isinstance(owner, str)
+                        or not owner
+                        or record.get("request_id") != request_id
+                    ):
+                        raise ProjectError("Admitted inference reservation identity is invalid.")
+                    active = (
+                        _admitted_task_key(path, project_id, request_id, owner)
+                        in _admitted_requests
+                    )
+                else:
+                    active = _request_key(request_id) in _active_requests
+            else:
+                active = False
+            if status == "reserved" and not active:
                 # A crash before dispatch is safe to resume: dispatch is durably
                 # marked before opening the provider request.
                 record["owner"] = secrets.token_hex(16)
@@ -449,9 +484,20 @@ def inference_status(path: str, project_id: str, request_id: str) -> dict[str, A
         }
 
 
+async def cancel_admitted_inference(path: str, project_id: str, request_id: str) -> dict[str, Any]:
+    """Cancel only an existing exact admitted logical request, never legacy Generate."""
+    return await _cancel_inference(path, project_id, request_id, admitted_only=True)
+
+
 async def cancel_inference(path: str, project_id: str, request_id: str) -> dict[str, Any]:
+    return await _cancel_inference(path, project_id, request_id, admitted_only=False)
+
+
+async def _cancel_inference(
+    path: str, project_id: str, request_id: str, *, admitted_only: bool
+) -> dict[str, Any]:
     key = _inference_key(request_id)
-    task = _active_requests.get(_request_key(request_id))
+    task = None
     with project_write_lock(path, advance_revision=False):
         view = inspect_project(path)
         if view.project.id != project_id:
@@ -459,8 +505,27 @@ async def cancel_inference(path: str, project_id: str, request_id: str) -> dict[
         _, ledger = _inference_ledger_locked(path)
         record = ledger["requests"].get(key)
         if not isinstance(record, dict):
+            if admitted_only:
+                # No tombstone or task lookup for a missing admitted record.
+                return {"status": "not_found"}
             status = "not_found"
         else:
+            admitted = record.get("mode") == _ADMITTED_MODE
+            if admitted_only or admitted:
+                if (
+                    not admitted
+                    or record.get("binding") != _ADMITTED_MODE
+                    or record.get("project_id") != project_id
+                    or record.get("request_id") != request_id
+                    or not isinstance(record.get("owner"), str)
+                    or not record["owner"]
+                ):
+                    raise ProjectError("Admitted inference cancellation identity changed.")
+                task = _admitted_requests.get(
+                    _admitted_task_key(path, project_id, request_id, record["owner"])
+                )
+            else:
+                task = _active_requests.get(_request_key(request_id))
             status = record.get("status")
             if status == "reserved":
                 record["status"] = "cancelled"
@@ -1224,13 +1289,11 @@ async def run_admitted_strategy_inference(
                 admitted_route=route,
             )
 
+    task_key = _admitted_task_key(path, project_id, request_id, owner)
+    if task_key in _admitted_requests:
+        raise ProjectError("Duplicate admitted inference request identifier")
     task = asyncio.create_task(execute())
-    try:
-        register_request(request_id, task)
-    except BaseException:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        raise
+    _admitted_requests[task_key] = task
     try:
         memory_guard.track_task(task)
         return await task
@@ -1256,7 +1319,8 @@ async def run_admitted_strategy_inference(
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-        unregister_request(request_id, task)
+        if _admitted_requests.get(task_key) is task:
+            _admitted_requests.pop(task_key, None)
 
 
 async def generate_proposal(

@@ -1,8 +1,10 @@
 """B3 actual paper-stage dispatch over offline B1 adapters."""
 
+import asyncio
 import json
 import tempfile
 import unittest
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -652,13 +654,74 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(ids), len(set(ids)))
             self.assertIsNone(papers._load_work(path))
 
-            # A new auxiliary operation selects a different provider; its
-            # accepted explanation belongs to the immutable PDF, not its author.
+            # The real registration factory will supply these lifecycles.
+            # Exercise the task-owned domain seam with offline adapter wire.
+            caller = asyncio.current_task()
+            operations = []
+            closed = []
+            manual_binding = replace(score_binding, attempt_id="manual-score-final")
+            manual_authority = AsyncMock()
+
+            @asynccontextmanager
+            async def manual_lifecycle(identity):
+                nonlocal manual_binding
+                self.assertIsNot(asyncio.current_task(), caller)
+                self.assertEqual(identity.kind, "score")
+                self.assertEqual(identity.paper_id, result["paper_id"])
+                self.assertEqual(identity.pdf_sha256, record["pdf_sha256"])
+                self.assertEqual(identity.project_id, project_id)
+                paper_inference.require_auxiliary_intent(identity)
+                operations.append(identity.operation_id)
+                manual_binding = replace(manual_binding, operation_id=identity.operation_id)
+                manual_authority.resolve.return_value = CredentialLease(
+                    manual_binding,
+                    {"mode": "api_key", "status": "connected", "token": "fixture-manual-score-key"},
+                )
+
+                async def resolve(_project, _path, _schema):
+                    return paper_inference.PaperRoute(
+                        manual_binding,
+                        manual_authority,
+                        openai_transport=httpx.MockTransport(score_transport),
+                    )
+
+                try:
+                    yield resolve
+                finally:
+                    closed.append(identity.operation_id)
+
+            selected = score_binding
+            manual = paper_inference.PaperAuxiliaryAdmission(selection, manual_lifecycle)
+            with (
+                patch.object(paper_scores, "_context", return_value={"pdf": "fixture"}),
+                patch("sigma.papers.login_activity.require_execution_access"),
+                mock_pdf_inspection(),
+            ):
+                rescored = await paper_scores.score_paper(
+                    path,
+                    result["paper_id"],
+                    selected.connection_id,
+                    project_id,
+                    force=True,
+                    auxiliary=manual,
+                )
+                reused = await paper_scores.score_paper(
+                    path, result["paper_id"], selected.connection_id, project_id, auxiliary=manual
+                )
+            self.assertEqual(rescored, reused)
+            self.assertEqual(
+                rescored["provider_attempt"],
+                paper_inference.PaperAttempt.from_binding(manual_binding).metadata(),
+            )
+            saved_score_attempt = paper_scores._read_attempt(path, result["paper_id"])
+            assert saved_score_attempt is not None
+            self.assertEqual(saved_score_attempt["attempt_id"], operations[0])
+            manual_authority.before_dispatch.assert_awaited_once()
+            manual_authority.finish.assert_awaited_once()
+
+            # A distinct operation owns ELI5, rather than the generation or score job.
             explain_binding = replace(new_binding, attempt_id="explain-final")
             explain_authority = AsyncMock()
-            explain_authority.resolve.return_value = CredentialLease(
-                explain_binding, {"access_token": "fixture-explanation-secret"}
-            )
             markdown = (
                 "## The question\nWhat does the saved evidence establish?\n\n"
                 "## What the research found\nThe saved record contains an objective.\n\n"
@@ -700,19 +763,48 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                     vertex_transport=httpx2.MockTransport(explain_transport),
                 )
 
+            @asynccontextmanager
+            async def explain_lifecycle(identity):
+                nonlocal explain_binding
+                self.assertIsNot(asyncio.current_task(), caller)
+                self.assertEqual(identity.kind, "eli5")
+                self.assertEqual(identity.paper_id, result["paper_id"])
+                self.assertEqual(identity.pdf_sha256, record["pdf_sha256"])
+                paper_inference.require_auxiliary_intent(identity)
+                operations.append(identity.operation_id)
+                explain_binding = replace(explain_binding, operation_id=identity.operation_id)
+                explain_authority.resolve.return_value = CredentialLease(
+                    explain_binding, {"access_token": "fixture-explanation-secret"}
+                )
+                try:
+                    yield explain_route
+                finally:
+                    closed.append(identity.operation_id)
+
             selected = explain_binding
+            auxiliary = paper_inference.PaperAuxiliaryAdmission(selection, explain_lifecycle)
             with (
-                paper_inference.use_selection(selection),
-                paper_inference.use_route(explain_route),
                 patch("sigma.openai_connection.auth_context", side_effect=AssertionError),
                 patch("sigma.papers.login_activity.require_execution_access"),
             ):
                 first = await paper_eli5.explain(
-                    path, result["paper_id"], explain_binding.connection_id, project_id
+                    path,
+                    result["paper_id"],
+                    explain_binding.connection_id,
+                    project_id,
+                    auxiliary=auxiliary,
                 )
                 second = await paper_eli5.explain(
-                    path, result["paper_id"], explain_binding.connection_id, project_id
+                    path,
+                    result["paper_id"],
+                    explain_binding.connection_id,
+                    project_id,
+                    auxiliary=auxiliary,
                 )
+            self.assertEqual(len(operations), 2)
+            self.assertEqual(len(set(operations)), 2)
+            self.assertEqual(closed, operations)
+            self.assertNotIn(manual_binding.attempt_id, ids)
             self.assertEqual((first, second), (markdown, markdown))
             explain_authority.before_dispatch.assert_awaited_once()
             explain_authority.finish.assert_awaited_once()
