@@ -1,0 +1,67 @@
+name: Registered mixed-provider research acceptance
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/registered-mixed-research.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/registered-mixed-research.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: registered-mixed-research-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  research-ledger:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require landed integration prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f src/sigma/paper_inference.py
+          test -f src/sigma/provider_admission.py
+          test -f tests/test_provider_admission_1340.py
+          echo "## Landed-source integration prerequisites present" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install locked dependencies
+        run: SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
+      - name: Execute signed-in mixed-provider research offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+            PATH="$PATH" HOME="$HOME" CI=true SIGMA_CLOUD_AUTH_ENABLED=false \
+            SIGMA_REFERENCE_COMPILATION_ENABLED=false \
+            "$PWD/.venv/bin/python" tests/test_registered_mixed_research_http_1341.py
+          echo "## Signed-in mixed-provider fixture executed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Record remaining integration gaps
+        if: always()
+        run: |
+          echo "## NOT CERTIFIED: live provider access or production release" >> "$GITHUB_STEP_SUMMARY"
