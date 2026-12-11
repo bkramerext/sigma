@@ -163,9 +163,11 @@ async def run_admitted_portfolio(
 
 async def claim_funded_execution(path: str, session_id: str) -> bool:
     """Only the actual OS-lock-owning worker may enter the funded queue."""
+    from sigma import project_collaboration
+
     while True:
         async with rs._session_state_lock(session_id), rs._manager_lock:
-            with rs._project_manager_lock(path), project_write_lock(path):
+            with rs._project_manager_lock(path), project_write_lock(path, advance_revision=False):
                 record = rs._read(path, session_id)
                 execution = require_admitted_session(record, path)
                 if record["status"] in TERMINAL:
@@ -176,6 +178,7 @@ async def claim_funded_execution(path: str, session_id: str) -> bool:
                     raise ProjectError("Funded research requires a clean queued checkpoint.")
                 if rs._pause_for_stop_advisory(record, path):
                     rs._save(path, record)
+                    project_collaboration.advance_checkpoint_revision(path)
                     return False
                 if rs._call_timeout_seconds(record) <= 0:
                     record.update(
@@ -188,6 +191,7 @@ async def claim_funded_execution(path: str, session_id: str) -> bool:
                         if branch["status"] == "queued":
                             branch.update(status="paused", current_action="Paused")
                     rs._save(path, record)
+                    project_collaboration.advance_checkpoint_revision(path)
                     return False
                 limit = rs.get_limits(path)["max_concurrent_sessions"]
                 if execution.lifecycle.prepare_and_claim(path, record, limit):
@@ -198,6 +202,7 @@ async def claim_funded_execution(path: str, session_id: str) -> bool:
                         updated_at=rs._now(),
                     )
                     rs._save(path, record)
+                    project_collaboration.advance_checkpoint_revision(path)
                     return True
         await asyncio.sleep(0.5)
 
@@ -218,7 +223,7 @@ def finish_funded_execution(path: str, session_id: str) -> None:
         return
     # No await: a cancelled worker must still release its OS lock. The
     # project lock serializes the read with Stop/Pause in other processes.
-    with project_write_lock(path):
+    with project_write_lock(path, advance_revision=False):
         record = rs._read(path, session_id)
         execution.lifecycle.finish(path, record)
 

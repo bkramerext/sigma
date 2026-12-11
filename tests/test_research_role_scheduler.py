@@ -351,6 +351,97 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lifecycle.finish.call_args.args[1]["status"], "stopped")
         resolver.assert_not_awaited()
 
+    async def test_shared_funded_deferrals_do_not_advance_project_revision(self):
+        from sigma import cloud_auth, cloud_workspaces
+        from sigma import project_collaboration as shared
+        from sigma.projects import inspect_project
+
+        path, session_id = await self._start_fixture()
+        root = Path(path).parent
+        principal = cloud_auth.Principal(
+            subject="fixture-shared-owner", email="owner@example.org", role="member"
+        )
+        workspace = cloud_workspaces.Workspace(
+            workspace_id="owner-workspace",
+            subject_hash="owner-hash",
+            path=root,
+            email=principal.email,
+            verified_subject=principal.subject,
+        )
+        lifecycle = Mock(spec=scheduler.FundedLifecycle)
+        two_deferrals = asyncio.Event()
+        resolved = asyncio.Event()
+        hold = asyncio.Event()
+        observed = []
+
+        def revision():
+            with shared._db() as db:
+                return db.execute(
+                    "SELECT revision FROM shared_projects WHERE path=?", (path,)
+                ).fetchone()[0]
+
+        def claim(candidate_path, record, project_limit):
+            self.assertEqual(candidate_path, path)
+            self.assertEqual(record["status"], "queued")
+            self.assertGreaterEqual(project_limit, 1)
+            transaction = shared._current_write_transaction()
+            assert transaction is not None
+            observed.append(
+                transaction[1].execute(
+                    "SELECT revision FROM shared_projects WHERE path=?", (path,)
+                ).fetchone()[0]
+            )
+            if len(observed) == 2:
+                two_deferrals.set()
+            return len(observed) == 3
+
+        async def resolve(_identity):
+            resolved.set()
+            await hold.wait()
+            raise AssertionError("Stopped worker must not dispatch")
+
+        lifecycle.prepare_and_claim.side_effect = claim
+        with (
+            patch.object(cloud_workspaces, "storage_root", return_value=root),
+            patch.object(cloud_workspaces, "current", return_value=workspace),
+            patch.object(cloud_auth, "current_principal", return_value=principal),
+            patch.object(rs.cloud_research, "billing_enabled", return_value=True),
+        ):
+            shared.register_owner(inspect_project(path))
+            with shared._db() as db:
+                db.execute(
+                    "INSERT INTO shared_collaborators(path,email) VALUES (?,?)",
+                    (path, "collaborator@example.org"),
+                )
+            lease = shared.acquire_lease(path, "Research session")
+            self.assertIsNotNone(lease)
+            with shared.bind_lease(path, lease):
+                initial = revision()
+                worker = asyncio.create_task(
+                    scheduler.run_admitted_portfolio(
+                        path, session_id, resolve, lifecycle=lifecycle
+                    )
+                )
+                try:
+                    await asyncio.wait_for(two_deferrals.wait(), timeout=10)
+                    self.assertEqual(revision(), initial)
+                    self.assertEqual(observed, [initial, initial])
+                    await asyncio.wait_for(resolved.wait(), timeout=10)
+                    self.assertEqual(observed, [initial, initial, initial])
+                    running_revision = revision()
+                    self.assertGreater(running_revision, initial)
+                    await rs.control_session(path, session_id, "stop")
+                    with self.assertRaises(asyncio.CancelledError):
+                        await worker
+                    self.assertEqual(rs._read(path, session_id)["status"], "stopped")
+                    self.assertGreater(revision(), running_revision)
+                    lifecycle.finish.assert_called_once()
+                finally:
+                    if not worker.done():
+                        worker.cancel()
+                        await asyncio.gather(worker, return_exceptions=True)
+            shared.release_lease(path, lease)
+
     async def test_saved_intent_denies_stop_at_durable_claim_boundary(self):
         path, session_id = await self._start_fixture()
         authority = AsyncMock()
