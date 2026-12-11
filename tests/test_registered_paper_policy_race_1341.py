@@ -64,6 +64,13 @@ class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
             application.state.provider_registration_enabled = True
             application.middleware("http")(cloud_auth.middleware)
             budget = helper.execution_budget()
+            explanation = (
+                "## The question\\nWhat does the saved evidence establish?\\n\\n"
+                "## What the research found\\nThe saved record contains an objective.\\n\\n"
+                "## What's cool about it\\nThe paper preserves its source.\\n\\n"
+                "## What we still don't know\\nNo formal proof was established.\\n\\n"
+                "*AI-generated explanation, not an independent check of the research.*"
+            )
             sends = []
             policy_calls = []
             armed = "paper"
@@ -116,6 +123,8 @@ class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
                     return '{"corrections":[]}'
                 if stage == "sigma_paper_score_v4":
                     return project_judgment().model_dump_json()
+                if stage == "sigma_paper_eli5_v2":
+                    return json.dumps({"markdown": explanation})
                 raise AssertionError(stage)
 
             async def generate(*args, **kwargs):
@@ -174,7 +183,6 @@ class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
                     cookies={"sigma_session": fixture.raw},
                     headers={"Origin": "http://localhost:9999"},
                 ) as client:
-
                     async def select(connection):
                         inventory = await client.get(prefix)
                         self.assertEqual(inventory.status_code, 200, inventory.text)
@@ -205,6 +213,21 @@ class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
                                     and row["availability"] == "available"
                                 )
                                 await select(alternate)
+                                # Select a genuinely reviewed alternate, not an
+                                # unavailable connection with no saved preference.
+                                catalog = await client.get(f"{prefix}/{alternate}/models")
+                                self.assertEqual(catalog.status_code, 200, catalog.text)
+                                preference = await client.put(
+                                    f"{prefix}/{alternate}/preferences",
+                                    json={
+                                        "operation_id": str(uuid4()),
+                                        "expected_revision": catalog.json()["revision"],
+                                        "model_id": "gpt-6.1-sol",
+                                        "thinking_id": "high",
+                                    },
+                                )
+                                self.assertEqual(preference.status_code, 200, preference.text)
+                                self.assertEqual(preference.json()["status"], "applied")
                         return selected_budget
 
                     application.state.registered_execution_budget_policy = policy
@@ -296,6 +319,36 @@ class RegisteredPaperPolicyRace(unittest.IsolatedAsyncioTestCase):
                         armed = None
                         clock.return_value = fixture.observation_time
                         await select(fixture.connection)
+
+                    score = await client.post(f"{url}/{paper_id}/score", json=payload)
+                    eli5 = await client.post(f"{url}/{paper_id}/eli5", json=payload)
+                    self.assertEqual(score.status_code, 200, score.text)
+                    self.assertEqual(eli5.status_code, 200, eli5.text)
+                    self.assertEqual(eli5.json()["markdown"], explanation)
+                    self.assertEqual(
+                        sends, before_sends + ["sigma_paper_score_v4", "sigma_paper_eli5_v2"]
+                    )
+                    with cloud_research._transaction() as db:
+                        rows = db.execute(
+                            "SELECT a.kind,a.operation_id,a.job_id,p.attempt_id,p.state,p.funding,"
+                            "p.observed_input,p.observed_output,j.status,r.input_tokens,r.output_tokens "
+                            "FROM admitted_auxiliary_jobs_v1 a "
+                            "JOIN provider_attempts_v1 p ON p.job_id=a.job_id "
+                            "JOIN jobs j ON j.session_id=a.job_id "
+                            "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
+                            "AND r.digest=p.receipt_digest WHERE a.project_id=?",
+                            (project_id,),
+                        ).fetchall()
+                        self.assertEqual(len(rows), len(sends))
+                        self.assertEqual(len({row[2] for row in rows}), 3)
+                        helper.assert_provider_rows(rows, fixture, db)
+                    before_replay = (ledger(), list(sends), list(policy_calls))
+                    del application.state.registered_execution_budget_policy
+                    cached_score = await client.post(f"{url}/{paper_id}/score", json=payload)
+                    cached_eli5 = await client.post(f"{url}/{paper_id}/eli5", json=payload)
+                    self.assertEqual(cached_score.json(), score.json())
+                    self.assertEqual(cached_eli5.json(), eli5.json())
+                    self.assertEqual((ledger(), sends, policy_calls), before_replay)
         finally:
             try:
                 await helper.cleanup_fixture(fixture)
