@@ -363,7 +363,7 @@ async def completed(
     content_type = response.headers.get("content-type", "")
     ct_main = content_type.split(";")[0].strip().lower()
     if ct_main not in {"", "text/event-stream"}:
-        raise ValueError(f"plan_stream:content_type({content_type!r})")
+        raise ValueError("plan_stream:unexpected_content_type")
     decoder = codecs.getincrementaldecoder("utf-8")("strict")
     buffer = ""
     byte_count = 0
@@ -413,11 +413,12 @@ async def completed(
                 trailing_event = json.loads(trailing_data)
             except (TypeError, ValueError):
                 trailing_event = None
-            if isinstance(trailing_event, dict) and trailing_event.get("type") in {
-                "response.completed",
-                "response.failed",
-                "response.incomplete",
-            }:
+            if (
+                not return_incomplete
+                and isinstance(trailing_event, dict)
+                and trailing_event.get("type")
+                in {"response.completed", "response.failed", "response.incomplete"}
+            ):
                 buffer += "\n\n"
         else:
             byte_count += len(chunk)
@@ -465,7 +466,7 @@ async def completed(
                 or isinstance(seq, bool)
                 or seq <= sequence
             ):
-                raise ValueError(f"plan_stream:seq(kind={kind},seq={seq},expected>{sequence})")
+                raise ValueError("plan_stream:invalid_sequence")
             sequence = seq
             # Metadata only. Never inspect or persist the provider's raw content.
             if on_event_observed is not None:
@@ -478,7 +479,7 @@ async def completed(
                 )
             declared = [line[6:].strip() for line in block.split("\n") if line.startswith("event:")]
             if declared and declared != [kind]:
-                raise ValueError(f"plan_stream:declared_event({declared}!=[{kind}])")
+                raise ValueError("plan_stream:declared_event_mismatch")
             if terminal is not None:
                 if kind in {"response.completed", "response.failed", "response.incomplete"}:
                     raise ValueError(f"plan_stream:conflicting_terminal_event({kind})")
@@ -492,7 +493,7 @@ async def completed(
                     ):
                         raise ValueError("plan_stream:invalid_trailing_usage")
                     continue
-                raise ValueError(f"plan_stream:unexpected_trailing_event({kind})")
+                raise ValueError("plan_stream:unexpected_trailing_event")
             if kind == "error":
                 # Responses SSE errors wrap the provider error in an `error`
                 # event envelope. Normalize it to the JSON error shape used
@@ -517,7 +518,7 @@ async def completed(
                     raise ValueError("plan_stream:created_id")
                 response_id = event["response"]["id"]
             elif response_id is None:
-                raise ValueError(f"plan_stream:no_id_before_{kind}")
+                raise ValueError("plan_stream:missing_created_event")
             if kind in {"response.completed", "response.failed", "response.incomplete"}:
                 raw = event.get("response")
                 if not isinstance(raw, dict) or raw.get("id") != response_id:
