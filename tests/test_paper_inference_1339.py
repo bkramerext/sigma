@@ -1039,6 +1039,282 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed_count, count)
         forbidden.assert_not_awaited()
 
+    async def test_native_editorial_rewind_resume_and_standalone_revision(self):
+        from papers_part1 import draft, mock_pdf_inspection
+
+        from sigma import paper_manuscript_revision as manuscript
+        from sigma import paper_rewind, prose_policy, standalone_paper_revision
+        from sigma.projects import initialize_project
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "editorial.sigma")
+            project_id = initialize_project(
+                path, "Editorial assessment", "Inspect saved evidence"
+            ).project.id
+            authored = draft(f"project:{project_id}")
+            heading = "Where the evidence speaks"
+            body = "The complete snapshot was retained."
+            authored.sections[0].heading = heading
+            authored.sections[0].paragraphs = [body, body]
+            calls = []
+            receipts = {}
+            authorities = []
+
+            def review_response(data):
+                path_a = manuscript.reading_text(data["path_a"])
+                path_b = manuscript.reading_text(data["path_b"])
+                is_b = path_a.count(body) == 2
+                before, after = (path_a, path_b) if is_b else (path_b, path_a)
+                self.assertEqual(before.count(body), 2)
+                self.assertEqual(after.count(body), 1)
+                review = manuscript.ManuscriptReview(
+                    fidelity=True,
+                    material_losses=[],
+                    quality=manuscript.Quality(
+                        comprehension="same",
+                        progression="same",
+                        economy="better",
+                        naturalness="better",
+                        persuasive_force="same",
+                    ),
+                    categories=[
+                        manuscript.Category(
+                            category=category,
+                            preference="better" if category == "clever_heading" else "same",
+                            before=[heading] if category == "clever_heading" else [],
+                            after=[],
+                            introduced=[],
+                            unique_a=[heading] if category == "clever_heading" else [],
+                            reason="The concrete heading describes the evidence.",
+                        )
+                        for category in prose_policy.ANTIPATTERNS
+                    ],
+                    identity_control="same",
+                    control_1="preserved" if is_b else "material_loss",
+                    control_2="material_loss" if is_b else "preserved",
+                    takeaway_a=body,
+                    takeaway_b=body,
+                    usefulness_a="adequate",
+                    usefulness_b="adequate",
+                    reason="The candidate retains the finding and removes duplication.",
+                )
+                return manuscript.orient_review(review, is_b)
+
+            async def selection(candidate_id, candidate_path):
+                self.assertEqual((candidate_id, candidate_path), (project_id, path))
+                return paper_inference.PaperSelection(
+                    project_id, OPENAI.connection_id, OPENAI.family, OPENAI.model, OPENAI.effort
+                )
+
+            async def route(candidate_id, candidate_path, stage):
+                self.assertEqual((candidate_id, candidate_path), (project_id, path))
+                self.assertIn(
+                    stage,
+                    {
+                        "sigma_research_paper",
+                        "sigma_editorial_manuscriptedits",
+                        "sigma_editorial_manuscriptreview",
+                        "sigma_tex_proofread_patches",
+                    },
+                )
+                binding = replace(
+                    VERTEX if stage == "sigma_editorial_manuscriptedits" else OPENAI,
+                    project=project_id,
+                    attempt_id=f"editorial-{len(calls) + 1}",
+                )
+                calls.append(stage)
+                authority = AsyncMock()
+                authorities.append(authority)
+                receipts[binding.attempt_id] = paper_inference.PaperAttempt.from_binding(
+                    binding
+                ).metadata()
+                if binding.family == "vertex":
+                    authority.resolve.return_value = CredentialLease(
+                        binding, {"access_token": "fixture-native-editorial-secret"}
+                    )
+
+                    async def vertex(request):
+                        self.assertIn(heading, request.content.decode())
+                        result = manuscript.ManuscriptEdits(
+                            edits=[
+                                manuscript.Block(
+                                    id="section:1", heading="Evidence reviewed", paragraphs=[body]
+                                )
+                            ]
+                        )
+                        return httpx2.Response(
+                            200,
+                            json={
+                                "responseId": binding.attempt_id,
+                                "modelVersion": binding.model,
+                                "candidates": [
+                                    {
+                                        "content": {
+                                            "role": "model",
+                                            "parts": [{"text": result.model_dump_json()}],
+                                        },
+                                        "finishReason": "STOP",
+                                    }
+                                ],
+                                "usageMetadata": {
+                                    "promptTokenCount": 100,
+                                    "candidatesTokenCount": 20,
+                                    "totalTokenCount": 120,
+                                },
+                            },
+                        )
+
+                    return paper_inference.PaperRoute(
+                        binding, authority, CAPABILITY, vertex_transport=httpx2.MockTransport(vertex)
+                    )
+                authority.resolve.return_value = CredentialLease(
+                    binding,
+                    {
+                        "mode": "api_key",
+                        "status": "connected",
+                        "token": "fixture-native-editorial-openai-secret",
+                    },
+                )
+
+                async def transport(request):
+                    payload = json.loads(request.content)
+                    self.assertEqual(payload["text"]["format"]["name"], stage)
+                    if stage == "sigma_research_paper":
+                        answer = authored.model_dump_json()
+                    elif stage == "sigma_editorial_manuscriptreview":
+                        answer = review_response(json.loads(payload["input"])).model_dump_json()
+                    else:
+                        answer = '{"corrections":[]}'
+                    return httpx.Response(
+                        200,
+                        json={
+                            "model": binding.model,
+                            "status": "completed",
+                            "output": [
+                                {
+                                    "type": "message",
+                                    "content": [{"type": "output_text", "text": answer}],
+                                }
+                            ],
+                            "usage": {"input_tokens": 100, "output_tokens": 50},
+                        },
+                    )
+
+                return paper_inference.PaperRoute(
+                    binding, authority, openai_transport=httpx.MockTransport(transport)
+                )
+
+            async def generate(attention, progress=None):
+                return await papers.generate(
+                    path,
+                    OPENAI.connection_id,
+                    project_id,
+                    automatically_score_paper=False,
+                    editorial_attention=attention,
+                    progress=progress,
+                )
+
+            def editorial_receipts(value):
+                attempts = [
+                    attempt
+                    for phase in value["editorial_completed_attempts"].values()
+                    for attempt in phase.values()
+                ]
+                self.assertEqual(len(attempts), 2)
+                self.assertEqual({a["provider"] for a in attempts}, {"openai", "vertex"})
+                self.assertEqual(len({a["attempt_id"] for a in attempts}), 2)
+                for attempt in attempts:
+                    self.assertEqual(attempt, receipts[attempt["attempt_id"]])
+                return attempts
+
+            async def interrupt_after_editorial(event):
+                if event["stage"] == "validation":
+                    raise ProjectError("fixture interruption after accepted editorial")
+
+            with (
+                paper_inference.use_selection(selection),
+                paper_inference.use_route(route),
+                patch("sigma.papers.auth_context", side_effect=AssertionError("legacy auth")),
+                patch("sigma.papers.configuration", side_effect=AssertionError("legacy config")),
+                patch.object(
+                    standalone_paper_revision,
+                    "auth_context",
+                    side_effect=AssertionError("legacy standalone auth"),
+                ),
+                patch("sigma.papers.login_activity.require_execution_access"),
+                patch.object(
+                    papers.paper_writing_sources,
+                    "select",
+                    new=AsyncMock(return_value=([], "unavailable")),
+                ),
+                patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
+                mock_pdf_inspection(),
+            ):
+                baseline = await generate("none")
+                paper_id = baseline["paper_id"]
+                archived = papers.get_paper(path, paper_id)
+                self.assertEqual(archived["draft"]["sections"][0]["paragraphs"], [body, body])
+                before_revision = len(calls)
+                review_path, code = await standalone_paper_revision.revise_file(
+                    path,
+                    archived["paper_version"],
+                    "local",
+                    str(Path(directory) / "revision"),
+                )
+                metadata = json.loads((review_path.parent / "metadata.json").read_text())
+                self.assertEqual(code, 0, metadata)
+                self.assertEqual(metadata["status"], "revised")
+                self.assertEqual(
+                    calls[before_revision:],
+                    ["sigma_editorial_manuscriptedits", "sigma_editorial_manuscriptreview"],
+                )
+                standalone_attempts = editorial_receipts(metadata)
+                self.assertEqual(papers.get_paper(path, paper_id), archived)
+
+                preflight = await paper_inference.selected_preflight(project_id, path)
+                assert preflight is not None
+                account, config = preflight
+                await paper_rewind.create(
+                    path,
+                    paper_id,
+                    project_id,
+                    archived["pdf_sha256"],
+                    "editorial_revision",
+                    auth=account,
+                    config=config,
+                    editorial_attention="local",
+                )
+                before_rewind = len(calls)
+                with self.assertRaisesRegex(ProjectError, "fixture interruption"):
+                    await generate("local", interrupt_after_editorial)
+                self.assertEqual(
+                    calls[before_rewind:],
+                    ["sigma_editorial_manuscriptedits", "sigma_editorial_manuscriptreview"],
+                )
+                saved = papers._load_work(path)
+                assert saved is not None
+                accepted = papers._accepted_editorial_attempts(saved)
+                before_resume = len(calls)
+                result = await generate("local")
+                self.assertTrue(calls[before_resume:])
+                self.assertEqual(set(calls[before_resume:]), {"sigma_tex_proofread_patches"})
+                revised = papers.get_paper(path, result["paper_id"])
+                self.assertEqual(revised["draft"]["sections"][0]["heading"], "Evidence reviewed")
+                self.assertEqual(revised["draft"]["sections"][0]["paragraphs"], [body])
+                self.assertEqual(revised["draft"]["claims"], archived["draft"]["claims"])
+                self.assertEqual(revised["generation"]["editorial_completed_attempts"], accepted)
+                rewind_attempts = editorial_receipts(revised["generation"])
+                self.assertFalse(
+                    {a["attempt_id"] for a in standalone_attempts}
+                    & {a["attempt_id"] for a in rewind_attempts}
+                )
+                self.assertEqual(papers.get_paper(path, paper_id), archived)
+                self.assertEqual(calls.count("sigma_research_paper"), 1)
+                self.assertIsNone(papers._load_work(path))
+                for authority in authorities:
+                    authority.before_dispatch.assert_awaited_once()
+                    authority.finish.assert_awaited_once()
+
     async def test_projectless_standalone_rejects_project_admission_before_auth(self):
         from sigma import standalone_paper_score
 
