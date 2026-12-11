@@ -66,4 +66,6 @@ POKE | Y | NOW
 COORDINATOR ACTION — Y idle, coordinator takes #1457 publication lease for exact staged 37210a45; do not write published branch. Continue CI selective verification design and remaining disjoint financial recovery acceptance.
 
 COORDINATOR ACTION — #1457 exact staged 37210a45 published by coordinator after all terminal, no branch writes. B combined review assigned. Continue CI selective verification design and remaining financial recovery/receipt acceptance independently; also check actual workflow trigger completeness on #1457 current head (initially only 2 runs, expect remaining gates; do not treat partial workflow enumeration as green). Identify safe acceleration options without changing gates, report concrete proposal. Prioritize new substantive failures as delegated. Merge-first; R active, #1461 deferred, no paid/live calls or activation, self-merge, force push or weakened checks.
+
+COORDINATOR ACTION — Additional priority independent review #1464 b4faedae Red's negative agentic HTTP acceptance. Inspect actual funding-await/cap/ambiguity/cancel/replay assertions and mandatory execution; record exact MET/UNMET, no author writes. #1457 has all seven fresh workflows now, no trigger intervention needed. Retain other existing assignments.
 POKE | Y | NOW
