@@ -482,6 +482,70 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
             legacy_start.assert_not_called()
             legacy_control.assert_not_called()
 
+    async def test_registered_strategy_http_replay_and_lazy_funding(self):
+        application = FastAPI()
+        application.router.routes.extend(api.app.router.routes)
+        browser = BrowserAuthority("owner", "generation", "synthetic-proof")
+        registration = Mock(spec=ProviderRegistration)
+        budget = ExecutionBudget(3, 1000, Decimal(1), "metered", Limits(5, 1000, 1000, 100))
+        selection = research_role_scheduler.AdmittedSelection("connection", "model", "low")
+        policy = AsyncMock(return_value=budget)
+        key = str(uuid4())
+        payload = {
+            "path": "project.sigma",
+            "expected_project_id": "project",
+            "expected_binding": "connection",
+            "expected_mode": "api_key",
+            "request_id": key,
+        }
+        route = object()
+
+        @asynccontextmanager
+        async def funded(path, project_id, operation, owner):
+            self.assertEqual(
+                (path, project_id, operation, owner), ("project.sigma", "project", key, "owner")
+            )
+            yield route
+
+        registration.proposal_lifecycle.return_value = funded
+
+        async def run(path, project_id, request_id, lifecycle):
+            async with lifecycle(path, project_id, request_id, "owner") as admitted:
+                self.assertIs(admitted, route)
+
+        with (
+            patch.object(api, "_provider_execution_context", return_value=(registration, browser)),
+            patch.object(api, "_registered_research_selection", return_value=selection) as select,
+            patch.object(api, "require_cloud_inference_binding") as legacy_binding,
+            patch.object(api, "auth_context") as legacy_auth,
+            patch.object(api, "generate_proposal") as legacy_generate,
+            patch.object(proposals, "run_admitted_strategy_inference", return_value={}) as admitted,
+            patch.object(proposals, "inference_status", return_value={"status": "completed"}),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=application), base_url="http://test"
+            ) as client:
+                url = "/api/projects/strategy-inference"
+                response = await client.post(url, json=payload)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["inference_status"], "completed")
+                select.assert_not_called()
+                registration.proposal_lifecycle.assert_not_called()
+                admitted.side_effect = run
+                application.state.registered_execution_budget_policy = policy
+                response = await client.post(url, json=payload)
+                self.assertEqual(response.status_code, 200, response.text)
+                policy.assert_awaited_once_with(
+                    browser, "project", "project.sigma", "proposal", key
+                )
+                registration.proposal_lifecycle.assert_called_once_with(browser, budget)
+                del application.state.registered_execution_budget_policy
+                response = await client.post(url, json=payload)
+                self.assertEqual(response.status_code, 503)
+            legacy_binding.assert_not_called()
+            legacy_auth.assert_not_called()
+            legacy_generate.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
