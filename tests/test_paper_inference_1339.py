@@ -516,6 +516,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             old_route = paper_inference.PaperRoute(
                 old_binding, old_authority, openai_transport=httpx.MockTransport(old_transport)
             )
+
             async def score_transport(_request):
                 return httpx.Response(
                     200,
