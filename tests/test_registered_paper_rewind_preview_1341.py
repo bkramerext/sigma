@@ -229,7 +229,7 @@ class RegisteredPaperRewindPreview(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(seeded.json()["stage"], "validation")
                     with papers.paper_run_scope(rewind_id):
                         work = read_as_owner(papers._load_work, path)
-                    self.assertIsNotNone(work)
+                    assert work is not None
                     self.assertEqual(work["model"], "gemini-3.5-flash")
                     self.assertEqual(work["reasoning_effort"], "high")
                     self.assertEqual(work["rewind_origin"]["paper_id"], paper_id)
