@@ -24,7 +24,7 @@ from sigma.provider_inventory import (
     supported_dispatch_kinds,
 )
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole, GeminiAttemptAuthority
-from sigma.provider_openai_authority import OpenAIAttemptAuthority
+from sigma.provider_openai_authority import OpenAIAttemptAuthority, competing_personal_store
 from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
 from sigma.provider_pricing import reviewed_openai_bounds
 from sigma.provider_project_fence import (
@@ -177,12 +177,6 @@ class RouteResolver:
                 or saved.revision != selected.selection_revision
             ):
                 raise projects.ProjectError("Saved provider selection changed.")
-            if (
-                self.personal_source is not None
-                and saved.requested is None
-                and selected.kind != "chatgpt"
-            ):
-                raise projects.ProjectError("Explicit provider required for this Auto route.")
         if selected.kind == "chatgpt" and (
             self.personal_source is None
             or not self.personal_source.verifies_scope(
@@ -236,6 +230,16 @@ class RouteResolver:
         if saved.revision != selection.selection_revision:
             raise projects.ProjectError("Saved provider selection changed.")
         auto = saved.requested is None and self.vertex_scope_verifier is not None
+        personal_source = self.personal_source
+        personal_competition = None
+        if (
+            saved.requested is None
+            and personal_source is not None
+            and binding.kind != "chatgpt"
+        ):
+            def personal_competition():
+                return competing_personal_store(self.browser, personal_source)
+
         execution = request.execution
         if execution.kind == "session" and (
             execution.run_id != request.operation_id or execution.run_id != request.job_id
@@ -312,12 +316,8 @@ class RouteResolver:
                 raise projects.ProjectError("Vertex project entitlement expired or changed.")
 
             def authorized(saved: SavedSelection) -> bool:
-                if self.personal_source is not None:
-                    # Personal is highest priority. Its actual credential and
-                    # exact cap are checked under the same claim fence. Until
-                    # lower routes hold the competing Personal store lock,
-                    # never approve their Auto dispatch with this source.
-                    return binding.kind == "chatgpt" and self.personal_source.verifies_scope(
+                if binding.kind == "chatgpt":
+                    return personal_source is not None and personal_source.verifies_scope(
                         selection.scope, request.project_id, binding.model, binding.effort
                     )
                 if not auto:
@@ -362,6 +362,7 @@ class RouteResolver:
                 entitlement_source=self.vertex_source,
                 project_fence=project_fence,
                 selection_fence=selection_fence,
+                personal_competition=personal_competition,
             )
         else:
             authority = OpenAIAttemptAuthority(
@@ -371,6 +372,7 @@ class RouteResolver:
                 selection_fence=selection_fence,
                 require_competing_vertex_vault=auto and binding.kind != "chatgpt",
                 personal_bound_verifier=self.personal_source,
+                personal_competition=personal_competition,
             )
         return AdmittedRoute(binding, authority)
 
