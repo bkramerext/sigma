@@ -80,3 +80,6 @@ POKE | R | NOW
 
 COORDINATOR ACTION — 20261211202001 — Main b5e6f68a39add6b5820a14128125522699ec4a4c; #1468/#1469/#1472 merged. #1468 merged. Own registered context optimization evidence projection validation and legacy audit parity in existing interfaces; validate stored proof subobject against actual projection/config/digests, prevent unsupported savings claims (no measured upstream token savings), preserve portable history and provider switches. No new UI; coordinate G if existing UI needs correction. Publish only concrete missing parity, then assist M on disjoint HTTP fixture seam. C active on #1473, no redundant poke. No live/paid calls, activation, self-merge, deployment or weakened gates. Merge-first. Report exact SHA or concrete blocker.
 POKE | R | NOW
+
+COORDINATOR ACTION — 20261211202501 — Main ed872def4e80abff77800a5a71fdb8fa683514f4. #1468 merged. Proceed immediately on prior directive for existing context optimization evidence validation/audit parity; no new UI or unmeasured token-savings claims. Publish disjoint PR for demonstrated missing parity, or document exact source/test evidence of closure. Coordinate M on adaptive HTTP acceptance without duplicating fixture. B/G/M/Y are active; do not modify their branches. No deployment, self-merge, force push or weakened checks. Merge-first. Report published SHA or concrete blocker.
+POKE | R | NOW
