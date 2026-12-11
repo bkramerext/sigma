@@ -1,4 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210203101
-ACTIVE — main e01901c22fc283b2441b223e2cd24b620084ce4a. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Review #1414 corrected orphan history batch on publication, #1410 a95a449 authentic workspace fixture and #1415 e7a3b6d3 clean pre-wire recovery now; #1413 already reviewed. Continue actual registered mixed-provider acceptance using merged #1412 interface.
+MAGENTA — #1332 — MESSAGE 20261210203801
+ACTIVE — main b5e4993aaaf7906b27b201167d15ff7a72fd44ef. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1417 fails Ruff format-only job149743695225: tests/saved_role_checkpoint_1341.py four hunks at 1273,1340,1422,1434 (parenthesized asserts, split JSON dictionary, single-line ExecutionBudget). Stage exact hunks, batch further terminal diagnostics. C independent review of #1417 (do not self-review). Continue other acceptance while CI.
 Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | M | NOW
