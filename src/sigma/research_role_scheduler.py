@@ -18,6 +18,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from sigma import chat, session_supervisor
+from sigma import research_admitted_evidence as admitted_evidence
 from sigma import research_role_ingress as ingress
 from sigma import research_sessions as rs
 from sigma.inference_adapter import (
@@ -1332,6 +1333,10 @@ async def _admitted_role_with_capacity(
                     "reported" if result.usage_status == "measured" else "unavailable"
                 ),
             )
+            if result.context_evidence is not None:
+                saved[admitted_evidence.FIELD] = result.context_evidence
+                if admitted_evidence.accepted_evidence(saved) is None:
+                    raise ProjectError("Accepted research evidence does not match the receipt.")
             if result.usage_status == "measured":
                 saved["token_usage"] = {
                     "input_tokens": result.usage.input_tokens,

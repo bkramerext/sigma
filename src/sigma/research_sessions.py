@@ -6202,6 +6202,11 @@ def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str,
                 )
             ):
                 raise ProjectError("Admitted paired dispatch checkpoint cannot change")
+            if "admitted_context_evidence" in step and any(
+                current.get(field) != step.get(field)
+                for field in ("admitted_context_evidence", "inference_observation", "provenance")
+            ):
+                raise ProjectError("Accepted admitted context evidence cannot change")
     for field in (
         "iteration_policy_version",
         "iteration_policy_config",

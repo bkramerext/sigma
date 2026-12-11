@@ -808,7 +808,20 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                         row for row in record["steps"] if row["id"] == checkpoint[f"{role}_step_id"]
                     )
                     self.assertEqual(step["iteration_dispatch"]["action_cycle"], step["cycle"])
+            from sigma.research_admitted_evidence import FIELD, accepted_evidence
+
+            for step in record["steps"]:
+                evidence = accepted_evidence(step)
+                self.assertIsNotNone(evidence)
+                self.assertNotIn("provider_input_audit", step)
+                self.assertEqual(evidence["wire_sha256"], step["inference_observation"]["request_sha256"])
             scheduler.validate_admitted_configuration(record, path)
+            first = record["steps"][0]
+            first[FIELD]["wire_sha256"] = "0" * 64
+            self.assertIsNone(accepted_evidence(first))
+            with self.assertRaisesRegex(ProjectError, "context evidence cannot change"):
+                rs._save(path, record)
+            record = rs._read(path, session_id)
             first = record["steps"][0]
             first["iteration_dispatch"]["question"] += " changed"
             with self.assertRaisesRegex(ProjectError, "dispatch checkpoint changed"):

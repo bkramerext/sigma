@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from sigma.research_admitted_evidence import accepted_evidence
 from sigma.research_adaptive_iteration import (
     CONSERVATIVE_REPEAT_MATCHING,
     DEFAULT_CANDIDATE_LIMIT,
@@ -148,13 +149,18 @@ def _committed_pairs(record: Mapping[str, Any], pair: PairObservation) -> list[C
                 break
             step = matches[0]
             audit = step.get("provider_input_audit") or {}
+            received = (
+                accepted_evidence(step) is not None
+                if "inference_admission_version" in step
+                else audit.get("status") == "provider_response_received"
+            )
             if (
                 step.get("strategy_id") != pair.scope.strategy_id
                 or step.get("cycle") != cycle
                 or step.get("role") != role
                 or step.get("status") != "completed"
                 or step.get("attempt_status") == "not_dispatched"
-                or audit.get("status") != "provider_response_received"
+                or not received
             ):
                 break
             accepted.append(step)
@@ -221,18 +227,23 @@ def _retrieval_dependencies(
             latest[key] = min(rows, key=lambda row: (not row[1], row[0].condition_fingerprint))
         pair_rows.clear()
 
+    def retrieval_facts(step: Mapping[str, Any]) -> list[dict[str, Any]]:
+        if "inference_admission_version" in step:
+            evidence = accepted_evidence(step)
+            return evidence["context_retrieval_outcomes"] if evidence is not None else []
+        audit = step.get("provider_input_audit") or {}
+        return audit.get("context_retrieval_outcomes", [])
+
     for _, steps in history or []:
         for step in steps:
-            audit = step["provider_input_audit"]
-            for row in audit.get("context_retrieval_outcomes", []):
+            for row in retrieval_facts(step):
                 observe(row, historical=True)
         commit_observations()
 
     for step in record.get("steps", []):
         if step.get("id") not in step_ids:
             continue
-        audit = step.get("provider_input_audit") or {}
-        retrieval = audit.get("context_retrieval_outcomes", [])
+        retrieval = retrieval_facts(step)
         # Verification facts have already been validated against the accepted
         # Skeptic wire at the orchestration boundary, not taken from raw audit.
         verification = verification_rows if step.get("id") == pair.skeptic.step_id else ()
