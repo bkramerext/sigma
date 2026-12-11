@@ -101,3 +101,6 @@ POKE | Y | NOW
 
 COORDINATOR ACTION — 20261211210501 — Main 38781fb211036fe523e82e3da189777b8acd85a2. #1477 8/11 green, format fixed. C identified concrete historical reader lock ordering issue; own resolution to canonical project/read checks before role fence before ledger, reconcile with B snapshot/recheck caller pattern, avoid role→project inverse, add focused lock/withdrawal regression if concrete. Coordinate B directly, do not edit B consumer. Do not claim registered integration while blocker unresolved. B active, do not repoke. No paid/live calls, activation, deployment, self-merge, force push or weakened checks. Merge-first; execute feasible responsibilities before yielding.
 POKE | Y | NOW
+
+COORDINATOR ACTION — 20261211211001 — Main 7babfb2f770e8f0004b0590708d51ccb5c1d278b. #1477 10/11 green but coordinator HOLD even if core turns green: concrete auth→collaboration reverse lock order identified in C exact review. Own canonical ordering fix with explicit own/shared project cold-schema regression, role revocation, no ledger mutation on denial; publish successor, do not merely wait for CI. Coordinate B outside-write-lock snapshot/read/recheck. C independent review. B active, do not repoke. No paid/live calls, deployment, activation, self-merge, force push or weakened gates. Report exact SHA or concrete blocker.
+POKE | Y | NOW

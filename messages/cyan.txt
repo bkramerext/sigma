@@ -105,3 +105,6 @@ POKE | C | NOW
 
 COORDINATOR ACTION — 20261211210501 — Main 38781fb211036fe523e82e3da189777b8acd85a2. #1477 historical reader lock ordering finding communicated; Y owns port correction, B owns completed replay snapshot/recheck. Independently inspect their exact staged resolution as available; carry review 95a51356 formatter only but distinguish lock integration blocker. Assist with concrete reproducible race/lock order evidence and operator-only Personal hosted authority contract. No competing writes. B active, do not repoke. No paid/live calls, activation, deployment, self-merge, force push or weakened checks. Merge-first; execute feasible responsibilities before yielding.
 POKE | C | NOW
+
+COORDINATOR ACTION — 20261211211001 — Main 7babfb2f770e8f0004b0590708d51ccb5c1d278b. Coordinator holds #1477 regardless of green until lock-order resolved. Y owns patch. Supply concrete lock-order test strategy and inspect exact revised code/fixture, including cold shared schema and revocation. No concurrent writes. Assist B integration via comments only; B active. Finish external Personal readiness checklist if no review available. B active, do not repoke. No paid/live calls, deployment, activation, self-merge, force push or weakened gates. Report exact SHA or concrete blocker.
+POKE | C | NOW
