@@ -175,11 +175,14 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
     async def test_shared_resume_recovers_queue_after_lease_race(self):
         from sigma import cloud_auth, cloud_workspaces
         from sigma import project_collaboration as shared
-        from sigma.projects import inspect_project
-
-        path, session_id = await self._start_fixture()
-        await rs.control_session(path, session_id, "stop")
-        root = Path(path).parent
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        view, strategy, credential, config = await setup(root / "fixture.sigma")
+        path = view.path
+        selection = scheduler.AdmittedSelection(
+            credential["identity"], config["model"], config["reasoning_effort"]
+        )
         principal = cloud_auth.Principal(
             subject="fixture-shared-owner", email="owner@example.org", role="member"
         )
@@ -204,7 +207,23 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
 
         async def lose_lease_race(*args, **kwargs):
             nonlocal competing_lease
-            competing_lease = shared.acquire_lease(path, "Paper generation")
+            collaborator = cloud_auth.Principal(
+                subject="fixture-shared-collaborator",
+                email="collaborator@example.org",
+                role="member",
+            )
+            collaborator_workspace = cloud_workspaces.Workspace(
+                workspace_id="collaborator-workspace",
+                subject_hash="collaborator-hash",
+                path=root,
+                email=collaborator.email,
+                verified_subject=collaborator.subject,
+            )
+            with (
+                patch.object(cloud_workspaces, "current", return_value=collaborator_workspace),
+                patch.object(cloud_auth, "current_principal", return_value=collaborator),
+            ):
+                competing_lease = shared.acquire_lease(path, "Paper generation")
             self.assertIsNotNone(competing_lease)
             return await launch(*args, **kwargs)
 
@@ -213,19 +232,49 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             patch.object(cloud_workspaces, "current", return_value=workspace),
             patch.object(cloud_auth, "current_principal", return_value=principal),
             patch.object(rs.cloud_research, "billing_enabled", return_value=True),
+            patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
+            patch.object(rs, "configuration", side_effect=AssertionError("Legacy model")),
+            patch.object(
+                OptimizationConfig,
+                "for_new_session",
+                return_value=OptimizationConfig(),
+            ),
         ):
-            shared.register_owner(inspect_project(path))
+            shared.register_owner(view)
+            rs.save_limits(path, {**rs.DEFAULT_LIMITS, "research_rounds": 2, "model_calls": 4})
+            started = await rs.start_session(
+                path,
+                strategy.id,
+                str(uuid4()),
+                view.project.id,
+                credential["identity"],
+                _admitted_selection=selection,
+            )
+            session_id = started["id"]
+            self.assertEqual(started["status"], "queued")
+            self.assertNotIn(session_id, rs._tasks)
+            await scheduler.control_admitted_session(path, session_id, "stop")
             with shared._db() as db:
+                reservation = db.execute(
+                    "SELECT creator_hash,artifact_id FROM shared_run_reservations "
+                    "WHERE path=? AND kind='session' AND run_id=?",
+                    (path, session_id),
+                ).fetchone()
+                assert reservation is not None
+                self.assertEqual(reservation["creator_hash"], workspace.subject_hash)
+                self.assertEqual(reservation["artifact_id"], session_id)
                 db.execute(
                     "INSERT INTO shared_collaborators(path,email) VALUES (?,?)",
                     (path, "collaborator@example.org"),
                 )
             try:
-                with patch.object(scheduler, "_launch_owned_worker", side_effect=lose_lease_race):
-                    with self.assertRaisesRegex(ProjectError, "being used"):
-                        await scheduler.control_admitted_session(
-                            path, session_id, "resume", resolver=resolve, lifecycle=lifecycle
-                        )
+                with (
+                    patch.object(scheduler, "_launch_owned_worker", side_effect=lose_lease_race),
+                    self.assertRaisesRegex(ProjectError, "being used by collaborator@example.org"),
+                ):
+                    await scheduler.control_admitted_session(
+                        path, session_id, "resume", resolver=resolve, lifecycle=lifecycle
+                    )
                 self.assertNotIn(session_id, rs._tasks)
                 before = rs._read(path, session_id)
                 self.assertEqual(before["status"], "queued")
