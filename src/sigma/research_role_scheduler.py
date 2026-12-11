@@ -30,6 +30,8 @@ from sigma.inference_adapter import (
     WireAdmission,
 )
 from sigma.projects import ProjectError, inspect_project, project_write_lock
+from sigma.research_iteration import CONTRACT_VERSION, LEGACY_VERSION, Scope
+from sigma.research_iteration_checkpoints import dispatch_checkpoint
 
 TERMINAL = {"paused", "stopped", "ended", "completed", "failed"}
 
@@ -109,8 +111,9 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
     attention = record.get("obligation_attention") or {}
     if (
         not record.get("strategy_runs")
-        or record.get("research_context_version") == 3
-        or record.get("iteration_contract_version") is not None
+        or record.get("research_context_version") not in {2, 3}
+        or record.get("iteration_contract_version") not in {None, CONTRACT_VERSION, LEGACY_VERSION}
+        or record.get("iteration_policy_version", LEGACY_VERSION) != LEGACY_VERSION
         or record.get("adaptive_schedule_version") is not None
         or record.get("hard_budget_ledger") is not None
         or record.get("cloud_sponsored") is True
@@ -128,6 +131,15 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
 
         if OptimizationConfig.from_snapshot(record["context_optimization_config"]).enabled:
             raise ProjectError("This research configuration requires its existing optimized path.")
+    if record.get("research_context_version") == 3:
+        if record.get("scheduler_version") != 2 or (
+            record.get("uploaded_project_evidence")
+            and rs.research_source_versions.FIELD not in record
+        ):
+            raise ProjectError("Paired research requires settled source and scheduler checkpoints.")
+        reason = rs._strict_compilation_block_reason(record)
+        if reason:
+            raise ProjectError(reason)
     rs._verify_active_source_material(path, record)
     if compiler.get("status") == "completed" and not record.get("research_method_sources"):
         raise ProjectError("Research reference checkpoint is unavailable.")
@@ -1133,6 +1145,14 @@ async def _admitted_role_with_capacity(
                 "execution_tools": context.get("execution_tools", []),
                 "human_intervention_ids": [item["intervention_id"] for item in guidance],
             }
+            if record.get("iteration_contract_version") == CONTRACT_VERSION:
+                step["iteration_dispatch"] = dispatch_checkpoint(
+                    Scope(session_id, strategy_id, cycle),
+                    role,
+                    context["question"],
+                    context["context_artifact_ids"],
+                    policy_version=record.get("iteration_policy_version", LEGACY_VERSION),
+                )
             rs._record_guidance_delivery(
                 record,
                 strategy_id=strategy_id,
@@ -1220,6 +1240,7 @@ async def _admitted_role_with_capacity(
                     rs._save(path, record)
                 return False
             branch = _branch(record, strategy_id)
+            branch.pop("termination_reason_code", None)
             rs._record_guidance_acknowledgments(
                 record,
                 strategy_id=strategy_id,
