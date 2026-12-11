@@ -301,6 +301,77 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
 
+    async def test_registered_proposal_clean_no_call_retry_and_marker_denial(self):
+        await self.select()
+        request_id = str(uuid4())
+        lifecycle = self.registration.proposal_lifecycle(
+            self.browser,
+            ExecutionBudget(1, 200000, Decimal("0.25"), "metered", Limits(5, 200000, 20000, 1000)),
+        )
+        path, project_id = self.view.path, self.view.project.id
+        action, reservation = proposals.begin_admitted_inference(path, project_id, request_id)
+        self.assertEqual(action, "run")
+        with self.assertRaisesRegex(projects.ProjectError, "Fixture pre-wire failure"):
+            async with lifecycle(path, project_id, request_id, reservation["owner"]):
+                raise projects.ProjectError("Fixture pre-wire failure")
+        action, retry = proposals.begin_admitted_inference(path, project_id, request_id)
+        self.assertEqual(action, "run")
+        self.assertNotEqual(retry["owner"], reservation["owner"])
+        async with lifecycle(path, project_id, request_id, retry["owner"]) as route:
+            proposals._mark_admitted_dispatched(path, request_id, retry["owner"], route.binding)
+            lease = await route.authority.resolve(route.binding)
+            with cloud_research._transaction() as db:
+                db.execute(
+                    "UPDATE admitted_auxiliary_jobs_v1 SET reservation_owner='wrong-owner'"
+                )
+            try:
+                with self.assertRaisesRegex(projects.ProjectError, "Auxiliary job ownership changed"):
+                    await route.authority.before_dispatch(
+                        self.wire(route.binding), lease, "tampered-marker"
+                    )
+                with cloud_research._transaction() as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+            finally:
+                with cloud_research._transaction() as db:
+                    db.execute(
+                        "UPDATE admitted_auxiliary_jobs_v1 SET reservation_owner=?",
+                        (retry["owner"],),
+                    )
+        with cloud_research._transaction() as db:
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM admitted_auxiliary_jobs_v1").fetchone()[0], 1
+            )
+
+    async def test_registered_paper_atomic_marker_denial(self):
+        await self.select()
+        run_id = str(uuid4())
+        path, project_id = self.view.path, self.view.project.id
+        project_collaboration.reserve_execution_run(
+            path, "paper", run_id, 0, model="gpt-6.1-sol", thinking="high"
+        )
+        budget = ExecutionBudget(10, 100000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 50))
+        async with self.registration.paper_lifecycle(
+            self.browser, project_id=project_id, project_path=path, run_id=run_id, budget=budget
+        ) as resolver:
+            route = await resolver(project_id, path, "Fixture")
+            lease = await route.authority.resolve(route.binding)
+            with cloud_research._transaction() as db:
+                db.execute("UPDATE admitted_auxiliary_jobs_v1 SET operation_id='wrong-operation'")
+            try:
+                with self.assertRaisesRegex(projects.ProjectError, "Auxiliary job ownership changed"):
+                    await route.authority.before_dispatch(
+                        self.wire(route.binding), lease, "tampered-marker"
+                    )
+                with cloud_research._transaction() as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+            finally:
+                with cloud_research._transaction() as db:
+                    db.execute(
+                        "UPDATE admitted_auxiliary_jobs_v1 SET operation_id=?", (run_id,)
+                    )
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
     async def test_registered_proposal_cancel_during_route_resolution(self):
         await self.select()
         request_id = str(uuid4())
