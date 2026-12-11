@@ -248,6 +248,52 @@ class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
             self.assertEqual([tuple(row) for row in rows], [("terminal",)])
 
 
+    async def test_registered_preview_replay_purpose_and_cancellation(self):
+        await self.select()
+        path, project_id = self.view.path, self.view.project.id
+        operation = str(uuid4())
+        lifecycle = self.registration.proposal_lifecycle(self.browser, self.budget())
+        sends = []
+
+        async def handler(request):
+            sends.append(request)
+            response = self.receipt().json()
+            response["output"][0]["content"][0]["text"] = json.dumps(
+                {"markdown": "## Independent boundary test"}
+            )
+            return httpx.Response(200, json=response)
+
+        async def adapter(prepared, **kwargs):
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+
+        async def run(lifecycle, *, suggestion_only=True, seed=""):
+            return await proposals.run_admitted_preview(
+                path, project_id, operation, seed,
+                suggestion_only=suggestion_only, lifecycle=lifecycle,
+            )
+
+        with (
+            patch.object(proposals, "dispatch_openai", side_effect=adapter),
+            patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
+        ):
+            accepted = await run(lifecycle)
+            self.assertEqual(accepted["markdown"], "## Independent boundary test")
+            self.assertEqual(accepted["provenance"]["provider"], "openai")
+            replay = await run(self.forbidden_lifecycle)
+            self.assertEqual(replay, accepted)
+            with self.assertRaisesRegex(projects.ProjectError, "identity or source changed"):
+                await run(self.forbidden_lifecycle, suggestion_only=False)
+            with self.assertRaisesRegex(projects.ProjectError, "identity or source changed"):
+                await run(self.forbidden_lifecycle, seed="Changed")
+            with self.assertRaisesRegex(projects.ProjectError, "proposal preview"):
+                await proposals.run_admitted_strategy_inference(
+                    path, project_id, operation, self.forbidden_lifecycle
+                )
+        self.assertEqual(len(sends), 1)
+        self.assertFalse(projects.inspect_project(path).project.strategies)
+        self.assert_funded_attempt(operation, "settled")
+
+
 def load_tests(_loader, _tests, _pattern):
     # Reuse the signed-in setup, not the inherited provider registration suite.
     return unittest.TestSuite(
@@ -256,6 +302,7 @@ def load_tests(_loader, _tests, _pattern):
             "test_registered_candidate_recovery_and_replay",
             "test_registered_post_wire_cancellation_retains_liability",
             "test_registered_in_progress_does_not_create_second_job",
+            "test_registered_preview_replay_purpose_and_cancellation",
         )
     )
 
