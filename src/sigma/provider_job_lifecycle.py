@@ -8,10 +8,22 @@ from contextlib import AbstractAsyncContextManager, closing
 from decimal import Decimal
 from typing import Any, Literal, Protocol
 
-from sigma import cloud_research, cloud_sponsor, cloud_workspaces, projects, research_role_ingress
+from sigma import (
+    cloud_research,
+    cloud_sponsor,
+    cloud_workspaces,
+    project_collaboration,
+    projects,
+    research_role_ingress,
+)
 from sigma.provider_admission import _schema as _admission_schema
+from sigma.provider_admission import _units
 from sigma.provider_lifecycle import BrowserAuthority, locked_job_quota, role_fence
-from sigma.provider_project_fence import execution_locator
+from sigma.provider_project_fence import (
+    ExecutionIdentity,
+    execution_locator,
+    project_admission_fence,
+)
 from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
 from sigma.provider_settlement_proof import (
     ResearchSettlementProof,
@@ -35,6 +47,7 @@ class FundedResearchJobs:
         *,
         funding: Literal["sponsored", "personal", "google_project"] = "sponsored",
         auxiliary_lifecycle: ResearchAuxiliaryRoute | None = None,
+        auxiliary_upper_bound: tuple[int, Decimal] | None = None,
     ) -> None:
         self.browser = browser
         self.funding = funding
@@ -55,6 +68,7 @@ class FundedResearchJobs:
         self._cap = (scope, cloud_research._ceiling_units(dollars), calls, tokens)
         self._original_budget = budget
         self._auxiliary_lifecycle = auxiliary_lifecycle
+        self._auxiliary_upper_bound = auxiliary_upper_bound
 
     def auxiliary_route(
         self, intent: ResearchAuxiliaryIntent, *, verify_checkpoint: Callable[[], None]
@@ -87,6 +101,87 @@ class FundedResearchJobs:
             budget=self._original_budget,
             browser=self.browser,
         )
+
+    def auxiliary_headroom(self, path: str, record: dict[str, Any], *, required_calls: int) -> bool:
+        """Advisory original-job headroom for optional curation and next pairs.
+
+        No reservation, provider selection, credential resolution or I/O to a
+        provider. The exclusive domain worker still must perform normal
+        admission for every physical claim; global quotas may change.
+        """
+        if (
+            self._auxiliary_lifecycle is None
+            or self._auxiliary_upper_bound is None
+            or type(required_calls) is not int
+            or required_calls < 1
+            or project_collaboration._current_write_transaction() is not None
+        ):
+            return False
+        try:
+            run_id, project_id, key, locator = self._identity(path, record)
+            token_bound, dollar_bound = self._auxiliary_upper_bound
+            if type(token_bound) is not int or token_bound <= 0:
+                return False
+            units = _units(dollar_bound)
+            scope, cap_units, call_limit, token_limit = self._cap
+            if (
+                required_calls > call_limit
+                or required_calls * token_bound > token_limit
+                or required_calls * units > cap_units
+            ):
+                return False
+            with (
+                project_admission_fence(
+                    self.browser, project_id, path, ExecutionIdentity("session", run_id), locator
+                ),
+                role_fence(self.browser) as live,
+            ):
+                workspace = cloud_workspaces.current()
+                if workspace is None or workspace.verified_subject != live.principal.subject:
+                    return False
+                uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
+                with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+                    db.row_factory = sqlite3.Row
+                    db.execute("BEGIN")
+                    job = self._check_job(
+                        db,
+                        (run_id, project_id, key, locator),
+                        self.browser.owner,
+                        workspace.workspace_id,
+                    )
+                    if (
+                        job is None
+                        or job["status"] != "running"
+                        or job["process_epoch"] != cloud_research._PROCESS_EPOCH
+                    ):
+                        return False
+                    cap = db.execute(
+                        "SELECT cost_scope,cost_limit_units,call_limit,token_limit "
+                        "FROM provider_job_caps_v1 WHERE workspace_id=? AND job_id=?",
+                        (workspace.workspace_id, run_id),
+                    ).fetchone()
+                    if cap is None or tuple(cap) != self._cap:
+                        return False
+                    return _has_auxiliary_headroom(
+                        db,
+                        workspace.workspace_id,
+                        run_id,
+                        scope=scope,
+                        calls=call_limit - required_calls,
+                        tokens=token_limit - required_calls * token_bound,
+                        units=cap_units - required_calls * units,
+                    )
+        except (
+            projects.ProjectError,
+            cloud_research.CloudResearchUnavailable,
+            sqlite3.Error,
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            OverflowError,
+        ):
+            return False
 
     def _check_budget(self, db, workspace_id, run_id, *, creating=False):
         _admission_schema(db)
@@ -383,3 +478,76 @@ class FundedResearchJobs:
                 "UPDATE jobs SET status=?,updated_at=? WHERE session_id=?",
                 (next_state, cloud_research._now(), run_id),
             )
+
+
+def _has_auxiliary_headroom(
+    db: sqlite3.Connection,
+    workspace_id: str,
+    run_id: str,
+    *,
+    scope: str,
+    calls: int,
+    tokens: int,
+    units: int,
+) -> bool:
+    """Count physical calls, retaining all unresolved liability; reject drift."""
+    rows = db.execute(
+        "SELECT c.status,c.token_reservation,p.attempt_id,p.funding,p.state,"
+        "p.token_hold,p.input_bound,p.output_bound,p.held_units,p.charged_units,p.conflict "
+        "FROM calls c LEFT JOIN provider_attempts_v1 p ON p.attempt_id=c.call_id "
+        "AND p.workspace_id=c.workspace_id AND p.job_id=c.session_id "
+        "WHERE c.session_id=? AND c.workspace_id=?",
+        (run_id, workspace_id),
+    ).fetchall()
+    attempts = db.execute(
+        "SELECT COUNT(*) FROM provider_attempts_v1 WHERE workspace_id=? AND job_id=?",
+        (workspace_id, run_id),
+    ).fetchone()[0]
+    if len(rows) != attempts or len(rows) > calls:
+        return False
+    used_tokens = used_units = 0
+    for row in rows:
+        state, hold, held, charge = (
+            row["state"],
+            row["token_hold"],
+            row["held_units"],
+            row["charged_units"],
+        )
+        if (
+            row["attempt_id"] is None
+            or row["conflict"] != 0
+            or state not in ("intent", "unknown", "settled")
+            or row["status"]
+            != {
+                "intent": "reserved",
+                "unknown": "unknown",
+                "settled": "usage_estimated",
+            }[state]
+            or type(hold) is not int
+            or hold < 0
+            or row["token_reservation"] != hold
+            or type(row["input_bound"]) is not int
+            or type(row["output_bound"]) is not int
+            or min(row["input_bound"], row["output_bound"]) <= 0
+            or (
+                hold != row["input_bound"] + row["output_bound"]
+                if state != "settled"
+                else hold > row["input_bound"] + row["output_bound"]
+            )
+        ):
+            return False
+        if row["funding"] == "personal":
+            if scope != "metered" or held is not None or charge is not None:
+                return False
+        elif (
+            row["funding"] not in ("sponsored", "google_project", "api_key")
+            or type(held) is not int
+            or held < 0
+            or (state != "settled" and charge is not None)
+            or (state == "settled" and (type(charge) is not int or not 0 <= charge <= held))
+        ):
+            return False
+        else:
+            used_units += held if charge is None else charge
+        used_tokens += hold
+    return used_tokens <= tokens and used_units <= units
