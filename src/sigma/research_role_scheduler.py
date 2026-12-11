@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Protocol
 from uuid import uuid4
 
 from sigma import research_role_ingress as ingress
@@ -58,11 +58,26 @@ class AdmittedSelection:
             raise ValueError("Incomplete admitted research selection.")
 
 
+class FundedLifecycle(Protocol):
+    """Trusted ledger operations; implemented by server-side registration.
+
+    Called with the current OS worker lock and project transaction held.
+    No network I/O or await. A capacity deferral is not a provider attempt.
+    """
+
+    def prepare_and_claim(
+        self, path: str, record: dict[str, Any], project_limit: int
+    ) -> bool: ...
+
+    def finish(self, path: str, record: dict[str, Any]) -> None: ...
+
+
 @dataclass(frozen=True)
 class _Execution:
     path: str
     session_id: str
     resolver: RouteResolver
+    lifecycle: FundedLifecycle | None = None
 
 
 _execution: ContextVar[_Execution | None] = ContextVar("admitted_research_execution", default=None)
@@ -114,9 +129,17 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
         raise ProjectError("Research reference checkpoint is unavailable.")
 
 
-async def run_admitted_portfolio(path: str, session_id: str, resolver: RouteResolver) -> None:
+async def run_admitted_portfolio(
+    path: str,
+    session_id: str,
+    resolver: RouteResolver,
+    *,
+    lifecycle: FundedLifecycle | None = None,
+) -> None:
     """Explicit worker entrypoint; existing OS worker lock remains authoritative."""
-    token = _execution.set(_Execution(path, session_id, resolver))
+    if rs.cloud_research.billing_enabled() and lifecycle is None:
+        raise ProjectError("Funded research requires a trusted job lifecycle.")
+    token = _execution.set(_Execution(path, session_id, resolver, lifecycle))
     task = asyncio.current_task()
     if task is None:
         _execution.reset(token)
@@ -138,6 +161,67 @@ async def run_admitted_portfolio(path: str, session_id: str, resolver: RouteReso
         if rs._tasks.get(session_id) is task:
             rs._tasks.pop(session_id, None)
         _execution.reset(token)
+
+
+async def claim_funded_execution(path: str, session_id: str) -> bool:
+    """Only the actual OS-lock-owning worker may enter the funded queue."""
+    while True:
+        async with rs._session_state_lock(session_id), rs._manager_lock:
+            with rs._project_manager_lock(path), project_write_lock(path):
+                record = rs._read(path, session_id)
+                execution = require_admitted_session(record, path)
+                if record["status"] in TERMINAL:
+                    return False
+                if execution.lifecycle is None:
+                    return True
+                if record["status"] != "queued":
+                    raise ProjectError("Funded research requires a clean queued checkpoint.")
+                if rs._pause_for_stop_advisory(record, path):
+                    rs._save(path, record)
+                    return False
+                if rs._call_timeout_seconds(record) <= 0:
+                    record.update(
+                        status="paused",
+                        stopped_at=rs._now(),
+                        current_action="Paused · waiting deadline",
+                        message="Session deadline expired before funded dispatch.",
+                    )
+                    for branch in record["strategy_runs"]:
+                        if branch["status"] == "queued":
+                            branch.update(status="paused", current_action="Paused")
+                    rs._save(path, record)
+                    return False
+                limit = rs.get_limits(path)["max_concurrent_sessions"]
+                if execution.lifecycle.prepare_and_claim(path, record, limit):
+                    record.update(
+                        status="running",
+                        current_action="Preparing research",
+                        message="Research is starting.",
+                        updated_at=rs._now(),
+                    )
+                    rs._save(path, record)
+                    return True
+        await asyncio.sleep(0.5)
+
+
+async def finish_funded_execution(path: str, session_id: str) -> None:
+    """Settle the owned job before releasing the OS worker lock.
+
+    A failed ledger transition retains its durable reservation. This does
+    not manufacture a terminal receipt or permit replay of an uncertain call.
+    """
+    execution = _execution.get()
+    if (
+        execution is None
+        or execution.path != path
+        or execution.session_id != session_id
+        or execution.lifecycle is None
+    ):
+        return
+    async with rs._session_state_lock(session_id):
+        with project_write_lock(path):
+            record = rs._read(path, session_id)
+            execution.lifecycle.finish(path, record)
 
 
 async def prepare_admitted_resume(path: str, session_id: str) -> dict[str, Any]:
