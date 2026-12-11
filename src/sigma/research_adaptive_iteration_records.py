@@ -27,9 +27,12 @@ from sigma.research_adaptive_iteration import (
     PriorAttempt,
     question_equivalence_key,
 )
-from sigma.research_admitted_evidence import VERSION as ADMISSION_VERSION
 from sigma.research_evidence_dependencies import blocked_outcome
 from sigma.research_iteration import CandidateAction, PairObservation, ReopeningCondition
+
+
+# Frozen admitted-record schema version; policy must not import provider authority.
+ADMISSION_VERSION = 1
 
 
 class OpportunitySuggestion(BaseModel):

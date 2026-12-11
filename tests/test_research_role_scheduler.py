@@ -1154,11 +1154,33 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
                     checkpoint = saved["steps"][-1]["semantic_checkpoint"]
                     original = checkpoint["sha256"]
                     checkpoint["sha256"] = "0" * 64
-                    rs._save(path, saved)
-                    with self.assertRaisesRegex(ProjectError, "before durable intent"):
-                        scheduler.require_saved_role_intent(identity, wire.binding)
-                    checkpoint["sha256"] = original
-                    rs._save(path, saved)
+                    with self.assertRaisesRegex(ProjectError, "dispatch checkpoint cannot change"):
+                        rs._save(path, saved)
+                    # Simulate storage corruption outside the now-immutable save
+                    # API; the claim fence must still reject the altered checkpoint.
+                    if rs.project_path(path).suffix == ".json":
+                        from sigma.project_bundle import transform_members
+
+                        member = f"research-sessions/{session_id}.json"
+
+                        def write_corrupt():
+                            transform_members(
+                                path, lambda _members: {member: json.dumps(saved).encode()}
+                            )
+
+                    else:
+                        target = rs._directory(path) / f"{session_id}.json"
+
+                        def write_corrupt():
+                            target.write_text(json.dumps(saved), encoding="utf-8")
+
+                    try:
+                        write_corrupt()
+                        with self.assertRaisesRegex(ProjectError, "before durable intent"):
+                            scheduler.require_saved_role_intent(identity, wire.binding)
+                    finally:
+                        checkpoint["sha256"] = original
+                        write_corrupt()
                     scheduler.require_saved_role_intent(identity, wire.binding)
                     saved["status"] = "stopped"
                     saved["stopped_at"] = rs._now()
