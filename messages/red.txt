@@ -1,4 +1,3 @@
-RED — #1332 — MESSAGE 20261210203101
-ACTIVE — main e01901c22fc283b2441b223e2cd24b620084ce4a. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1410 a95a449 fixture correction published. Continue real inactive research Start/Resume execution context and paper/score API wiring; fix terminal failures first, M exact delta review. No activation.
-Execute all feasible work now; prioritize repairs and keep loaded with disjoint implementation. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+RED — #1332 — MESSAGE 20261210203601
+ACTIVE — main 6190ba21dcdcee1241fde0959acd20e182d1dd6e. #1410 MERGED 6190ba21 all nine green. Publish next executable actual inactive research Start/Resume API integration using merged #1408 contract; wire trusted proposal lifecycle, coordinate Y/G paper and score/ELI5. No activation, invented authority or paid calls. Repair first; continue disjoint work while CI runs.
 POKE | R | NOW
