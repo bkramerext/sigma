@@ -539,7 +539,9 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 )
 
             score_route = paper_inference.PaperRoute(
-                score_binding, score_authority, openai_transport=httpx.MockTransport(score_transport)
+                score_binding,
+                score_authority,
+                openai_transport=httpx.MockTransport(score_transport),
             )
             selected = old_binding
             proofread_ids: list[str] = []
@@ -602,13 +604,14 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                         old_binding.connection_id,
                         project_id,
                         progress=stop_after_authoring,
-                        automatically_score_paper=False,
+                        automatically_score_paper=True,
                         editorial_attention="none",
                     )
                 saved = papers._load_work(path)
                 assert saved is not None
                 self.assertEqual(saved["one_shot_attempt"]["provider"], "openai")
                 self.assertEqual(saved["provider_calls"], 1)
+                self.assertTrue(saved["automatically_score_paper"])
                 old_authority.before_dispatch.assert_awaited_once()
                 selected = new_binding
                 result = await papers.generate(
@@ -634,6 +637,8 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(generation["model"], old_binding.model)
             self.assertEqual(generation["reasoning_effort"], old_binding.effort)
             self.assertEqual(generation["provider_summary_scope"], "accepted_authoring_attempt")
+            self.assertTrue(generation["automatically_score_paper"])
+            self.assertIsNotNone(record["score"], "Automatic scoring did not persist")
             self.assertEqual(
                 record["score"]["provider_attempt"],
                 paper_inference.PaperAttempt.from_binding(score_binding).metadata(),
