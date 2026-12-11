@@ -434,9 +434,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                             failed = rs._read(path, run_id)
                             self.assertEqual(failed["artifacts"], [])
                             self.assertEqual(len(seen), 2)
-                            self.assertTrue(
-                                all(row["cycle"] == 1 for row in failed["steps"])
-                            )
+                            self.assertTrue(all(row["cycle"] == 1 for row in failed["steps"]))
                             review = next(
                                 row for row in failed["steps"] if row["role"] == "skeptic"
                             )
