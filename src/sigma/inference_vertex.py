@@ -305,6 +305,10 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
             if not isinstance(event, dict):
                 invalid_terminal = True
                 continue
+            if "error" in event:
+                # A provider error envelope contradicts successful terminal
+                # evidence, even when a prior candidate reported STOP.
+                invalid_terminal = True
             if "usageMetadata" in event:
                 current = vertex_usage(event)
                 # A later cumulative observation cannot erase an earlier

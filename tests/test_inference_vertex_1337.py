@@ -477,6 +477,12 @@ class VertexTests(unittest.IsolatedAsyncioTestCase):
         capture.body = bytearray(self._frames())
         receipt, reason, model = capture.observed()
         self.assertEqual((receipt.state, reason, model), ("terminal", "STOP", BINDING.model))
+        error = b'data: {"error":{"code":503,"message":"synthetic"}}\n\n'
+        for body in (error + self._frames(), self._frames() + error):
+            capture.body = bytearray(body)
+            receipt, _, _ = capture.observed()
+            self.assertEqual(receipt.state, "unknown")
+            self.assertEqual(receipt.usage.output_tokens, 40)
 
     async def test_stream_decreasing_usage_is_invalid(self):
         first, last = self._frames().split(b"\n\n", 1)
