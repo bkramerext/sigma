@@ -123,8 +123,16 @@ class RegisteredCompilerHTTP(unittest.IsolatedAsyncioTestCase):
 
             async def handler(request):
                 body = json.loads(request.content)
-                name = body["text"]["format"]["name"]
+                identity = identities.get(binding.attempt_id)
+                if identity is not None and identity.role == "supervisor":
+                    self.assertNotIn("text", body)
+                    self.assertIsInstance(body["input"], list)
+                    self.assertIn("Research Objective:", body["input"][0]["content"])
+                    name = "research_supervisor"
+                else:
+                    name = body["text"]["format"]["name"]
                 wire_sha = hashlib.sha256(request.content).hexdigest()
+                sends.append((binding.attempt_id, name, wire_sha))
                 with cloud_research._transaction() as db:
                     row = db.execute(
                         "SELECT state,funding,wire_sha FROM provider_attempts_v1 WHERE attempt_id=?",
@@ -134,7 +142,7 @@ class RegisteredCompilerHTTP(unittest.IsolatedAsyncioTestCase):
                 saved = rs._read(path, binding.operation_id)
                 stage = saved["reference_compilation"]
                 if name == "research_reference_compilation":
-                    self.assertEqual(sends, [])
+                    self.assertEqual(len(sends), 1)
                     self.assertEqual(stage["status"], "running")
                     self.assertEqual(saved["steps"], [])
                     self.assertIn(excerpt, body["input"])
@@ -170,7 +178,7 @@ class RegisteredCompilerHTTP(unittest.IsolatedAsyncioTestCase):
                         identity = identities[binding.attempt_id]
                         self.assertEqual(identity.role, "supervisor")
                         self.assertIn(
-                            investigation(identity.cycle)["claim"], request.content.decode()
+                            investigation(identity.cycle)["claim"], body["input"][0]["content"]
                         )
                         result = {
                             "assessment": "Independent review",
@@ -189,7 +197,6 @@ class RegisteredCompilerHTTP(unittest.IsolatedAsyncioTestCase):
                         }
                     else:
                         self.fail(f"Unexpected schema: {name}")
-                sends.append((binding.attempt_id, name, wire_sha))
                 response = provider_response(result)
                 return httpx.Response(200, json={**response, "model": binding.model})
 
