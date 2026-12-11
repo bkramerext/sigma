@@ -1,0 +1,76 @@
+name: Registered paper real PDF acceptance
+
+on:
+  pull_request:
+    branches: [main, green/paper-http-acceptance-1341]
+    paths:
+      - 'Dockerfile'
+      - 'src/sigma/api.py'
+      - 'src/sigma/papers.py'
+      - 'src/sigma/paper_inference.py'
+      - 'src/sigma/paper_scores.py'
+      - 'src/sigma/paper_eli5.py'
+      - 'src/sigma/project_reports.py'
+      - 'src/sigma/provider_registration.py'
+      - 'src/sigma/provider_auxiliary_jobs.py'
+      - 'tests/test_registered_paper_http_acceptance_1341.py'
+      - '.github/workflows/registered-paper-real-pdf.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  registered-real-pdf:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Build pinned compiler and install dependencies
+        run: |
+          docker build --platform linux/arm64 --target tectonic -t sigma-tectonic-arm64:ci .
+          container=$(docker create sigma-tectonic-arm64:ci)
+          docker cp "$container:/usr/local/bin/tectonic" /tmp/sigma-tectonic
+          docker rm "$container"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fontconfig fonts-noto-core fonts-lato
+          uv sync --locked
+      - name: Prime compiler cache with public synthetic TeX only
+        run: |
+          export SIGMA_TECTONIC=/tmp/sigma-tectonic
+          export SIGMA_STATE_DIR="$RUNNER_TEMP/registered-paper-pdf"
+          uv run --locked --no-sync python - <<'PY'
+          import asyncio
+          import sys
+          from pathlib import Path
+          from sigma import papers
+          from sigma.paper_restyle import compile_style
+          sys.path.insert(0, "tests")
+          from papers_part1 import draft
+          canonical = Path("tests/fixtures/report-style-smoke.tex").read_text()
+          # Warm the production renderer preamble too (url/xurl, etc.), not
+          # just the narrower publication-style smoke document.
+          generated = papers._tex(draft(), [], "0" * 64, math_style=True, investigation_type="mathematical", include_research_details=False)
+          async def main():
+              for style in ("academic", "report"):
+                  await compile_style(canonical, style)
+                  await compile_style(generated, style)
+          asyncio.run(main())
+          PY
+      - name: Actual signed-in paper publication and recovery with real PDF, offline provider
+        run: |
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" SIGMA_TECTONIC=/tmp/sigma-tectonic SIGMA_STATE_DIR="$RUNNER_TEMP/registered-paper-pdf" "$PWD/.venv/bin/python" - <<'PY'
+          import sys
+          import unittest
+          sys.path.insert(0, "tests")
+          from test_registered_paper_http_acceptance_1341 import RegisteredPaperHTTPAcceptance
+          class RealPDF(RegisteredPaperHTTPAcceptance):
+              async def test_real_pdf_recovery(self):
+                  await self.exercise_paper(recover_score=True, real_pdf=True)
+          suite = unittest.TestSuite([RealPDF("test_real_pdf_recovery")])
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          raise SystemExit(0 if result.wasSuccessful() else 1)
+          PY
