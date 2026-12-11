@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sigma import paper_inference
+
 MAX_ITEMS = 12
 MAX_GUIDANCE_CHARS = 3000
 SCHEMA = 2
@@ -74,6 +76,13 @@ def validate(value: Any, key: str) -> bool:
     kept = value.get("retained_urls")
     dropped = value.get("omitted_urls")
     usage = value.get("provider_usage")
+    attempt = value.get("provider_attempt")
+    if attempt is not None and (
+        not paper_inference.valid_attempt_metadata(attempt)
+        or value.get("status") not in {"completed", "skipped"}
+        or value.get("provider_calls_attempted") != 1
+    ):
+        return False
     if (
         value.get("record_sha256")
         != _hash({name: item for name, item in value.items() if name != "record_sha256"})
@@ -236,6 +245,7 @@ async def ensure(
                 "failure_reason": "invalid_reference_membership",
                 "finished_at": _now(),
             }
+            previous.pop("provider_attempt", None)
             save(path, previous)
         if previous["status"] == "running":
             previous = {
@@ -298,6 +308,7 @@ async def ensure(
         ):
             raise ValueError("Invalid publication-reference compiler result")
         raw_usage = response.get("provider_usage")
+        attempt = raw_usage.get("accepted_attempt") if isinstance(raw_usage, dict) else None
         metered_usage = None
         if isinstance(raw_usage, dict):
             input_tokens = raw_usage.get("input_tokens")
@@ -335,6 +346,8 @@ async def ensure(
                 "finished_at": _now(),
             }
         )
+        if isinstance(attempt, dict) and paper_inference.valid_attempt_metadata(attempt):
+            record["provider_attempt"] = dict(attempt)
     except Exception as exc:  # noqa: BLE001 - optional compiler falls back on provider/validation failures
         # No malformed guidance enters authoring; saved excerpts remain the fallback.
         # Cancellation (BaseException) leaves status=running, becoming fallback on resume.
