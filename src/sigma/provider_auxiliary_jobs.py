@@ -153,7 +153,7 @@ def start_auxiliary(
     continue_paper: bool = False,
 ) -> AuxiliaryJob:
     """Caller holds canonical project authorization and logical reservation fence."""
-    if kind not in ("proposal", "paper", "score", "eli5") or not all(
+    if kind not in ("proposal", "paper", "score", "eli5", "agentic") or not all(
         (project_id, locator, operation_id, reservation_owner)
     ):
         raise projects.ProjectError("Auxiliary execution identity unavailable.")
@@ -184,6 +184,12 @@ def start_auxiliary(
         with cloud_research._transaction() as db:
             _schema(db)
             _budget_schema(db)
+            if kind == "agentic" and db.execute(
+                "SELECT 1 FROM admitted_auxiliary_jobs_v1 WHERE kind='agentic' "
+                "AND operation_id=?",
+                (operation_id,),
+            ).fetchone():
+                raise projects.ProjectError("Agentic run already admitted.")
             previous = db.execute(
                 "SELECT a.job_id,a.owner,a.locator,a.reservation_owner,j.status,"
                 "j.workspace_id,j.project_id,"
@@ -261,7 +267,7 @@ def start_auxiliary(
                         raise projects.ProjectError("Paper continuation requires reconciliation.")
                     job = replace(job, job_id=previous_id)
                     resume = True
-                elif has_calls:
+                elif has_calls or kind == "agentic":
                     raise projects.ProjectError("Auxiliary operation already admitted.")
                 else:
                     db.execute(
@@ -354,6 +360,10 @@ def check_auxiliary_binding(
     ):
         raise projects.ProjectError("Auxiliary attempt binding changed.")
     _check(db, job, ("running",))
+    if job.kind == "agentic":
+        from sigma.provider_agentic_lifecycle import check_agentic_attempt
+
+        check_agentic_attempt(db, job, binding.attempt_id)
     from sigma.provider_admission import _units
 
     budget = db.execute(

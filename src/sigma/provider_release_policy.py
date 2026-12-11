@@ -15,12 +15,13 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from decimal import Decimal
+from pathlib import Path
 
 from sigma import cloud_research, projects
 from sigma.inference_adapter import CredentialLease, InferenceBinding, WireAdmission
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_project_fence import execution_locator
-from sigma.provider_registration import ExecutionBudget
+from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_vertex_evidence import VertexEntitlement
 
 _OPERATIONS = frozenset({"research", "paper", "proposal", "score", "eli5", "agentic"})
@@ -206,3 +207,23 @@ class VerifiedVertexGrantSource:
             raise ValueError("No unique current verified Vertex generation observation.")
         observation = matches[0]
         return VertexEntitlement(binding, observation.observed_at, observation.expires_at)
+
+@dataclass(frozen=True)
+class ReleaseComponents:
+    """Detached composition only; callers must pass the separate release gate."""
+
+    registration: ProviderRegistration
+    budget_policy: ExplicitBudgetPolicy
+
+
+def prepare_release_components(
+    state_directory: Path,
+    *,
+    grants: tuple[ExecutionGrant, ...],
+    vertex_source: VerifiedVertexGrantSource | None = None,
+) -> ReleaseComponents:
+    require_explicit_quota_configuration()
+    budget_policy = ExplicitBudgetPolicy(grants)
+    return ReleaseComponents(
+        ProviderRegistration(state_directory, vertex_source=vertex_source), budget_policy
+    )

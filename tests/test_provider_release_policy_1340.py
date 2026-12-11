@@ -1,0 +1,173 @@
+"""Offline explicit policy and registration trust-boundary checks."""
+
+import hashlib
+import hmac
+import json
+import os
+import tempfile
+import unittest
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
+
+from sigma import projects
+from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits, WireAdmission
+from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_registration import ExecutionBudget, ProviderRegistration
+from sigma.provider_release_policy import (
+    ExecutionGrant,
+    ExplicitBudgetPolicy,
+    SignedVertexObservation,
+    VerifiedVertexGrantSource,
+    VertexGrantObservation,
+    prepare_release_components,
+    require_explicit_quota_configuration,
+)
+from sigma.provider_vertex_preflight import prepare_vertex_evidence
+
+
+class ReleasePolicyTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.browser = BrowserAuthority("owner", "epoch", "proof")
+        self.budget = ExecutionBudget(
+            4, 3000000, Decimal("0.25"), "metered", Limits(10, 4096, 4096, 100)
+        )
+        self.grant = ExecutionGrant("owner", "project", "p.sigma", "research", self.budget)
+        self.binding = InferenceBinding(
+            "owner",
+            "project",
+            "operation",
+            "attempt",
+            "connection",
+            "vertex",
+            "gemini",
+            "google_project",
+            "account",
+            "billing-project",
+            "global",
+            "generation",
+            "gemini-3.5-flash",
+            "high",
+        )
+        self.observation = VertexGrantObservation(
+            "owner",
+            "project",
+            "connection",
+            "account",
+            "billing-project",
+            "global",
+            "generation",
+            "gemini-3.5-flash",
+            "high",
+            1000,
+            1100,
+            "fixture",
+            "successful_generation",
+        )
+        self.key = b"fixture-only-verifier-key-00000000"
+        self.now = 1001
+
+    def signed(self, observation):
+        return SignedVertexObservation(
+            observation, hmac.new(self.key, observation.canonical(), hashlib.sha256).hexdigest()
+        )
+
+    def source(self, *observations):
+        return VerifiedVertexGrantSource(
+            verifier_key=self.key, observations=observations, clock=lambda: self.now
+        )
+
+    def wire(self, binding):
+        body = json.dumps(
+            {
+                "contents": [{"role": "user", "parts": [{"text": "fixture"}]}],
+                "generationConfig": {
+                    "maxOutputTokens": 100,
+                    "thinkingConfig": {"thinkingLevel": "HIGH"},
+                },
+            }
+        ).encode()
+        return WireAdmission(binding, hashlib.sha256(body).hexdigest(), len(body), 100, body)
+
+    async def prepare(self, source, binding=None):
+        binding = binding or self.binding
+        with tempfile.TemporaryDirectory() as directory:
+            registration = ProviderRegistration(Path(directory), vertex_source=source)
+            resolver = registration._resolver(self.browser)
+            return await prepare_vertex_evidence(
+                self.wire(binding),
+                CredentialLease(binding, {"access_token": "fixture", "expires_at": 1300}),
+                source=resolver.vertex_source,
+                clock=lambda: self.now,
+            )
+
+    async def test_registry_source_full_capacity_and_scope_isolation(self):
+        source = self.source(self.signed(self.observation))
+        prepared = await self.prepare(source)
+        self.assertEqual(prepared.bounds(self.wire(self.binding), now=self.now).input_tokens, 1048576)
+        for changes in (
+            {"owner": "other"},
+            {"project": "other"},
+            {"connection_id": "other"},
+            {"inference_principal": "other"},
+            {"billing_project": "other"},
+            {"authorization_generation": "other"},
+        ):
+            with self.assertRaises(ValueError):
+                await self.prepare(source, replace(self.binding, **changes))
+        self.now = 1100
+        with self.assertRaises(ValueError):
+            await self.prepare(source)
+
+    async def test_no_iam_catalog_unsigned_or_ambiguous_observation(self):
+        signed = self.signed(self.observation)
+        for source in (
+            None,
+            self.source(replace(signed, signature="0" * 64)),
+            self.source(self.signed(replace(self.observation, verification="countTokens"))),
+            self.source(signed, signed),
+        ):
+            with self.assertRaises(ValueError):
+                await self.prepare(source)
+
+    async def test_explicit_grant_exact_project_actor_operation(self):
+        policy = ExplicitBudgetPolicy((self.grant,))
+        with (
+            patch("sigma.provider_release_policy.projects.inspect_project") as inspect,
+            patch("sigma.provider_release_policy.execution_locator", return_value="p.sigma"),
+        ):
+            inspect.return_value.project.id = "project"
+            for operation in ("start", "resume"):
+                self.assertIs(
+                    await policy(self.browser, "project", "p", operation, "id"), self.budget
+                )
+            with self.assertRaises(projects.ProjectError):
+                await policy(self.browser, "project", "p", "paper", "id")
+            with self.assertRaises(projects.ProjectError):
+                await policy(
+                    BrowserAuthority("other", "epoch", "proof"), "project", "p", "start", "id"
+                )
+        with self.assertRaises(ValueError):
+            ExplicitBudgetPolicy((self.grant, self.grant))
+
+    def test_bootstrap_requires_explicit_quota(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(ValueError):
+                require_explicit_quota_configuration()
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "SIGMA_CLOUD_GLOBAL_SPEND_CEILING_USD": "10",
+                    "SIGMA_CLOUD_USER_SPEND_CEILING_USD": "1",
+                    "SIGMA_CLOUD_USER_TOKEN_BUDGET": "3000000",
+                    "SIGMA_CLOUD_GLOBAL_SPEND_WINDOW": "cumulative",
+                },
+                clear=True,
+            ),
+            tempfile.TemporaryDirectory() as directory,
+        ):
+            components = prepare_release_components(Path(directory), grants=(self.grant,))
+            self.assertIsInstance(components.budget_policy, ExplicitBudgetPolicy)
+            self.assertIsNone(components.registration._resolver(self.browser).vertex_source)

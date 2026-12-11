@@ -11,6 +11,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 
 from sigma import (
+    agentic,
     cloud_auth,
     paper_inference,
     projects,
@@ -19,6 +20,7 @@ from sigma import (
     research_role_scheduler,
 )
 from sigma.inference_adapter import Limits
+from sigma.provider_agentic_lifecycle import agentic_run_scope
 from sigma.provider_auxiliary_jobs import (
     AuxiliaryJob,
     finish_auxiliary,
@@ -83,6 +85,11 @@ class ProviderRegistration:
             lambda request, wire, principal: reviewed_policy(browser, request, wire, principal),
             vertex_source=self._vertex_source,
         )
+
+    def agentic_run_scope(
+        self, browser: BrowserAuthority, budget: ExecutionBudget
+    ) -> agentic.AgenticRunScope:
+        return agentic_run_scope(browser, budget, self._resolver(browser))
 
     def research_jobs(
         self, browser: BrowserAuthority, *, budget: ExecutionBudget
