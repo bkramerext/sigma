@@ -14,11 +14,14 @@ from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass
 from decimal import Decimal
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from sigma import cloud_research, cloud_workspaces
 from sigma.inference_adapter import AttemptReceipt, CredentialLease, InferenceBinding, WireAdmission
 from sigma.provider_accounting import Tariff, maximum_liability, usage_cost
+
+if TYPE_CHECKING:
+    from sigma.provider_auxiliary_jobs import AuxiliaryJob
 
 _ERROR = cloud_research.CloudResearchUnavailable
 
@@ -46,6 +49,7 @@ class AdmissionPolicy:
     session_generation: str = ""
     project_relpath: str | None = None
     job_kind: Literal["research", "auxiliary"] | None = None
+    auxiliary_job: AuxiliaryJob | None = None
 
 
 def _binding_json(binding: InferenceBinding) -> str:
@@ -250,6 +254,20 @@ def reserve_intent(
             or (policy.job_kind is not None and job["job_kind"] != policy.job_kind)
         ):
             raise _ERROR("Provider attempt has no active authorized job.")
+        if policy.auxiliary_job is not None:
+            from sigma.provider_auxiliary_jobs import check_auxiliary_binding
+
+            check_auxiliary_binding(db, policy.auxiliary_job, policy, binding)
+        elif (
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='admitted_auxiliary_jobs_v1'"
+            ).fetchone()
+            and db.execute(
+                "SELECT 1 FROM admitted_auxiliary_jobs_v1 WHERE job_id=?", (policy.job_id,)
+            ).fetchone()
+        ):
+            raise _ERROR("Auxiliary job requires exact registered authority.")
         if (
             db.execute("SELECT 1 FROM calls WHERE call_id=?", (binding.attempt_id,)).fetchone()
             or db.execute(

@@ -20,7 +20,7 @@ from sigma.provider_lifecycle import BrowserAuthority
 
 @dataclass(frozen=True)
 class ExecutionIdentity:
-    kind: Literal["session", "paper"]
+    kind: Literal["session", "paper", "proposal"]
     run_id: str
 
 
@@ -64,7 +64,7 @@ def project_admission_fence(
     """
     workspace = _workspace(browser)
     if (
-        execution.kind not in ("session", "paper")
+        execution.kind not in ("session", "paper", "proposal")
         or not execution.run_id
         or not expected_locator
         or project_collaboration._current_write_transaction() is not None
@@ -83,25 +83,26 @@ def project_admission_fence(
                 row, actor = project_collaboration._membership(db, str(path))
                 if row["project_id"] != project_id:
                     raise projects.ProjectError("Project registration changed.")
-                reservation = db.execute(
-                    "SELECT creator_hash,runner_hash,status,artifact_id "
-                    "FROM shared_run_reservations WHERE path=? AND kind=? AND run_id=?",
-                    (str(path), execution.kind, execution.run_id),
-                ).fetchone()
-                if (
-                    reservation is None
-                    or (reservation["runner_hash"] or reservation["creator_hash"])
-                    != workspace.subject_hash
-                    or reservation["status"] != "reserved"
-                    or (
-                        reservation["artifact_id"] is not None
-                        and (
-                            execution.kind != "session"
-                            or reservation["artifact_id"] != execution.run_id
+                if execution.kind != "proposal":
+                    reservation = db.execute(
+                        "SELECT creator_hash,runner_hash,status,artifact_id "
+                        "FROM shared_run_reservations WHERE path=? AND kind=? AND run_id=?",
+                        (str(path), execution.kind, execution.run_id),
+                    ).fetchone()
+                    if (
+                        reservation is None
+                        or (reservation["runner_hash"] or reservation["creator_hash"])
+                        != workspace.subject_hash
+                        or reservation["status"] != "reserved"
+                        or (
+                            reservation["artifact_id"] is not None
+                            and (
+                                execution.kind != "session"
+                                or reservation["artifact_id"] != execution.run_id
+                            )
                         )
-                    )
-                ):
-                    raise projects.ProjectError("Project execution reservation is unavailable.")
+                    ):
+                        raise projects.ProjectError("Project execution reservation is unavailable.")
                 lease = db.execute(
                     "SELECT token,email,activity,expires_at FROM shared_leases WHERE path=?",
                     (str(path),),
@@ -111,6 +112,8 @@ def project_admission_fence(
                 # A worker may not adopt another actor's lease merely by
                 # knowing the run ID; use only the existing task-bound token.
                 if lease is not None and lease["expires_at"] > time.time():
+                    if execution.kind == "proposal":
+                        raise projects.ProjectError("Project execution lease is occupied.")
                     if (
                         lease["activity"] == "Project deletion"
                         or lease["email"] != actor
