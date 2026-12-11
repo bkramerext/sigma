@@ -24,6 +24,7 @@ from sigma import (
     paper_inference,
     project_collaboration,
     projects,
+    provider_resolver,
     research_role_ingress,
 )
 from sigma.inference_adapter import (
@@ -273,6 +274,21 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cloud_research.job_status(self.run_id), "running")
         lifecycle.finish(self.view.path, {**record, "status": "completed"})
         self.assertEqual(cloud_research.job_status(self.run_id), "terminal")
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
+    async def test_auto_rejects_changed_reviewed_dispatch_priority(self):
+        route = await self.select()
+        lease = await route.authority.resolve(route.binding)
+        with (
+            patch.object(
+                provider_resolver,
+                "supported_dispatch_kinds",
+                return_value=frozenset({"chatgpt", "chatgpt_sponsored"}),
+            ),
+            self.assertRaisesRegex(projects.ProjectError, "Saved provider selection changed"),
+        ):
+            await route.authority.before_dispatch(self.wire(route.binding), lease, "claim")
         with cloud_research._transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
 
