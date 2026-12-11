@@ -1387,6 +1387,98 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(row["held_units"], 0)
         lifecycle.finish(path, record)
 
+    async def test_settled_research_proof_requires_exact_ledger_and_original_cap(self):
+        from sigma.provider_settlement_proof import read_research_settlement
+
+        budget = ExecutionBudget(
+            self.request.call_limit,
+            self.request.token_limit,
+            self.request.cost_limit,
+            self.request.cost_scope,
+            Limits(10, 4096, 4096, 50),
+        )
+        lifecycle = self.registration.research_jobs(self.browser, budget=budget)
+        record = {
+            "id": self.run_id,
+            "idempotency_key": "funded-settlement-proof",
+            "project_id": self.view.project.id,
+            "project_path": self.view.path,
+            "inference_admission_version": research_role_ingress.VERSION,
+            "status": "interrupted",
+        }
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
+        self.assertTrue(lifecycle.prepare_and_claim(self.view.path, record, 1))
+        route = await self.select()
+        binding = route.binding
+        wire = self.wire(binding)
+        lease = await route.authority.resolve(binding)
+        args = {
+            "path": self.view.path,
+            "project_id": binding.project,
+            "session_id": self.run_id,
+            "attempt_id": binding.attempt_id,
+            "claim_id": "proof-claim",
+            "wire_sha256": wire.body_sha256,
+            "family": binding.family,
+            "model": binding.model,
+            "effort": binding.effort,
+            "budget": budget.auxiliary_budget(),
+        }
+        self.assertIsNone(read_research_settlement(**args))
+        await route.authority.before_dispatch(wire, lease, "proof-claim")
+        self.assertIsNone(read_research_settlement(**args))
+        await route.authority.finish(binding, AttemptReceipt("unknown"), "proof-claim")
+        self.assertIsNone(read_research_settlement(**args))
+        usage = UsageObservation(40, 10, 0, 0)
+        await route.authority.finish(
+            binding, AttemptReceipt("terminal", usage, 200), "proof-claim"
+        )
+        proof = read_research_settlement(**args)
+        assert proof is not None
+        self.assertEqual(proof.usage, usage)
+        self.assertEqual(proof.funding, "sponsored")
+        self.assertGreater(proof.charged_units or 0, 0)
+        for changes in (
+            {"claim_id": "other-claim"},
+            {"attempt_id": uuid4().hex},
+            {"wire_sha256": "a" * 64},
+            {"project_id": "other-project"},
+            {"session_id": uuid4().hex},
+            {"family": "vertex"},
+            {"model": "other-model"},
+            {"effort": "other-effort"},
+            {"budget": replace(budget, call_limit=budget.call_limit + 1).auxiliary_budget()},
+        ):
+            with self.subTest(changes=changes):
+                self.assertIsNone(read_research_settlement(**{**args, **changes}))
+        lifecycle.finish(self.view.path, record)
+        with patch.dict(os.environ, {"SIGMA_CLOUD_SPONSORED_ENABLED": "0"}):
+            self.assertEqual(read_research_settlement(**args), proof)
+        # The proof is historical, not contingent on the old payer's availability.
+        # Corrupting a single receipt projection or accounting row denies proof.
+        for table, field, value, original in (
+            ("provider_receipt_evidence_v1", "cached_input_tokens", 1, 0),
+            ("provider_attempts_v1", "conflict", 1, 0),
+            ("calls", "token_reservation", 51, 50),
+        ):
+            key = "call_id" if table == "calls" else "attempt_id"
+            where = f"{key}=?"
+            params = [binding.attempt_id]
+            if table == "provider_receipt_evidence_v1":
+                where += " AND digest=?"
+                params.append(proof.receipt_digest)
+            with cloud_research._transaction() as db:
+                db.execute(f"UPDATE {table} SET {field}=? WHERE {where}", (value, *params))
+            self.assertIsNone(read_research_settlement(**args))
+            with cloud_research._transaction() as db:
+                db.execute(f"UPDATE {table} SET {field}=? WHERE {where}", (original, *params))
+            self.assertEqual(read_research_settlement(**args), proof)
+        await route.authority.finish(
+            binding, AttemptReceipt("terminal", UsageObservation(41, 10, 0, 0), 200), "proof-claim"
+        )
+        self.assertIsNone(read_research_settlement(**args))
+
     async def test_registered_funded_unknown_hold_on_worker_exit(self):
         lifecycle = self.registration.research_jobs(
             self.browser,
