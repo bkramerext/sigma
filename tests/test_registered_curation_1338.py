@@ -2,6 +2,8 @@
 
 import json
 import unittest
+from dataclasses import replace
+from decimal import Decimal
 from unittest.mock import patch
 
 import httpx
@@ -11,9 +13,9 @@ from test_research_curation_requests import ledger
 from sigma import cloud_research, projects
 from sigma import research_admitted_curation as service
 from sigma import research_sessions as rs
-from sigma.inference_adapter import dispatch_openai
+from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.provider_lifecycle import BrowserAuthority
-from sigma.provider_registration import ProviderRegistration
+from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.research_curation_requests import restore_delta
 from sigma.research_evidence_catalog import EvidenceContext
 from sigma.research_obligation_attention import ATTENTION_V2
@@ -31,7 +33,9 @@ class RegisteredCurationTests(unittest.IsolatedAsyncioTestCase):
     _prepare = auxiliary_fixture.RegisteredAuxiliaryTests._prepare
 
     async def test_closed_curation_receipt_controls_replay(self):
-        _, jobs, record = await self._prepare()
+        budget, jobs, record = await self._prepare(
+            ExecutionBudget(8, 10000000, Decimal(100), "metered", Limits(10, 64000, 64000, 1024))
+        )
         path = self.view.path
         rows = ledger()
         record.update(
@@ -110,16 +114,18 @@ class RegisteredCurationTests(unittest.IsolatedAsyncioTestCase):
             patch("sigma.research_auxiliary_ingress.dispatch_openai", side_effect=adapter),
             patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
         ):
+            wrong = self.registration.research_jobs(
+                self.browser, budget=replace(budget, call_limit=7)
+            )
+            self.assertFalse(wrong.auxiliary_headroom(path, record, required_calls=3))
             await service.service_registered_curation(
-                path, self.run_id, "s", 2, state_lock, jobs=jobs, headroom=lambda *_: False
+                path, self.run_id, "s", 2, state_lock, jobs=wrong
             )
             self.assertEqual(sends, [])
             self.assertFalse(rs._read(path, self.run_id).get("obligation_curation_attempts"))
-            # This fixture isolates the consumer; the registered headroom policy
-            # itself has a separate funded-ledger fixture.
+            self.assertTrue(jobs.auxiliary_headroom(path, record, required_calls=3))
             async with service.registered_curation_scope(
-                path, self.run_id, "s", "investigator", 2, state_lock,
-                jobs=jobs, headroom=lambda *_: True,
+                path, self.run_id, "s", "investigator", 2, state_lock, jobs=jobs
             ):
                 saved = rs._read(path, self.run_id)
                 attempt = saved["obligation_curation_attempts"][0]
@@ -139,8 +145,7 @@ class RegisteredCurationTests(unittest.IsolatedAsyncioTestCase):
                     (attempt["admitted_attempt_id"],),
                 )
             async with service.registered_curation_scope(
-                path, self.run_id, "s", "investigator", 2, state_lock,
-                jobs=jobs, headroom=lambda *_: True,
+                path, self.run_id, "s", "investigator", 2, state_lock, jobs=jobs
             ):
                 self.assertFalse(service.verified_for_role(saved, attempt))
             self.assertEqual(len(sends), 1)
