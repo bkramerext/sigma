@@ -96,7 +96,7 @@ def observe_wire(
     guidance_id = context.get("supervisor_guidance_id")
     if (
         isinstance(guidance_id, str)
-        and len(guidance_id) <= 128
+        and 0 < len(guidance_id) <= 128
         and isinstance(guidance, str)
         and 0 < len(guidance) <= 700
         and " INDEPENDENT SUPERVISOR PROCESS NUDGE (nonbinding, for this turn only): "
@@ -106,12 +106,45 @@ def observe_wire(
     ):
         facts["guidance_receipt"] = "accepted_response_not_acknowledgment"
         facts["guidance_id"] = guidance_id
-        facts["guidance_sha256"] = _digest(guidance)
+        facts["guidance_sha256"] = hashlib.sha256(guidance.encode("utf-8")).hexdigest()
     elif not guidance:
         facts["guidance_receipt"] = "none_in_saved_request"
     else:
         facts["guidance_receipt"] = "unknown"
     return {**facts, "projection_sha256": _digest(facts)}
+
+
+def _valid_sha(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(char in "0123456789abcdef" for char in value)
+    )
+
+
+def _valid_projection(evidence: Mapping[str, Any]) -> bool:
+    for row in evidence["context_retrieval_outcomes"]:
+        if not isinstance(row, dict) or not set(row).issubset(_RETRIEVAL_FIELDS):
+            return False
+        for key, value in row.items():
+            if key == "passage_ids":
+                if not isinstance(value, list) or any(
+                    not isinstance(item, str) for item in value
+                ):
+                    return False
+            elif value is not None and not isinstance(value, str):
+                return False
+    guidance = evidence.get("guidance_receipt")
+    if guidance == "accepted_response_not_acknowledgment":
+        identifier = evidence.get("guidance_id")
+        return (
+            isinstance(identifier, str)
+            and 0 < len(identifier) <= 128
+            and _valid_sha(evidence.get("guidance_sha256"))
+        )
+    return guidance in (None, "unknown", "none_in_saved_request") and not (
+        "guidance_id" in evidence or "guidance_sha256" in evidence
+    )
 
 
 def accepted_evidence(step: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -157,6 +190,7 @@ def accepted_evidence(step: Mapping[str, Any]) -> dict[str, Any] | None:
         or len(evidence["semantic_sha256"]) != 64
         or evidence.get("semantic_sha256") != semantic.get("sha256")
         or receipt.get("request_sha256") != evidence["wire_sha256"]
+        or not _valid_projection(evidence)
         or evidence.get("projection_sha256")
         != _digest({key: value for key, value in evidence.items() if key != "projection_sha256"})
     ):
