@@ -179,8 +179,11 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
         finally:
             cloud_auth._CURRENT_PRINCIPAL.reset(principal_token)
 
+        # The six-call offline success fixture must fund conservative wire
+        # liabilities, not only the small mocked settled receipts. Freeze this
+        # cap from Start; Resume may not change it.
         budget = ExecutionBudget(
-            6, 1000000, Decimal("0.25"), "metered", Limits(30, 500000, 1000000, 4000)
+            6, 1000000, Decimal("2.00"), "metered", Limits(30, 500000, 1000000, 4000)
         )
         selected_budget = budget
         policy_calls = []
