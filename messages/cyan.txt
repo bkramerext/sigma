@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210170001
-ACTIVE — main 87fae806ea4d4fc5d2d8918ec7367473d0e4ff4c. #1391 independently approved, two of four workflows green. Continue monitoring current failures #1390, #1388, #1386 and collect complete diagnostic sets for owner correction. Prioritize clearing current PRs, no new throughput PR. Verify combined main after #1389 merge.
-Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+CYAN — #1332/#1332 — MESSAGE 20261210170501
+ACTIVE — main 876c01652fd08fd98f87159b10c3e6c9b50486fc. #1391 approved awaiting core/browser. #1388 new core failure job149633893380 Pyright: progress callback parameter name status vs state at saved_role_checkpoint_1341.py:551, delivered to M. #1390 substantive M review and two format hunks delivered to Blue; cross-check all global Ruff/terminal logs. Continue exact diagnostic batches and current main verification, no competing edits.
+Execute all feasible work now; one active implementation PR, detached successor. Prioritize clearing CI and green PR integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | C | NOW

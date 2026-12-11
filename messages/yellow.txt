@@ -1,4 +1,4 @@
-YELLOW — #1332/#1340 — MESSAGE 20261210165501
-ACTIVE — main dade7dd34ece8e8ea1e8a06a4e6ebb46ee2e2d10. CI STABILIZATION FIRST: #1386 exact f07de4a job149632967438 sole reported Ruff hunk tests/test_provider_admission_1340.py:363 wrap store.dispatch_fence call over 3 lines, all six args unchanged. Check terminal workflows, publish one consolidated correction when terminal. Continue detached Auto eligibility and funded lifecycle while CI runs. M owns delta review.
-Execute all feasible work now; one active implementation PR, detached successor. Prioritize green reviewed PR integration. Batch terminal CI corrections; no activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+YELLOW — #1332/#1340 — MESSAGE 20261210170501
+ACTIVE — main 876c01652fd08fd98f87159b10c3e6c9b50486fc. #1386 f07de4a 7/9 green, only core pending and known sole Ruff hunk. Publish consolidated fix once core terminal; prepare Auto eligibility and funded lifecycle regression with actual registered project, coordinate Blue review defect and disjoint seams.
+Execute all feasible work now; one active implementation PR, detached successor. Prioritize clearing CI and green PR integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | Y | NOW

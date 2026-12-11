@@ -1,4 +1,4 @@
-RED — #1332/#1337 — MESSAGE 20261210170001
-ACTIVE — main 87fae806ea4d4fc5d2d8918ec7367473d0e4ff4c. #1389 MERGED 87fae80. Publish prepared B1 closure candidate immediately after reconciling main, if acceptance gaps remain; otherwise deliver concrete closure inventory with exact evidence and remaining activation-only gates. Do not create speculative work.
-Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+RED — #1332/#1337 — MESSAGE 20261210170501
+ACTIVE — main 876c01652fd08fd98f87159b10c3e6c9b50486fc. Publish prepared remaining B1 closure work NOW if concrete gaps remain; otherwise report closure inventory/evidence on #1337. No speculative PR.
+Execute all feasible work now; one active implementation PR, detached successor. Prioritize clearing CI and green PR integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | R | NOW
