@@ -8,8 +8,9 @@ import os
 import tempfile
 import unittest
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -23,9 +24,12 @@ from sigma import (
     project_collaboration,
     projects,
     proposals,
+    research_role_ingress,
+    research_role_scheduler,
 )
+from sigma.inference_adapter import Limits
 from sigma.provider_lifecycle import BrowserAuthority
-from sigma.provider_registration import ProviderRegistration
+from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 
 
 class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
@@ -371,6 +375,112 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                             await asyncio.gather(task, return_exceptions=True)
                 finally:
                     cloud_workspaces.reset(workspace_token)
+
+    async def test_registered_research_http_delegates_start_resume_and_free_control(self):
+        application = FastAPI()
+        application.router.routes.extend(api.app.router.routes)
+        browser = BrowserAuthority("owner", "generation", "synthetic-proof")
+        registration = Mock(spec=ProviderRegistration)
+        budget = ExecutionBudget(3, 1000, Decimal("1"), "metered", Limits(5, 1000, 1000, 100))
+        selection = research_role_scheduler.AdmittedSelection("connection", "model", "low")
+        policy = AsyncMock(return_value=budget)
+        application.state.registered_execution_budget_policy = policy
+        key = str(uuid4())
+        payload = {
+            "path": "project.sigma",
+            "strategy_id": "strategy",
+            "expected_project_id": "project",
+            "expected_binding": "connection",
+            "idempotency_key": key,
+        }
+        with (
+            patch.object(api, "_provider_execution_context", return_value=(registration, browser)),
+            patch.object(api, "_registered_research_selection", return_value=selection),
+            patch.object(project_collaboration, "note_artifact_author"),
+            patch.object(project_collaboration, "require_execution_operator"),
+            patch.object(
+                api.research_sessions,
+                "get_session",
+                return_value={
+                    "project_id": "project",
+                    "inference_admission_version": research_role_ingress.VERSION,
+                },
+            ),
+            patch.object(api.research_sessions, "start_session") as legacy_start,
+            patch.object(api.research_sessions, "control_session") as legacy_control,
+            patch.object(
+                research_role_scheduler, "start_admitted_session", return_value={"id": "session"}
+            ) as start,
+            patch.object(
+                research_role_scheduler, "control_admitted_session", return_value={"id": "session"}
+            ) as control,
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=application), base_url="http://test"
+            ) as client:
+                start_url = "/api/projects/research-sessions/start"
+                control_url = "/api/projects/research-sessions/session/control"
+                response = await client.post(start_url, json=payload)
+                self.assertEqual(response.status_code, 200, response.text)
+                policy.assert_awaited_once_with(browser, "project", "project.sigma", "start", key)
+                start.assert_awaited_once_with(
+                    "project.sigma",
+                    "strategy",
+                    key,
+                    "project",
+                    "connection",
+                    selection=selection,
+                    resolver=registration.research_resolver.return_value,
+                    lifecycle=registration.research_jobs.return_value,
+                    expected_limits=None,
+                    strategy_ids=None,
+                    continue_using_saved_type_settings=False,
+                    browser_presence_required=False,
+                    session_settings=None,
+                )
+                for action in ("stop", "pause"):
+                    response = await client.post(
+                        control_url, json={"path": "project.sigma", "action": action}
+                    )
+                    self.assertEqual(response.status_code, 200, response.text)
+                    control.assert_awaited_with(
+                        "project.sigma",
+                        "session",
+                        action,
+                        resolver=None,
+                        lifecycle=None,
+                        additional_calls=0,
+                        browser_presence_required=False,
+                        acknowledge_only=False,
+                    )
+                self.assertEqual(policy.await_count, 1)
+                response = await client.post(
+                    control_url, json={"path": "project.sigma", "action": "resume"}
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                policy.assert_awaited_with(browser, "project", "project.sigma", "resume", "session")
+                control.assert_awaited_with(
+                    "project.sigma",
+                    "session",
+                    "resume",
+                    resolver=registration.research_resolver.return_value,
+                    lifecycle=registration.research_jobs.return_value,
+                    additional_calls=0,
+                    browser_presence_required=False,
+                    acknowledge_only=False,
+                )
+                del application.state.registered_execution_budget_policy
+                response = await client.post(start_url, json=payload)
+                self.assertEqual(response.status_code, 503)
+                response = await client.post(
+                    control_url, json={"path": "project.sigma", "action": "resume"}
+                )
+                self.assertEqual(response.status_code, 503)
+            self.assertEqual(start.await_count, 1)
+            self.assertEqual(control.await_count, 3)
+            self.assertEqual(policy.await_count, 2)
+            legacy_start.assert_not_called()
+            legacy_control.assert_not_called()
 
 
 if __name__ == "__main__":
