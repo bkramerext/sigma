@@ -6,7 +6,7 @@ import json
 import re
 import threading
 from collections.abc import AsyncGenerator, Callable, Mapping
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 from uuid import uuid4
@@ -314,6 +314,17 @@ class AgenticAttempt:
 AgenticLifecycle = Callable[[AgenticAttempt], AbstractAsyncContextManager[AdmittedAgenticRoute]]
 
 
+@dataclass(frozen=True)
+class AdmittedAgenticRun:
+    """Task-owned server capability, not a public run or project evidence record."""
+
+    lifecycle: AgenticLifecycle
+    record_intent: Callable[[AgenticAttempt], None]
+
+
+AgenticRunScope = Callable[[str, str, str, int], AbstractAsyncContextManager[AdmittedAgenticRun]]
+
+
 def _validate_role_result(result: Candidate | Review) -> Candidate | Review:
     if isinstance(result, Candidate):
         result.summary = _complete_summary(result.summary)
@@ -583,9 +594,14 @@ async def agentic_events(
     expected_project_id: str | None = None,
     *,
     admitted_lifecycle: AgenticLifecycle | None = None,
+    admitted_run_scope: AgenticRunScope | None = None,
 ) -> AsyncGenerator[dict[str, Any]]:
     """Yield validated, ordered public events; never mutate project research."""
+    if admitted_lifecycle is not None and admitted_run_scope is not None:
+        raise ProjectError("Conflicting strategy execution authority.")
     run_id = uuid4().hex
+    run_scope = AsyncExitStack()
+    admitted_run: AdmittedAgenticRun | None = None
     sequence = 0
     evidence: dict[str, Any] | None = None
     current_step: dict[str, Any] | None = None
@@ -729,6 +745,8 @@ async def agentic_events(
         )
         current_step["attempt_id"] = identity.attempt_id
         save_progress()
+        if admitted_run is not None:
+            admitted_run.record_intent(identity)
         async with admitted_lifecycle(identity) as route:
             binding = route.binding
             if (
@@ -830,6 +848,11 @@ async def agentic_events(
         async with asyncio.timeout(overall_seconds):
             if expected_project_id is not None and view.project.id != expected_project_id:
                 raise ProjectError("Project identity changed. Reopen it before generating.")
+            if admitted_run_scope is not None:
+                admitted_run = await run_scope.enter_async_context(
+                    admitted_run_scope(view.path, view.project.id, run_id, call_limit)
+                )
+                admitted_lifecycle = admitted_run.lifecycle
             config: dict[str, Any]
             binding: Mapping[str, Any]
             if admitted_lifecycle is None:
@@ -1135,4 +1158,7 @@ async def agentic_events(
                 persist_terminal(
                     "cancelled", "Client disconnected or closed the run before completion."
                 )
-        _gate.release()
+        try:
+            await run_scope.aclose()
+        finally:
+            _gate.release()

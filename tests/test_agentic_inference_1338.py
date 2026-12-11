@@ -50,9 +50,12 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
             attempts = []
             authorities = []
             responses = []
+            intents = []
+            scope_events = []
 
             @asynccontextmanager
             async def lifecycle(identity):
+                self.assertEqual(intents[-1], identity)
                 attempts.append(identity)
                 challenge = identity.role == "challenge"
                 binding = InferenceBinding(
@@ -77,6 +80,24 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
                 )
                 authorities.append(authority)
                 yield agentic.AdmittedAgenticRoute(binding, authority)
+
+            @asynccontextmanager
+            async def run_scope(path, project_id, run_id, call_limit):
+                self.assertEqual(path, view.path)
+                self.assertEqual(project_id, view.project.id)
+                self.assertGreaterEqual(call_limit, 2)
+                scope_events.append(("enter", run_id))
+
+                def record_intent(identity):
+                    saved = agentic_evidence.get_run(path, run_id)
+                    self.assertEqual(saved["steps"][-1]["attempt_id"], identity.attempt_id)
+                    self.assertEqual(identity.call_index, len(intents) + 1)
+                    intents.append(identity)
+
+                try:
+                    yield agentic.AdmittedAgenticRun(lifecycle, record_intent)
+                finally:
+                    scope_events.append(("exit", run_id))
 
             async def handler(request):
                 payload = json.loads(request.content)
@@ -122,10 +143,14 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
                         view.path,
                         expected_binding="first",
                         expected_project_id=view.project.id,
-                        admitted_lifecycle=lifecycle,
+                        admitted_run_scope=run_scope,
                     )
                 ]
             self.assertEqual(events[-1]["type"], "run.completed")
+            self.assertEqual(intents, attempts)
+            self.assertEqual(
+                scope_events, [("enter", events[-1]["run_id"]), ("exit", events[-1]["run_id"])]
+            )
             self.assertEqual([item.role for item in attempts], ["explore", "challenge"])
             self.assertEqual(len({item.attempt_id for item in attempts}), 2)
             self.assertEqual({item.run_id for item in attempts}, {events[-1]["run_id"]})
@@ -143,6 +168,31 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
                 ["gpt-6.1-luna", "gpt-6.1-sol"],
             )
             self.assertEqual(inspect_project(view.path).project, view.project)
+
+    async def test_owned_run_scope_closes_on_generator_disconnect(self):
+        with TemporaryDirectory() as directory:
+            view = initialize_project(
+                Path(directory) / "fixture.sigma", "Synthetic project", "Synthetic objective"
+            )
+            closed = []
+
+            @asynccontextmanager
+            async def run_scope(path, project_id, run_id, call_limit):
+                def unexpected(*args):
+                    raise AssertionError("No physical attempt should be started.")
+
+                try:
+                    yield agentic.AdmittedAgenticRun(unexpected, unexpected)
+                finally:
+                    saved = agentic_evidence.get_run(path, run_id)
+                    closed.append(saved["terminal"]["status"])
+
+            with patch.object(agentic, "auth_context", side_effect=AssertionError("Legacy auth")):
+                events = agentic.agentic_events(view.path, admitted_run_scope=run_scope)
+                started = await anext(events)
+                self.assertEqual(started["type"], "run.started")
+                await events.aclose()
+            self.assertEqual(closed, ["cancelled"])
 
     async def test_accepted_candidate_crosses_provider_boundary(self):
         directory = TemporaryDirectory()
