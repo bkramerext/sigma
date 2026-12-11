@@ -175,6 +175,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
     async def test_shared_resume_recovers_queue_after_lease_race(self):
         from sigma import cloud_auth, cloud_workspaces
         from sigma import project_collaboration as shared
+
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -215,7 +216,7 @@ class AdmittedScheduler(unittest.IsolatedAsyncioTestCase):
             collaborator_workspace = cloud_workspaces.Workspace(
                 workspace_id="collaborator-workspace",
                 subject_hash="collaborator-hash",
-                path=root,
+                path=root / "collaborator-workspace",
                 email=collaborator.email,
                 verified_subject=collaborator.subject,
             )
