@@ -5472,6 +5472,39 @@ def _normalize_phase_attempts(work: dict[str, Any]) -> None:
         )
 
 
+def _normalize_inherited_authoring(value: Any) -> dict[str, Any]:
+    """Optional historical source receipts, not reservations for this run."""
+    if not isinstance(value, dict):
+        return {}
+    source = value.get("source_paper_id")
+    if not isinstance(source, str) or not re.fullmatch(r"[0-9a-f]{32}", source):
+        return {}
+    result: dict[str, Any] = {}
+    for field in ("one_shot_attempt", "plan_attempt"):
+        attempt = value.get(field)
+        if isinstance(attempt, dict) and paper_inference.valid_attempt_metadata(attempt):
+            result[field] = dict(attempt)
+    for field in ("section_attempts", "evidence_attempts", "reduction_attempts"):
+        attempts = value.get(field)
+        if isinstance(attempts, dict) and len(attempts) <= MAX_LONG_PAPER_CALLS:
+            retained = {
+                key: attempt
+                for key, attempt in attempts.items()
+                if isinstance(key, str)
+                and key.isascii()
+                and key.isdecimal()
+                and len(key) <= 20
+                and not key.startswith("0")
+                and (field != "section_attempts" or int(key) <= MAX_LONG_PAPER_SECTIONS)
+                and paper_inference.valid_attempt_metadata(attempt)
+            }
+            if retained:
+                result[field] = retained
+    if result:
+        result["source_paper_id"] = source
+    return result
+
+
 def _load_work(path: str) -> dict[str, Any] | None:
     # The reset receipt is authoritative until another Play is accepted;
     # stale disk checkpoints must not resurrect the previous generation.
@@ -5528,6 +5561,7 @@ def _load_work(path: str) -> dict[str, Any] | None:
         "evidence_attempts",
         "reduction_attempts",
         "proofreading_completed_attempts",
+        "inherited_authoring_provenance",
         "editorial_restart_draft",
         "editorial_stage_version",
         "editorial_revision",
@@ -6018,6 +6052,10 @@ def _load_work(path: str) -> dict[str, Any] | None:
     if "section_attempts" in value:
         value["section_attempts"] = _valid_section_attempts(value, sections)
     _normalize_phase_attempts(value)
+    if "inherited_authoring_provenance" in value:
+        value["inherited_authoring_provenance"] = _normalize_inherited_authoring(
+            value["inherited_authoring_provenance"]
+        )
     proofreading = value.get("proofreading")
     if proofreading is not None:
         if (
@@ -7947,6 +7985,10 @@ async def restart_unfinished_step(
             # Preserve provenance for retained authored sections, not for a writing rewind.
             if work.get("section_attempts"):
                 next_work["section_attempts"] = dict(work["section_attempts"])
+            if work.get("inherited_authoring_provenance"):
+                next_work["inherited_authoring_provenance"] = dict(
+                    work["inherited_authoring_provenance"]
+                )
             next_work["validated_draft"] = work["validated_draft"]
             next_work["validated_warnings"] = list(work.get("validated_warnings", []))
             if isinstance(work.get("visual_selection"), dict):
@@ -16752,6 +16794,7 @@ def _accepted_authoring_provenance(work: Mapping[str, Any]) -> dict[str, Any]:
             "section_attempts",
             "evidence_attempts",
             "reduction_attempts",
+            "inherited_authoring_provenance",
         )
         if work.get(key)
     }
@@ -16759,6 +16802,66 @@ def _accepted_authoring_provenance(work: Mapping[str, Any]) -> dict[str, Any]:
     if editorial:
         result["editorial_completed_attempts"] = editorial
     return result
+
+
+async def _paper_generation_preflight(
+    path: str, view: Any
+) -> tuple[Mapping[str, Any], dict[str, Any]]:
+    selected = await paper_inference.selected_preflight(view.project.id, path)
+    if selected is not None:
+        return selected
+    auth = await auth_context()
+    return auth, await configuration(view=view, context=auth)
+
+
+def _generation_provider_summary(
+    initial_auth: Mapping[str, Any],
+    config: Mapping[str, Any],
+    model: str,
+    work: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Describe one coherent selection or accepted attempt; receipts show mixed execution."""
+    summary = {
+        "provider": initial_auth.get("family", "openai"),
+        "mode": initial_auth["mode"],
+        "model": model,
+        "reasoning_effort": config["reasoning_effort"],
+    }
+    if initial_auth["mode"] == "admitted":
+        author = work.get("one_shot_attempt") or work.get("plan_attempt")
+        if isinstance(author, dict) and paper_inference.valid_attempt_metadata(author):
+            summary.update(
+                provider=author["provider"],
+                model=author["model"],
+                reasoning_effort=author["effort"],
+                provider_summary_scope="accepted_authoring_attempt",
+            )
+        else:
+            summary.update(model=config["model"], provider_summary_scope="initial_selection")
+    return summary
+
+
+def _update_proofreading_provider_summary(
+    generation: dict[str, Any],
+    initial_auth: Mapping[str, Any],
+    config: Mapping[str, Any],
+    work: Mapping[str, Any],
+) -> None:
+    if initial_auth["mode"] != "admitted":
+        generation["model"] = work.get("model", config["model"])
+        generation["reasoning_effort"] = work.get("reasoning_effort", config["reasoning_effort"])
+    elif completed := work.get("proofreading_completed_attempts"):
+        last = completed[max(completed, key=int)]
+        generation["proofreading"].update(
+            provider=last["provider"], model=last["model"], reasoning_effort=last["effort"]
+        )
+
+
+async def _automatic_score_binding(
+    project_id: str, path: str, initial_auth: Mapping[str, Any]
+) -> str:
+    selected = await paper_inference.selected_preflight(project_id, path)
+    return str(selected[0]["identity"] if selected else initial_auth["identity"])
 
 
 async def _generate_impl(
@@ -17197,9 +17300,7 @@ async def _generate_impl(
         view = inspect_project(path)
         if expected_project_id and view.project.id != expected_project_id:
             raise ProjectError("Project identity changed; reopen and retry")
-        initial_auth = await auth_context()
-        # The submitted UI binding is not a veto on active account selection.
-        config = await configuration(view=view, context=initial_auth)
+        initial_auth, config = await _paper_generation_preflight(path, view)
 
         def model_for_next_paper_call(base: dict[str, Any]) -> dict[str, Any]:
             # The user may change Model/Thinking during a long paper run.
@@ -17494,10 +17595,13 @@ async def _generate_impl(
                         raise ProjectError("Automatic scoring requires an AI connection")
 
                     async def score() -> Any:
+                        score_binding = await _automatic_score_binding(
+                            view.project.id, path, initial_auth
+                        )
                         return await paper_scores.score_paper(
                             path,
                             paper_id,
-                            initial_auth["identity"],
+                            score_binding,
                             view.project.id,
                             origin="automatic",
                             on_phase=report_score_phase,
@@ -18225,10 +18329,7 @@ async def _generate_impl(
             "editorial_overlap_warnings": editorial_overlap_warnings,
             "author_review_warnings": draft.validation_warnings,
             "generation": {
-                "provider": "openai",
-                "mode": initial_auth["mode"],
-                "model": model,
-                "reasoning_effort": config["reasoning_effort"],
+                **_generation_provider_summary(initial_auth, config, model, work),
                 "max_output_tokens_per_call": 12000 if initial_auth["mode"] == "api_key" else None,
                 "max_response_bytes": MAX_RESPONSE_BYTES,
                 "call_limit": (
@@ -18636,10 +18737,7 @@ async def _generate_impl(
                 "model": work.get("model", config["model"]),
                 "reasoning_effort": work.get("reasoning_effort", config["reasoning_effort"]),
             }
-            record["generation"]["model"] = work.get("model", config["model"])
-            record["generation"]["reasoning_effort"] = work.get(
-                "reasoning_effort", config["reasoning_effort"]
-            )
+            _update_proofreading_provider_summary(record["generation"], initial_auth, config, work)
             record["generation"]["model_change_history"] = list(
                 work.get("model_change_history", [])
             )

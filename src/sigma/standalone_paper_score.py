@@ -7,7 +7,7 @@ import hashlib
 import sys
 from pathlib import Path
 
-from sigma import memory_guard, paper_scores, papers
+from sigma import memory_guard, paper_inference, paper_scores, papers
 from sigma.openai_connection import auth_context
 from sigma.projects import ProjectError
 from sigma.proposals import configuration
@@ -72,6 +72,7 @@ async def score_file(path: str) -> tuple[dict, str, str]:
     # The existing PDF geometry/excerpt inspector and scoring prompt are reused.
     # Empty archival context is intentional: do not fabricate a research history.
     context = paper_scores._context({}, pdf)
+    usage: dict = {}
     judgment, _ = await papers._provider_structured(
         context,
         binding,
@@ -80,10 +81,15 @@ async def score_file(path: str) -> tuple[dict, str, str]:
         schema_name="sigma_paper_score_v3",
         response_model=paper_scores.PaperJudgment,
         max_input_bytes=180000,
+        usage_sink=usage,
     )
     score = paper_scores._make_score(
         paper_scores.PaperJudgment.model_validate(judgment), hashlib.sha256(pdf).hexdigest()
     )
+    attempt = usage.get("accepted_attempt")
+    if isinstance(attempt, dict) and paper_inference.valid_attempt_metadata(attempt):
+        score["provider_attempt"] = dict(attempt)
+        return score, attempt["model"], attempt["effort"]
     return score, config["model"], config["reasoning_effort"]
 
 

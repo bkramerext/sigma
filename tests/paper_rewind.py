@@ -131,6 +131,14 @@ class SavedPaperRewindTests(TestCase):
             + "\n"
         )
         original_tex = source["tex_source"]
+        attempt = {
+            "provider": "vertex",
+            "model": "gemini-fixture",
+            "effort": "high",
+            "attempt_id": "proofread-fixture",
+        }
+        source["generation"]["proofreading_completed_attempts"] = {"2": attempt}
+        source["generation"]["provider_calls_lifetime_total"] = 2
         papers._save(self.path, source, self.pdf)
         source_id = source["paper_id"]
         original = papers._read_one(self.path, source_id)
@@ -158,6 +166,7 @@ class SavedPaperRewindTests(TestCase):
             self.assertEqual(saved["draft"], original["draft"])
             self.assertEqual(saved["snapshot_sha256"], original["snapshot_sha256"])
             self.assertEqual(saved["generation"]["restyle_origin"]["provider_calls_attempted"], 0)
+            self.assertEqual(saved["generation"]["proofreading_completed_attempts"], {"2": attempt})
             self.assertFalse(saved["generation"]["automatically_score_paper"])
             self.assertIsNone(saved["score"])
             academic = uuid4().hex
@@ -367,6 +376,37 @@ class SavedPaperRewindTests(TestCase):
             run_id=uuid4().hex,
         )
         self.assertEqual(request.stage, "validation")
+
+    def test_archived_rewind_retains_authoring_receipts_not_new_call_charges(self) -> None:
+        record = papers._read_one(self.path, self.paper_id)
+        self.paper_id = uuid4().hex
+        record["paper_id"] = self.paper_id
+        record["paper_version"] = None
+        attempt = {
+            "provider": "vertex",
+            "model": "fixture-gemini",
+            "effort": "high",
+            "attempt_id": "authoring-fixture",
+        }
+        record["generation"]["section_attempts"] = {"1": attempt, "²": attempt}
+        record["generation"]["proofreading_completed_attempts"] = {"2": attempt}
+        record["generation"]["provider_calls_lifetime_total"] = 2
+        papers._save(self.path, record, self.pdf)
+        with papers.paper_run_scope(uuid4().hex):
+            self._new("typesetting")
+            work = papers._load_work(self.path)
+            assert work is not None
+            self.assertEqual(work["provider_calls_total"], 0)
+            self.assertEqual(
+                work["inherited_authoring_provenance"],
+                {"source_paper_id": self.paper_id, "section_attempts": {"1": attempt}},
+            )
+            self.assertNotIn("proofreading_completed_attempts", work)
+        with papers.paper_run_scope(uuid4().hex):
+            self._new("writing")
+            work = papers._load_work(self.path)
+            assert work is not None
+            self.assertNotIn("inherited_authoring_provenance", work)
 
     def test_typesetting_uses_frozen_evidence_and_validated_manuscript(self) -> None:
         options = paper_rewind.describe(self.path, self.paper_id, self.view.project.id)

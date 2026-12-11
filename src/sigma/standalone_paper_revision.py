@@ -9,13 +9,14 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from difflib import unified_diff
 from pathlib import Path
 from time import monotonic
 from typing import Any
 
-from sigma import editorial_guide, memory_guard, paper_rewind, papers
+from sigma import editorial_guide, memory_guard, paper_inference, paper_rewind, papers
 from sigma.openai_connection import auth_context
 from sigma.paper_editorial_revision import EditorialAttention, digest, manifest
 from sigma.projects import ProjectError, inspect_project
@@ -330,8 +331,13 @@ async def revise_file(
         (item["data"] for item in package["sources"] if item["kind"] == "project"), {}
     )
     memory_guard.require_capacity()
-    binding = await auth_context()
-    config = await configuration(view=view, context=binding)
+    selected = await paper_inference.selected_preflight(view.project.id, path)
+    binding: Mapping[str, Any]
+    if selected is None:
+        binding = await auth_context()
+        config = await configuration(view=view, context=binding)
+    else:
+        binding, config = selected
     if not config["available"]:
         raise ProjectError(config["message"])
     directory = _output_directory(path, number, output_dir)
@@ -441,6 +447,7 @@ async def revise_file(
             status=status,
             elapsed_seconds=round(monotonic() - started, 2),
             provider_calls=work.get("editorial_provider_calls", 0),
+            editorial_completed_attempts=papers._accepted_editorial_attempts(work),
             diagnostics=papers._editorial_generation_diagnostics(work),
             revised_draft_sha256=digest(revised),
             coverage=_coverage(before, revised, trace),

@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import os
+from collections.abc import Mapping
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from sigma import memory_guard
+from sigma import memory_guard, paper_inference
 from sigma.projects import ProjectError, _stage, inspect_project, project_path
 
 ELI5_VERSION = 2
@@ -67,7 +68,13 @@ def cached(record: dict[str, Any]) -> str | None:
     return None
 
 
-def _save(path: str, paper_id: str, sha: str, markdown: str) -> str:
+def _save(
+    path: str,
+    paper_id: str,
+    sha: str,
+    markdown: str,
+    provider_attempt: Any = None,
+) -> str:
     from sigma import papers
 
     lock = papers._paper_version_lock(path)
@@ -82,6 +89,10 @@ def _save(path: str, paper_id: str, sha: str, markdown: str) -> str:
         if existing is not None:
             return existing
         record["eli5"] = {"version": ELI5_VERSION, "source_sha256": sha, "markdown": markdown}
+        if isinstance(provider_attempt, dict) and paper_inference.valid_attempt_metadata(
+            provider_attempt
+        ):
+            record["eli5"]["provider_attempt"] = dict(provider_attempt)
         data = papers._stored_paper_record_json(record)
         if len(data) > papers.MAX_PAPER_BYTES:
             raise ProjectError("Paper explanation exceeds storage limit.")
@@ -168,8 +179,15 @@ async def explain(path: str, paper_id: str, expected_binding: str, expected_proj
         return prior
     memory_guard.require_capacity()
 
-    auth = await auth_context()
-    config = await configuration(view=inspect_project(path), context=auth)
+    admitted = await paper_inference.selected_preflight(expected_project_id, path)
+    auth: Mapping[str, Any]
+    if admitted is None:
+        auth = await auth_context()
+        config = await configuration(view=inspect_project(path), context=auth)
+    else:
+        auth, config = admitted
+        if auth["identity"] != expected_binding:
+            raise ProjectError("AI connection changed. Reopen the paper and retry explanation.")
     if not config["available"]:
         raise ProjectError(config["message"])
     sha = record.get("pdf_sha256")
@@ -182,6 +200,7 @@ async def explain(path: str, paper_id: str, expected_binding: str, expected_proj
 
             async def generate() -> str:
                 payload = paper_context(record)
+                usage: dict[str, Any] = {}
                 result, _ = await papers._provider_structured(
                     payload,
                     auth,
@@ -192,8 +211,15 @@ async def explain(path: str, paper_id: str, expected_binding: str, expected_proj
                     max_input_bytes=110000,
                     project_id=expected_project_id,
                     project_path_value=path,
+                    usage_sink=usage,
                 )
-                return _save(path, paper_id, sha, Explanation.model_validate(result).markdown)
+                return _save(
+                    path,
+                    paper_id,
+                    sha,
+                    Explanation.model_validate(result).markdown,
+                    usage.get("accepted_attempt"),
+                )
 
             task = asyncio.create_task(generate())
             memory_guard.track_task(task)
