@@ -876,7 +876,10 @@ async def admitted_supervisor_call(
                 record.setdefault("supervisor_reviews", []).append(review)
                 record["calls_used"] += 1
                 rs._event(
-                    record, "supervisor.started", "Independent process review reserved.", "supervisor"
+                    record,
+                    "supervisor.started",
+                    "Independent process review reserved.",
+                    "supervisor",
                 )
                 rs._save(path, record)
                 timeout = rs._call_timeout_seconds(record)
@@ -946,6 +949,7 @@ async def admitted_supervisor_call(
                         and usage_known
                         and _running_supervisor(record, identity, frozen.checkpoint) is not None
                         and not rs._stop_advisory_requested(record, path)
+                        and rs._call_timeout_seconds(record) > 0
                         and inspect_project(path).project.id == identity.project_id
                     )
                     if accepted and result is not None:
