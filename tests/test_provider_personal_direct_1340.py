@@ -86,6 +86,22 @@ class DirectPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
                 self.browser, self.view.project.id, self.view.path, execution, locator
             )
 
+        # Synthetic verifier only, scoped to this fixture's exact credential and cap.
+        # No production proof or entitlement is created by this test.
+        proof_current = True
+
+        def verify_bound(binding, output):
+            return (
+                proof_current
+                and binding.owner == self.owner
+                and binding.project == self.view.project.id
+                and binding.connection_id == scope.connection_id
+                and binding.authorization_generation == scope.authorization_generation
+                and binding.model == selected.model
+                and binding.effort == selected.effort
+                and 0 < output <= budget.limits.output_tokens
+            )
+
         authority = OpenAIAttemptAuthority(
             self.browser,
             lambda wire, principal: replace(
@@ -94,7 +110,7 @@ class DirectPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
                 job_kind="research",
             ),
             project_fence=project_fence,
-            allow_bounded_direct_personal=True,
+            personal_bound_verifier=verify_bound,
         )
         payload = {
             "model": selected.model,
@@ -153,9 +169,13 @@ class DirectPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(sends), 1)
         stale = binding_for(self.browser, selected, replace(request, attempt_id=uuid4().hex))
         lease = await authority.resolve(stale)
+        stale_wire = prepare_openai(stale, payload, budget.limits).admission
+        proof_current = False
+        with self.assertRaisesRegex(projects.ProjectError, "output-bound evidence"):
+            await authority.before_dispatch(stale_wire, lease, "expired-proof")
+        proof_current = True
         async with ai_store.transaction_at(directory) as state:
             state["accounts"]["fixture-account"].pop("access_token")
-        stale_wire = prepare_openai(stale, payload, budget.limits).admission
         with self.assertRaises(projects.ProjectError):
             await authority.before_dispatch(stale_wire, lease, "revoked")
         jobs.finish(self.view.path, record)

@@ -166,7 +166,7 @@ class OpenAIAttemptAuthority:
         preference_fence: ProjectFence = nullcontext,
         selection_fence: SelectionFence | None = None,
         require_competing_vertex_vault: bool = False,
-        allow_bounded_direct_personal: bool = False,
+        personal_bound_verifier: Callable[[InferenceBinding, int], bool] | None = None,
     ) -> None:
         self.browser = browser
         self.policy = policy
@@ -174,7 +174,7 @@ class OpenAIAttemptAuthority:
         self.preference_fence = preference_fence
         self.selection_fence = selection_fence
         self.require_competing_vertex_vault = require_competing_vertex_vault
-        self.allow_bounded_direct_personal = allow_bounded_direct_personal
+        self.personal_bound_verifier = personal_bound_verifier
 
     async def resolve(self, binding: InferenceBinding) -> CredentialLease:
         workspace = _verified_workspace(self.browser)
@@ -191,7 +191,7 @@ class OpenAIAttemptAuthority:
             if context.get("transport") == "personal_worker":
                 raise ProjectError("Personal worker atomic admission is not available.")
             if (
-                not self.allow_bounded_direct_personal
+                self.personal_bound_verifier is None
                 or binding.effective_openai_mode() != "chatgpt"
                 or context["mode"] != "chatgpt"
                 or context["status"] != "connected"
@@ -221,7 +221,7 @@ class OpenAIAttemptAuthority:
         kind = _kind(binding)
         if kind == "chatgpt":
             if (
-                not self.allow_bounded_direct_personal
+                self.personal_bound_verifier is None
                 or binding.effective_openai_mode() != "chatgpt"
             ):
                 raise ProjectError("Selected plan transport awaits adapter parity.")
@@ -240,9 +240,25 @@ class OpenAIAttemptAuthority:
                 or payload["max_output_tokens"] != wire.output_limit
                 or payload.get("reasoning") != {"effort": binding.effort}
                 or set(payload) - {
-                    "model", "store", "stream", "reasoning", "max_output_tokens",
-                    "input", "instructions", "text",
+                    "model",
+                    "store",
+                    "stream",
+                    "reasoning",
+                    "max_output_tokens",
+                    "input",
+                    "instructions",
+                    "text",
                 }
+                or not isinstance(payload.get("input"), list)
+                or not payload["input"]
+                or any(
+                    not isinstance(item, dict)
+                    or set(item) != {"role", "content"}
+                    or item["role"] not in ("user", "assistant")
+                    or not isinstance(item["content"], str)
+                    for item in payload["input"]
+                )
+                or ("instructions" in payload and not isinstance(payload["instructions"], str))
             ):
                 raise ProjectError("Invalid bounded Personal request.")
         elif (
@@ -272,7 +288,16 @@ class OpenAIAttemptAuthority:
                     or not _matches(binding, context_scope(self.browser, kind, fresh))
                 ):
                     raise ProjectError("Provider credential binding changed.")
+                if kind == "chatgpt" and (
+                    self.personal_bound_verifier is None
+                    or not self.personal_bound_verifier(binding, wire.output_limit)
+                ):
+                    raise ProjectError("No current verified Personal output-bound evidence.")
                 policy = self.policy(wire, live.principal)
+                if kind == "chatgpt" and (
+                    policy.cost_scope != "metered" or policy.tariff is not None
+                ):
+                    raise ProjectError("Subscription dollar liability is unknown.")
                 if policy.session_generation != self.browser.generation:
                     raise ProjectError("Provider session generation changed.")
                 reserve_intent(wire, claim_id, policy, quota=locked_quota(live, binding))

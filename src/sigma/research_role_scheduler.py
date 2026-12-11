@@ -18,6 +18,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from sigma import chat, session_supervisor
+from sigma import research_admitted_evidence as admitted_evidence
 from sigma import research_role_ingress as ingress
 from sigma import research_sessions as rs
 from sigma.inference_adapter import (
@@ -159,6 +160,12 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
                     saved = step.get("iteration_dispatch")
                     if not _valid_iteration_dispatch(record, step, saved):
                         raise ProjectError("Paired research dispatch checkpoint changed.")
+    for step in record.get("steps", []):
+        if step.get("role") in {"investigator", "skeptic"} and (
+            step.get("inference_admission_version") != ingress.VERSION
+            or "provider_input_audit" in step
+        ):
+            raise ProjectError("Admitted research role marker or evidence changed.")
     rs._verify_active_source_material(path, record)
     if compiler.get("status") == "completed" and not record.get("research_method_sources"):
         raise ProjectError("Research reference checkpoint is unavailable.")
@@ -1332,6 +1339,10 @@ async def _admitted_role_with_capacity(
                     "reported" if result.usage_status == "measured" else "unavailable"
                 ),
             )
+            if result.context_evidence is not None:
+                saved[admitted_evidence.FIELD] = result.context_evidence
+                if admitted_evidence.accepted_evidence(saved) is None:
+                    raise ProjectError("Accepted research evidence does not match the receipt.")
             if result.usage_status == "measured":
                 saved["token_usage"] = {
                     "input_tokens": result.usage.input_tokens,
