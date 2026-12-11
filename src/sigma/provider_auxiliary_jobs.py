@@ -72,7 +72,7 @@ def start_auxiliary(
     continue_paper: bool = False,
 ) -> AuxiliaryJob:
     """Caller holds canonical project authorization and logical reservation fence."""
-    if kind not in ("proposal", "paper", "score", "eli5") or not all(
+    if kind not in ("proposal", "paper", "score", "eli5", "agentic") or not all(
         (project_id, locator, operation_id, reservation_owner)
     ):
         raise projects.ProjectError("Auxiliary execution identity unavailable.")
@@ -193,7 +193,7 @@ def start_auxiliary(
                         raise projects.ProjectError("Paper continuation requires reconciliation.")
                     job = replace(job, job_id=previous_id)
                     resume = True
-                elif has_calls:
+                elif has_calls or kind == "agentic":
                     raise projects.ProjectError("Auxiliary operation already admitted.")
                 else:
                     db.execute(
@@ -286,6 +286,10 @@ def check_auxiliary_binding(
     ):
         raise projects.ProjectError("Auxiliary attempt binding changed.")
     _check(db, job, ("running",))
+    if job.kind == "agentic":
+        from sigma.provider_agentic_lifecycle import check_agentic_attempt
+
+        check_agentic_attempt(db, job, binding.attempt_id)
     from sigma.provider_admission import _units
 
     budget = db.execute(
