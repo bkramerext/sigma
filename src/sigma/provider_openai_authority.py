@@ -220,7 +220,10 @@ class OpenAIAttemptAuthority:
             raise ProjectError("Provider credential binding changed.")
         kind = _kind(binding)
         if kind == "chatgpt":
-            if not self.allow_bounded_direct_personal or binding.effective_openai_mode() != "chatgpt":
+            if (
+                not self.allow_bounded_direct_personal
+                or binding.effective_openai_mode() != "chatgpt"
+            ):
                 raise ProjectError("Selected plan transport awaits adapter parity.")
             # Do not trust a caller's declared output limit without inspecting
             # the exact frozen native request body before acquiring any lock.
@@ -236,6 +239,10 @@ class OpenAIAttemptAuthority:
                 or type(payload.get("max_output_tokens")) is not int
                 or payload["max_output_tokens"] != wire.output_limit
                 or payload.get("reasoning") != {"effort": binding.effort}
+                or set(payload) - {
+                    "model", "store", "stream", "reasoning", "max_output_tokens",
+                    "input", "instructions", "text",
+                }
             ):
                 raise ProjectError("Invalid bounded Personal request.")
         elif (

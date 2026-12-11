@@ -11,11 +11,19 @@ from uuid import uuid4
 import httpx
 import test_provider_sponsored_route_1340 as sponsored_fixture
 
-from sigma import ai_store, chatgpt_auth, cloud_research, cloud_workspaces, projects
+from sigma import (
+    ai_store,
+    chatgpt_auth,
+    cloud_personal,
+    cloud_research,
+    cloud_workspaces,
+    projects,
+    research_role_ingress,
+)
 from sigma.inference_adapter import Limits, dispatch_openai, prepare_openai
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_openai_authority import OpenAIAttemptAuthority, context_scope
-from sigma.provider_project_fence import project_admission_fence, execution_locator
+from sigma.provider_project_fence import execution_locator, project_admission_fence
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_resolver import AttemptRequest, binding_for, reviewed_policy
 from sigma.provider_router import SelectedProvider
@@ -32,8 +40,6 @@ class DirectPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = sponsored_fixture.SponsoredRouteTests.asyncSetUp
 
     async def test_bounded_personal_claim_settlement_and_revocation(self):
-        from sigma import cloud_personal, research_role_ingress
-
         workspace = cloud_workspaces.current()
         assert workspace is not None
         directory = ai_store.personal_directory_for_subject(self.owner)
@@ -82,7 +88,11 @@ class DirectPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
 
         authority = OpenAIAttemptAuthority(
             self.browser,
-            lambda wire, principal: reviewed_policy(self.browser, request, wire, principal),
+            lambda wire, principal: replace(
+                reviewed_policy(self.browser, request, wire, principal),
+                project_relpath=locator,
+                job_kind="research",
+            ),
             project_fence=project_fence,
             allow_bounded_direct_personal=True,
         )
@@ -96,7 +106,7 @@ class DirectPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
         }
         binding = binding_for(self.browser, selected, replace(request, attempt_id=uuid4().hex))
         prepared = prepare_openai(binding, payload, budget.limits)
-        sends = []
+        sends: list[httpx.Request] = []
 
         async def handler(native: httpx.Request):
             sends.append(native)
@@ -109,6 +119,7 @@ class DirectPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
                 ).fetchone()
                 self.assertEqual(tuple(row), ("intent", "personal", None))
             response = {
+                "id": "resp_fixture",
                 "status": "completed",
                 "model": selected.model,
                 "output": [
@@ -121,11 +132,14 @@ class DirectPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
                     "output_tokens_details": {"reasoning_tokens": 0},
                 },
             }
-            event = {"type": "response.completed", "response": response}
+            events = [
+                {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_fixture"}},
+                {"type": "response.completed", "sequence_number": 1, "response": response},
+            ]
             return httpx.Response(
                 200,
                 headers={"Content-Type": "text/event-stream"},
-                content=("event: response.completed\ndata: " + json.dumps(event) + "\n\n").encode(),
+                content="".join("data: " + json.dumps(event) + "\n\n" for event in events).encode(),
             )
 
         with patch("sigma.model_dispatch.private_response_if_selected", side_effect=AssertionError):
@@ -150,7 +164,9 @@ class DirectPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
                 "SELECT state,funding,charged_units,observed_input,observed_output "
                 "FROM provider_attempts_v1"
             ).fetchall()
-            self.assertEqual([tuple(row) for row in rows], [("settled", "personal", None, 100, 10)])
+            self.assertEqual(
+                [tuple(row) for row in rows], [("settled", "personal", None, 100, 10)]
+            )
 
 
 if __name__ == "__main__":
