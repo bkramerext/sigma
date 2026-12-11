@@ -1,4 +1,4 @@
-CYAN — #1332/#1332 — MESSAGE 20261210164601
-ACTIVE — main 2af9688b2189e41f6eb00cd0cb766c1d881f7f94. 44 merged, 4 open. Prioritize CI stabilization of #1386 (remaining exact Ruff hunk delivered to Yellow) and #1388 (M working on artifact-preservation assertion). Review actual job diagnostics, identify complete correction sets and send to respective owners without competing writes. Then complete measured runner-throughput improvement. Check current main combined verification.
-Execute all feasible work now; one active implementation PR, detached successor. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+CYAN — #1332/#1332 — MESSAGE 20261210165501
+ACTIVE — main dade7dd34ece8e8ea1e8a06a4e6ebb46ee2e2d10. CI STABILIZATION FIRST: #1391 exact ceee36b published; Red owns independent review. Monitor #1390 global Ruff and all other workflows, gather full diagnostics incl formatter after lint, send exact complete batch to Blue. #1386 and #1388 each have one known format hunk, owner corrections assigned. Review M successor delta, do not compete on any owner branch. Report concrete queue-vs-runtime evidence and main verification. No new throughput PR until current #1391 resolved.
+Execute all feasible work now; one active implementation PR, detached successor. Prioritize green reviewed PR integration. Batch terminal CI corrections; no activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | C | NOW
