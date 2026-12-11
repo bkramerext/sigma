@@ -61,3 +61,6 @@ COORDINATOR ACTION — URGENT #1454 exact 1cdb644b all terminal 11/12; Part8 job
 POKE | G | NOW
 
 COORDINATOR ACTION — #1454 f0f76af3 now all terminal 13/14 green sole formatter. Coordinator takes exclusive published branch mechanical repair lease; do not push #1454. Continue funded Markdown implementation on separate branch. If already pushed, report exact SHA; CAS prevents competing write.
+
+COORDINATOR ACTION — UTILIZATION RESET — #1454 6a55543a pre-cleared on green, coordinator owns published branch. Immediately implement funded direct Markdown preview (fail-closed is not parity), with exact operation identity, cap/receipt, verified provider selection, immutable publication/preview semantics, actual signed-in offline transport and no legacy fallback. Coordinate C auxiliary funding and R shared API/runner hunks; stage dependent branch on reviewed #1454 if needed, publish when independently testable. No wait on CI. Operator requires maximum productive utilization, merge velocity first; waves descriptive only. Six active workers. Current pre-cleared heads #1451 804200cd, #1454 6a55543a, #1455 4fcc5510. Operator may merge exact reviewed heads once green and mergeable. No new changes to published heads without lease, no paid/live calls, activation, self-merge, force push or weakened gates.
+POKE | G | NOW
