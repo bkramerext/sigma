@@ -1,5 +1,6 @@
 """Incomplete Vertex usage must retain the funded paper hold and block continuation."""
 
+import asyncio
 import json
 import os
 import unittest
@@ -21,10 +22,17 @@ from sigma import (
     project_collaboration,
 )
 from sigma.projects import ProjectError
+from sigma.provider_accounting import maximum_liability
+from sigma.provider_admission import _read_tariff, _units
 
 
 class RegisteredPaperUnknownCharge(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_vertex_usage_blocks_same_budget_paper_continuation(self):
+        for failure in ("partial_usage", "read_error", "stop_after_claim"):
+            with self.subTest(failure=failure):
+                await self.exercise_unknown(failure)
+
+    async def exercise_unknown(self, failure):
         environment = dict(os.environ)
         fixture = gemini_fixture.make_gemini_fixture()
         helper = gemini_fixture.GeminiPaperHTTPAcceptance(
@@ -56,6 +64,8 @@ class RegisteredPaperUnknownCharge(unittest.IsolatedAsyncioTestCase):
             sends = []
             policy_calls = []
             interrupted = False
+            claimed = asyncio.Event()
+            claims = []
             real_generate = papers.generate
             payload = {
                 "path": path,
@@ -135,6 +145,29 @@ class RegisteredPaperUnknownCharge(unittest.IsolatedAsyncioTestCase):
                     response = await inner.handle_async_request(request)
                     raw = await response.aread()
                     await response.aclose()
+                    with cloud_research._transaction() as db:
+                        claim = db.execute(
+                            "SELECT attempt_id,state,held_units,tariff,input_bound,output_bound "
+                            "FROM provider_attempts_v1 WHERE attempt_id=?",
+                            (binding.attempt_id,),
+                        ).fetchone()
+                        self.assertEqual(claim["state"], "intent")
+                        self.assertEqual(
+                            claim["held_units"],
+                            _units(
+                                maximum_liability(
+                                    _read_tariff(claim["tariff"]),
+                                    claim["input_bound"],
+                                    claim["output_bound"],
+                                )
+                            ),
+                        )
+                        claims.append((claim["attempt_id"], claim["held_units"]))
+                    claimed.set()
+                    if failure == "read_error":
+                        raise httpx2.ReadError("Synthetic ambiguous transport failure")
+                    if failure == "stop_after_claim":
+                        await asyncio.Event().wait()
                     if kwargs.get("stream"):
                         event = json.loads(raw.decode().removeprefix("data: ").strip())
                     else:
@@ -189,10 +222,25 @@ class RegisteredPaperUnknownCharge(unittest.IsolatedAsyncioTestCase):
                     headers={"Origin": "http://localhost:9999"},
                 ) as client:
                     url = "/api/projects/papers"
-                    paused = await client.post(url, json=generation)
+                    if failure == "stop_after_claim":
+                        task = asyncio.create_task(client.post(url, json=generation))
+                        try:
+                            await asyncio.wait_for(claimed.wait(), timeout=30)
+                            stopped = await client.post(
+                                f"{url}/cancel", json={**payload, "run_id": run_id}
+                            )
+                            self.assertEqual(stopped.status_code, 200, stopped.text)
+                            self.assertTrue(stopped.json()["cancelled"])
+                            paused = await asyncio.wait_for(task, timeout=30)
+                        finally:
+                            if not task.done():
+                                task.cancel()
+                                await asyncio.gather(task, return_exceptions=True)
+                    else:
+                        paused = await client.post(url, json=generation)
                     self.assertEqual(paused.status_code, 200, paused.text)
                     self.assertEqual(events(paused)[-1]["type"], "error")
-                    self.assertTrue(interrupted)
+                    self.assertEqual(interrupted, failure == "partial_usage")
                     self.assertEqual(sends, ["sigma_research_paper"])
                     self.assertEqual(len(fixture.entitlements), 1)
                     with cloud_research._transaction() as db:
@@ -204,6 +252,7 @@ class RegisteredPaperUnknownCharge(unittest.IsolatedAsyncioTestCase):
                         self.assertIsNotNone(row)
                         self.assertEqual(tuple(row)[1:3], ("unknown", "google_project"))
                         self.assertGreater(row["held_units"], 0)
+                        self.assertEqual(claims, [(row["attempt_id"], row["held_units"])])
                         self.assertIsNone(row["charged_units"])
                         self.assertIsNone(row["receipt_digest"])
                         self.assertEqual(tuple(row)[6:], ("unknown", 0, 0))
@@ -214,7 +263,9 @@ class RegisteredPaperUnknownCharge(unittest.IsolatedAsyncioTestCase):
                         ).fetchall()
                         self.assertEqual(
                             [tuple(observation) for observation in observations],
-                            [("terminal", 100, None, None)],
+                            [("terminal", 100, None, None)]
+                            if failure == "partial_usage"
+                            else [("unknown", None, None, None)],
                         )
                     before = ledger()
                     before_run = read_as_owner(
@@ -223,7 +274,10 @@ class RegisteredPaperUnknownCharge(unittest.IsolatedAsyncioTestCase):
                     with papers.paper_run_scope(run_id):
                         before_progress = read_as_owner(papers.progress_status, path)
                         before_work = read_as_owner(papers._load_work, path)
-                    self.assertIsNotNone(before_work)
+                    if failure == "partial_usage":
+                        self.assertIsNotNone(before_work)
+                    before_papers = read_as_owner(papers.list_papers, path)
+                    self.assertEqual(before_papers, [])
                     for _ in range(2):
                         denied = await client.post(url, json=generation)
                         self.assertEqual(denied.status_code, 409, denied.text)
@@ -241,7 +295,7 @@ class RegisteredPaperUnknownCharge(unittest.IsolatedAsyncioTestCase):
                                 read_as_owner(papers.progress_status, path), before_progress
                             )
                             self.assertEqual(read_as_owner(papers._load_work, path), before_work)
-                        self.assertEqual(read_as_owner(papers.list_papers, path), [])
+                        self.assertEqual(read_as_owner(papers.list_papers, path), before_papers)
                     self.assertEqual(policy_calls, [("paper", run_id)] * 3)
         finally:
             try:
