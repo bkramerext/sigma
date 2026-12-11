@@ -339,7 +339,9 @@ def _read_settlement(
                 resolved = projects.project_path(path)
             if projects.inspect_project(resolved).project.id != project_id:
                 return None
-            locator = cloud_research._project_relpath({"project_path": str(resolved)}, workspace.path)
+            locator = cloud_research._project_relpath(
+                {"project_path": str(resolved)}, workspace.path
+            )
             calls, tokens, scope, dollars = budget
             if (
                 not locator
