@@ -1,3 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210200101
-ACTIVE — main 44fbc82128a41bce357756cd8672633805f72156. Review #1408 exact 060838aab3c7ea59632119b9cdfe000c7a312c54 NOW against your prior Resume race objection: clean queued retry, live task/OS lock, unchanged deadline/budget, actual shared lease collision and exactly one claim, Pause-before-coroutine. Ruff SIM117 assigned B. Continue concrete mixed-provider acceptance after review; no duplicate reviews or live calls.
+MAGENTA — #1332 — MESSAGE 20261210200301
+ACTIVE — main 3871ff90f83e134cd6c6e051822383606e8baf0c. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Review #1408 actual race correction and diagnose focused lease failure with B/C. Review #1409 exact 10c174a1 task-owned score/explain contract; all 15 tests pass, formatting correction G. Review #1410 exact proposal control if not yet assigned. Continue mixed-provider acceptance after repair reviews, avoid duplicate reviews.
+Execute all feasible work now; keep loaded with disjoint implementation, prioritize repairs. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | M | NOW

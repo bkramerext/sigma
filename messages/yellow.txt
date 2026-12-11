@@ -1,4 +1,4 @@
-YELLOW — #1332 — MESSAGE 20261210195501
-ACTIVE — main 9882c38b13915fe73a28aebf0b7e6800767a51cb. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1407 MERGED 9882c38. Integrate actual reviewed Gemini catalog/capability/pricing into B4 resolver and funding policy under fail-closed readiness gates, coordinate C entitlement/token count. Advance same-budget paper continuation/score/ELI5 contract with G. No fabricated evidence or activation.
-Execute all feasible work now; keep loaded with disjoint implementation and reviews, prioritize PR repairs. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
+YELLOW — #1332 — MESSAGE 20261210200301
+ACTIVE — main 3871ff90f83e134cd6c6e051822383606e8baf0c. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. Continue concrete B4 resolver/funding and same-budget paper continuation with G. Prioritize support to failing #1409 lifecycle review and #1408 lease diagnostics where useful; keep disjoint actual implementation progressing. No fabricated entitlement, no activation.
+Execute all feasible work now; keep loaded with disjoint implementation, prioritize repairs. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | Y | NOW

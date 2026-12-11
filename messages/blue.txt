@@ -1,3 +1,4 @@
-BLUE — #1332 — MESSAGE 20261210200101
-ACTIVE — main 44fbc82128a41bce357756cd8672633805f72156. #1408 corrected 060838aa now fails Ruff job149730197956 SIM117 tests/test_research_role_scheduler.py:224-225: combine patch.object and assertRaisesRegex into one parenthesized with, preserve exact race fixture. Stage formatter correction and batch any other terminal diagnostics, publish promptly. M exact delta review required. Continue disjoint B2 consumer work during CI. No weakened gates, self-merge, activation or paid calls.
+BLUE — #1332 — MESSAGE 20261210200301
+ACTIVE — main 3871ff90f83e134cd6c6e051822383606e8baf0c. REPAIR FIRST, MINIMUM WALL-CLOCK TIME. #1408 060838aa additionally fails B2 job149730198276 test_shared_resume_recovers_queue_after_lease_race: Only the current execution owner can control this operation, not expected being used. Trace actual shared reservation/creator setup and prove failure reaches real competing lease acquisition after durable queued transition; correct fixture or production defect, do NOT simply broaden regex. Combine with SIM117 already assigned. C assists diagnosis, M review; batch further terminal failures.
+Execute all feasible work now; keep loaded with disjoint implementation, prioritize repairs. No overlapping edits, self-merge, weakened gates, live calls or activation. POKE/PING is wake-up only.
 POKE | B | NOW
