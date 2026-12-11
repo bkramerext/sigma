@@ -23,11 +23,18 @@ from sigma import (
     papers,
 )
 from sigma.inference_adapter import Limits, dispatch_openai
+from sigma.projects import ProjectError
 from sigma.provider_registration import ExecutionBudget
 
 
 class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
     async def test_generation_score_explanation_and_cached_http_replay(self):
+        await self.exercise_paper(recover_score=False)
+
+    async def test_published_score_failure_recovers_without_regenerating_pdf(self):
+        await self.exercise_paper(recover_score=True)
+
+    async def exercise_paper(self, *, recover_score):
         current_principal = cloud_auth.current_principal
         fixture = SponsoredRouteTests("test_registered_paper_rejects_inflated_output_cap")
         try:
@@ -53,6 +60,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
             )
             sends = []
             policy_calls = []
+            automatic_failure = []
             app = FastAPI(exception_handlers=api.app.exception_handlers)
             app.router.routes.extend(api.app.router.routes)
             app.state.provider_registration = fixture.registration
@@ -108,6 +116,15 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     prepared, **kwargs, transport=httpx.MockTransport(handler)
                 )
 
+            def score_context(*args, **kwargs):
+                identity = paper_inference.current_automatic_score()
+                if recover_score and identity is not None and not automatic_failure:
+                    published = papers.get_paper(path, identity.paper_id)
+                    self.assertEqual(published["pdf_sha256"], identity.pdf_sha256)
+                    automatic_failure.append(identity.pdf_sha256)
+                    raise ProjectError("Fixture interruption before automatic score wire")
+                return {"pdf": "fixture"}
+
             payload = {
                 "path": path,
                 "expected_project_id": project_id,
@@ -139,7 +156,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     new=AsyncMock(return_value=([], "unavailable")),
                 ),
                 patch.object(papers, "_compile_pdf", return_value=b"%PDF-fixture"),
-                patch.object(paper_scores, "_context", return_value={"pdf": "fixture"}),
+                patch.object(paper_scores, "_context", side_effect=score_context),
                 mock_pdf_inspection(),
             ):
                 async with httpx.AsyncClient(
@@ -171,9 +188,29 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     paper_id = events[-1]["result"]["paper_id"]
                     self.assertEqual(policy_calls, [("paper", run_id)])
                     self.assertEqual(sends.count("sigma_research_paper"), 1)
-                    self.assertEqual(sends.count("sigma_paper_score_v4"), 1)
+                    self.assertEqual(
+                        sends.count("sigma_paper_score_v4"), 0 if recover_score else 1
+                    )
+                    published = papers.get_paper(path, paper_id)
+                    pdf_sha = published["pdf_sha256"]
+                    if recover_score:
+                        self.assertEqual(automatic_failure, [pdf_sha])
+                        self.assertIsNone(published["score"])
+                    else:
+                        self.assertIsNotNone(published["score"])
                     score_url = f"{url}/{paper_id}/score"
                     eli5_url = f"{url}/{paper_id}/eli5"
+                    if recover_score:
+                        # No trusted policy: neither recovery nor explanation may send.
+                        del app.state.registered_execution_budget_policy
+                        prior = list(sends)
+                        denied_score = await client.post(score_url, json=payload)
+                        denied_eli5 = await client.post(eli5_url, json=payload)
+                        self.assertEqual(denied_score.status_code, 503, denied_score.text)
+                        self.assertEqual(denied_eli5.status_code, 503, denied_eli5.text)
+                        self.assertEqual(sends, prior)
+                        self.assertIsNone(papers.get_paper(path, paper_id)["score"])
+                        app.state.registered_execution_budget_policy = policy
                     manual = await client.post(score_url, json={**payload, "force": True})
                     self.assertEqual(manual.status_code, 200, manual.text)
                     explained = await client.post(eli5_url, json=payload)
@@ -189,6 +226,10 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(cached_score.json(), manual.json())
                     self.assertEqual(cached_eli5.json(), explained.json())
                     self.assertEqual((sends, policy_calls), before)
+                    final = papers.get_paper(path, paper_id)
+                    self.assertEqual(final["pdf_sha256"], pdf_sha)
+                    self.assertEqual(sends.count("sigma_research_paper"), 1)
+                    self.assertEqual(len(papers.list_papers(path)), 1)
 
             with cloud_research._transaction() as db:
                 rows = db.execute(
