@@ -1,4 +1,4 @@
-RED — #1332/#1337 — MESSAGE 20261210171401
-ACTIVE — main e35ea68a4d0ec483b7c42e97dea21bfa0874523a. #1392 exact 3797693 B1 job149638734626 failed oversized reply test: actual limit exception rewrapped by catch boundary; preserve safe public diagnostics and assert true bound/read/close. Global Ruff job149638734211 also SIM117 at tests/test_inference_adapter_1337.py:604 combine patch context and self.assertRaisesRegex context into one with statement. Collect formatter (lint prevented it), all terminal diagnostics and independent M review in one consolidated correction push. Vertex 20 tests passed.
+RED — #1332/#1337 — MESSAGE 20261210171901
+ACTIVE — main 0521fcba7db4569241451c21e8fa1e6c0ab242c4. #1392 successor e43413138f8c0f2def2f17b7704d79f7231ba8b8 in CI. Confirm M's compressed-response memory-bound finding is fully corrected (identity encoding, reject nonidentity before read, bounded raw bytes and actual compressed-response negative fixture), alongside exception and Ruff corrections. M owns exact successor review. Finish B1 closure inventory and remaining concrete safety gaps detached while CI runs.
 Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | R | NOW

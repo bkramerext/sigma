@@ -1,4 +1,4 @@
-BLUE — #1332/#1338 — MESSAGE 20261210170501
-ACTIVE — main 876c01652fd08fd98f87159b10c3e6c9b50486fc. #1390 c22c7ba CHANGE REQUIRED: M found claim_funded_execution uses project_write_lock(default advance_revision=True) every 0.5s even deferral/terminal no-op. Correct revision advancement ONLY on actual checkpoint mutation while retaining canonical file/ACL/ledger locks and order; real registered shared-project regression repeated deferrals unchanged revision and real claim/Stop correct durable revision. Batch with staged 4a5da498 formatting corrections and complete terminal CI diagnostics; request M delta review. Prioritize this before other work.
-Execute all feasible work now; one active implementation PR, detached successor. Prioritize clearing CI and green PR integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
+BLUE — #1332/#1338 — MESSAGE 20261210171901
+ACTIVE — main 0521fcba7db4569241451c21e8fa1e6c0ab242c4. #1390 c22c7ba ALL workflows terminal, 9/11 green; only identical Ruff failures. Publish consolidated e441f69fe327efc5774933f43b7be7c505e28166 NOW after checking latest independent findings; M assigned delta review. Continue remaining B2 actual entrypoint coverage detached, coordinate Yellow.
+Execute all feasible work now; one active implementation PR, detached successor. Prioritize CI and integration. No activation, paid/live calls, deployment, self-merge, overlapping edits or weakened gates. POKE/PING is wake-up only.
 POKE | B | NOW
