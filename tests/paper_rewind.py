@@ -379,6 +379,9 @@ class SavedPaperRewindTests(TestCase):
 
     def test_archived_rewind_retains_authoring_receipts_not_new_call_charges(self) -> None:
         record = papers._read_one(self.path, self.paper_id)
+        self.paper_id = uuid4().hex
+        record["paper_id"] = self.paper_id
+        record["paper_version"] = None
         attempt = {
             "provider": "vertex",
             "model": "fixture-gemini",
