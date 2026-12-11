@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import unittest
+from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
@@ -36,6 +37,15 @@ from sigma.research_admitted_evidence import settled_evidence
 
 class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
     async def test_registered_adaptive_peer_reopening_switch_and_resume(self):
+        await self._exercise_adaptive_recovery("reopen")
+
+    async def test_adaptive_unsettled_pair_cannot_establish_history(self):
+        await self._exercise_adaptive_recovery("unknown")
+
+    async def test_adaptive_postclaim_stop_retains_unknown_liability(self):
+        await self._exercise_adaptive_recovery("cancel")
+
+    async def _exercise_adaptive_recovery(self, scenario):
         fixture = make_gemini_fixture()
         await fixture.asyncSetUp()
         self.addCleanup(fixture.doCleanups)
@@ -78,12 +88,14 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(operation_id)
             return budget
 
+        original_budget = budget
         application.state.registered_execution_budget_policy = policy
         routes = {}
         sends = []
         ready = asyncio.Event()
         proceed = asyncio.Event()
         restart = asyncio.Event()
+        claimed = asyncio.Event()
         resumed = False
         question = "Check the finite recurrence boundary with a new peer result."
         peer_question = "Derive a distinct independent finite recurrence consequence."
@@ -296,6 +308,10 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                 self.assertNotIn("previous_response_id", request.content.decode())
                 value = record(binding, request)
+                if scenario == "cancel" and routes[binding.attempt_id].role == "skeptic":
+                    claimed.set()
+                    await asyncio.Event().wait()
+                    raise AssertionError("Cancelled transport completed")
                 return httpx2.Response(
                     200,
                     json={
@@ -315,7 +331,12 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                             "candidatesTokenCount": 80,
                             "totalTokenCount": 200,
                             "thoughtsTokenCount": 0,
-                            "cachedContentTokenCount": 0,
+                            **(
+                                {}
+                                if scenario == "unknown"
+                                and routes[binding.attempt_id].role == "skeptic"
+                                else {"cachedContentTokenCount": 0}
+                            ),
                         },
                     },
                 )
@@ -381,7 +402,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 payload = {
                     "path": path,
                     "strategy_id": first.id,
-                    "strategy_ids": [first.id, peer.id],
+                    "strategy_ids": [first.id, peer.id] if scenario == "reopen" else [first.id],
                     "expected_project_id": project_id,
                     "expected_binding": sponsored,
                     "idempotency_key": key,
@@ -395,8 +416,66 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(ready.wait(), timeout=15)
                     await select(client, vertex, "gemini-3.5-flash")
                     proceed.set()
-                    await asyncio.wait_for(restart.wait(), timeout=30)
                     control = f"{url}/{run_id}/control"
+                    if scenario != "reopen":
+                        if scenario == "cancel":
+                            await asyncio.wait_for(claimed.wait(), timeout=15)
+                            stopped = await client.post(
+                                control, json={"path": path, "action": "stop"}
+                            )
+                            self.assertEqual(stopped.status_code, 200, stopped.text)
+                        await asyncio.wait_for(
+                            asyncio.gather(task, return_exceptions=True), timeout=30
+                        )
+                        principal = cloud_auth.resolve_session(fixture.raw)
+                        assert principal is not None
+                        token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+                        try:
+                            failed = rs._read(path, run_id)
+                            self.assertEqual(failed["artifacts"], [])
+                            self.assertEqual(len(seen), 2)
+                            self.assertTrue(
+                                all(row["cycle"] == 1 for row in failed["steps"])
+                            )
+                            review = next(
+                                row for row in failed["steps"] if row["role"] == "skeptic"
+                            )
+                            if scenario == "cancel":
+                                self.assertNotEqual(review["status"], "completed")
+                                self.assertNotIn("output", review)
+                            self.assertIsNone(
+                                settled_evidence(
+                                    review,
+                                    path=path,
+                                    project_id=project_id,
+                                    session_id=run_id,
+                                    budget=(18, 20000000, "all_provider", Decimal(100)),
+                                )
+                            )
+                        finally:
+                            cloud_auth._CURRENT_PRINCIPAL.reset(token)
+
+                        def liability():
+                            with cloud_research._transaction() as db:
+                                return [
+                                    tuple(row)
+                                    for row in db.execute(
+                                        "SELECT attempt_id,funding,state,wire_sha "
+                                        "FROM provider_attempts_v1 WHERE job_id=? ORDER BY rowid",
+                                        (run_id,),
+                                    )
+                                ]
+
+                        before = liability()
+                        skeptic_claim = next(row for row in before if row[0] == review["id"])
+                        self.assertEqual(skeptic_claim[1:3], ("google_project", "unknown"))
+                        await select(client, sponsored, "gpt-6.1-sol")
+                        denied = await client.post(control, json={"path": path, "action": "resume"})
+                        self.assertIn(denied.status_code, (400, 409, 503), denied.text)
+                        self.assertEqual(liability(), before)
+                        self.assertEqual(len(seen), 2)
+                        return
+                    await asyncio.wait_for(restart.wait(), timeout=30)
                     stopped = await client.post(control, json={"path": path, "action": "stop"})
                     self.assertEqual(stopped.status_code, 200, stopped.text)
                     await asyncio.gather(task, return_exceptions=True)
@@ -438,6 +517,17 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     cap, prior = ledger()
                     self.assertEqual(cap[2:], (18, 20000000))
                     await select(client, sponsored, "gpt-6.1-sol")
+                    budget = replace(original_budget, call_limit=19)
+                    denied = await client.post(control, json={"path": path, "action": "resume"})
+                    self.assertIn(denied.status_code, (400, 409, 503), denied.text)
+                    self.assertEqual(ledger(), (cap, prior))
+                    token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+                    try:
+                        self.assertEqual(rs._read(path, run_id), saved)
+                    finally:
+                        cloud_auth._CURRENT_PRINCIPAL.reset(token)
+                    self.assertEqual(len(seen), 10)
+                    budget = original_budget
                     resumed = True
                     response = await client.post(control, json={"path": path, "action": "resume"})
                     self.assertEqual(response.status_code, 200, response.text)
