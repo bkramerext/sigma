@@ -122,8 +122,9 @@ def agentic_run_scope(
                         "WHERE job_id=? ORDER BY call_index DESC LIMIT 1",
                         (owned_job.job_id,),
                     ).fetchone()
+                    next_index = 1 if previous is None else previous["call_index"] + 1
                     if (
-                        identity.call_index != (1 if previous is None else previous["call_index"] + 1)
+                        identity.call_index != next_index
                         or identity.call_index > call_limit
                         or (
                             previous is not None
@@ -173,12 +174,18 @@ def agentic_run_scope(
                 entered = True
 
                 def require_intent(binding: InferenceBinding) -> None:
-                    if closed or active != identity or not entered or (
-                        binding.owner,
-                        binding.project,
-                        binding.operation_id,
-                        binding.attempt_id,
-                    ) != (browser.owner, project_id, run_id, identity.attempt_id):
+                    if (
+                        closed
+                        or active != identity
+                        or not entered
+                        or (
+                            binding.owner,
+                            binding.project,
+                            binding.operation_id,
+                            binding.attempt_id,
+                        )
+                        != (browser.owner, project_id, run_id, identity.attempt_id)
+                    ):
                         raise projects.ProjectError("Agentic attempt binding changed.")
                     with cloud_research._transaction() as db:
                         _check(db, owned_job, ("running",))
@@ -211,7 +218,9 @@ def agentic_run_scope(
                     if route.binding.kind != "chatgpt_sponsored" or (
                         route.binding.effective_openai_mode() != "api_key"
                     ):
-                        raise projects.ProjectError("Agentic provider awaits reviewed execution parity.")
+                        raise projects.ProjectError(
+                            "Agentic provider awaits reviewed execution parity."
+                        )
                     yield AdmittedAgenticRoute(route.binding, route.authority, limits=budget.limits)
                 finally:
                     # A route that escaped its exact physical attempt scope
