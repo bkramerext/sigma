@@ -96,11 +96,7 @@ def valid_proof(value: Any, config: OptimizationConfig | None = None) -> bool:
     if not saved.enabled or (config is not None and saved != config):
         return False
     before, after = value["baseline_context_bytes"], value["final_context_bytes"]
-    if (
-        type(before) is not int
-        or type(after) is not int
-        or not 0 < after <= before <= 2**53 - 1
-    ):
+    if type(before) is not int or type(after) is not int or not 0 < after <= before <= 2**53 - 1:
         return False
     source, actual = value["baseline_context_sha256"], value["actual_context_sha256"]
     if not all(

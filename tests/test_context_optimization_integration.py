@@ -1067,7 +1067,6 @@ class RegisteredContextPreparationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             admitted.frozen_config({"context_optimization_config": {"version": 99}})
 
-
     async def test_registered_projection_validation_and_diagnostics_are_not_raw_wire_credit(self):
         original = json.dumps({"objective": "Preserve evidence", "rows": list(range(30))})
         config = OptimizationConfig(compact_json=True)
