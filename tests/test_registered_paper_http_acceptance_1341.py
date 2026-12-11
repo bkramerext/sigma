@@ -347,22 +347,55 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(
                             before_work["one_shot_attempt"]["attempt_id"], before_ledger[0][3]
                         )
-                        selected_budget = replace(budget, call_limit=budget.call_limit + 1)
-                        rejected = await client.post(url, json=generation)
-                        self.assertIn(rejected.status_code, (400, 409), rejected.text)
-                        self.assertEqual(
-                            read_as_owner(
-                                project_collaboration.execution_run, path, "paper", run_id
+                        def cap_snapshot():
+                            with cloud_research._transaction() as db:
+                                return {
+                                    table: [
+                                        tuple(row)
+                                        for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")
+                                    ]
+                                    for table in (
+                                        "jobs",
+                                        "calls",
+                                        "admitted_auxiliary_jobs_v1",
+                                        "admitted_auxiliary_budget_v1",
+                                        "provider_job_caps_v1",
+                                        "provider_attempts_v1",
+                                        "provider_binding_evidence_v1",
+                                        "provider_receipt_evidence_v1",
+                                    )
+                                }
+
+                        before_caps = cap_snapshot()
+                        assert budget.cost_limit is not None
+                        for changed in (
+                            replace(budget, call_limit=budget.call_limit + 1),
+                            replace(budget, token_limit=budget.token_limit + 1),
+                            replace(budget, cost_limit=budget.cost_limit + Decimal("0.01")),
+                            replace(
+                                budget,
+                                cost_scope=(
+                                    "metered" if budget.cost_scope == "all_provider" else "all_provider"
+                                ),
                             ),
-                            before_run,
-                        )
-                        with papers.paper_run_scope(run_id):
-                            self.assertEqual(read_as_owner(papers._load_work, path), before_work)
+                        ):
+                            selected_budget = changed
+                            rejected = await client.post(url, json=generation)
+                            self.assertIn(rejected.status_code, (400, 409), rejected.text)
                             self.assertEqual(
-                                read_as_owner(papers.progress_status, path), before_progress
+                                read_as_owner(
+                                    project_collaboration.execution_run, path, "paper", run_id
+                                ),
+                                before_run,
                             )
-                        self.assertEqual(ledger(), before_ledger)
-                        self.assertEqual(sends, ["sigma_research_paper"])
+                            with papers.paper_run_scope(run_id):
+                                self.assertEqual(read_as_owner(papers._load_work, path), before_work)
+                                self.assertEqual(
+                                    read_as_owner(papers.progress_status, path), before_progress
+                                )
+                            self.assertEqual(ledger(), before_ledger)
+                            self.assertEqual(cap_snapshot(), before_caps)
+                            self.assertEqual(sends, ["sigma_research_paper"])
                         selected_budget = budget
                         response = await client.post(url, json=generation)
                         self.assertEqual(response.status_code, 200, response.text)
@@ -371,7 +404,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual({row[0] for row in ledger()}, {before_ledger[0][0]})
                     self.assertEqual(events[-1]["type"], "complete", events[-1])
                     paper_id = events[-1]["result"]["paper_id"]
-                    self.assertEqual(policy_calls, [("paper", run_id)] * (3 if interrupt else 1))
+                    self.assertEqual(policy_calls, [("paper", run_id)] * (6 if interrupt else 1))
                     self.assertEqual(sends.count("sigma_research_paper"), 1)
                     self.assertEqual(sends.count("sigma_paper_score_v4"), 0 if recover_score else 1)
                     published = read_as_owner(papers.get_paper, path, paper_id)
@@ -408,7 +441,7 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(explained.json()["markdown"], explanation)
                     self.assertEqual(
                         [kind for kind, _ in policy_calls],
-                        ["paper"] * (3 if interrupt else 1) + ["score", "eli5"],
+                        ["paper"] * (6 if interrupt else 1) + ["score", "eli5"],
                     )
                     before = (list(sends), list(policy_calls))
                     del app.state.registered_execution_budget_policy
