@@ -366,27 +366,40 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(final_cap, original_cap)
                     self.assertEqual(after[:3], before)
                     self.assertEqual(len(after), original_budget.call_limit)
-                    for row in after:
-                        proof = read_research_settlement(
-                            path=path,
-                            project_id=project_id,
-                            session_id=run_id,
-                            attempt_id=row["attempt_id"],
-                            claim_id=row["claim_id"],
-                            wire_sha256=row["wire_sha"],
-                            family=row["family"],
-                            model=row["model"],
-                            effort=row["effort"],
-                            budget=original_budget.auxiliary_budget(),
-                        )
-                        if row["state"] == "unknown":
-                            self.assertIsNone(proof)
-                        else:
-                            assert proof is not None
-                            self.assertEqual(proof.funding, row["funding"])
-                            self.assertEqual(proof.charged_units, row["charged_units"])
-                            self.assertEqual(proof.usage.input_tokens, row["observed_input"])
-                            self.assertEqual(proof.usage.output_tokens, row["observed_output"])
+                    # ASGI middleware restores its request principal on return.
+                    # Historical proof must be read in the verified owner context,
+                    # not by the unauthenticated test client task.
+                    principal = cloud_auth.resolve_session(fixture.raw)
+                    assert principal is not None
+                    self.assertEqual(principal.subject, workspace.verified_subject)
+                    token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+                    try:
+                        self.assertEqual(cloud_auth.current_principal(), principal)
+                        for row in after:
+                            proof = read_research_settlement(
+                                path=path,
+                                project_id=project_id,
+                                session_id=run_id,
+                                attempt_id=row["attempt_id"],
+                                claim_id=row["claim_id"],
+                                wire_sha256=row["wire_sha"],
+                                family=row["family"],
+                                model=row["model"],
+                                effort=row["effort"],
+                                budget=original_budget.auxiliary_budget(),
+                            )
+                            if row["state"] == "unknown":
+                                self.assertIsNone(proof)
+                            else:
+                                assert proof is not None, (
+                                    row["funding"], row["state"], row["conflict"]
+                                )
+                                self.assertEqual(proof.funding, row["funding"])
+                                self.assertEqual(proof.charged_units, row["charged_units"])
+                                self.assertEqual(proof.usage.input_tokens, row["observed_input"])
+                                self.assertEqual(proof.usage.output_tokens, row["observed_output"])
+                    finally:
+                        cloud_auth._CURRENT_PRINCIPAL.reset(token)
                     self.assertLessEqual(
                         sum(row["token_reservation"] for row in after),
                         original_budget.token_limit,
