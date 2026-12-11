@@ -1,0 +1,293 @@
+"""Durable admitted reference compilation, with no legacy transport or replay."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
+from dataclasses import asdict
+from typing import Any, Protocol
+from uuid import uuid4
+
+from sigma import research_reference_compiler as compiler
+from sigma import research_sessions as rs
+from sigma.inference_adapter import InferenceObservation
+from sigma.projects import ProjectError, project_write_lock
+from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
+from sigma.research_auxiliary_ingress import dispatch_auxiliary
+from sigma.research_role_ingress import VERSION, ResearchRoleRoute
+
+_TERMINAL = {"paused", "stopped", "ended", "completed", "failed"}
+
+
+class AuxiliaryRoute(Protocol):
+    def __call__(
+        self, intent: ResearchAuxiliaryIntent, *, verify_checkpoint: Callable[[], None]
+    ) -> AbstractAsyncContextManager[ResearchRoleRoute]: ...
+
+
+SettlementReader = Callable[[ResearchAuxiliaryIntent, dict[str, Any]], bool]
+
+
+def _result_digest(result: dict[str, Any]) -> str:
+    return hashlib.sha256(
+        json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _semantic(record: dict[str, Any]) -> tuple[str, str]:
+    frozen = record.get("research_method_sources")
+    stage = record.get("reference_compilation")
+    if (
+        not isinstance(frozen, dict)
+        or not isinstance(stage, dict)
+        or stage.get("version") != compiler.VERSION
+        or stage.get("source_sha256") != frozen.get("sha256")
+        or rs.methodology_digest(frozen) != frozen.get("sha256")
+        or rs.retrieval_readiness_errors(frozen)
+    ):
+        raise ProjectError("Frozen reference compilation checkpoint changed.")
+    text = compiler.compile_input(record)
+    digest = hashlib.sha256(
+        json.dumps(
+            [compiler.VERSION, compiler.INSTRUCTIONS, compiler.SCHEMA, text],
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+    return text, digest
+
+
+def _checkpoint(record: dict[str, Any], intent: ResearchAuxiliaryIntent) -> bool:
+    stage = record.get("reference_compilation", {})
+    return (
+        record.get("inference_admission_version") == VERSION
+        and record.get("id") == intent.session_id
+        and record.get("project_id") == intent.project_id
+        and record.get("project_path") == intent.path
+        and stage.get("admitted_attempt_id") == intent.attempt_id
+        and stage.get("admitted_task_id") == intent.task_id
+        and stage.get("admitted_context_sha256") == intent.context_sha256
+        and _semantic(record)[1] == intent.context_sha256
+    )
+
+
+def _observation(event: InferenceObservation) -> dict[str, Any]:
+    return {
+        "attempt_id": event.binding.attempt_id,
+        "claim_id": event.claim_id,
+        "provider": event.binding.family,
+        "model": event.binding.model,
+        "reasoning_effort": event.binding.effort,
+        "wire_sha256": event.request_sha256,
+        "request_bytes": event.request_bytes,
+        "receipt_state": event.receipt.state,
+        "usage": asdict(event.receipt.usage),
+    }
+
+
+async def ensure_admitted_compilation(
+    path: str,
+    session_id: str,
+    *,
+    route: AuxiliaryRoute,
+    settled: SettlementReader,
+) -> bool:
+    """One registered compiler slot; uncertain delivery never retries automatically.
+
+    The caller owns the funded worker. Both callbacks are trusted server ports,
+    not saved/session/browser settings. Settlement is read only after the
+    auxiliary route closes, never inferred from a terminal response alone.
+    """
+    lock = rs._session_state_lock(session_id)
+    async with lock:
+        with project_write_lock(path):
+            record = rs._read(path, session_id)
+            if record.get("inference_admission_version") != VERSION:
+                raise ProjectError("Reference compilation requires admitted research.")
+            if record["status"] in _TERMINAL:
+                return False
+            stage = record.get("reference_compilation")
+            if not isinstance(stage, dict):
+                raise ProjectError("Reference compilation checkpoint missing.")
+            state = stage.get("status")
+            if state in {"disabled", "not_needed"}:
+                return True
+            text, digest = _semantic(record)
+            if state == "completed":
+                valid = compiler.validate_result(
+                    stage, record["research_method_sources"]["sources"]
+                )
+                task_id = stage.get("admitted_task_id")
+                attempt_id = stage.get("admitted_attempt_id")
+                if (
+                    not isinstance(task_id, str)
+                    or not task_id
+                    or not isinstance(attempt_id, str)
+                    or not attempt_id
+                ):
+                    raise ProjectError("Saved reference compilation identity changed.")
+                intent = ResearchAuxiliaryIntent(
+                    path,
+                    record["project_id"],
+                    session_id,
+                    task_id,
+                    attempt_id,
+                    "reference_compiler",
+                    digest,
+                )
+                entries = stage.get("attempts")
+                if (
+                    not _checkpoint(record, intent)
+                    or not isinstance(entries, list)
+                    or len(entries) != 1
+                    or not isinstance(entries[0], dict)
+                ):
+                    raise ProjectError("Saved reference compilation identity changed.")
+                entry = entries[0]
+                observation = entry.get("inference_observation")
+                # validate_result may normalize a previously compacted guide.
+                # Bind all original accepted fields, not the re-normalized copy.
+                accepted_fields = {key: stage.get(key) for key in valid}
+                if (
+                    valid["guidance_sha256"] != stage.get("guidance_sha256")
+                    or entry.get("attempt_id") != intent.attempt_id
+                    or entry.get("status") != "completed"
+                    or entry.get("usage_status") != "known"
+                    or entry.get("result_sha256") != _result_digest(accepted_fields)
+                    or not isinstance(observation, dict)
+                    or observation.get("attempt_id") != intent.attempt_id
+                    or observation.get("receipt_state") != "terminal"
+                    or not settled(intent, observation)
+                ):
+                    raise ProjectError("Saved reference compilation proof changed.")
+                return True
+            if state in {"running", "interrupted"} or stage.get("admitted_attempt_id"):
+                raise ProjectError("Reference compilation attempt requires reconciliation.")
+            if state != "pending" or stage.get("attempts"):
+                raise ProjectError("Reference compilation state is not a fresh pending task.")
+            if rs._stop_advisory_requested(record, path) or rs._call_timeout_seconds(record) <= 0:
+                return False
+            intent = ResearchAuxiliaryIntent(
+                path,
+                record["project_id"],
+                session_id,
+                "reference-compiler-1",
+                uuid4().hex,
+                "reference_compiler",
+                digest,
+            )
+            stage.update(
+                status="running",
+                admitted_attempt_id=intent.attempt_id,
+                admitted_task_id=intent.task_id,
+                admitted_context_sha256=digest,
+                attempt_started_at=rs._now(),
+            )
+            rs._save(path, record)
+
+    def verify_checkpoint() -> None:
+        # Registration and each durable claim invoke this inside the project fence.
+        saved = rs._read(path, session_id)
+        if (
+            not _checkpoint(saved, intent)
+            or saved["status"] in _TERMINAL
+            or saved["reference_compilation"]["status"] != "running"
+            or rs._stop_advisory_requested(saved, path)
+            or rs._call_timeout_seconds(saved) <= 0
+        ):
+            raise ProjectError("Reference compilation intent changed before durable claim.")
+
+    observations: list[InferenceObservation] = []
+    result = None
+    proved = False
+    cancelled = False
+    failure = None
+    try:
+        async with route(intent, verify_checkpoint=verify_checkpoint) as selected:
+            binding = selected.binding
+            if (binding.project, binding.operation_id, binding.attempt_id) != (
+                intent.project_id,
+                intent.session_id,
+                intent.attempt_id,
+            ):
+                raise ProjectError("Reference compilation route identity changed.")
+            output = await dispatch_auxiliary(
+                selected,
+                instructions=compiler.INSTRUCTIONS,
+                input_text=text,
+                schema=compiler.SCHEMA,
+                schema_name="research_reference_compilation",
+                timeout=min(120.0, rs._call_timeout_seconds(record)),
+                output_tokens=compiler.OUTPUT_TOKEN_BOUND,
+                on_observation=observations.append,
+            )
+        if len(observations) != 1 or observations[0].binding != binding:
+            raise ProjectError("Reference compilation receipt missing.")
+        proved = settled(intent, _observation(observations[0]))
+        if not proved:
+            raise ProjectError("Reference compilation settlement is unknown.")
+        sources = record["research_method_sources"]["sources"]
+        eligible = compiler.compilation_eligible_sources(sources)
+        candidate = compiler.validate_result(output, eligible)
+        eligible_ids = {item["id"] for item in eligible}
+        candidate["omitted_source_ids"] += [
+            item["id"] for item in sources if item["id"] not in eligible_ids
+        ]
+        compiler.validate_result(candidate, sources)
+        result = candidate
+    except asyncio.CancelledError:
+        cancelled = True
+        failure = "cancelled"
+    except Exception:  # noqa: BLE001 - never expose arbitrary provider/source exceptions
+        failure = "not_accepted"
+
+    async with lock:
+        with project_write_lock(path):
+            saved = rs._read(path, session_id)
+            if not _checkpoint(saved, intent):
+                raise ProjectError("Reference compilation checkpoint changed after dispatch.")
+            stage = saved["reference_compilation"]
+            if stage.get("status") != "running":
+                raise ProjectError("Reference compilation attempt already closed.")
+            stopped = saved["status"] in _TERMINAL or rs._stop_advisory_requested(saved, path)
+            accepted = result is not None and proved and failure is None and not stopped
+            entry: dict[str, Any] = {
+                "number": 1,
+                "attempt_id": intent.attempt_id,
+                "started_at": stage["attempt_started_at"],
+                "finished_at": rs._now(),
+                "status": "completed" if accepted else "interrupted",
+                "usage_status": "known" if proved else "unknown",
+                "failure_type": None if accepted else failure or "not_accepted",
+                "retry_decision": "not_retryable",
+            }
+            if len(observations) == 1 and observations[0].binding.attempt_id == intent.attempt_id:
+                event = observations[0]
+                entry["inference_observation"] = _observation(event)
+                if proved:
+                    usage = event.receipt.usage
+                    entry["token_usage"] = {
+                        "input_tokens": usage.input_tokens,
+                        "output_tokens": usage.output_tokens,
+                        "cached_input_tokens": usage.cached_input_tokens,
+                        "reasoning_tokens": usage.reasoning_output_tokens,
+                    }
+            stage["attempts"] = [entry]
+            stage["status"] = "completed" if accepted else "interrupted"
+            if accepted:
+                assert result is not None
+                entry["result_sha256"] = _result_digest(result)
+                stage.update(result)
+            elif not stopped:
+                saved["status"] = "paused"
+                saved["current_action"] = "Paused · reference compilation"
+                saved["message"] = "Reference compilation requires explicit reconciliation."
+            rs._refresh_token_accounting(saved)
+            rs._save(path, saved)
+    if cancelled:
+        raise asyncio.CancelledError
+    return accepted
