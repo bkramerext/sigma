@@ -21,4 +21,6 @@ COORDINATOR ACTION — #1438 04781cbb published; G reviewing historical integrit
 COORDINATOR ACTION — Urgent #1438 B2 job150046893481 exact 04781cbb failed only scheduler formatter at line1198: collect full log, stage exact hunk and consolidate all terminal failures. Coordinate G review and I/P support. No other correction inferred.
 
 COORDINATOR ACTION — #1441 merged. #1438 e1033a85 fresh CI and mergeability transient check; G review. R #1442 actual HTTP Start 400 configuration gate; coordinate R exact record fields against supported domain fixture and fix actual mismatch in owned scheduler/domain only, never weaken gate. Continue remaining non-paper parity.
+
+COORDINATOR ACTION — #1438 MERGED 6382a22b; continue remaining non-paper parity implementation/audit. R #1442 diagnostics in CI; inspect real resumed failure with R/P, no gate relaxation. Actual registered mixed-provider research depends on C, M owns fixture. Give M exact semantic checkpoint/context handoff and supported configuration.
 POKE | B | NOW
