@@ -6,12 +6,14 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
 from typing import Any
 from uuid import uuid4
 
 from sigma import research_sessions as rs
+from sigma.inference_adapter import InferenceObservation
 from sigma.projects import ProjectError, project_write_lock
 from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
 from sigma.research_admitted_compiler import (
@@ -23,7 +25,6 @@ from sigma.research_curation_requests import (
     REGISTERED_TRANSPORT,
     RequestPolicy,
     prepare_registered_request,
-    restore_delta,
     validate_result,
 )
 from sigma.research_evidence_catalog import EvidenceContext
@@ -84,7 +85,10 @@ def _prepare(
         or branch.get("protocol_repair_isolation")
         or record.get("turn_limit_stop_requested")
         or cycle > record.get("cycle_limit", 0)
-        or rs.adaptive_reopening_pending(branch, "investigator", cycle)
+        or (
+            rs.adaptive_schedule_enabled(record)
+            and rs.adaptive_reopening_pending(branch, "investigator", cycle)
+        )
     ):
         return [], {"status": "fallback", "reason": "slot_unavailable"}
     attempts = [
@@ -140,7 +144,7 @@ def _intent(record: dict[str, Any], attempt: dict[str, Any]) -> ResearchAuxiliar
     )
 
 
-def _observation(event) -> dict[str, Any]:
+def _observation(event: InferenceObservation) -> dict[str, Any]:
     return {
         "attempt_id": event.binding.attempt_id,
         "claim_id": event.claim_id,
@@ -186,7 +190,10 @@ async def service_registered_curation(
             if record["calls_used"] + required_calls > record["call_limit"]:
                 return
         # Never enter the registered authority under a collaboration writer.
-        if not headroom(record, required_calls):
+        try:
+            if not headroom(record, required_calls):
+                return
+        except ProjectError:
             return
         with project_write_lock(path):
             current = rs._read(path, session_id)
@@ -221,7 +228,7 @@ async def service_registered_curation(
         ):
             raise ProjectError("Registered curation checkpoint changed before claim.")
 
-    observations = []
+    observations: list[InferenceObservation] = []
     raw = None
     proved = False
     cancelled = False
@@ -342,3 +349,43 @@ async def verify_saved_curation(
             # Restore_delta independently checks the exact current scientific
             # revision and supplied rows at the actual role projection.
             return session_id, strategy_id, cycle, _digest(attempt)
+
+
+@asynccontextmanager
+async def registered_curation_scope(
+    path: str,
+    session_id: str,
+    strategy_id: str,
+    role: str,
+    cycle: int,
+    state_lock: asyncio.Lock,
+    *,
+    jobs: RegisteredAuxiliaryJobs,
+    headroom: Callable[[dict[str, Any], int], bool],
+):
+    """Per-role proof scope; never propagate a result from another branch or cycle."""
+    token = _verified.set(None)
+    try:
+        if role == "investigator":
+            await service_registered_curation(
+                path, session_id, strategy_id, cycle, state_lock, jobs=jobs, headroom=headroom
+            )
+        if role in {"investigator", "skeptic"}:
+            proof = await verify_saved_curation(
+                path, session_id, strategy_id, cycle, state_lock, jobs=jobs
+            )
+            _verified.set(proof)
+        yield
+    finally:
+        _verified.reset(token)
+
+
+def require_current_curation_proof(record: dict[str, Any]) -> None:
+    """Pure digest recheck at the existing physical role claim fence."""
+    proof = _verified.get()
+    if proof is None:
+        return
+    session_id, strategy_id, cycle, _ = proof
+    rows = _matching(record, strategy_id, cycle)
+    if record.get("id") != session_id or len(rows) != 1 or not verified_for_role(record, rows[0]):
+        raise ProjectError("Registered curation checkpoint changed before role claim.")
