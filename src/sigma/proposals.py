@@ -279,6 +279,33 @@ def begin_inference(
         return "run", record
 
 
+_ADMITTED_MODE = "admitted-v1"
+
+
+def begin_admitted_inference(
+    path: str, project_id: str, request_id: str
+) -> tuple[str, dict[str, Any]]:
+    """Reserve one logical request, independently of its physical provider."""
+    return begin_inference(path, project_id, request_id, _ADMITTED_MODE, _ADMITTED_MODE)
+
+
+def _require_admitted_request_locked(
+    path: str, request_id: str, owner: str, status: str
+) -> dict[str, Any]:
+    _, ledger = _inference_ledger_locked(path)
+    current = ledger["requests"].get(_inference_key(request_id))
+    if (
+        not isinstance(current, dict)
+        or current.get("mode") != _ADMITTED_MODE
+        or current.get("binding") != _ADMITTED_MODE
+        or current.get("owner") != owner
+        or current.get("status") != status
+        or current.get("cancel_requested")
+    ):
+        raise ProjectError("Admitted inference reservation changed or was cancelled.")
+    return current
+
+
 def _change_inference_record(
     path: str, request_id: str, owner: str, changes: dict[str, Any]
 ) -> dict[str, Any]:
@@ -290,6 +317,8 @@ def _change_inference_record(
             raise ProjectError(
                 "Inference request ownership changed; inspect persisted request status before retrying"
             )
+        if record.get("mode") == _ADMITTED_MODE:
+            _require_admitted_request_locked(path, request_id, owner, "dispatched")
         record.update(changes)
         ledger["requests"][key] = record
         _write_inference_ledger_locked(path, ledger)
@@ -321,6 +350,9 @@ def record_inference_candidate(
     context_hash: str,
     strategy_snapshot: tuple[tuple[str, str, str, bool, str | None], ...],
     project_settings: tuple[Any, ...],
+    *,
+    provider: str = "openai",
+    provider_effort: str | None = None,
 ) -> dict[str, Any]:
     return _change_inference_record(
         path,
@@ -330,6 +362,8 @@ def record_inference_candidate(
             "status": "provider_completed",
             "candidate": candidate,
             "returned_model": returned_model,
+            "returned_provider": provider,
+            "returned_effort": provider_effort,
             "context_hash": context_hash,
             "strategy_snapshot": [list(row) for row in strategy_snapshot],
             "project_settings": list(project_settings),
@@ -487,6 +521,12 @@ def commit_inference_candidate(
     )
 
     def guard(project):
+        if record.get("mode") == _ADMITTED_MODE:
+            current = _require_admitted_request_locked(
+                path, request_id, record["owner"], "provider_completed"
+            )
+            if current != record:
+                raise ProjectError("Admitted inference candidate changed before commit.")
         _, duplicate = duplicate_check(project)
         return not duplicate
 
@@ -511,6 +551,8 @@ def commit_inference_candidate(
         for field in (
             "candidate",
             "returned_model",
+            "returned_provider",
+            "returned_effort",
             "context_hash",
             "strategy_snapshot",
             "project_settings",
@@ -521,12 +563,16 @@ def commit_inference_candidate(
 
     from sigma.projects import Provenance, create_strategy
 
+    provider = record.get("returned_provider", "openai")
+    effort = record.get("returned_effort") or record["project_settings"][5]
+    if provider not in ("openai", "vertex"):
+        raise ProjectError("Invalid inference provider provenance.")
     view = create_strategy(
         path,
         inferred.title,
         inferred.approach,
         inferred.summary,
-        Provenance("openai", model, record["project_settings"][5], request_id),
+        Provenance(provider, model, effort, request_id),
         _expected_strategy_snapshot=strategy_snapshot,
         _commit_guard=guard,
         _after_commit=after_commit,
@@ -551,6 +597,12 @@ def complete_no_strategy(path: str, request_id: str, record: dict[str, Any]) -> 
     with project_write_lock(path):
         view = inspect_project(path)
         _assert_inference_snapshot(path, request_id, record, view.project)
+        if record.get("mode") == _ADMITTED_MODE:
+            current = _require_admitted_request_locked(
+                path, request_id, record["owner"], "provider_completed"
+            )
+            if current != record:
+                raise ProjectError("Admitted inference candidate changed before commit.")
         _, ledger = _inference_ledger_locked(path)
         current = ledger["requests"].get(key)
         if not isinstance(current, dict):
@@ -559,6 +611,8 @@ def complete_no_strategy(path: str, request_id: str, record: dict[str, Any]) -> 
         for field in (
             "candidate",
             "returned_model",
+            "returned_provider",
+            "returned_effort",
             "context_hash",
             "strategy_snapshot",
             "project_settings",
@@ -948,6 +1002,9 @@ def _capture_inference_response(
     project_id: str,
     model: str,
     effort: str,
+    *,
+    provider: str = "openai",
+    admitted: bool = False,
 ) -> dict[str, Any]:
     if request_id is None or owner is None:
         raise ProjectError("Inference request reservation is missing; no strategy was saved.")
@@ -976,11 +1033,13 @@ def _capture_inference_response(
             view.project.title,
             view.project.problem,
             view.project.investigation_type,
-            model,
-            effort,
+            view.project.ai_model if admitted else model,
+            view.project.reasoning_effort if admitted else effort,
             view.project.difficulty.value if view.project.difficulty else None,
             view.project.show_advanced_outcome_details,
         ),
+        provider=provider,
+        provider_effort=effort,
     )
     if all(not value.strip() for value in inferred.model_dump().values()):
         return complete_no_strategy(path, request_id, record)
@@ -1089,15 +1148,15 @@ async def generate_proposal(
     if admitted_route is not None:
         binding = admitted_route.binding
         if (
-            infer_strategy
-            or inference_owner is not None
+            (infer_strategy != (inference_owner is not None))
+            or (infer_strategy and suggestion_only)
             or expected_binding is not None
             or expected_mode is not None
             or binding.project != view.project.id
             or request_id is None
             or binding.operation_id != request_id
         ):
-            raise ProjectError("Admitted proposal requires its own nonmutating execution identity.")
+            raise ProjectError("Admitted proposal requires its own execution identity.")
         credential = None
         config = {"model": binding.model, "reasoning_effort": binding.effort}
     else:
@@ -1178,6 +1237,13 @@ async def generate_proposal(
         }
         output_text = ""
         if admitted_route is not None:
+            if infer_strategy:
+                assert request_id is not None and inference_owner is not None
+                with project_write_lock(path):
+                    _require_admitted_request_locked(
+                        path, request_id, inference_owner, "reserved"
+                    )
+                    mark_inference_dispatched(path, request_id, inference_owner)
             output_text = await _admitted_proposal_text(admitted_route, payload)
             returned_model = admitted_route.binding.model
             provider = admitted_route.binding.family
@@ -1301,18 +1367,19 @@ async def generate_proposal(
         if raw is not None:
             output_text = _proposal_text(raw)
         if infer_strategy:
-            assert raw is not None
             return _capture_inference_response(
                 path,
                 request_id,
                 inference_owner,
-                raw,
+                raw if raw is not None else {"model": returned_model},
                 output_text,
                 view,
                 context,
                 project_id,
                 config["model"],
                 config["reasoning_effort"],
+                provider=provider,
+                admitted=admitted_route is not None,
             )
         if suggestion_only:
             suggestion = StrategySuggestion.model_validate_json(output_text)
@@ -1397,6 +1464,10 @@ async def generate_proposal(
     except cloud_research.CloudResearchUnavailable as exc:
         raise ProjectError(str(exc)) from exc
     finally:
+        if admitted_route is not None and infer_strategy and request_id and inference_owner:
+            # Any still-dispatched record is conservatively uncertain. An
+            # accepted candidate or completed commit is never replayed.
+            fail_inference(path, request_id, inference_owner, uncertain=True)
         if cloud_attempt is not None:
             try:
                 cloud_research.finish_provider_attempt(cloud_attempt)
