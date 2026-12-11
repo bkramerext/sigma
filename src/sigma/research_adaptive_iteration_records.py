@@ -30,7 +30,6 @@ from sigma.research_adaptive_iteration import (
 from sigma.research_evidence_dependencies import blocked_outcome
 from sigma.research_iteration import CandidateAction, PairObservation, ReopeningCondition
 
-
 # Frozen admitted-record schema version; policy must not import provider authority.
 ADMISSION_VERSION = 1
 
