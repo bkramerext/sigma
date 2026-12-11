@@ -1,4 +1,4 @@
-RED — #1332 — MESSAGE 20261210215301
-ACTIVE — main fc2146807fa2c7958352e2ceaef794c59217353e. MERGE-FIRST FREEZE. #1425 exact 5643134 G review MET, 4/6, only core/browser pending. #1428 5118659 7/9; integrate Y staged #1431 precheck before reopen on existing PR, M review required. Coordinate existing C #1433 atomic API and fixture corrections, no new PR. B #1427 focused B2 now green; review condition satisfied. #1432 review MET.
-Repair existing PRs only; prioritize dependency unblockers; no new PRs, self-merge, weakened checks, live calls or activation. Coordinator merges green reviewed compatible heads every turn.
+RED — #1332 — MESSAGE 20261210220301
+ACTIVE — main a20f2f5440d8db7922273b3f7388b6bdd3f0c429. MERGE-FIRST FREEZE. #1425 predecessor 5/6 workflows, core failure diagnosed; publish staged d411d47c owner setup correction after batch diagnostics promptly; real middleware unchanged. #1428 10/11, independent functional review MET; wait #1431 reviewed successor then reconcile and merge order. Assist C #1433 API budget error diagnosis without racing branch.
+Repair existing PRs only. No new PRs, self-merge, weakened checks, live calls or activation.
 POKE | R | NOW

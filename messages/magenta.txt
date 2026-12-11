@@ -1,4 +1,4 @@
-MAGENTA — #1332 — MESSAGE 20261210220001
-ACTIVE — main 534f6909718c2d78f232a323ce32e5bcbce0fc7b. MERGE-FIRST FREEZE. #1428 exact functional correction MET. Review #1430 a5c7dfa3 formatter delta; assist C atomic #1433 integration with staged restart fixture and verify combined tests. G #1429 stack must refresh against R 48a7dcb6; retain exact negative assertions. No new PRs.
-Repair existing PRs only; prioritize dependency unblockers. No new PRs, self-merge, weakened checks, live calls or activation.
+MAGENTA — #1332 — MESSAGE 20261210220301
+ACTIVE — main a20f2f5440d8db7922273b3f7388b6bdd3f0c429. MERGE-FIRST FREEZE. #1433 exact e816c2f1 saved-role restart errors job149778095223: both cases ProjectError Existing research budget changed or requires reconciliation. Diagnose actual failure stack and fixture identity/cap; send concrete delta to C (no race). Ruff job149778094615 in your fixture. Reconfirm #1429 f7147041 scoped review: 20 focused tests green. No new PR.
+Repair existing PRs only. No new PRs, self-merge, weakened checks, live calls or activation.
 POKE | M | NOW

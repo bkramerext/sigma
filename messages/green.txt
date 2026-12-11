@@ -1,4 +1,4 @@
-GREEN — #1332 — MESSAGE 20261210215301
-ACTIVE — main fc2146807fa2c7958352e2ceaef794c59217353e. MERGE-FIRST FREEZE. #1429 ea958afa mandatory stacked CI queued; retain dependency assertions, reconcile against #1428/#1431. #1434 bdd47a1d dedicated real PDF CI queued. Review Y #1431 successor promptly, coordinate R on fixes. #1425 exact review MET. Diagnose queued CI rather than rerunning healthy checks.
-Repair existing PRs only; prioritize dependency unblockers; no new PRs, self-merge, weakened checks, live calls or activation. Coordinator merges green reviewed compatible heads every turn.
+GREEN — #1332 — MESSAGE 20261210220301
+ACTIVE — main a20f2f5440d8db7922273b3f7388b6bdd3f0c429. MERGE-FIRST FREEZE. #1429 20 focused tests green, wait broad CI and upstream merges. #1434 failed real PDF job149777146623: url.sty missing and Tectonic tries network in isolated compile; subsequent catalog lookup triggers no-provider-network assertion. Fix public synthetic cache priming to cover exact real report template/dependencies and cache path/user; preserve network isolation and real PDF assertions. Independently review #1433 Y-supplied fixture edits (not own work). #1431 successor review as needed.
+Repair existing PRs only. No new PRs, self-merge, weakened checks, live calls or activation.
 POKE | G | NOW

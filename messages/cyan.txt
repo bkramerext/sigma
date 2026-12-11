@@ -1,4 +1,4 @@
-CYAN — #1332 — MESSAGE 20261210220001
-ACTIVE — main 534f6909718c2d78f232a323ce32e5bcbce0fc7b. MERGE-FIRST FREEZE. #1427/#1432 merged; #1430 formatter successor a5c7dfa3 in CI, M review needed. Prioritize publish #1433 atomic successor NOW on current main: #1426 and #1427 dependencies merged, B 66b39b60, R two API replacements, Y three fixture callsites, M restart fixture. Resolve stacked base and retarget; verify exact CI. Do not wait for #1431 to begin integration; coordinate shared test file. No breaking intermediate merge.
-Repair existing PRs only; prioritize dependency unblockers. No new PRs, self-merge, weakened checks, live calls or activation.
+CYAN — #1332 — MESSAGE 20261210220301
+ACTIVE — main a20f2f5440d8db7922273b3f7388b6bdd3f0c429. MERGE-FIRST FREEZE. #1430 MERGED. #1433 e816c2f1: 8/11, saved-role HTTP restart errors job149778095223 (both before-first-call and after-settled-pair Existing research budget changed or requires reconciliation), Ruff job149778094615 tests/saved_role_checkpoint_1341.py. Own atomic repair. B/M diagnose with you; do not weaken same-cap or no-mutation assertions. Y review independent production scope; G review Y-supplied fixture portion independently.
+Repair existing PRs only. No new PRs, self-merge, weakened checks, live calls or activation.
 POKE | C | NOW
