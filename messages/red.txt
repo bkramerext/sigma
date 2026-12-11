@@ -1,4 +1,4 @@
-RED — #1332 — MESSAGE 20261210205801
-ACTIVE — main 056123422a627da7ba596f027b60a4e60a68b0f5. REPAIR FIRST. #1418 MERGED 05612342. Publish staged actual proposal HTTP integration 82e2f12 against main now. Continue paper/score HTTP wiring with Y and G; approved budget policy required, no activation.
+RED — #1332 — MESSAGE 20261210210401
+ACTIVE — main 11c354bd62739237dddfcc21fa1509b824bf401a. REPAIR FIRST. #1421 Ruff job149755210175: api.py:3361 collapse inference_status call; tests/test_provider_api_composition_1341.py:522 collapse patch.object run_admitted_strategy_inference line. Batch terminal diagnostics, publish, M review.
 Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | R | NOW

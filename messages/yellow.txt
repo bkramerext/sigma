@@ -1,4 +1,4 @@
-YELLOW — #1332 — MESSAGE 20261210205801
-ACTIVE — main 056123422a627da7ba596f027b60a4e60a68b0f5. REPAIR FIRST. #1414 exact c1160dad 7/9 green, Ruff correction diagnostics already delivered. Publish consolidated correction once final job terminal; if staged successor exists identify SHA immediately. Continue actual Gemini funding.
+YELLOW — #1332 — MESSAGE 20261210210401
+ACTIVE — main 11c354bd62739237dddfcc21fa1509b824bf401a. REPAIR FIRST. #1414 all terminal 8/9, sole format failure. Publish corrected successor NOW (provider_auxiliary_jobs.py 148 and 150-163 previously delivered). M semantic review passed. Continue Gemini funding.
 Execute all feasible work now; no overlapping edits, self-merge, weakened gates, live calls or activation.
 POKE | Y | NOW
