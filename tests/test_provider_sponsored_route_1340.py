@@ -213,9 +213,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         request_id = str(uuid4())
         lifecycle = self.registration.proposal_lifecycle(
             self.browser,
-            ExecutionBudget(
-                1, 200000, Decimal("0.25"), "metered", Limits(5, 200000, 20000, 1000)
-            ),
+            ExecutionBudget(1, 200000, Decimal("0.25"), "metered", Limits(5, 200000, 20000, 1000)),
         )
         sends = []
 
@@ -243,7 +241,12 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                             ],
                         }
                     ],
-                    "usage": {"input_tokens": 100, "output_tokens": 10},
+                    "usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 10,
+                        "input_tokens_details": {"cached_tokens": 0},
+                        "output_tokens_details": {"reasoning_tokens": 0},
+                    },
                 },
             )
 
@@ -303,9 +306,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         request_id = str(uuid4())
         lifecycle = self.registration.proposal_lifecycle(
             self.browser,
-            ExecutionBudget(
-                1, 200000, Decimal("0.25"), "metered", Limits(5, 200000, 20000, 1000)
-            ),
+            ExecutionBudget(1, 200000, Decimal("0.25"), "metered", Limits(5, 200000, 20000, 1000)),
         )
         entered = asyncio.Event()
 
