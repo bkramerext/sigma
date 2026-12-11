@@ -134,7 +134,7 @@ def _values(intent: ResearchAuxiliaryIntent, owner: str, workspace_id: str, loca
     )
 
 
-def register_research_auxiliary_intent(
+def _register_research_auxiliary_intent(
     browser: BrowserAuthority,
     intent: ResearchAuxiliaryIntent,
     *,
@@ -208,7 +208,7 @@ def research_auxiliary_scope(
     verify_checkpoint: Callable[[], None],
 ) -> Iterator[ResearchAuxiliaryIntent]:
     """Close exact intent after provider I/O has ended, including cancellation."""
-    workspace_id, locator = register_research_auxiliary_intent(
+    workspace_id, locator = _register_research_auxiliary_intent(
         browser, intent, budget=budget, funding=funding, verify_checkpoint=verify_checkpoint
     )
     try:
@@ -235,7 +235,46 @@ def research_auxiliary_scope(
                 "AND session_id=? AND workspace_id=? AND status='reserved'",
                 (cloud_research._now(), intent.attempt_id, intent.session_id, workspace_id),
             )
-            cloud_research._reconcile_claimed_unknown(db)
+            db.execute(
+                "UPDATE provider_attempts_v1 SET state='unknown' "
+                "WHERE attempt_id=? AND job_id=? AND workspace_id=? AND state='intent' "
+                "AND EXISTS (SELECT 1 FROM calls WHERE call_id=? AND status='unknown' "
+                "AND session_id=? AND workspace_id=?)",
+                (
+                    intent.attempt_id,
+                    intent.session_id,
+                    workspace_id,
+                    intent.attempt_id,
+                    intent.session_id,
+                    workspace_id,
+                ),
+            )
+
+
+def close_research_auxiliary_for_job(
+    db, session_id: str, owner: str, workspace_id: str, project_id: str, locator: str
+) -> None:
+    """Called in the funded worker's final ledger transaction after I/O ends.
+
+    Prevent an unclaimed intent surviving a same-process worker restart.
+    The existing worker finish reconciles reserved calls to unknown.
+    """
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='admitted_research_auxiliary_intents_v1'"
+    ).fetchone():
+        return
+    if db.execute(
+        "SELECT 1 FROM admitted_research_auxiliary_intents_v1 WHERE session_id=? "
+        "AND (owner!=? OR workspace_id!=? OR project_id!=? OR locator!=?)",
+        (session_id, owner, workspace_id, project_id, locator),
+    ).fetchone():
+        raise projects.ProjectError("Research auxiliary worker ownership changed.")
+    db.execute(
+        "UPDATE admitted_research_auxiliary_intents_v1 SET closed=1 "
+        "WHERE session_id=? AND closed=0",
+        (session_id,),
+    )
 
 
 def check_research_auxiliary_claim(db, policy: AdmissionPolicy, binding: InferenceBinding) -> None:
