@@ -15,7 +15,13 @@ from uuid import uuid4
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from sigma import cloud_research, cloud_workspaces, global_research_settings, model_dispatch
+from sigma import (
+    cloud_research,
+    cloud_workspaces,
+    global_research_settings,
+    model_dispatch,
+    text_conversion_requests,
+)
 from sigma.model_catalog import validate_pair
 from sigma.openai_connection import auth_context, cloud_credential
 from sigma.plan_stream import MAX_STREAM_BYTES, completed, failure
@@ -293,7 +299,10 @@ def _resolve_source(
             if isinstance(record["markdown_answer"], str)
             and record["markdown_answer"].strip()
             and isinstance(record.get("markdown_provenance"), dict)
-            and (preferences is None or record["markdown_provenance"].get("provider") == preferences["provider"])
+            and (
+                preferences is None
+                or record["markdown_provenance"].get("provider") == preferences["provider"]
+            )
             and record["markdown_provenance"].get("model")
             == (preferences or global_research_settings.load_config())["ai_model"]
             and record["markdown_provenance"].get("reasoning_effort")
@@ -331,9 +340,7 @@ def _resolve_source(
             or expected_digest is None
         ):
             raise ProjectError("Transcript conversion requires a saved event and Markdown")
-        raw_block = _saved_transcript_text(
-            path, session_id, field_path, expected_project_id
-        )
+        raw_block = _saved_transcript_text(path, session_id, field_path, expected_project_id)
         source = {
             "source_format": "plain",
             "source_digest": digest(raw_block),
@@ -361,9 +368,7 @@ def _resolve_source(
         }
     elif scope == "research-conclusion":
         if not session_id or strategy_id is not None or target_format != "markdown":
-            raise ProjectError(
-                "Conclusion conversion requires a saved session and Markdown"
-            )
+            raise ProjectError("Conclusion conversion requires a saved session and Markdown")
         from sigma.research_sessions import (
             MAX_CONCLUSION_CHARACTERS,
             read_session_snapshot,
@@ -450,14 +455,27 @@ async def _convert_text(
             if expected_project_id is not None and view.project.id != expected_project_id:
                 raise ProjectError("Project identity changed; reopen it before converting")
             preferences = (
-                {"ai_model": registered.model, "reasoning_effort": registered.effort, "provider": registered.family}
-                if registered is not None else None
+                {
+                    "ai_model": registered.model,
+                    "reasoning_effort": registered.effort,
+                    "provider": registered.family,
+                }
+                if registered is not None
+                else None
             )
 
             def resolve_source():
                 return _resolve_source(
-                    path, scope, target_format, strategy_id, expected_digest,
-                    expected_project_id, session_id, field_path, qa_id, preferences,
+                    path,
+                    scope,
+                    target_format,
+                    strategy_id,
+                    expected_digest,
+                    expected_project_id,
+                    session_id,
+                    field_path,
+                    qa_id,
+                    preferences,
                 )
 
             source = resolve_source()
@@ -469,10 +487,13 @@ async def _convert_text(
                 if source[target_format] and source[target_format]["current"]:
                     return source
             elif (
-                not expected_project_id or expected_digest is None
+                not expected_project_id
+                or expected_digest is None
                 or expected_binding != registered.connection_id
             ):
-                raise ProjectError("Registered conversion requires the exact project, source and selection.")
+                raise ProjectError(
+                    "Registered conversion requires the exact project, source and selection."
+                )
             source_format: Format = source["source_format"]
             source_body: str = source[source_format]["body"]
             limit = (
@@ -543,7 +564,7 @@ async def _convert_text(
                 "reasoning_effort": config["reasoning_effort"],
             }
             if registered is not None:
-                from sigma import project_collaboration, text_conversion_requests
+                from sigma import project_collaboration
                 from sigma.research_auxiliary_ingress import dispatch_auxiliary
 
                 creator = project_collaboration.collaborator_identity(path)
@@ -582,7 +603,9 @@ async def _convert_text(
                         or latest_view.project.title != view.project.title
                         or latest_view.project.research_mode != view.project.research_mode
                     ):
-                        raise ProjectError("Source changed during conversion; source text was kept.")
+                        raise ProjectError(
+                            "Source changed during conversion; source text was kept."
+                        )
 
                 replay = text_conversion_requests.reserve(
                     path, registered.operation_id, marker, verify_source
@@ -592,15 +615,21 @@ async def _convert_text(
 
                 def verify_checkpoint():
                     verify_source()
-                    if text_conversion_requests.read(view.project.id, registered.operation_id) != marker:
+                    if (
+                        text_conversion_requests.read(view.project.id, registered.operation_id)
+                        != marker
+                    ):
                         raise ProjectError("Registered conversion reservation changed.")
 
                 cached = source.get(target_format)
-                if target_format == source_format or (
-                    isinstance(cached, dict)
-                    and cached.get("current") is True
-                    and text_conversion_requests.trusted_cache(marker, cached)
-                ):
+                cache_origin = (
+                    text_conversion_requests.trusted_cache(marker, cached)
+                    if isinstance(cached, dict) and cached.get("current") is True
+                    and target_format != source_format
+                    else None
+                )
+                if target_format == source_format or cache_origin is not None:
+
                     def cached_result():
                         latest = resolve_source()
                         if latest.get(target_format) != cached:
@@ -608,11 +637,15 @@ async def _convert_text(
                         return latest
 
                     return text_conversion_requests.complete(
-                        path, marker, cached_result, verify_source, paid=False
+                        path, marker, cached_result, verify_source, paid=False,
+                        cache_origin=cache_origin,
                     )
                 observations: list[InferenceObservation] = []
                 async with registered.lifecycle(
-                    path, view.project.id, registered.operation_id, marker["attempt_id"],
+                    path,
+                    view.project.id,
+                    registered.operation_id,
+                    marker["attempt_id"],
                     verify_checkpoint,
                 ) as (route, verify_settled):
                     raw = await dispatch_auxiliary(
@@ -632,7 +665,9 @@ async def _convert_text(
                     try:
                         result = Converted.model_validate(raw)
                     except ValidationError as exc:
-                        raise ProjectError("Provider returned malformed conversion output.") from exc
+                        raise ProjectError(
+                            "Provider returned malformed conversion output."
+                        ) from exc
                     provenance = {
                         "provider": observation.binding.family,
                         "model": observation.binding.model,
@@ -676,7 +711,11 @@ async def _convert_text(
                     else:
                         if scope == "session-transcript":
                             _verify_transcript_source(
-                                path, session_id, field_path, view.project.id, source["source_digest"]
+                                path,
+                                session_id,
+                                field_path,
+                                view.project.id,
+                                source["source_digest"],
                             )
                         headers = {"Authorization": "Bearer " + binding["token"]}
                         if binding["mode"] == "chatgpt":
@@ -713,7 +752,9 @@ async def _convert_text(
                                     async for chunk in response.aiter_bytes():
                                         data.extend(chunk)
                                         if len(data) > MAX_CONVERSION_RESPONSE_BYTES:
-                                            raise ProjectError("Conversion response exceeded the limit")
+                                            raise ProjectError(
+                                                "Conversion response exceeded the limit"
+                                            )
                                     if not content_type and _looks_like_sse(bytes(data)):
                                         buffered = httpx.Response(
                                             response.status_code,
@@ -725,7 +766,9 @@ async def _convert_text(
                                         try:
                                             raw = json.loads(data)
                                         except (ValueError, UnicodeDecodeError) as exc:
-                                            raise ValueError("chatgpt_response:invalid_json") from exc
+                                            raise ValueError(
+                                                "chatgpt_response:invalid_json"
+                                            ) from exc
                                         if not isinstance(raw, dict):
                                             raise ValueError("chatgpt_response:expected_object")
                                         if raw.get("status") != "completed":
@@ -831,7 +874,11 @@ async def _convert_text(
                 if registered is not None:
                     assert marker is not None
                     return text_conversion_requests.complete(
-                        path, marker, mutate, verify_source, paid=True,
+                        path,
+                        marker,
+                        mutate,
+                        verify_source,
+                        paid=True,
                         paid_provenance=provenance,
                     )
                 return mutate()
@@ -841,12 +888,14 @@ async def _convert_text(
                 _verify_transcript_source(
                     path, session_id, field_path, view.project.id, source["source_digest"]
                 )
-                return publish(lambda: {
-                    "body": body,
-                    "warnings": result.warnings,
-                    "source_digest": source["source_digest"],
-                    "provenance": provenance,
-                })
+                return publish(
+                    lambda: {
+                        "body": body,
+                        "warnings": result.warnings,
+                        "source_digest": source["source_digest"],
+                        "provenance": provenance,
+                    }
+                )
             if scope == "current-understanding":
                 if (
                     field_path is None
@@ -855,12 +904,14 @@ async def _convert_text(
                     raise ProjectError(
                         "Current Understanding changed during conversion; reopen before retrying"
                     )
-                return publish(lambda: {
-                    "body": body,
-                    "warnings": result.warnings,
-                    "source_digest": source["source_digest"],
-                    "provenance": provenance,
-                })
+                return publish(
+                    lambda: {
+                        "body": body,
+                        "warnings": result.warnings,
+                        "source_digest": source["source_digest"],
+                        "provenance": provenance,
+                    }
+                )
             if scope in {"research-conclusion", "research-block", "research-qa"}:
                 if scope == "research-qa":
                     from sigma.research_qa import saved_answer_text, store_markdown_answer
@@ -872,15 +923,17 @@ async def _convert_text(
                         raise ProjectError(
                             "Saved Q/A answer changed during conversion; reopen before retrying"
                         )
-                    return publish(lambda: store_markdown_answer(
-                        path,
-                        qa_id,
-                        source["source_digest"],
-                        body,
-                        provenance,
-                        result.warnings,
-                        fresh_registered=registered is not None,
-                    ))
+                    return publish(
+                        lambda: store_markdown_answer(
+                            path,
+                            qa_id,
+                            source["source_digest"],
+                            body,
+                            provenance,
+                            result.warnings,
+                            fresh_registered=registered is not None,
+                        )
+                    )
                 if scope == "research-block":
                     if session_id is None or field_path is None:
                         raise ProjectError("Saved research field binding is required")
@@ -899,22 +952,26 @@ async def _convert_text(
                     raise ProjectError(
                         "Saved research text changed during conversion; reopen before retrying"
                     )
-                return publish(lambda: {
-                    "body": body,
-                    "warnings": result.warnings,
-                    "source_digest": source["source_digest"],
-                    "provenance": provenance,
-                })
-            return publish(lambda: store_conversion(
-                path,
-                scope,
-                strategy_id,
-                target_format,
-                source["source_digest"],
-                source_format,
-                body,
-                provenance,
-                result.warnings,
-                conversion_preferences=preferences,
-                fresh_registered=registered is not None,
-            ))
+                return publish(
+                    lambda: {
+                        "body": body,
+                        "warnings": result.warnings,
+                        "source_digest": source["source_digest"],
+                        "provenance": provenance,
+                    }
+                )
+            return publish(
+                lambda: store_conversion(
+                    path,
+                    scope,
+                    strategy_id,
+                    target_format,
+                    source["source_digest"],
+                    source_format,
+                    body,
+                    provenance,
+                    result.warnings,
+                    conversion_preferences=preferences,
+                    fresh_registered=registered is not None,
+                )
+            )

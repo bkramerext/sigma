@@ -4094,9 +4094,7 @@ def text_view(path: str, scope: str, strategy_id: str | None = None):
 
 
 @app.get("/api/projects/text")
-async def text_view_http(
-    request: Request, path: str, scope: str, strategy_id: str | None = None
-):
+async def text_view_http(request: Request, path: str, scope: str, strategy_id: str | None = None):
     if not getattr(request.app.state, "provider_registration_enabled", False):
         return text_view(path, scope, strategy_id)
     preferences = {"provider": "", "ai_model": "", "reasoning_effort": ""}
@@ -4186,15 +4184,27 @@ async def text_conversion_view(body: TextConversionRequest, request: Request):
                 registration, browser, project_id, path, selected
             )
             async with conversion_lifecycle(
-                registration, browser, budget, selected, path, project_id,
-                operation_id, attempt_id, verify_checkpoint,
+                registration,
+                browser,
+                budget,
+                selected,
+                path,
+                project_id,
+                operation_id,
+                attempt_id,
+                verify_checkpoint,
             ) as route:
                 yield route
 
         kwargs["registered"] = RegisteredConversion(
-            body.request_id, selected.connection_id, selected.family,
-            selected.model, selected.effort, browser.owner,
-            execution_locator(browser, view.path), lifecycle,
+            body.request_id,
+            selected.connection_id,
+            selected.family,
+            selected.model,
+            selected.effort,
+            browser.owner,
+            execution_locator(browser, view.path),
+            lifecycle,
         )
 
     async def disconnected():

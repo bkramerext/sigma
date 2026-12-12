@@ -29,8 +29,15 @@ from sigma.provider_lifecycle import BrowserAuthority
 @dataclass(frozen=True)
 class ExecutionIdentity:
     kind: Literal[
-        "session", "paper", "proposal", "score", "eli5", "preview", "agentic", "research_qa",
-        "text_conversion"
+        "session",
+        "paper",
+        "proposal",
+        "score",
+        "eli5",
+        "preview",
+        "agentic",
+        "research_qa",
+        "text_conversion",
     ]
     run_id: str
     published_score: paper_inference.PaperAutomaticScoreIdentity | None = None

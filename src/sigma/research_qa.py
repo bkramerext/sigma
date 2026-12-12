@@ -1666,7 +1666,11 @@ def store_markdown_answer(
             "source_format": "plain",
             "source_digest": expected_digest,
             "plain": {"body": source, "current": True},
-            "markdown": {"body": selected_markdown, "current": True, **({"provenance": provenance} if fresh_registered else {})},
+            "markdown": {
+                "body": selected_markdown,
+                "current": True,
+                **({"provenance": provenance} if fresh_registered else {}),
+            },
         }
         return records, pending, representation, changed
 

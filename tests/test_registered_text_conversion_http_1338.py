@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import unittest
+from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
@@ -39,9 +40,20 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(fixture.doCleanups)
         self.addCleanup(fixture.google.tmp.cleanup)
         self.addAsyncCleanup(fixture.google.client.aclose)
+        original = cloud_workspaces.current()
+        assert original is not None
+        owner_root = original.path / uuid4().hex
+        owner_root.mkdir(mode=0o700)
+        workspace = replace(original, path=owner_root)
+        owner_token = cloud_workspaces.bind_workspace(workspace)
+        self.addCleanup(cloud_workspaces.reset, owner_token)
+        fixture.view = projects.initialize_project(
+            owner_root / "conversion.sigma", "Conversion fixture", "Question",
+            research_mode="mathematical",
+        )
+        project_collaboration.register_owner(fixture.view)
+        fixture.configure_source()
         await fixture.select_gemini()
-        workspace = cloud_workspaces.current()
-        assert workspace is not None
         path, project_id = fixture.view.path, fixture.view.project.id
         vertex = fixture.connection
         sponsored = opaque_connection_id(
@@ -67,10 +79,14 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
         foreign_subject = "foreign-conversion-subject"
         foreign_email = "foreign-conversion@example.invalid"
         foreign_raw = uuid4().hex
-        foreign_root = workspace.path / "foreign-conversion"
+        foreign_root = workspace.path.parent / uuid4().hex
         foreign_root.mkdir(mode=0o700)
         foreign_workspace = cloud_workspaces.Workspace(
-            "foreign-conversion-workspace", "foreign-conversion-hash", foreign_root, foreign_email, foreign_subject
+            "foreign-conversion-workspace",
+            "foreign-conversion-hash",
+            foreign_root,
+            foreign_email,
+            foreign_subject,
         )
         cfg = cloud_auth.config()
         with cloud_auth._db(cfg) as db:
@@ -101,7 +117,9 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
             assert marker is not None
             self.assertEqual(marker["attempt_id"], binding.attempt_id)
             self.assertEqual(marker["connection_id"], binding.connection_id)
-            self.assertEqual(marker["input_sha256"], hashlib.sha256(input_text.encode()).hexdigest())
+            self.assertEqual(
+                marker["input_sha256"], hashlib.sha256(input_text.encode()).hexdigest()
+            )
             self.assertEqual(marker["source_digest"], text_views.digest(payload["text"]))
             wire = hashlib.sha256(request.content).hexdigest()
             with cloud_research._transaction() as db:
@@ -113,10 +131,13 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                     "WHERE p.attempt_id=?",
                     (binding.attempt_id,),
                 ).fetchone()
-                self.assertEqual(tuple(row), ("intent", binding.funding, wire, "text_conversion", 1))
+                self.assertEqual(
+                    tuple(row), ("intent", binding.funding, wire, "text_conversion", 1)
+                )
             sends.append((binding.attempt_id, binding.family, binding.funding, wire))
             return {
-                "body": payload["text"].replace("**", "") if payload["target_format"] == "plain"
+                "body": payload["text"].replace("**", "")
+                if payload["target_format"] == "plain"
                 else "**" + payload["text"] + "**",
                 "warnings": [],
             }
@@ -202,9 +223,11 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
             with cloud_research._transaction() as db:
                 row = db.execute(
                     "SELECT marker,result,paid FROM registered_text_conversion_v1 "
-                    "WHERE project_id=? AND operation_id=?", (project_id, operation_id),
+                    "WHERE project_id=? AND operation_id=?",
+                    (project_id, operation_id),
                 ).fetchone()
-                return tuple(row) if row is not None else None
+                assert row is not None
+                return tuple(row)
 
         def ledger():
             with cloud_research._transaction() as db:
@@ -229,8 +252,13 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 ),
             ),
             patch.object(api, "_PROVIDER_RELEASE_READY", True),
-            patch.object(text_conversion, "auth_context", side_effect=AssertionError("Legacy auth")),
-            patch.object(text_conversion, "configuration", side_effect=AssertionError("Legacy config")),
+
+            patch.object(
+                text_conversion, "auth_context", side_effect=AssertionError("Legacy auth")
+            ),
+            patch.object(
+                text_conversion, "configuration", side_effect=AssertionError("Legacy config")
+            ),
             patch.object(
                 api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy guard")
             ),
@@ -293,10 +321,17 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                     assert principal is not None
                     token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
                     try:
-                        strategy = projects.create_strategy(path, title, body if fmt == "plain" else "Initial plain text.").project.strategies[-1]
+                        strategy = projects.create_strategy(
+                            path, title, body if fmt == "plain" else "Initial plain text."
+                        ).project.strategies[-1]
                         if fmt == "markdown":
                             text_views.save_source(
-                                path, "strategy", body, "markdown", text_views.digest(strategy.approach), strategy.id
+                                path,
+                                "strategy",
+                                body,
+                                "markdown",
+                                text_views.digest(strategy.approach),
+                                strategy.id,
                             )
                         return strategy.id
                     finally:
@@ -310,7 +345,9 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(provenance["attempt_id"], sends[index][0])
 
                 await select(sponsored, "gpt-6.1-sol")
-                config = await client.get("/api/projects/proposals/config", params={"path": path, "purpose": "markdown"})
+                config = await client.get(
+                    "/api/projects/proposals/config", params={"path": path, "purpose": "markdown"}
+                )
                 self.assertEqual(config.status_code, 200, config.text)
                 self.assertTrue(config.json()["available"])
                 first = await payload(sponsored)
@@ -331,6 +368,25 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(journal(cache["request_id"])[2], 0)
                 self.assertEqual(policies, [first["request_id"]])
                 self.assertEqual(ledger(), before)
+                # The free cache journal must fail closed if its original paid
+                # physical receipt later becomes inconsistent; never send again.
+                with cloud_research._transaction() as db:
+                    db.execute(
+                        "UPDATE provider_attempts_v1 SET conflict=1 WHERE attempt_id=?",
+                        (sends[0][0],),
+                    )
+                try:
+                    conflict_snapshot = ledger()
+                    for request in (first, cache):
+                        denied = await client.post(endpoint, json=request)
+                        self.assertGreaterEqual(denied.status_code, 400, denied.text)
+                    self.assertEqual(ledger(), conflict_snapshot)
+                finally:
+                    with cloud_research._transaction() as db:
+                        db.execute(
+                            "UPDATE provider_attempts_v1 SET conflict=0 WHERE attempt_id=?",
+                            (sends[0][0],),
+                        )
 
                 await select(vertex, "gemini-3.5-flash")
                 stale = await client.post(endpoint, json=first)
@@ -340,17 +396,23 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertGreaterEqual(foreign.status_code, 400)
                 self.assertEqual(ledger(), before)
-                strategy = await new_strategy("Markdown source", "**Synthetic mathematics**", "markdown")
+                strategy = await new_strategy(
+                    "Markdown source", "**Synthetic mathematics**", "markdown"
+                )
                 second = await payload(vertex, "strategy", strategy, "plain")
                 accepted = await client.post(endpoint, json=second)
                 self.assertEqual(accepted.status_code, 200, accepted.text)
                 assert_paid(accepted.json(), "plain", "vertex", "google_project", 1)
-                self.assertEqual(source_view("strategy", strategy)["markdown"]["body"], "**Synthetic mathematics**")
+                self.assertEqual(
+                    source_view("strategy", strategy)["markdown"]["body"],
+                    "**Synthetic mathematics**",
+                )
                 self.assertEqual(ledger()[:1], before)
 
                 # Real unauthorized account, then an authorized collaborator.
                 foreign_connection = opaque_connection_id(
-                    foreign_subject, "chatgpt_sponsored",
+                    foreign_subject,
+                    "chatgpt_sponsored",
                     f"cloud_service_api_key:{foreign_workspace.subject_hash}",
                 )
                 async with httpx.AsyncClient(
@@ -377,7 +439,8 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                     inventory = await other.get(prefix)
                     self.assertEqual(inventory.status_code, 200, inventory.text)
                     chosen = await other.post(
-                        prefix + "/select", json={
+                        prefix + "/select",
+                        json={
                             "operation_id": str(uuid4()),
                             "expected_revision": inventory.json()["revision"],
                             "connection_id": foreign_connection,
@@ -414,11 +477,17 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 try:
                     await asyncio.wait_for(claimed.wait(), timeout=10)
                     self.assertEqual(ledger()[-1][4], "intent")
-                    changed = await client.post("/api/projects/text/source", json={
-                        "path": path, "scope": "strategy", "strategy_id": changing,
-                        "body": "New authoritative text.", "format": "plain",
-                        "expected_digest": third["expected_digest"],
-                    })
+                    changed = await client.post(
+                        "/api/projects/text/source",
+                        json={
+                            "path": path,
+                            "scope": "strategy",
+                            "strategy_id": changing,
+                            "body": "New authoritative text.",
+                            "format": "plain",
+                            "expected_digest": third["expected_digest"],
+                        },
+                    )
                     self.assertEqual(changed.status_code, 200, changed.text)
                 finally:
                     release.set()
@@ -470,7 +539,9 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                     [
                         (*send, state, 0, 1, budget.token_limit, "terminal")
                         for send, state in zip(
-                            sends, ("settled", "settled", "settled", "unknown", "unknown"), strict=True
+                            sends,
+                            ("settled", "settled", "settled", "unknown", "unknown"),
+                            strict=True,
                         )
                     ],
                 )

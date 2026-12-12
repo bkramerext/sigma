@@ -61,7 +61,12 @@ def valid_conversion_provenance(value: Any) -> bool:
     if set(value) == common:
         return value["provider"] == "openai"
     if set(value) != common | {
-        "funding", "attempt_id", "claim_id", "wire_sha256", "receipt_state", "usage",
+        "funding",
+        "attempt_id",
+        "claim_id",
+        "wire_sha256",
+        "receipt_state",
+        "usage",
     }:
         return False
     funding = {"openai": {"personal", "sponsored", "api_key"}, "vertex": {"google_project"}}
@@ -78,9 +83,18 @@ def valid_conversion_provenance(value: Any) -> bool:
     ):
         return False
     usage = value["usage"]
-    if not isinstance(usage, dict) or set(usage) != {
-        "input_tokens", "output_tokens", "cached_input_tokens", "reasoning_output_tokens", "invalid",
-    } or usage["invalid"] is not False:
+    if (
+        not isinstance(usage, dict)
+        or set(usage)
+        != {
+            "input_tokens",
+            "output_tokens",
+            "cached_input_tokens",
+            "reasoning_output_tokens",
+            "invalid",
+        }
+        or usage["invalid"] is not False
+    ):
         return False
     for key in ("input_tokens", "output_tokens", "cached_input_tokens", "reasoning_output_tokens"):
         n = usage[key]
@@ -89,8 +103,11 @@ def valid_conversion_provenance(value: Any) -> bool:
         if type(n) is not int or not 0 <= n <= 2**63 - 1:
             return False
     return (
-        (usage["cached_input_tokens"] is None or usage["cached_input_tokens"] <= usage["input_tokens"])
-        and (usage["reasoning_output_tokens"] is None or usage["reasoning_output_tokens"] <= usage["output_tokens"])
+        usage["cached_input_tokens"] is None
+        or usage["cached_input_tokens"] <= usage["input_tokens"]
+    ) and (
+        usage["reasoning_output_tokens"] is None
+        or usage["reasoning_output_tokens"] <= usage["output_tokens"]
     )
 
 
@@ -317,8 +334,11 @@ def sync_source_changes(
 
 
 def inspect_text(
-    value: str | Path, scope: str, strategy_id: str | None = None,
-    *, conversion_preferences: dict[str, str] | None = None,
+    value: str | Path,
+    scope: str,
+    strategy_id: str | None = None,
+    *,
+    conversion_preferences: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     view = inspect_project(value)
     key = (
@@ -447,7 +467,9 @@ def store_conversion(
         if transaction is None or transaction[0] != str(path):
             raise ProjectError("Registered conversion publication requires the project writer.")
     with nullcontext() if fresh_registered else _lock(path):
-        current = inspect_text(path, scope, strategy_id, conversion_preferences=conversion_preferences)
+        current = inspect_text(
+            path, scope, strategy_id, conversion_preferences=conversion_preferences
+        )
         if (
             current["source_digest"] != expected_digest
             or current["source_format"] != expected_format
