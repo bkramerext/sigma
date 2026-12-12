@@ -13,7 +13,8 @@ from fastapi import FastAPI
 from siwc_fixture import Fixture
 import test_provider_sponsored_route_1340 as sponsored_fixture
 
-from sigma import ai_store, chatgpt_auth, cloud_auth, cloud_workspaces, personal_staged_auth
+from sigma import ai_store, chatgpt_auth, cloud_auth, cloud_workspaces, login_sessions
+from sigma import personal_staged_auth
 from sigma.personal_staged_router import router
 from sigma.projects import ProjectError
 from sigma.provider_settings import ProviderSettings
@@ -130,14 +131,14 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
             reader = asyncio.StreamReader()
             reader.feed_data(
                 (
-                    f"GET {callback_url.path}?{callback_url.query} HTTP/1.1\\r\\n"
-                    f"Host: {callback_url.netloc}\\r\\n\\r\\n"
+                    f"GET {callback_url.path}?{callback_url.query} HTTP/1.1\r\n"
+                    f"Host: {callback_url.netloc}\r\n\r\n"
                 ).encode("ascii")
             )
             reader.feed_eof()
             writer = Mock()
             writer.drain = AsyncMock()
-            await chatgpt_auth.callback(attempt, reader, writer)
+            await asyncio.create_task(chatgpt_auth.callback(attempt, reader, writer))
             status = await client.post(
                 "/api/ai/personal/stage/status", json={"attempt_id": attempt_id}
             )
@@ -187,6 +188,32 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(chatgpt_auth._attempts[pending].staged_record)
                     self.assertEqual(credential_path.read_bytes(), before)
                     pending = await complete(client)
+                    other_session = uuid4().hex
+                    with cloud_auth._db(cfg) as db:
+                        login_sessions.issue(
+                            db,
+                            other_session,
+                            fixture.owner,
+                            fixture.email,
+                            cloud_auth._now(),
+                            persistent=True,
+                        )
+                    client.cookies.set("sigma_session", other_session)
+                    foreign = await client.post(
+                        "/api/ai/personal/stage/status", json={"attempt_id": pending}
+                    )
+                    self.assertGreaterEqual(foreign.status_code, 400)
+                    client.cookies.set("sigma_session", fixture.raw)
+                    self.assertEqual(credential_path.read_bytes(), before)
+                    attempt = chatgpt_auth._attempts[pending]
+                    attempt.expires = 0
+                    expired = await client.post(
+                        "/api/ai/personal/stage/status", json={"attempt_id": pending}
+                    )
+                    self.assertGreaterEqual(expired.status_code, 400)
+                    self.assertIsNone(attempt.staged_record)
+                    self.assertEqual(credential_path.read_bytes(), before)
+                    pending = await complete(client)
                     selection = {
                         "pending_id": pending,
                         "operation_id": str(uuid4()),
@@ -198,6 +225,16 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(rejected.status_code, 409, rejected.text)
                     self.assertEqual(credential_path.read_bytes(), before)
                     selection.update(operation_id=str(uuid4()), expected_revision=initial.revision)
+                    with patch.object(
+                        personal_staged_auth, "_live_policy", return_value=(True, True)
+                    ):
+                        denied = await client.post(
+                            "/api/ai/personal/stage/commit-selection", json=selection
+                        )
+                    self.assertGreaterEqual(denied.status_code, 400)
+                    self.assertEqual(credential_path.read_bytes(), before)
+                    self.assertEqual(store.initialize(fixture.owner).revision, initial.revision)
+                    selection["operation_id"] = str(uuid4())
                     applied = await client.post(
                         "/api/ai/personal/stage/commit-selection", json=selection
                     )
