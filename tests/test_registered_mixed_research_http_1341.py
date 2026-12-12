@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import httpx
 import httpx2
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from research_sessions_part1 import investigation, provider_response, skeptic
 from test_registered_gemini_paper_http_1341 import make_gemini_fixture
 
@@ -88,7 +88,9 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
         application = FastAPI()
         application.exception_handlers.update(api.app.exception_handlers)
         application.router.routes.extend(api.app.router.routes)
-        application.include_router(registration.router())
+        application.include_router(
+            registration.router(), dependencies=[Depends(api.cloud_workspace_scope)]
+        )
         application.state.provider_registration = registration
         application.state.provider_registration_enabled = True
         application.middleware("http")(cloud_auth.middleware)
@@ -676,7 +678,8 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         original_sends = list(sends)
                         original_ledger = ledger_snapshot()
                         with patch.object(
-                            cloud_workspaces, "workspace_for_subject",
+                            cloud_workspaces,
+                            "workspace_for_subject",
                             side_effect=lambda subject: (
                                 recipient_workspace if subject == recipient_subject else workspace
                             ),
@@ -731,9 +734,8 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                     item["inference_observation"]["attempt_id"]: item[
                                         "inference_observation"
                                     ]
-                                    for item in imported["steps"] + imported.get(
-                                        "supervisor_reviews", []
-                                    )
+                                    for item in imported["steps"]
+                                    + imported.get("supervisor_reviews", [])
                                     if "inference_observation" in item
                                 }
                                 self.assertEqual(imported_observations, observations)
@@ -784,17 +786,13 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 finally:
                                     if not recipient_task.done():
                                         recipient_task.cancel()
-                                        await asyncio.gather(
-                                            recipient_task, return_exceptions=True
-                                        )
+                                        await asyncio.gather(recipient_task, return_exceptions=True)
                                 exported = await other.get(
                                     "/api/projects/export", params={"path": recipient_path}
                                 )
                                 self.assertEqual(exported.status_code, 200, exported.text)
                                 continued = project_transfer.decode_bundle(exported.json())
-                                self.assertEqual(
-                                    json.loads(continued[imported_name]), imported
-                                )
+                                self.assertEqual(json.loads(continued[imported_name]), imported)
                                 new_record = json.loads(
                                     continued[f"research-sessions/{recipient_run}.json"]
                                 )
@@ -825,9 +823,7 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 self.assertTrue(
                                     all(funding == "sponsored" for _, funding, _ in new_sends)
                                 )
-                                self.assertFalse(
-                                    {a for a, _, _ in new_sends} & set(observations)
-                                )
+                                self.assertFalse({a for a, _, _ in new_sends} & set(observations))
                                 with cloud_research._transaction() as db:
                                     recipient_rows = db.execute(
                                         "SELECT p.attempt_id,p.funding,p.state,p.workspace_id,"
