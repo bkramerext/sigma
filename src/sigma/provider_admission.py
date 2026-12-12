@@ -316,7 +316,9 @@ def reserve_intent(
         if cap is None:
             # Historical registered research calls without a complete cap cannot
             # establish their original ceilings from a new resume request.
-            if count and (policy.cost_scope == "metered" or policy.job_kind in ("research", "workspace")):
+            if count and (
+                policy.cost_scope == "metered" or policy.job_kind in ("research", "workspace")
+            ):
                 raise _ERROR("Historical budget requires explicit scope reconciliation.")
             db.execute(
                 "INSERT INTO provider_job_caps_v1 "

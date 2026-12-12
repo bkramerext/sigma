@@ -29,14 +29,23 @@ from sigma.provider_workspace_operations import (
 )
 
 
-async def configuration(registration: ProviderRegistration, browser: BrowserAuthority) -> dict[str, Any]:
+async def configuration(
+    registration: ProviderRegistration, browser: BrowserAuthority
+) -> dict[str, Any]:
     try:
         selected = await registration.workspace_selection(browser)
     except ProjectError as exc:
         return {
-            "registered": True, "available": False, "message": str(exc), "models": [],
-            "binding": "", "model": "", "reasoning_effort": "", "max_messages": chat.MAX_MESSAGES,
-            "mode": "", "status": "unavailable",
+            "registered": True,
+            "available": False,
+            "message": str(exc),
+            "models": [],
+            "binding": "",
+            "model": "",
+            "reasoning_effort": "",
+            "max_messages": chat.MAX_MESSAGES,
+            "mode": "",
+            "status": "unavailable",
         }
     return {
         "registered": True,
@@ -46,21 +55,37 @@ async def configuration(registration: ProviderRegistration, browser: BrowserAuth
         "message": "Selected provider is eligible; execution requires a server funding grant.",
         "binding": selected.connection_id,
         "model": selected.model,
-        "models": [{"id": selected.model, "label": selected.model, "efforts": [selected.effort],
-                    "relative_cost": None}],
+        "models": [
+            {
+                "id": selected.model,
+                "label": selected.model,
+                "efforts": [selected.effort],
+                "relative_cost": None,
+            }
+        ],
         "reasoning_effort": selected.effort,
         "max_messages": chat.MAX_MESSAGES,
     }
 
 
 async def selection(
-    registration: ProviderRegistration, browser: BrowserAuthority,
-    expected_binding: str | None, operation_id: str | None, model: str, effort: str,
+    registration: ProviderRegistration,
+    browser: BrowserAuthority,
+    expected_binding: str | None,
+    operation_id: str | None,
+    model: str,
+    effort: str,
 ) -> SelectedProvider:
     if operation_id is None or expected_binding is None:
-        raise ProjectError("Registered workspace generation requires operation and connection identity.")
+        raise ProjectError(
+            "Registered workspace generation requires operation and connection identity."
+        )
     selected = await registration.workspace_selection(browser)
-    if (selected.connection_id, selected.model, selected.effort) != (expected_binding, model, effort):
+    if (selected.connection_id, selected.model, selected.effort) != (
+        expected_binding,
+        model,
+        effort,
+    ):
         raise ProjectError("Workspace provider selection changed.")
     return selected
 
@@ -95,7 +120,9 @@ async def execute(
     policy = getattr(request.app.state, "registered_workspace_budget_policy", None)
     if not callable(policy):
         raise HTTPException(503, "Registered workspace funding is unavailable.")
-    trusted = cast("Callable[[BrowserAuthority, WorkspaceOperation], Awaitable[ExecutionBudget]]", policy)
+    trusted = cast(
+        "Callable[[BrowserAuthority, WorkspaceOperation], Awaitable[ExecutionBudget]]", policy
+    )
     budget = await trusted(browser, operation)
     if not isinstance(budget, ExecutionBudget):
         raise HTTPException(503, "Registered workspace funding is unavailable.")
@@ -109,12 +136,19 @@ async def execute(
     try:
         route = await registration.workspace_route(browser, reserved, budget)
         result = await chat.respond_workspace(
-            route, operation.operation_id, speaker=speaker, messages=messages,
-            research_objective=research_objective, repeated_text=repeated_text,
-            supervisor_latched=supervisor_latched, instructions_override=instructions_override,
+            route,
+            operation.operation_id,
+            speaker=speaker,
+            messages=messages,
+            research_objective=research_objective,
+            repeated_text=repeated_text,
+            supervisor_latched=supervisor_latched,
+            instructions_override=instructions_override,
         )
         if before_publish is not None:
             await before_publish()
-        return complete_workspace(browser, reserved, lambda: publish(result.text), result.observation)
+        return complete_workspace(
+            browser, reserved, lambda: publish(result.text), result.observation
+        )
     finally:
         finish_workspace(reserved)

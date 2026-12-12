@@ -158,9 +158,16 @@ class ProviderRegistration:
             raise projects.ProjectError("Workspace route budget changed.")
         route = await self._resolver(browser).route(
             AttemptRequest(
-                op.scope_key, op.scope_key, job.job_id, op.operation_id,
-                budget.call_limit, budget.token_limit, budget.cost_limit, budget.cost_scope,
-                attempt_id=job.attempt_id, workspace_job=job,
+                op.scope_key,
+                op.scope_key,
+                job.job_id,
+                op.operation_id,
+                budget.call_limit,
+                budget.token_limit,
+                budget.cost_limit,
+                budget.cost_scope,
+                attempt_id=job.attempt_id,
+                workspace_job=job,
             )
         )
         return chat.AdmittedChatRoute(

@@ -379,7 +379,10 @@ async def respond_workspace(
             or not item["text"].strip()
             for item in messages
         )
-        or (instructions_override is not None and (speaker == "supervisor" or not instructions_override.strip()))
+        or (
+            instructions_override is not None
+            and (speaker == "supervisor" or not instructions_override.strip())
+        )
     ):
         raise ProjectError("Invalid workspace chat context.")
     payload = build_response_payload(

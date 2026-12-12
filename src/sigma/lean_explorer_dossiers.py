@@ -282,11 +282,9 @@ def registered_scope_fence(identifier: str, expected_scope: dict):
             _check(lock.fileno())
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             record = _read(identifier)
-            if (
-                {key: record.get(key) for key in ("scope", "source_mode", "formal_commit")}
-                != expected_scope
-                or record.get("formal_commit") != _revision(record["source_mode"])
-            ):
+            if {
+                key: record.get(key) for key in ("scope", "source_mode", "formal_commit")
+            } != expected_scope or record.get("formal_commit") != _revision(record["source_mode"]):
                 raise ProjectError("Dossier source changed before registered execution.")
             token = _REGISTERED_WRITER.set((root, identifier))
             try:
@@ -298,8 +296,13 @@ def registered_scope_fence(identifier: str, expected_scope: dict):
 
 
 def append_registered(
-    identifier: str, *, operation_id: str, expected_scope: dict, selected: dict,
-    text: str, supplementary_sources: list[dict],
+    identifier: str,
+    *,
+    operation_id: str,
+    expected_scope: dict,
+    selected: dict,
+    text: str,
+    supplementary_sources: list[dict],
 ) -> dict:
     """Publish a settled explanation under the dossier's canonical writer.
 
@@ -311,8 +314,18 @@ def append_registered(
         raise ProjectError("The exposition text must be nonempty and within 24,000 characters.")
     source = {
         key: selected[key]
-        for key in ("path", "name", "kind", "commit", "url", "sha256",
-                    "start_line", "end_line", "complete", "excerpt")
+        for key in (
+            "path",
+            "name",
+            "kind",
+            "commit",
+            "url",
+            "sha256",
+            "start_line",
+            "end_line",
+            "complete",
+            "excerpt",
+        )
     }
     item = {
         "id": operation_id,
@@ -325,10 +338,9 @@ def append_registered(
     }
 
     def apply(record: dict) -> bool:
-        if (
-            {key: record.get(key) for key in ("scope", "source_mode", "formal_commit")} != expected_scope
-            or record.get("formal_commit") != _revision(record["source_mode"])
-        ):
+        if {
+            key: record.get(key) for key in ("scope", "source_mode", "formal_commit")
+        } != expected_scope or record.get("formal_commit") != _revision(record["source_mode"]):
             raise ProjectError("Dossier source changed before registered publication.")
         entries = record.get("entries")
         if not isinstance(entries, list) or len(entries) >= MAX_ENTRIES:

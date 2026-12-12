@@ -25,7 +25,11 @@ from sigma.provider_project_fence import execution_locator
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_routing import CatalogScope
 from sigma.provider_vertex_evidence import VertexEntitlement
-from sigma.provider_workspace_operations import WorkspaceKind, WorkspaceOperation, verified_workspace
+from sigma.provider_workspace_operations import (
+    WorkspaceKind,
+    WorkspaceOperation,
+    verified_workspace,
+)
 
 _OPERATIONS = frozenset({"research", "paper", "proposal", "score", "eli5", "preview", "agentic"})
 
@@ -105,11 +109,15 @@ class WorkspaceExecutionGrant:
         if (
             not self.owner
             or self.kind not in ("chat_turn", "chat_supervisor", "lean_analysis")
-            or type(b.call_limit) is not int or b.call_limit != 1
-            or type(b.token_limit) is not int or b.token_limit < 1
+            or type(b.call_limit) is not int
+            or b.call_limit != 1
+            or type(b.token_limit) is not int
+            or b.token_limit < 1
             or b.cost_scope not in ("metered", "all_provider")
-            or not isinstance(b.cost_limit, Decimal) or not b.cost_limit.is_finite()
-            or b.cost_limit <= 0 or b.limits.output_tokens > b.token_limit
+            or not isinstance(b.cost_limit, Decimal)
+            or not b.cost_limit.is_finite()
+            or b.cost_limit <= 0
+            or b.limits.output_tokens > b.token_limit
         ):
             raise ValueError("Invalid explicit workspace grant.")
 
@@ -129,7 +137,9 @@ class ExplicitWorkspaceBudgetPolicy:
             raise projects.ProjectError("Workspace grant identity changed.")
         for grant in self._grants:
             if (grant.owner, grant.workspace_id, grant.kind) == (
-                browser.owner, operation.workspace_id, operation.kind
+                browser.owner,
+                operation.workspace_id,
+                operation.kind,
             ):
                 return grant.budget
         raise projects.ProjectError("No approved workspace execution grant.")
