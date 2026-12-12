@@ -477,12 +477,12 @@ async def run(
                 paper_bindings: list[InferenceBinding] = []
 
                 def metadata(binding):
-                    return {
-                        "provider": binding.family,
-                        "model": binding.model,
-                        "effort": binding.effort,
-                        "attempt_id": binding.attempt_id,
-                    }
+                    usage = (
+                        UsageObservation(100, 40, 0, 10)
+                        if binding.family == "vertex"
+                        else UsageObservation(100, 50, 0, 0)
+                    )
+                    return paper_inference.PaperAttempt.from_binding(binding, usage).metadata()
 
                 staged = papers._new_work(
                     snapshot_sha, writer.project, "a" * 64, writer.model, writer.effort
@@ -1708,7 +1708,9 @@ class RegisteredPaperAcceptance(SponsoredRouteTests):
                     assert model == binding.model
                     assert (
                         usage["accepted_attempt"]
-                        == paper_inference.PaperAttempt.from_binding(binding).metadata()
+                        == paper_inference.PaperAttempt.from_binding(
+                            binding, UsageObservation(100, 50, 0, 0)
+                        ).metadata()
                     )
                     assert historical_binding(binding.attempt_id) == binding
                     with cloud_research._transaction() as db:

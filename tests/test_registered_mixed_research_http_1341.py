@@ -553,7 +553,9 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                     self.assertLess(len(actual.encode()), len(canonical.encode()))
                         final = rs._read(path, run_id)
                         observations = {
-                            item["inference_observation"]["attempt_id"]: item["inference_observation"]
+                            item["inference_observation"]["attempt_id"]: item[
+                                "inference_observation"
+                            ]
                             for item in final["steps"] + final.get("supervisor_reviews", [])
                             if "inference_observation" in item
                         }
@@ -583,7 +585,9 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 assert binding is not None
                                 observation = observations[row["attempt_id"]]
                                 self.assertEqual(observation["funding"], binding.funding)
-                                self.assertEqual(observation["connection_id"], binding.connection_id)
+                                self.assertEqual(
+                                    observation["connection_id"], binding.connection_id
+                                )
                                 self.assertEqual(observation["reasoning_effort"], binding.effort)
                                 self.assertEqual(observation["usage"], asdict(proof.usage))
                                 self.assertEqual(proof.charged_units, row["charged_units"])

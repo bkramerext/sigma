@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -73,7 +74,12 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             "attempt_id": OPENAI.attempt_id,
         }
         self.assertTrue(paper_inference.valid_attempt_metadata(legacy))
-        self.assertEqual(paper_inference.PaperAttempt(**legacy).metadata(), legacy)
+        self.assertEqual(
+            paper_inference.PaperAttempt(
+                "openai", OPENAI.model, OPENAI.effort, OPENAI.attempt_id
+            ).metadata(),
+            legacy,
+        )
         modern = paper_inference.PaperAttempt.from_binding(
             VERTEX, UsageObservation(10, 5, None, 2)
         ).metadata()
@@ -182,7 +188,9 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(model, OPENAI.model)
             historical = dict(review_usage["accepted_attempt"])
-            usage = dict(review_usage, estimated_cost_usd=9, cached_input_tokens=88, tag="keep")
+            usage: dict[str, Any] = dict(
+                review_usage, estimated_cost_usd=9, cached_input_tokens=88, tag="keep"
+            )
             section, model = await papers._provider_structured(
                 {"accepted_review": review.model_dump()},
                 {},
@@ -1191,8 +1199,12 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertEqual(count, len(calls))
-        self.assertEqual(list(state["evidence_attempts"].values()), [observed_attempt(receipts["legacy-1"])])
-        self.assertEqual(list(state["reduction_attempts"].values()), [observed_attempt(receipts["legacy-2"])])
+        self.assertEqual(
+            list(state["evidence_attempts"].values()), [observed_attempt(receipts["legacy-1"])]
+        )
+        self.assertEqual(
+            list(state["reduction_attempts"].values()), [observed_attempt(receipts["legacy-2"])]
+        )
         self.assertEqual(state["plan_attempt"], observed_attempt(receipts["legacy-3"]))
         self.assertEqual(len(state["section_attempts"]), len(plan.sections))
         self.assertEqual(
