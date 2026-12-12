@@ -737,7 +737,9 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                             with patch.dict(os.environ, {"SIGMA_CLOUD_USER_TOKEN_BUDGET": "1"}):
                                 with self.assertRaises(ProviderLimitError) as common_limit:
                                     await ordinary_policy.workspace(fixture.browser, op)
-                                self.assertEqual(common_limit.exception.availability()["scope"], "shared")
+                                self.assertEqual(
+                                    common_limit.exception.availability()["scope"], "shared"
+                                )
                         inventory = await client.get(prefix)
                         chosen = await client.post(
                             prefix + "/select",
@@ -753,8 +755,12 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         ):
                             with self.assertRaises(ProviderLimitError) as exhausted:
                                 await ordinary_policy.workspace(fixture.browser, op)
-                            self.assertEqual(exhausted.exception.availability()["code"], "sponsored_allowance")
-                            self.assertEqual(exhausted.exception.availability()["scope"], "provider")
+                            self.assertEqual(
+                                exhausted.exception.availability()["code"], "sponsored_allowance"
+                            )
+                            self.assertEqual(
+                                exhausted.exception.availability()["scope"], "provider"
+                            )
                         denied = await client.post(
                             "/api/chat/turn", json={**turn, "operation_id": str(uuid4())}
                         )
