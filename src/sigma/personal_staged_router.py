@@ -65,9 +65,10 @@ async def start(request: Request, response: Response):
 
 @router.get("/open/{identifier}")
 async def open_authorization(identifier: str, request: Request):
-    personal_staged_auth.owned_attempt(identifier, authority(request))
+    verified = authority(request)
+    personal_staged_auth.owned_attempt(identifier, verified)
     return RedirectResponse(
-        chatgpt_auth.authorization_url(identifier),
+        chatgpt_auth.authorization_url(identifier, staged_generation=verified.generation),
         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
 
@@ -95,8 +96,9 @@ async def cancel(body: Cancellation, request: Request):
         raise HTTPException(400, "Specify one authorization attempt.")
     identifier = body.attempt_id or body.pending_id
     assert identifier is not None
-    personal_staged_auth.owned_attempt(identifier, authority(request))
-    chatgpt_auth.cancel(identifier)
+    verified = authority(request)
+    personal_staged_auth.owned_attempt(identifier, verified)
+    chatgpt_auth.cancel(identifier, staged_generation=verified.generation)
     return {"cancelled": True}
 
 

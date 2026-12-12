@@ -215,12 +215,13 @@ def _attempt_store_directory(sponsor: bool) -> Path:
     return sponsor_directory() if sponsor else directory()
 
 
-def _owned_attempt(identifier: str) -> Attempt:
+def _owned_attempt(identifier: str, *, staged_generation: str | None = None) -> Attempt:
     attempt = _attempts.get(identifier)
     if attempt is None:
         raise ProjectError("Sign-in attempt expired or belongs to another user.")
     if (
-        attempt.owner_subject != _owner_subject()
+        attempt.staged_generation != staged_generation
+        or attempt.owner_subject != _owner_subject()
         or attempt.store_directory is None
         or attempt.store_directory.resolve() != _attempt_store_directory(attempt.sponsor).resolve()
     ):
@@ -250,7 +251,7 @@ def finish(attempt: Attempt, status: str, message: str) -> None:
     _urls.pop(attempt.id, None)
     if attempt.server:
         attempt.server.close()
-    if attempt.timer:
+    if attempt.timer and status != "account_selection":
         attempt.timer.cancel()
     # Erase transient proof secrets after the exchange/cancellation.
     attempt.verifier = attempt.nonce = attempt.state = ""
@@ -271,7 +272,7 @@ async def begin(
     for key, attempt in list(_attempts.items()):
         if time.monotonic() > attempt.expires + 60:
             _attempts.pop(key)
-    if sum(a.status == "connecting" for a in _attempts.values()) >= 4:
+    if sum(a.status in {"connecting", "account_selection"} for a in _attempts.values()) >= 4:
         raise ProjectError(
             "A sign-in is already pending. Complete or cancel it before another attempt."
         )
@@ -402,14 +403,14 @@ def attempt_status(identifier: str) -> dict:
     }
 
 
-def cancel(identifier: str) -> None:
-    attempt = _owned_attempt(identifier)
+def cancel(identifier: str, *, staged_generation: str | None = None) -> None:
+    attempt = _owned_attempt(identifier, staged_generation=staged_generation)
     _cancel_attempt(attempt)
     _urls.pop(identifier, None)
 
 
-def authorization_url(identifier: str) -> str:
-    attempt = _owned_attempt(identifier)
+def authorization_url(identifier: str, *, staged_generation: str | None = None) -> str:
+    attempt = _owned_attempt(identifier, staged_generation=staged_generation)
     if attempt.status != "connecting" or attempt.consumed:
         raise ProjectError("Sign-in attempt is no longer active. Retry sign-in.")
     url = _urls.pop(identifier, None)
@@ -487,10 +488,14 @@ async def callback(
                     previous = (
                         state["accounts"].get(attempt.account_id) if attempt.account_id else None
                     )
-                    if attempt.staged_generation is not None and any(
-                        account["client_id"] == client_id for account in state["accounts"].values()
-                    ):
-                        raise ValueError("Staged authorization requires an independent grant")
+                    if attempt.staged_generation is not None:
+                        from sigma.personal_staged_auth import state_digest
+
+                        if attempt.staged_baseline != state_digest(state) or any(
+                            account["client_id"] == client_id
+                            for account in state["accounts"].values()
+                        ):
+                            raise ValueError("Staged authorization requires an independent grant")
                     result, raw = await http(
                         "POST",
                         EXPECTED_ENDPOINTS["token_endpoint"],
@@ -542,6 +547,12 @@ async def callback(
                         existing[0] if existing else secrets.token_urlsafe(18)
                     )
                     if attempt.staged_generation is not None:
+                        if any(
+                            record["refresh_token"] == account.get("refresh_token")
+                            or record["access_token"] == account.get("access_token")
+                            for account in state["accounts"].values()
+                        ):
+                            raise ValueError("Staged authorization returned an existing grant")
                         if record["plan_authorized"]:
                             attempt.staged_record = record
                     else:
@@ -552,7 +563,9 @@ async def callback(
                     finish(
                         attempt,
                         "account_selection" if permitted else "plan_not_permitted",
-                        "ChatGPT account authorized for selection." if permitted else "ChatGPT plan permission was not granted.",
+                        "ChatGPT account authorized for selection."
+                        if permitted
+                        else "ChatGPT plan permission was not granted.",
                     )
                 elif (
                     permitted

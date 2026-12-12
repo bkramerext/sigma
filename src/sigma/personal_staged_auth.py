@@ -58,13 +58,15 @@ def recover_selection(path: Path, state: dict, store: ProviderSettings | None = 
 
 
 def owned_attempt(identifier: str, authority: BrowserAuthority) -> chatgpt_auth.Attempt:
-    attempt = chatgpt_auth._owned_attempt(identifier)
+    attempt = chatgpt_auth._owned_attempt(identifier, staged_generation=authority.generation)
     if (
         attempt.staged_generation != authority.generation
         or attempt.owner_subject != authority.owner
-        or time.monotonic() > attempt.expires
     ):
         raise ProjectError("Personal authorization expired or belongs to another browser.")
+    if time.monotonic() > attempt.expires:
+        chatgpt_auth._cancel_attempt(attempt)
+        raise ProjectError("Personal authorization expired.")
     return attempt
 
 
