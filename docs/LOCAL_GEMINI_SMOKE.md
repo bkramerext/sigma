@@ -1,9 +1,9 @@
 # Local Gemini composition and smoke acceptance (#1500)
 
-**Status:** preparation only. This runbook does not authorize local activation,
-Google OAuth, any generation, IAM/billing changes, hosted publication, or paid
-activity. The release candidate and exact setup/readiness contract will be
-recorded here once #1496 and #1498 are integrated. No live smoke is certified.
+**Status:** local connector opt-in candidate, pending exact CI and review.
+General release remains closed. Operator authorization is required for live
+OAuth, paid inference, IAM/billing changes or hosted publication. No live
+smoke is certified.
 
 ## Before a candidate is approved
 
@@ -32,18 +32,38 @@ recorded here once #1496 and #1498 are integrated. No live smoke is certified.
   an OAuth success alone do not authorize generation. Missing policy or
   unsupported model/effort is a stop condition.
 
-## Candidate bootstrap contract (staged, not approved)
+## Local connector opt-in
 
 The candidate uses the existing `sigma.server:create_app` launch path, local
 Google identity, the separate Gemini OAuth client and private vault key,
 and the server's ordinary funding policy bound to the same registration
-object used by the routes. Current source release readiness remains false.
-The existing `SIGMA_PROVIDER_REGISTRATION_ENABLED=1` opt-in cannot override
-that gate. Do not set it on an ordinary installation before release approval.
-The final configuration decision must preserve ordinary Personal and Sponsored
-ChatGPT behavior; the current bounded Gemini constructor alone does not
-supply verified subscription authority. That is an outstanding integration
-requirement, not permission to substitute sponsored API-key billing.
+object used by the routes. General source release readiness remains false.
+After exact candidate CI and review, set `SIGMA_PROVIDER_REGISTRATION_ENABLED=1`
+for the local connector only. The ordinary launcher must validate the real
+identity and configuration, mount both trusted budgets and explicit registration,
+and reject hosted/mock/auto-admin/browser-lab/simulated-sponsor launches.
+
+Use the existing local `.env` or shell configuration:
+
+- `SIGMA_CLOUD_AUTH_ENABLED=1`, `SIGMA_CLOUD_AUTH_LOCAL=1`,
+  `SIGMA_CLOUD_PUBLIC_ORIGIN=http://127.0.0.1:5173` (or the exact configured loopback origin).
+- `SIGMA_CLOUD_AUTH_HOME` (private owned absolute directory),
+  `SIGMA_CLOUD_ADMIN_CONTACT_EMAIL`, `GOOGLE_OIDC_CLIENT_ID` and
+  `GOOGLE_OIDC_CLIENT_SECRET` (or `_FILE`).
+- `GOOGLE_GEMINI_OAUTH_CLIENT_ID`, `GOOGLE_GEMINI_OAUTH_CLIENT_SECRET`
+  (or `_FILE`) and `SIGMA_GEMINI_VAULT_KEY_FILE` as described in
+  [Gemini OAuth](GEMINI_OAUTH.md). Use a separate OAuth application project.
+- `SIGMA_MOCK_AUTH=0`, `SIGMA_LOCAL_AUTO_ADMIN=0`, no simulated sponsor or
+  Personal browser-lab mode.
+
+Run `./sigma setup` then `./sigma start --navigate`. Sign in to SIGMA to
+open the connector; do not authorize a live grant or dispatch until the
+operator checkpoint permits it. The supported registered execution routes
+retain their entitlement, budget and payer checks; Personal subscription,
+sponsored plan and hosted worker execution remain unavailable in this mode.
+There is no fallback to an API key. To return to the original legacy UI and
+execution, stop and restart with `SIGMA_PROVIDER_REGISTRATION_ENABLED=0`;
+no saved credentials or project data should be deleted.
 The setup accessor reports prerequisite names, not secret values or proof
 of Google entitlement. Use the approved local setup instructions to obtain
 and configure these inputs; do not copy credentials from another user.

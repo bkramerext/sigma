@@ -585,6 +585,7 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
             family="openai",
             model="model",
             effort="low",
+            transport_mode="api_key",
         )
         registration.funding_for.return_value = "sponsored"
         policy = AsyncMock(return_value=budget)

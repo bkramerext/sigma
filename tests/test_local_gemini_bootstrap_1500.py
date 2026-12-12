@@ -128,12 +128,10 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
 
             return await dispatch_vertex(binding, **kwargs, transport=httpx2.MockTransport(handler))
 
-        # Only release readiness is test-overridden. Registration, store,
-        # configuration validation, auth, workspace and both budget hooks
-        # are the actual application implementation.
+        # Exercise the ordinary local opt-in without overriding the general
+        # release gate. Only synthetic upstream transports are substituted.
         with (
             patch.dict(os.environ, environment, clear=True),
-            patch.object(api, "_PROVIDER_RELEASE_READY", True),
             patch.object(gemini, "httpx", module_httpx),
             patch.object(chat, "dispatch_vertex", side_effect=vertex_adapter),
         ):
@@ -147,7 +145,9 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
                 )
                 login_sessions.issue(db, raw, owner, email, cloud_auth._now(), persistent=True)
             # This file runs in a fresh test process; exercise the actual app.
+            self.assertFalse(api._PROVIDER_RELEASE_READY)
             api._compose_local_provider_registration(api.app)
+            self.assertTrue(api.app.state.local_provider_connector)
             registration = api.app.state.provider_registration
             self.assertTrue(registration.store.explicit_only)
             policy = api.app.state.registered_execution_budget_policy

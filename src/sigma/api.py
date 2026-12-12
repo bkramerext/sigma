@@ -178,10 +178,9 @@ async def cloud_workspace_scope(request: HTTPConnection) -> AsyncIterator[None]:
         cloud_workspaces.reset(token)
 
 
-# This source-level release gate must remain false until registered domain
-# execution, provider parity and the separate operator release gates are met.
-# An environment setting alone cannot expose a selection UI that legacy
-# execution would ignore.
+# General release remains closed. The ordinary local launcher has a narrow,
+# explicit connector opt-in after checking real identity, configuration and
+# server-owned funding. Unsupported transports still fail at admission.
 _PROVIDER_RELEASE_READY = False
 
 
@@ -231,7 +230,11 @@ def _provider_execution_context(
     enabled = getattr(request.app.state, "provider_registration_enabled", False)
     if registration is None and enabled is False:
         return None
-    if enabled is not True or not _PROVIDER_RELEASE_READY:
+    local_connector = (
+        getattr(request.app.state, "local_provider_connector", False) is True
+        and cloud_auth.config().local
+    )
+    if enabled is not True or not (_PROVIDER_RELEASE_READY or local_connector):
         raise HTTPException(503, "Registered provider execution is unavailable.")
     from sigma.provider_lifecycle import BrowserAuthority
     from sigma.provider_registration import ProviderRegistration
@@ -323,6 +326,7 @@ def _compose_provider_registration(
     application: FastAPI,
     *,
     local_ready: bool = False,
+    local_connector: bool = False,
     factory: "Callable[[Path], ProviderRegistration] | None" = None,
     execution_budget_policy: "ProjectBudgetPolicy | None" = None,
     workspace_budget_policy: "WorkspaceBudgetPolicy | None" = None,
@@ -336,7 +340,7 @@ def _compose_provider_registration(
     requested = os.environ.get("SIGMA_PROVIDER_REGISTRATION_ENABLED", "")
     if requested in ("", "0"):
         return
-    if requested != "1" or not _PROVIDER_RELEASE_READY:
+    if requested != "1" or not (_PROVIDER_RELEASE_READY or local_connector):
         raise RuntimeError("Registered provider release has not been approved.")
     if (
         getattr(application.state, "provider_registration_enabled", False)
@@ -367,6 +371,7 @@ def _compose_provider_registration(
     application.state.registered_workspace_budget_policy = workspace_budget_policy
     application.state.provider_registration = registration
     application.state.provider_registration_enabled = True
+    application.state.local_provider_connector = local_connector
 
 
 app = FastAPI(title="SIGMA", docs_url=None, redoc_url=None)
@@ -5848,7 +5853,7 @@ def _compose_local_provider_registration(application: FastAPI) -> None:
     requested = os.environ.get("SIGMA_PROVIDER_REGISTRATION_ENABLED", "")
     if requested in ("", "0"):
         return
-    if requested != "1" or not _PROVIDER_RELEASE_READY:
+    if requested != "1":
         raise RuntimeError("Registered provider release has not been approved.")
     cfg = cloud_auth.config()
     if (
@@ -5859,8 +5864,9 @@ def _compose_local_provider_registration(application: FastAPI) -> None:
         or not cfg.client_secret
         or not cfg.admin_contact_email
         or personal_browser.enabled()
-        or os.environ.get("SIGMA_MOCK_AUTH") == "1"
-        or os.environ.get("SIGMA_LOCAL_AUTO_ADMIN", "").lower() in ("1", "true", "yes")
+        or os.environ.get("SIGMA_MOCK_AUTH", "").strip().lower() in ("1", "true", "yes")
+        or os.environ.get("SIGMA_LOCAL_AUTO_ADMIN", "").strip().lower() in ("1", "true", "yes")
+        or cloud_auth._local_sponsored_test_mode(cfg)
     ):
         raise RuntimeError("Registered provider requires configured local Google sign-in.")
 
@@ -5890,6 +5896,7 @@ def _compose_local_provider_registration(application: FastAPI) -> None:
     _compose_provider_registration(
         application,
         local_ready=True,
+        local_connector=True,
         factory=registration_factory,
         policy_factory=funding_factory,
     )
