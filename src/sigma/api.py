@@ -2561,7 +2561,27 @@ def set_section_layout_preference(body: SectionLayoutPreference):
     }
 
 
-@app.get("/api/projects/research-sessions")
+async def _recover_registered_research_view(request: Request, path: str) -> None:
+    """Authenticated history reads may reconcile a dead worker, never dispatch."""
+    if not getattr(request.app.state, "provider_registration_enabled", False):
+        return
+    try:
+        registered = _provider_execution_context(request)
+    except HTTPException:
+        # Provider release/authorization availability must not hide saved history.
+        return
+    if registered is not None:
+        from sigma.research_role_scheduler import recover_admitted_orphans
+
+        _, browser = registered
+        await recover_admitted_orphans(
+            path, browser, session_id=request.path_params.get("session_id")
+        )
+
+
+@app.get(
+    "/api/projects/research-sessions", dependencies=[Depends(_recover_registered_research_view)]
+)
 async def research_sessions_view(path: str):
     principal = cloud_auth.current_principal()
     if not (principal and principal.role == "guest"):
@@ -2579,7 +2599,10 @@ async def research_sessions_view(path: str):
     }
 
 
-@app.get("/api/projects/research-sessions/{session_id}")
+@app.get(
+    "/api/projects/research-sessions/{session_id}",
+    dependencies=[Depends(_recover_registered_research_view)],
+)
 async def research_session_view(session_id: str, path: str):
     principal = cloud_auth.current_principal()
     if not (principal and principal.role == "guest"):
