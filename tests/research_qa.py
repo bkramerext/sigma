@@ -17,6 +17,8 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import patch
 
+from fastapi import Request
+
 from sigma import api, papers, research_qa
 from sigma import project_collaboration as shared
 from sigma.cloud_auth import Principal
@@ -54,6 +56,7 @@ def check_api_task_lifecycle(path: Path, project_id: str, binding: dict[str, str
             question="A reconnect question",
         )
         key = (os.path.realpath(path), body.request_id)
+        request = Request({"type": "http", "app": api.app})
         actor = ["n@example.org"]
         with (
             patch.object(
@@ -66,7 +69,7 @@ def check_api_task_lifecycle(path: Path, project_id: str, binding: dict[str, str
                 side_effect=lambda _path: actor[0],
             ),
         ):
-            disconnected = asyncio.create_task(api.research_qa_answer(body))
+            disconnected = asyncio.create_task(api.research_qa_answer(body, request))
             await started.wait()
             disconnected.cancel()
             try:
@@ -76,7 +79,7 @@ def check_api_task_lifecycle(path: Path, project_id: str, binding: dict[str, str
             assert key in api._research_qa_tasks
             conflicting = body.model_copy(update={"question": "A different question"})
             try:
-                await api.research_qa_answer(conflicting)
+                await api.research_qa_answer(conflicting, request)
             except ProjectError as exc:
                 assert "different request parameters" in str(exc)
             else:
@@ -84,14 +87,14 @@ def check_api_task_lifecycle(path: Path, project_id: str, binding: dict[str, str
             assert calls == 1
             actor[0] = "z@example.org"
             try:
-                await api.research_qa_answer(body)
+                await api.research_qa_answer(body, request)
             except ProjectError as exc:
                 assert "different request parameters" in str(exc)
             else:
                 raise AssertionError("A collaborator hijacked another's pending Q/A")
             actor[0] = "n@example.org"
             assert calls == 1
-            reconnected = asyncio.create_task(api.research_qa_answer(body))
+            reconnected = asyncio.create_task(api.research_qa_answer(body, request))
             await asyncio.sleep(0)
             assert calls == 1
             release.set()
@@ -112,7 +115,7 @@ def check_api_task_lifecycle(path: Path, project_id: str, binding: dict[str, str
                 failed_body = body.model_copy(update={"request_id": "b" * 32})
                 failed_key = (os.path.realpath(path), failed_body.request_id)
                 try:
-                    await api.research_qa_answer(failed_body)
+                    await api.research_qa_answer(failed_body, request)
                 except RuntimeError:
                     pass
                 else:
@@ -120,7 +123,7 @@ def check_api_task_lifecycle(path: Path, project_id: str, binding: dict[str, str
                 await asyncio.sleep(0)
                 assert failed_key not in api._research_qa_tasks
                 try:
-                    await api.research_qa_answer(failed_body)
+                    await api.research_qa_answer(failed_body, request)
                 except ProjectError as exc:
                     assert "already have reached" in str(exc)
                 else:

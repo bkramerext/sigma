@@ -1155,10 +1155,54 @@ def research_qa_list(path: str):
 
 
 @app.post("/api/projects/research-qa")
-async def research_qa_answer(body: ResearchQARequest):
-    await require_cloud_inference_binding(
-        body.expected_binding, body.expected_project_id, body.path
-    )
+async def research_qa_answer(body: ResearchQARequest, request: Request):
+    registered = _provider_execution_context(request)
+    kwargs: dict[str, Any] = {}
+    if registered is None:
+        await require_cloud_inference_binding(
+            body.expected_binding, body.expected_project_id, body.path
+        )
+    else:
+        from contextlib import asynccontextmanager
+
+        from sigma.provider_qa_lifecycle import qa_lifecycle
+
+        memory_guard.require_capacity()
+        registration, browser = registered
+        selected = await _registered_research_selection(
+            registration, browser, body.expected_project_id, body.path
+        )
+        if selected.connection_id != body.expected_binding:
+            raise ProjectError("Q/A provider selection changed.")
+
+        @asynccontextmanager
+        async def lifecycle(path, project_id, operation_id, attempt_id, verify_checkpoint):
+            budget = await _registered_research_budget(
+                request, browser, project_id, path, "research_qa", operation_id
+            )
+            await _require_unchanged_registered_selection(
+                registration, browser, project_id, path, selected
+            )
+            async with qa_lifecycle(
+                registration,
+                browser,
+                budget,
+                selected,
+                path,
+                project_id,
+                operation_id,
+                attempt_id,
+                verify_checkpoint,
+            ) as route:
+                yield route
+
+        kwargs["registered"] = research_qa.RegisteredQA(
+            selected.connection_id,
+            selected.model,
+            selected.effort,
+            {"gemini": "gemini", "chatgpt": "chatgpt"}.get(selected.kind, "api_key"),
+            lifecycle,
+        )
     key = (os.path.realpath(body.path), body.request_id)
     # A collaborator must never attach to another creator's paid task by
     # replaying its request ID, even if both share the sponsored provider.
@@ -1176,6 +1220,7 @@ async def research_qa_answer(body: ResearchQARequest):
                 body.expected_project_id,
                 body.expected_binding,
                 body.request_id,
+                **kwargs,
             )
         )
         memory_guard.track_task(task)

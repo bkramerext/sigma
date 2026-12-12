@@ -1,0 +1,37 @@
+name: Registered research Q&A acceptance
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/sigma/api.py'
+      - 'src/sigma/research_qa.py'
+      - 'src/sigma/provider_qa_lifecycle.py'
+      - 'src/sigma/provider_auxiliary_jobs.py'
+      - 'src/sigma/provider_project_fence.py'
+      - 'src/sigma/provider_resolver.py'
+      - 'src/sigma/provider_admission.py'
+      - 'src/sigma/research_auxiliary_ingress.py'
+      - 'src/sigma/inference_adapter.py'
+      - 'src/sigma/inference_vertex.py'
+      - 'tests/test_registered_research_qa_http_1338.py'
+      - '.github/workflows/registered-research-qa.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  registered-qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - name: Offline signed-in native Q&A and idempotency
+        run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_registered_research_qa_http_1338.py
