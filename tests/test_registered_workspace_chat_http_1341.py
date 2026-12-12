@@ -1,36 +1,75 @@
-"""Staged registered workspace HTTP acceptance.
+"""Actual registered workspace HTTP acceptance; native I/O is offline."""
 
-Requires the coordinated workspace admission contract (not project admission):
-request_id, expected_binding, trusted workspace budget hook and durable workspace
-operation/receipt evidence. Do not publish or run against unimplemented routes.
-"""
-
+import asyncio
 import hashlib
+import hmac
 import json
 import unittest
+from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
+import httpx2
 from fastapi import Depends, FastAPI
-from test_provider_sponsored_route_1340 import SponsoredRouteTests
+from test_registered_gemini_paper_http_1341 import make_gemini_fixture
 
-from sigma import api, chat, chat_supervisor, cloud_auth, cloud_research, cloud_workspaces
+from sigma import (
+    api,
+    chat,
+    chat_supervisor,
+    cloud_auth,
+    cloud_research,
+    cloud_workspaces,
+    lean_explorer,
+)
 from sigma.inference_adapter import Limits, dispatch_openai
-from sigma.provider_registration import ExecutionBudget
+from sigma.inference_vertex import dispatch_vertex
+from sigma.provider_inventory import opaque_connection_id
+from sigma.provider_registration import ExecutionBudget, ProviderRegistration
+from sigma.provider_release_policy import (
+    SignedVertexObservation,
+    VerifiedVertexGrantSource,
+    VertexGrantObservation,
+)
+from sigma.provider_workspace_operations import workspace_scope_key
 
 
 class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
-    async def test_registered_sponsored_turn_and_supervisor_replay(self):
-        fixture = SponsoredRouteTests("test_registered_paper_rejects_inflated_output_cap")
+    async def test_native_workspace_turn_supervisor_and_lean_replay(self):
+        fixture = make_gemini_fixture()
         original_principal = cloud_auth.current_principal
         try:
             await fixture.asyncSetUp()
             workspace = cloud_workspaces.current()
             assert workspace is not None
             registration = fixture.registration
-            sponsor = fixture.connection
+            vertex = fixture.connection
+            sponsor = opaque_connection_id(
+                fixture.owner, "chatgpt_sponsored", f"cloud_service_api_key:{workspace.subject_hash}"
+            )
+            scope = workspace_scope_key(workspace.workspace_id)
+            key = b"fixture-only-workspace-verifier-key-00000000"
+            grant = VertexGrantObservation(
+                fixture.owner, scope, vertex, fixture.access.account_subject,
+                fixture.access.project_id, fixture.access.location,
+                fixture.access.credential_generation, "gemini-3.5-flash", "high",
+                fixture.observation_time, fixture.observation_time + 300,
+                "workspace-fixture-grant", "successful_generation",
+            )
+            def source_for(observation):
+                signature = hmac.new(key, observation.canonical(), hashlib.sha256).hexdigest()
+                return VerifiedVertexGrantSource(
+                    verifier_key=key,
+                    observations=(SignedVertexObservation(observation, signature),),
+                )
+
+            source = source_for(grant)
+            project_source = source_for(replace(grant, project=fixture.view.project.id))
+            registration = ProviderRegistration(
+                fixture.root, vertex_source=source, vertex_scope_verifier=source.verifies_scope
+            )
             with cloud_research._transaction() as db:
                 db.execute("DELETE FROM jobs WHERE session_id=?", (fixture.run_id,))
             budget = ExecutionBudget(
@@ -48,14 +87,15 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
             calls = []
             policies = []
 
-            # Proposed hook name/signature: confirm with B before publication.
-            async def policy(browser, workspace_id, operation, operation_id):
+            async def policy(browser, operation):
                 self.assertEqual(browser, fixture.browser)
-                self.assertEqual(workspace_id, workspace.workspace_id)
-                policies.append((operation, operation_id))
+                self.assertEqual(operation.workspace_id, workspace.workspace_id)
+                self.assertEqual(operation.scope_key, scope)
+                self.assertEqual(len(operation.input_sha256), 64)
+                policies.append((operation.kind, operation.operation_id))
                 return budget
 
-            application.state.registered_workspace_execution_budget_policy = policy
+            application.state.registered_workspace_budget_policy = policy
             assessment = {
                 "rubric": dict(chat_supervisor.RUBRIC),
                 "assessment": "The participants have articulated distinct approaches.",
@@ -73,7 +113,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(binding.owner, fixture.owner)
                     self.assertEqual(binding.connection_id, sponsor)
                     self.assertEqual(binding.funding, "sponsored")
-                    self.assertNotEqual(binding.project, fixture.view.project.id)
+                    self.assertEqual(binding.project, scope)
                     self.assertEqual(
                         request.headers["Authorization"], "Bearer fixture-provider-key-123456789"
                     )
@@ -126,6 +166,64 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                 kwargs["transport"] = httpx.MockTransport(handler)
                 return await dispatch_openai(prepared, **kwargs)
 
+            lean_bytes = b"theorem workspace_fixture : True := by\n  trivial\n"
+            lean_sha = hashlib.sha256(lean_bytes).hexdigest()
+            claimed = asyncio.Event()
+            unknown = False
+
+            async def vertex_adapter(binding, **kwargs):
+                async def handler(request):
+                    self.assertEqual(binding.owner, fixture.owner)
+                    self.assertEqual(binding.project, scope)
+                    self.assertEqual(binding.connection_id, vertex)
+                    self.assertEqual(binding.funding, "google_project")
+                    self.assertEqual(request.headers["Authorization"], "Bearer fixture-access")
+                    native = json.loads(request.content)
+                    wire = hashlib.sha256(request.content).hexdigest()
+                    with cloud_research._transaction() as db:
+                        row = db.execute(
+                            "SELECT state,wire_sha,funding,workspace_id,operation_id "
+                            "FROM provider_attempts_v1 WHERE attempt_id=?",
+                            (binding.attempt_id,),
+                        ).fetchone()
+                        self.assertEqual(
+                            tuple(row),
+                            ("intent", wire, "google_project", workspace.workspace_id, binding.operation_id),
+                        )
+                    calls.append((binding.attempt_id, binding.operation_id, wire))
+                    if unknown:
+                        claimed.set()
+                        raise httpx2.ReadTimeout("fixture unknown after physical claim", request=request)
+                    self.assertIn("workspace_fixture", str(native["contents"]))
+                    self.assertIn(lean_sha, str(native["contents"]))
+                    return httpx2.Response(
+                        200,
+                        json={
+                            "modelVersion": binding.model,
+                            "responseId": binding.attempt_id,
+                            "candidates": [
+                                {
+                                    "content": {
+                                        "role": "model",
+                                        "parts": [{"text": "The fixture declaration proves True."}],
+                                    },
+                                    "finishReason": "STOP",
+                                }
+                            ],
+                            "usageMetadata": {
+                                "promptTokenCount": 100,
+                                "candidatesTokenCount": 50,
+                                "thoughtsTokenCount": 0,
+                                "cachedContentTokenCount": 0,
+                                "totalTokenCount": 150,
+                            },
+                        },
+                    )
+
+                return await dispatch_vertex(
+                    binding, **kwargs, transport=httpx2.MockTransport(handler)
+                )
+
             def events(response):
                 self.assertEqual(response.status_code, 200, response.text)
                 return [
@@ -139,8 +237,10 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                 patch.object(cloud_auth, "current_principal", original_principal),
                 patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
                 patch.object(chat, "dispatch_openai", side_effect=adapter),
+                patch.object(chat, "dispatch_vertex", side_effect=vertex_adapter),
                 patch.object(
-                    chat, "dispatch_vertex", side_effect=AssertionError("Unexpected provider")
+                    lean_explorer, "_retrieve",
+                    side_effect=lambda url: (lean_bytes, "text/plain", url),
                 ),
                 patch.object(chat, "configuration", side_effect=AssertionError("Legacy config")),
                 patch.object(chat, "auth_context", side_effect=AssertionError("Legacy auth")),
@@ -199,7 +299,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     }
                     turn = {
                         **common,
-                        "request_id": uuid4().hex,
+                        "operation_id": str(uuid4()),
                         "speaker": "ai_1",
                         "messages": [{"speaker": "human", "text": "Workspace fixture question"}],
                     }
@@ -208,7 +308,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     replay = events(await client.post("/api/chat/turn", json=turn))
                     self.assertEqual(replay[-1], first[-1])
                     self.assertEqual(len(calls), 1)
-                    self.assertEqual(calls[0][1], turn["request_id"])
+                    self.assertEqual(calls[0][1], turn["operation_id"])
                     changed = await client.post(
                         "/api/chat/turn", json={**turn, "research_objective": "Changed input"}
                     )
@@ -219,7 +319,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(calls), 1)
                     review = {
                         **common,
-                        "request_id": uuid4().hex,
+                        "operation_id": str(uuid4()),
                         "messages": [
                             {"speaker": "ai_1", "text": "Workspace fixture question"},
                             {"speaker": "ai_2", "text": "Workspace fixture reply"},
@@ -235,9 +335,65 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(duplicate.json(), response.json())
                     self.assertEqual(len(calls), 2)
                     self.assertEqual({call[1] for call in calls}, {
-                        turn["request_id"], review["request_id"]
+                        turn["operation_id"], review["operation_id"]
                     })
-                    self.assertEqual(len(policies), 2)
+                    self.assertEqual({op for _, op in policies}, {turn["operation_id"], review["operation_id"]})
+                    await fixture.select_gemini()
+                    # The same real selection store is shared by both registrations;
+                    # a project-specific grant must not authorize workspace inference.
+                    vertex_config = await client.get("/api/chat/config")
+                    self.assertEqual(vertex_config.status_code, 200, vertex_config.text)
+                    self.assertEqual(vertex_config.json()["binding"], vertex)
+                    self.assertTrue(vertex_config.json()["registered"])
+                    stale = await client.post("/api/chat/turn", json={
+                        **turn, "operation_id": str(uuid4())
+                    })
+                    if stale.status_code == 200:
+                        self.assertEqual(events(stale)[-1]["type"], "error")
+                    else:
+                        self.assertIn(stale.status_code, (400, 409, 422))
+                    self.assertEqual(len(calls), 2)
+                    dossier = await client.post("/api/explorelean/dossiers", json={})
+                    self.assertEqual(dossier.status_code, 201, dossier.text)
+                    dossier_id = dossier.json()["id"]
+                    formal = lean_explorer.DEFAULT_PATH
+                    selected_source = await client.post(
+                        f"/api/explorelean/dossiers/{dossier_id}/scope",
+                        json={"formal_path": formal, "declaration": "workspace_fixture"},
+                    )
+                    self.assertEqual(selected_source.status_code, 200, selected_source.text)
+                    analysis = {
+                        "operation_id": str(uuid4()),
+                        "expected_binding": vertex,
+                        "model": "gemini-3.5-flash",
+                        "reasoning_effort": "high",
+                        "formal_path": formal,
+                        "declaration": "workspace_fixture",
+                        "dossier_id": dossier_id,
+                        "include_guide": False,
+                        "include_announcement": False,
+                    }
+                    with patch.object(
+                        registration, "_vertex_scope_verifier",
+                        side_effect=project_source.verifies_scope,
+                    ):
+                        rejected = await client.post("/api/explorelean/analyze", json=analysis)
+                        if rejected.status_code == 200:
+                            self.assertEqual(events(rejected)[-1]["type"], "error")
+                        else:
+                            self.assertIn(rejected.status_code, (400, 409, 503))
+                    self.assertEqual(len(calls), 2)
+                    analysis["operation_id"] = str(uuid4())
+                    result = events(await client.post("/api/explorelean/analyze", json=analysis))[-1]
+                    self.assertEqual(result["type"], "complete", result)
+                    self.assertTrue(result["saved"])
+                    self.assertEqual(result["text"], "The fixture declaration proves True.")
+                    self.assertEqual(result["sources"][0]["sha256"], lean_sha)
+                    replay = events(await client.post("/api/explorelean/analyze", json=analysis))[-1]
+                    self.assertEqual(replay, result)
+                    self.assertEqual(len(calls), 3)
+                    saved = await client.get(f"/api/explorelean/dossiers/{dossier_id}")
+                    self.assertEqual(len(saved.json()["entries"]), 1)
                     with cloud_research._transaction() as db:
                         for attempt, operation, wire in calls:
                             row = db.execute(
@@ -248,8 +404,49 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                             ).fetchone()
                             self.assertEqual(tuple(row)[:6], ("settled", 0, wire, operation, 100, 50))
                             self.assertGreater(row["charged_units"], 0)
+                            joined = db.execute(
+                                "SELECT j.job_kind,j.project_id,j.workspace_id,a.call_limit,"
+                                "a.result,a.result_sha,c.status,c.amount_usd "
+                                "FROM admitted_workspace_operations_v1 a "
+                                "JOIN jobs j ON j.session_id=a.job_id "
+                                "JOIN calls c ON c.session_id=a.job_id "
+                                "WHERE a.operation_id=? AND a.workspace_id=?",
+                                (operation, workspace.workspace_id),
+                            ).fetchone()
+                            self.assertEqual(tuple(joined)[:4], ("workspace", scope, workspace.workspace_id, 1))
+                            self.assertIsNotNone(joined["result"])
+                            self.assertTrue(joined["result_sha"])
+                            self.assertEqual(joined["status"], "usage_estimated")
+                            self.assertEqual(joined["amount_usd"] > 0, operation != analysis["operation_id"])
+                    unknown = True
+                    failed = {**analysis, "operation_id": str(uuid4())}
+                    failure = events(await client.post("/api/explorelean/analyze", json=failed))[-1]
+                    self.assertEqual(failure["type"], "error", failure)
+                    self.assertTrue(claimed.is_set())
+                    before = list(calls)
+                    retry = await client.post("/api/explorelean/analyze", json=failed)
+                    if retry.status_code == 200:
+                        self.assertEqual(events(retry)[-1]["type"], "error")
+                    else:
+                        self.assertIn(retry.status_code, (400, 409, 503))
+                    self.assertEqual(calls, before)
+                    with cloud_research._transaction() as db:
+                        row = db.execute(
+                            "SELECT state,token_hold,held_units FROM provider_attempts_v1 "
+                            "WHERE operation_id=?", (failed["operation_id"],)
+                        ).fetchone()
+                        self.assertEqual(row["state"], "unknown")
+                        self.assertGreater(row["token_hold"], 0)
+                        self.assertGreater(row["held_units"], 0)
+                    saved = await client.get(f"/api/explorelean/dossiers/{dossier_id}")
+                    self.assertEqual(len(saved.json()["entries"]), 1)
         finally:
-            fixture.doCleanups()
+            try:
+                if hasattr(fixture, "google"):
+                    await fixture.google.client.aclose()
+                    fixture.google.tmp.cleanup()
+            finally:
+                fixture.doCleanups()
 
 
 if __name__ == "__main__":
