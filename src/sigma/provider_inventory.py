@@ -37,6 +37,8 @@ from sigma.provider_routing import (
     resolve_selection,
 )
 
+from sigma.provider_vertex_models import VERTEX_MODELS
+
 # Exact initial offline adapter fixture and public model documentation. This
 # catalog revision is compatibility evidence, not account access or approval
 # to dispatch. Other models/efforts/locations require independent review.
@@ -51,22 +53,23 @@ _VERTEX_LIST = "https://aiplatform.googleapis.com/v1beta1/publishers/google/mode
 
 def reviewed_vertex_capability(binding: InferenceBinding) -> VertexCapability:
     """Adapter compatibility only; never evidence of a verified selection."""
+    model = VERTEX_MODELS.get(binding.model)
     if (
-        binding.family != "vertex"
+        model is None
+        or binding.family != "vertex"
         or binding.kind != "gemini"
         or binding.funding != "google_project"
-        or binding.model != _VERTEX_MODEL
         or binding.location != "global"
-        or binding.effort != "high"
+        or binding.effort not in model.efforts
     ):
         raise ValueError("Unreviewed Vertex capability.")
     return VertexCapability(
         binding.connection_id,
         binding.model,
         "global",
-        "high",
-        "HIGH",
-        (_VERTEX_MODEL,),
+        binding.effort,
+        binding.effort.upper(),
+        (binding.model,),
         True,
         supports_text=True,
     )
@@ -283,7 +286,7 @@ async def _vertex_catalog_rows(
     verified account/connection/project/location/generation cache key.
     """
     _require_vertex_access(scope, access)
-    advertised = False
+    advertised: set[str] = set()
     pages: set[str] = set()
     params = {"pageSize": "100"}
     try:
@@ -299,14 +302,28 @@ async def _vertex_catalog_rows(
             for model in models:
                 if not isinstance(model, dict) or not isinstance(model.get("name"), str):
                     raise TypeError("Invalid Vertex catalog response.")
-                if model["name"] == _VERTEX_RESOURCE:
-                    advertised = True
+                name = model["name"].removeprefix("publishers/google/models/")
+                if model["name"] == "publishers/google/models/" + name and name in VERTEX_MODELS:
+                    advertised.add(name)
             cursor = page.get("nextPageToken", "")
             if not isinstance(cursor, str) or len(cursor) > 4096 or cursor in pages:
                 raise ValueError("Invalid Vertex catalog pagination.")
             if not cursor:
-                return _vertex_evidence(
-                    scope, advertised, "available" if advertised else "unavailable"
+                rows = _vertex_evidence(
+                    scope, _VERTEX_MODEL in advertised,
+                    "available" if _VERTEX_MODEL in advertised else "unavailable",
+                )
+                return rows + tuple(
+                    (
+                        ReviewedCapability(
+                            model.model, model.label,
+                            tuple((effort, effort.capitalize()) for effort in model.efforts),
+                            True, True,
+                        ),
+                        ModelEvidence(scope, model.model, True, False, "available"),
+                    )
+                    for name, model in VERTEX_MODELS.items()
+                    if name in advertised and name != _VERTEX_MODEL
                 )
             pages.add(cursor)
             params["pageToken"] = cursor
@@ -613,8 +630,18 @@ def make_snapshot_fence(
                 and current.option.health == "available"
             ):
                 verified_catalog = tuple(
-                    (capability, replace(evidence, admission_eligible=True))
-                    if evidence.scope == current.scope
+                    (
+                        replace(
+                            capability,
+                            efforts=tuple(
+                                (effort, effort.capitalize())
+                                for effort in VERTEX_MODELS[capability.model_id].efforts
+                            ),
+                        ),
+                        replace(evidence, admission_eligible=True),
+                    )
+                    if capability.model_id in VERTEX_MODELS
+                    and evidence.scope == current.scope
                     and evidence.advertised
                     and evidence.health == "available"
                     else (capability, evidence)
