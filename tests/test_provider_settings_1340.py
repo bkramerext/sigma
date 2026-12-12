@@ -156,6 +156,45 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(dict(current.last_selected), {"gemini": "conn"})
             self.assertEqual(store.preference("owner", "conn").revision, "1")
 
+    def test_browse_only_retains_selection_and_fences_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.sqlite"
+            store = ProviderSettings(path, explicit_only=True)
+            initial = store.initialize("owner")
+            selected = store.mutate(
+                "owner", "session", "select", action="select",
+                expected_revision=initial.revision, connection_id="g",
+                verified_connections={"g": "gemini"},
+            )
+            disabled = store.mutate(
+                "owner", "session", "browse", action="select",
+                expected_revision=selected["revision"], connection_id=None,
+                verified_connections={}, model_selection_enabled=False,
+            )
+            self.assertEqual(disabled["status"], "applied")
+            reopened = ProviderSettings(path, explicit_only=True)
+            saved = reopened.initialize("owner")
+            self.assertFalse(saved.model_selection_enabled)
+            self.assertEqual(saved.requested, "g")
+            self.assertEqual(dict(saved.last_selected), {"gemini": "g"})
+            self.assertEqual(reopened.operation_status("owner", "session", "browse"), disabled)
+            with self.assertRaises(ValueError):
+                with reopened.dispatch_fence("owner", "g", saved.revision, "0", "m", "high"):
+                    self.fail("Browse-only state admitted dispatch")
+            rejected = reopened.mutate(
+                "owner", "session", "auto", action="select",
+                expected_revision=saved.revision, connection_id=None, verified_connections={},
+            )
+            self.assertEqual(rejected["status"], "rejected")
+            self.assertFalse(reopened.initialize("owner").model_selection_enabled)
+            resumed = reopened.mutate(
+                "owner", "session", "resume", action="select",
+                expected_revision=saved.revision, connection_id="g",
+                verified_connections={"g": "gemini"},
+            )
+            self.assertEqual(resumed["status"], "applied")
+            self.assertTrue(reopened.initialize("owner").model_selection_enabled)
+
     def test_preference_rejects_foreign_catalog_or_generation(self):
         with tempfile.TemporaryDirectory() as directory:
             store = ProviderSettings(Path(directory) / "settings.sqlite")

@@ -21,7 +21,7 @@ from sigma.provider_routing import (
     validate_choice,
 )
 
-_SCHEMA = 2
+_SCHEMA = 3
 _APPLICATION_ID = 0x53475052
 _MAX_OWNER_RECEIPTS = 4096
 
@@ -32,6 +32,7 @@ class SavedSelection:
     requested: str | None
     unresolved_legacy: str | None
     last_selected: tuple[tuple[str, str], ...]
+    model_selection_enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -54,8 +55,9 @@ class ProviderSettings:
     Auto: future admission must block pending explicit verified selection.
     """
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, explicit_only: bool = False) -> None:
         self._path = path
+        self.explicit_only = explicit_only
         with self._write() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             app_id = db.execute("PRAGMA application_id").fetchone()[0]
@@ -66,11 +68,11 @@ class ProviderSettings:
                 )
             }
             expected = {"provider_selection", "provider_preferences"}
-            if version == 2:
+            if version in (2, 3):
                 expected.add("provider_mutations")
             if (
                 app_id not in (0, _APPLICATION_ID)
-                or version not in (0, 1, _SCHEMA)
+                or version not in (0, 1, 2, _SCHEMA)
                 or tables != (expected if version else set())
             ):
                 raise ValueError("Database is not an isolated provider settings store")
@@ -81,7 +83,9 @@ class ProviderSettings:
                     revision INTEGER NOT NULL,
                     requested TEXT,
                     unresolved_legacy TEXT,
-                    last_selected TEXT NOT NULL
+                    last_selected TEXT NOT NULL,
+                    model_selection_enabled INTEGER NOT NULL DEFAULT 1
+                        CHECK(model_selection_enabled IN (0,1))
                 )"""
             )
             db.execute(
@@ -106,7 +110,12 @@ class ProviderSettings:
                     PRIMARY KEY(owner, operation_id)
                 )"""
             )
-            db.execute("PRAGMA user_version = 2")
+            if version in (1, 2):
+                db.execute(
+                    "ALTER TABLE provider_selection ADD COLUMN model_selection_enabled "
+                    "INTEGER NOT NULL DEFAULT 1 CHECK(model_selection_enabled IN (0,1))"
+                )
+            db.execute("PRAGMA user_version = 3")
 
     @contextmanager
     def _write(self):
@@ -124,14 +133,14 @@ class ProviderSettings:
     @staticmethod
     def _selection(db: sqlite3.Connection, owner: str) -> SavedSelection:
         row = db.execute(
-            "SELECT revision,requested,unresolved_legacy,last_selected "
+            "SELECT revision,requested,unresolved_legacy,last_selected,model_selection_enabled "
             "FROM provider_selection WHERE owner=?",
             (owner,),
         ).fetchone()
         if row is None:
             return SavedSelection("0", None, None, ())
         return SavedSelection(
-            str(row[0]), row[1], row[2], tuple(sorted(json.loads(row[3]).items()))
+            str(row[0]), row[1], row[2], tuple(sorted(json.loads(row[3]).items())), bool(row[4])
         )
 
     def initialize(self, owner: str, *, legacy_explicit_kind: Kind | None = None) -> SavedSelection:
@@ -140,7 +149,8 @@ class ProviderSettings:
             raise ValueError("Invalid legacy selection")
         with self._write() as db:
             db.execute(
-                "INSERT OR IGNORE INTO provider_selection VALUES (?,1,NULL,?,?)",
+                "INSERT OR IGNORE INTO provider_selection "
+                "(owner,revision,requested,unresolved_legacy,last_selected) VALUES (?,1,NULL,?,?)",
                 (owner, legacy_explicit_kind, "{}"),
             )
             return self._selection(db, owner)
@@ -182,6 +192,8 @@ class ProviderSettings:
             if (
                 selection.revision != selection_revision
                 or selection.revision == "0"
+                or not selection.model_selection_enabled
+                or (self.explicit_only and selection.requested != connection_id)
                 or selection.unresolved_legacy is not None
                 or selection.requested not in (None, connection_id)
                 or (
@@ -243,6 +255,7 @@ class ProviderSettings:
         capability: ReviewedCapability | None = None,
         evidence: ModelEvidence | None = None,
         require_streaming: bool = False,
+        model_selection_enabled: bool = True,
     ) -> dict:
         """Atomic settings change + receipt, not a network operation.
 
@@ -257,9 +270,15 @@ class ProviderSettings:
                 _identifier(optional)
         if action not in ("select", "preference"):
             raise ValueError("Invalid mutation")
+        if type(model_selection_enabled) is not bool:
+            raise ValueError("Invalid model selection state")
+        payload = [action, expected_revision, connection_id, model_id, thinking_id]
+        # Preserve old enabled-operation receipts across schema migration.
+        if not model_selection_enabled:
+            payload.append(False)
         digest = hashlib.sha256(
             json.dumps(
-                [action, expected_revision, connection_id, model_id, thinking_id],
+                payload,
                 separators=(",", ":"),
             ).encode()
         ).hexdigest()
@@ -284,7 +303,9 @@ class ProviderSettings:
                 current = self._selection(db, owner)
                 if current.revision == "0" or current.revision != expected_revision:
                     error = "stale_revision"
-                elif model_id is not None or thinking_id is not None:
+                elif model_id is not None or thinking_id is not None or (
+                    not model_selection_enabled and connection_id is not None
+                ) or (self.explicit_only and model_selection_enabled and connection_id is None):
                     error = "invalid_selection"
                 elif connection_id is not None and verified_connections.get(connection_id) not in (
                     "chatgpt",
@@ -292,18 +313,27 @@ class ProviderSettings:
                     "chatgpt_sponsored",
                 ):
                     error = "connection_unavailable"
+                elif not model_selection_enabled:
+                    db.execute(
+                        "UPDATE provider_selection SET revision=revision+1,"
+                        "model_selection_enabled=0 WHERE owner=?",
+                        (owner,),
+                    )
+                    revision = self._selection(db, owner).revision
                 else:
                     last = dict(current.last_selected)
                     if connection_id is not None:
                         last[verified_connections[connection_id]] = connection_id
                     db.execute(
                         "UPDATE provider_selection SET revision=revision+1,requested=?,"
-                        "unresolved_legacy=NULL,last_selected=? WHERE owner=?",
+                        "unresolved_legacy=NULL,last_selected=?,model_selection_enabled=1 WHERE owner=?",
                         (connection_id, json.dumps(last, sort_keys=True), owner),
                     )
                     revision = self._selection(db, owner).revision
             elif (
-                connection_id is None
+                not model_selection_enabled
+                or not self._selection(db, owner).model_selection_enabled
+                or connection_id is None
                 or model_id is None
                 or thinking_id is None
                 or connection_id not in verified_connections
