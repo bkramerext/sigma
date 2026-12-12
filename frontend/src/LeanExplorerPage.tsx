@@ -59,7 +59,7 @@ type DossierItem = {
   formal_commit?: string; scope_count?: number;
   paper_project?: {path: string; project_id: string} | null;
 };
-type AIConfig = {available: boolean; message: string; model: string; reasoning_effort: string; models: {id: string; label: string; efforts: string[]}[]};
+type AIConfig = {available: boolean; message: string; model: string; reasoning_effort: string; models: {id: string; label: string; efforts: string[]}[]; registered?: boolean; binding?: string};
 type Activity = {id: number; time: string; label: string; state: 'ok'|'working'|'error'|'note'};
 type Stage = {type: string; stage?: string; label?: string; error?: string; text?: string; saved?: boolean; save_error?: string; sources?: Citation[]};
 
@@ -296,7 +296,7 @@ export default function LeanExplorerPage() {
           ?? account.models[0];
         if (choice) {
           setModel(choice.id);
-          setEffort(choice.efforts.includes(preference.reasoning_effort ?? '') ? preference.reasoning_effort! : choice.efforts.includes('medium') ? 'medium' : choice.efforts[0]);
+          setEffort(account.registered ? account.reasoning_effort : choice.efforts.includes(preference.reasoning_effort ?? '') ? preference.reasoning_effort! : choice.efforts.includes('medium') ? 'medium' : choice.efforts[0]);
         }
       } catch (cause) {if (!cancelled) setError(explainError(cause));}
     }
@@ -437,10 +437,7 @@ export default function LeanExplorerPage() {
     try {
       const dossierId = await ensureDossier();
       log('Requested analysis of ' + dossier.scope.length + ' selected Lean declarations', 'working');
-      const response = await fetch('/api/explorelean/analyze', {
-        method: 'POST', cache: 'no-store', signal: controller.signal,
-        headers: {'Content-Type': 'application/json', 'X-Sigma-Error-Handled': 'true'},
-        body: JSON.stringify({
+      const input = {
           formal_path: dossier.scope[0].path, declaration: dossier.scope[0].name, source_mode: sourceMode,
           include_guide: includeGuide, include_announcement: includeAnnouncement,
           model, reasoning_effort: effort,
@@ -449,6 +446,18 @@ export default function LeanExplorerPage() {
             + '\nFind evidence for the relevance of this declaration to the section; '
             + 'do not assume a dependency merely because it was selected.').slice(0, 6000),
           dossier_id: dossierId,
+      };
+      const requestKey = 'sigma.leanAnalysis:' + JSON.stringify([config?.binding, input]);
+      const operationId = config?.registered
+        ? window.sessionStorage.getItem(requestKey) || crypto.randomUUID()
+        : undefined;
+      if (operationId) window.sessionStorage.setItem(requestKey, operationId);
+      const response = await fetch('/api/explorelean/analyze', {
+        method: 'POST', cache: 'no-store', signal: controller.signal,
+        headers: {'Content-Type': 'application/json', 'X-Sigma-Error-Handled': 'true'},
+        body: JSON.stringify({
+          ...input,
+          ...(config?.registered ? {operation_id: operationId, expected_binding: config.binding} : {}),
         }),
       });
       if (!response.ok) {

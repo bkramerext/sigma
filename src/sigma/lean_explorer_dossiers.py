@@ -261,6 +261,51 @@ def append(
         raise ProjectError("The Lean Explorer dossier could not be updated.") from exc
 
 
+def append_registered(
+    identifier: str, *, operation_id: str, expected_scope: dict, selected: dict,
+    text: str, supplementary_sources: list[dict],
+) -> dict:
+    """Publish a settled explanation under the dossier's canonical writer.
+
+    Source evidence was re-read by the registered ingress before settlement
+    publication. The caller holds the verified workspace operation fence.
+    A pending operation cannot reenter publication after a crash.
+    """
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_NOTE_CHARS:
+        raise ProjectError("The exposition text must be nonempty and within 24,000 characters.")
+    source = {
+        key: selected[key]
+        for key in ("path", "name", "kind", "commit", "url", "sha256",
+                    "start_line", "end_line", "complete", "excerpt")
+    }
+    item = {
+        "id": operation_id,
+        "created_at": datetime.now(UTC).isoformat(),
+        "mode": "explain",
+        "interpretation_status": "unverified commentary",
+        "text": text.strip(),
+        "source": source,
+        "supplementary_sources": supplementary_sources,
+    }
+
+    def apply(record: dict) -> bool:
+        if (
+            {key: record.get(key) for key in ("scope", "source_mode", "formal_commit")} != expected_scope
+            or record.get("formal_commit") != _revision(record["source_mode"])
+        ):
+            raise ProjectError("Dossier source changed before registered publication.")
+        entries = record.get("entries")
+        if not isinstance(entries, list) or len(entries) >= MAX_ENTRIES:
+            raise ProjectError("The dossier has reached its entry limit.")
+        if any(entry.get("id") == operation_id for entry in entries):
+            raise ProjectError("Registered dossier operation already published.")
+        entries.append(item)
+        return True
+
+    _with_dossier_lock(identifier, apply)
+    return item
+
+
 def _save_locked(root: Path, identifier: str, record: dict) -> None:
     """Atomically write a dossier while holding its stable per-ID file lock."""
     data = json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8")
