@@ -317,12 +317,13 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
         <p className="model-provider-caption">When disabled, just browse projects.</p></div>
       <div className="model-provider-inline"><span>Provider</span><SigmaSelect ariaLabel="Provider" className="sigma-select-compact"
         value={kind} options={explicitProviderKinds.map(value => ({ value, label: providerLabels[value] }))}
-        disabled={!enabled || locked} onChange={value => void resetDraft(value as ProviderKind, enabled)}/></div>
-      {enabled && kind === 'chatgpt_sponsored' && <p>SIGMA-sponsored inference. {sponsorAllowance ?? 'Allowance unavailable'}.{existing?.availability !== 'available' && ' Not currently available.'}</p>}
-      {enabled && kind === 'chatgpt' && <div className="model-provider-inline"><span>ChatGPT account</span>
+        disabled={!signedIn || !enabled || locked} onChange={value => void resetDraft(value as ProviderKind, enabled)}/></div>
+      {!signedIn && <p>Sign in to SIGMA to select a provider.</p>}
+      {signedIn && enabled && kind === 'chatgpt_sponsored' && <p>SIGMA-sponsored inference. {sponsorAllowance ?? 'Allowance unavailable'}.{existing?.availability !== 'available' && ' Not currently available.'}</p>}
+      {signedIn && enabled && kind === 'chatgpt' && <div className="model-provider-inline"><span>ChatGPT account</span>
         <span>{existing?.account_label ?? (existing ? 'Connected' : 'Not connected')}</span>
         <button className="text-view-link" type="button" disabled title="Transactional ChatGPT account authorization is not available yet">{existing ? 'Change account' : 'Connect'}</button></div>}
-      {enabled && kind === 'gemini' && <>
+      {signedIn && enabled && kind === 'gemini' && <>
         <div className="model-provider-inline"><span>Google account</span>
           <span>{discovery?.account_label ?? (!changing && existing ? existing.account_label ?? 'Connected' : '')}</span>
           <button className="text-view-link" type="button" disabled={!signedIn || locked || authorizing} onClick={() => void beginGemini()}>{discovery || existing ? 'Change account' : 'Connect'}</button>

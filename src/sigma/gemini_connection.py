@@ -230,11 +230,13 @@ class GeminiService:
                 prepared["epoch"],
                 prepared["operation_id"],
                 prepared["binding"],
+                expected_identity=prepared["store_identity"],
             )
-        except ValueError:
-            # A competing request can consume an operation ID before the
-            # prepared CAS. No matching receipt means this grant did not commit.
-            receipt = {"status": "rejected"}
+        except (KeyError, ValueError, sqlite3.Error):
+            # A replaced DB or inconsistent receipt cannot prove rollback.
+            raise _fail(
+                "storage_unavailable", "Provider selection recovery is unavailable."
+            ) from None
         if receipt["status"] == "applied":
             key = prepared["connection_id"]
             if receipt.get("connection_id") != key:
@@ -959,6 +961,7 @@ class GeminiService:
         operation_id: str,
         expected_revision: str,
         commit_fence: Callable[[], AbstractContextManager[None]],
+        selection_store: ProviderSettings | None = None,
     ) -> dict[str, Any]:
         """Commit staged credentials and explicit selection via a recoverable prepare.
 
@@ -984,7 +987,11 @@ class GeminiService:
         with self._locked():
             self._check_live()
             stored = self._read()
-            store = self._settings()
+            recovery_store = self._settings()
+            store = selection_store if selection_store is not None else recovery_store
+            identity = store.identity()
+            if identity != recovery_store.identity() or store._path != recovery_store._path:
+                raise _fail("storage_unavailable", "Provider selection storage is inconsistent.")
             if not store.explicit_only:
                 raise _fail("not_configured", "Explicit provider selection is unavailable.")
             try:
@@ -1019,6 +1026,7 @@ class GeminiService:
             # The prior grant remains in place even for same-subject reauth.
             stored["prepared_selection"] = {
                 "epoch": epoch,
+                "store_identity": identity,
                 "operation_id": operation_id,
                 "binding": binding,
                 "connection_id": key,

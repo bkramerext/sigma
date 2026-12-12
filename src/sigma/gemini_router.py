@@ -196,7 +196,8 @@ async def commit_selection(request: Request, response: Response, body: Transacti
     from sigma.provider_lifecycle import BrowserAuthority, role_fence
 
     response.headers["Cache-Control"] = "no-store"
-    if _explicit_registration(request) is None:
+    registration = _explicit_registration(request)
+    if registration is None:
         raise HTTPException(503, "Transactional provider selection is unavailable.")
     async with _service(request) as service:
         binding = _browser(request)
@@ -232,6 +233,7 @@ async def commit_selection(request: Request, response: Response, body: Transacti
             operation_id=body.operation_id,
             expected_revision=body.expected_revision,
             commit_fence=fence,
+            selection_store=registration.store,
         )
     if receipt.get("error_code") == "stale_revision":
         response.status_code = 409

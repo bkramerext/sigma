@@ -83,8 +83,16 @@ export function installRequestErrorToasts() {
       const handledReadError = requestMethod === 'GET' && response.status >= 400 && response.status < 500
         && response.status !== 401 && response.status !== 403;
       // Read-only stale resources are reported by their owner, not globally.
-      if (isApi && !response.ok && !expectedSignedOutCheck && !handledLocally && !handledReadError)
-        reportRequestFailure(await responseError(response));
+      if (isApi && !response.ok && !expectedSignedOutCheck && !handledLocally && !handledReadError) {
+        const body = await response.clone().json().catch(() => null);
+        const limit = body?.provider_limit ?? body?.detail?.provider_limit;
+        if (limit && ['chatgpt', 'chatgpt_sponsored', 'gemini'].includes(limit.provider)
+          && typeof limit.message === 'string' && limit.message.length <= 500
+          && ['provider', 'shared'].includes(limit.scope)
+          && ['sponsored_allowance', 'operation_cap', 'user_token_cap', 'provider_rate_limit'].includes(limit.code)) {
+          reportRequestFailure(limit.message + (limit.scope === 'provider' ? ' Choose another provider using the provider pill.' : ''));
+        } else reportRequestFailure(await responseError(response));
+      }
       return response;
     } catch (error) {
       const aborted = init?.signal?.aborted || (input instanceof Request && input.signal.aborted)

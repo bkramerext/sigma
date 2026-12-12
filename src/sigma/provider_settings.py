@@ -6,6 +6,7 @@ this store. No credentials, provider tokens, project data or ledger rows.
 
 import hashlib
 import json
+import secrets
 import sqlite3
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -21,7 +22,7 @@ from sigma.provider_routing import (
     validate_choice,
 )
 
-_SCHEMA = 4
+_SCHEMA = 5
 _APPLICATION_ID = 0x53475052
 _MAX_OWNER_RECEIPTS = 4096
 
@@ -58,6 +59,7 @@ class ProviderSettings:
     def __init__(self, path: Path, *, explicit_only: bool = False) -> None:
         self._path = path
         self.explicit_only = explicit_only
+        self._identity: str | None = None
         with self._write() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             app_id = db.execute("PRAGMA application_id").fetchone()[0]
@@ -68,11 +70,13 @@ class ProviderSettings:
                 )
             }
             expected = {"provider_selection", "provider_preferences"}
-            if version in (2, 3, 4):
+            if version in (2, 3, 4, 5):
                 expected.add("provider_mutations")
+            if version == 5:
+                expected.add("provider_store_identity")
             if (
                 app_id not in (0, _APPLICATION_ID)
-                or version not in (0, 1, 2, 3, _SCHEMA)
+                or version not in (0, 1, 2, 3, 4, _SCHEMA)
                 or tables != (expected if version else set())
             ):
                 raise ValueError("Database is not an isolated provider settings store")
@@ -120,13 +124,35 @@ class ProviderSettings:
             if version in (2, 3):
                 db.execute("ALTER TABLE provider_mutations ADD COLUMN staged_binding TEXT")
                 db.execute("ALTER TABLE provider_mutations ADD COLUMN staged_connection TEXT")
-            db.execute("PRAGMA user_version = 4")
+            if version < 5:
+                db.execute(
+                    "CREATE TABLE provider_store_identity ("
+                    "singleton INTEGER PRIMARY KEY CHECK(singleton=1), identity TEXT NOT NULL)"
+                )
+                db.execute(
+                    "INSERT INTO provider_store_identity VALUES (1,?)", (secrets.token_hex(32),)
+                )
+            self._identity = self._read_identity(db)
+            db.execute("PRAGMA user_version = 5")
+
+    @staticmethod
+    def _read_identity(db: sqlite3.Connection) -> str:
+        row = db.execute("SELECT identity FROM provider_store_identity WHERE singleton=1").fetchone()
+        if row is None or not isinstance(row[0], str) or len(row[0]) != 64:
+            raise ValueError("Provider settings identity unavailable")
+        return row[0]
+
+    def identity(self) -> str:
+        with self._write() as db:
+            return self._read_identity(db)
 
     @contextmanager
     def _write(self):
         db = sqlite3.connect(self._path, timeout=5, isolation_level=None)
         try:
             db.execute("BEGIN IMMEDIATE")
+            if self._identity is not None and self._read_identity(db) != self._identity:
+                raise ValueError("Provider settings store changed")
             yield db
             db.commit()
         except BaseException:
@@ -237,12 +263,20 @@ class ProviderSettings:
             return self._public_receipt(operation_id, row)
 
     def staged_status(
-        self, owner: str, session_generation: str, operation_id: str, binding: str
+        self,
+        owner: str,
+        session_generation: str,
+        operation_id: str,
+        binding: str,
+        *,
+        expected_identity: str | None = None,
     ) -> dict:
         """Resolve a staged transaction only with its exact server-computed identity."""
         for value in (owner, session_generation, operation_id, binding):
             _identifier(value)
         with self._write() as db:
+            if expected_identity is not None and self._read_identity(db) != expected_identity:
+                raise ValueError("Provider settings identity changed")
             row = self._receipt(db, owner, operation_id)
             if row is None:
                 return {"operation_id": operation_id, "status": "unknown"}

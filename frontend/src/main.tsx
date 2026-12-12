@@ -11718,7 +11718,9 @@ function CloudAuthGate() {
         seenProviderCapability.current = true;
         try { window.sessionStorage.setItem('sigma.provider-ui-seen', '1'); } catch { /* in-memory fence remains */ }
       }
-      setProviderCapability(current.ready && current.provider_ui_version === 1 && typeof current.provider_session_generation === 'string' && current.provider_session_generation.length > 0 ? 1 : seenProviderCapability.current || !current.ready ? -1 : undefined);
+      setProviderCapability(current.ready && current.provider_ui_version === 2 ? 2
+        : current.ready && current.provider_ui_version === 1 && typeof current.provider_session_generation === 'string' && current.provider_session_generation.length > 0 ? 1
+          : seenProviderCapability.current || !current.ready ? -1 : undefined);
       setStatus(current); setFailure(current.ready ? '' : 'Google sign-in is not configured correctly.');
     } catch {
       if (generation !== authRefreshGeneration.current) return;

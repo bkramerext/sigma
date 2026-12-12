@@ -6,7 +6,7 @@ import { type SponsoredInferenceProvider } from './provider-usage-guidance';
 import { reportRequestFailure } from './request-toast';
 import DialogDismissButton from './DialogDismissButton';
 import { ProviderUiProvider, useProviderUI } from './provider-ui-transport';
-import { ProviderSelector } from './ProviderUi';
+import { ModelProviderDialog, ProviderSelector } from './ProviderUi';
 import { effectiveConnection, providerLabels } from './provider-ui-contract';
 
 export type ConnectionInfo = { mode: 'chatgpt' | 'api_key' | 'unknown'; status: string; label: string; guidance: string; checked_at: string | null; ttl_seconds: number; account_label?: string; active_account?: string; sponsor_account_selected?: boolean; accounts: { id: string; label: string }[]; welcome_pending?: boolean };
@@ -374,6 +374,7 @@ function SponsorProvisioningDialog({ open, message, onClose }: {
 export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllowanceAction }: { projectHeader?: boolean; zeroAllowanceAction?: ReactNode; cloudFunding?: { target: 'local' | 'hosted'; personalChatGPTNoticeEnabled?: boolean; personalChatGPTNoticePreview?: boolean; personalBrowserLabEnabled?: boolean; personalBrowserUiMode?: 'external' | 'container'; authenticationEnabled: boolean; googleAccount: string | null; budget: { allowance_usd: number; estimated_usage_usd: number; held_usd: number; remaining_usd: number | null; global_cap_exempt?: boolean; global_remaining_usd?: number; global_ceiling_usd?: number; global_spend_period?: 'cumulative' | 'calendar_month'; global_reset_at?: string | null; unknown_provider_attempts: number } | null; loading: boolean; error: string | null; authorized: boolean; sponsorshipEligible?: boolean; sponsorshipUnlimited?: boolean; provider: { provider?: SponsoredInferenceProvider; status: string; guidance: string } | null; providerLoading: boolean; providerError: string | null; retryProvider: () => Promise<void>; selectedConnection?: 'personal' | 'sponsored'; selectConnection?: (mode: 'personal' | 'sponsored') => Promise<void>; connectionError?: string | null; selectingConnection?: boolean; forcedSponsored?: boolean; simulatedSponsored?: boolean; disconnectMockSponsored?: () => Promise<void> } } = {}) {
   const ai = useAI();
   const providerUI = useProviderUI();
+  const [signedOutProviderDialog, setSignedOutProviderDialog] = useState(false);
   const [sponsorProvisioningHelpOpen, setSponsorProvisioningHelpOpen] = useState(false);
   const [personalHostedNoticeOpen, setPersonalHostedNoticeOpen] = useState(false);
   const openingContainerBrowser = useRef(false);
@@ -1054,7 +1055,11 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
     if (success) { await cloudFunding?.selectConnection?.('personal'); await ai.refresh('manual'); }
   }
   return <>
-  {inventory && providerUI ? <ProviderSelector inventory={inventory} transport={providerUI.transport}
+  {providerUI?.signedOut ? <><details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}><summary role="combobox" aria-label="Model provider" aria-haspopup="dialog" aria-expanded={signedOutProviderDialog}
+    ref={pillTrigger} onClick={event => { event.preventDefault(); setSignedOutProviderDialog(true); }}><span className="connection-dot connection-disconnected" aria-hidden="true"/><span>Provider disconnected</span></summary></details>
+    {signedOutProviderDialog && <ModelProviderDialog signedIn={false} inventory={{ revision: 'signed-out', mode: 'explicit', requested_connection_id: null, effective_connection_id: null, connections: [], explicit_selection: true }}
+      transport={providerUI.transport} runMutation={providerUI.mutate} onClose={() => { setSignedOutProviderDialog(false); requestAnimationFrame(() => pillTrigger.current?.focus()); }}/>}</>
+  : inventory && providerUI ? <ProviderSelector inventory={inventory} transport={providerUI.transport}
     runMutation={providerUI.mutate} refresh={providerUI.refresh} stale={providerUI.stale} uncertain={providerUI.uncertain} disabled={disabled || providerUI.busy}
     onLegacyAction={providerLegacyAction} sponsorAllowance={providerAllowanceText} className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}
     pill={{ className: isSponsor || isGemini ? 'has-sponsored-allowance' : undefined, content: providerPillContent,

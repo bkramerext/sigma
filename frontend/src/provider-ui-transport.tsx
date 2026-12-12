@@ -205,7 +205,7 @@ return {
   },
 };
 }
-type State = { inventory: Inventory | null; stale: boolean; legacy: boolean; busy: boolean; uncertain: boolean; transport: ProviderUiTransport;
+type State = { inventory: Inventory | null; stale: boolean; legacy: boolean; signedOut: boolean; busy: boolean; uncertain: boolean; transport: ProviderUiTransport;
   refresh: () => Promise<void>; mutate: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void> };
 const ProviderContext = createContext<State | null>(null);
 export function useProviderUI() { return useContext(ProviderContext); }
@@ -216,10 +216,11 @@ export function ProviderUiProvider({ enabled, capability, sessionGeneration, chi
   // A successful cloud-auth status response from a pre-provider server has
   // no capability marker. Do not probe unknown routes on that installation.
   // Once advertised, every inventory failure is ambiguous, not legacy.
-  const supported = enabled && capability === 1 && !!sessionGeneration;
+  const supported = enabled && (capability === 1 || capability === 2) && !!sessionGeneration;
+  const signedOut = capability === 2 && !enabled;
   const journal = useMemo(() => createOperationJournal(sessionGeneration ?? 'unavailable'), [sessionGeneration]);
   const transport = useMemo(() => createProviderTransport(journal), [journal]);
-  const legacy = !enabled || capability === undefined;
+  const legacy = capability !== 2 && (!enabled || capability === undefined);
   const [current, setCurrent] = useState<Inventory | null>(null);
   const [stale, setStale] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -279,5 +280,5 @@ export function ProviderUiProvider({ enabled, capability, sessionGeneration, chi
       mutation.current.abort(); mutation.current = null;
     }
   }, [supported]);
-  return <ProviderContext.Provider value={{ inventory: supported ? current : null, stale: !legacy && (!supported || stale), legacy, busy, uncertain, transport, refresh, mutate }}>{children}</ProviderContext.Provider>;
+  return <ProviderContext.Provider value={{ inventory: supported ? current : null, stale: !legacy && (!supported || stale), legacy, signedOut, busy, uncertain, transport, refresh, mutate }}>{children}</ProviderContext.Provider>;
 }

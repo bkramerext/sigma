@@ -373,6 +373,48 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         await fresh.cancel(pending, self.browser)
         self.assertEqual(fresh.connections()[0]["connection_id"], identifier)
 
+    async def test_recovery_refuses_replaced_settings_database(self):
+        path = Path(self.tmp.name) / "provider-recovery.sqlite3"
+        store = ProviderSettings(path, explicit_only=True)
+        initial = store.initialize("sigma-owner-a")
+        self.service._settings = lambda: ProviderSettings(path, explicit_only=True)
+        self.service._revalidate = lambda: True
+        pending = await self.pending()
+        original_write = self.service._write
+
+        def fail_after_commit(stored):
+            if "prepared_selection" not in stored and stored["connections"]:
+                raise g.VaultError("synthetic promotion failure")
+            original_write(stored)
+
+        with (
+            patch.object(self.service, "_write", side_effect=fail_after_commit),
+            self.assertRaises(g.GeminiConnectionError),
+        ):
+            await self.service.confirm_selected(
+                pending,
+                self.browser,
+                "first-project",
+                "global",
+                operation_id=str(uuid4()),
+                expected_revision=initial.revision,
+                commit_fence=nullcontext,
+                selection_store=store,
+            )
+        path.rename(path.with_suffix(".original"))
+        replacement = ProviderSettings(path, explicit_only=True)
+        self.assertNotEqual(replacement.identity(), store._identity)
+        with self.assertRaises(g.GeminiConnectionError) as blocked:
+            self.service.connections()
+        self.assertEqual(blocked.exception.code, "storage_unavailable")
+        raw = self.vault.read(self.service._owner)
+        assert raw is not None
+        self.assertIn("prepared_selection", raw)
+        self.assertEqual(raw["connections"], {})
+        path.unlink()
+        path.with_suffix(".original").rename(path)
+        self.assertEqual(len(self.service.connections()), 1)
+
     async def test_staged_same_subject_refresh_cancel_preserves_confirmed_generation(self):
         confirmed = await self.service.confirm(
             await self.pending(), self.browser, "first-project", "global", operation_id=str(uuid4())

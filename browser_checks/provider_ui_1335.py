@@ -646,14 +646,17 @@ with sync_playwright() as playwright:
     gemini_pill.click()
     expect(dialog.get_by_text(re.compile("Google Cloud project: manual-project"))).to_be_visible()
     # Real geometry: title action is adjacent, provider picker is not stretched.
-    assert dialog.evaluate(
+    geometry = dialog.evaluate(
         """d => {
           const h = d.querySelector('h2').getBoundingClientRect();
           const a = d.querySelector('.model-provider-title button').getBoundingClientRect();
           const p = d.querySelector('.sigma-select-compact').getBoundingClientRect();
-          return a.left >= h.right && a.left - h.right <= 20 && p.width < d.clientWidth * .8;
+          return {gap: a.left - h.right, width: p.width, dialog: d.clientWidth,
+                  sameRow: a.top < h.bottom && a.bottom > h.top};
         }"""
     )
+    assert 0 <= geometry["gap"] <= 20 and geometry["sameRow"], geometry
+    assert geometry["width"] < geometry["dialog"] * 0.8, geometry
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     assert not errors, errors
