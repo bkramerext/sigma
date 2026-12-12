@@ -520,7 +520,9 @@ def recover_registered_orphan_job(
         or reservation["status"] != "reserved"
         or reservation["artifact_id"] not in (None, run_id)
     ):
-        raise projects.ProjectError("Registered recovery requires the original execution reservation.")
+        raise projects.ProjectError(
+            "Registered recovery requires the original execution reservation."
+        )
     with role_fence(browser) as live:
         if live.principal.subject != workspace.verified_subject:
             raise projects.ProjectError("Registered recovery creator changed.")
@@ -551,7 +553,12 @@ def recover_registered_orphan_job(
             from sigma.provider_research_auxiliary import close_research_auxiliary_for_job
 
             close_research_auxiliary_for_job(
-                db, run_id, browser.owner, workspace.workspace_id, project_id, locator,
+                db,
+                run_id,
+                browser.owner,
+                workspace.workspace_id,
+                project_id,
+                locator,
                 expected_epoch=job["process_epoch"],
             )
             # A closed curation attempt can use the existing explicit fallback;
