@@ -65,10 +65,16 @@ def make_gemini_fixture():
                 }
             )
             self.entitlements = []
+            self.iam_checks = 0
+            self.native_iam_checks = 0
             self.denial = None
             self.denial_observed = False
 
             def google_http(request):
+                if str(request.url).endswith(":testIamPermissions"):
+                    self.iam_checks += 1
+                    if self.denial == "live_iam":
+                        self.denial_observed = True
                 if str(request.url).split("?", 1)[0] == _VERTEX_LIST:
                     self.assertEqual(request.headers["Authorization"], "Bearer fixture-access")
                     return httpx.Response(
@@ -109,6 +115,7 @@ def make_gemini_fixture():
                 self.assertEqual(self.access.project_id, "first-project")
                 self.assertEqual(self.access.location, "global")
             self.root = root
+            self.native_iam_checks = self.iam_checks
             self.observation_time = int(time.time())
             self.configure_source()
 
@@ -287,7 +294,12 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
                 self.assertIn("gemini-3.5-flash", request.url.path)
                 self.assertEqual(request.headers["Authorization"], "Bearer fixture-access")
                 digest = hashlib.sha256(request.content).hexdigest()
-                self.assertIn((binding.attempt_id, digest), fixture.entitlements)
+                if getattr(fixture, "bounded_first_call", False):
+                    self.assertEqual(fixture.entitlements, [])
+                    self.assertGreater(fixture.iam_checks, fixture.native_iam_checks)
+                    fixture.native_iam_checks = fixture.iam_checks
+                else:
+                    self.assertIn((binding.attempt_id, digest), fixture.entitlements)
                 with cloud_research._transaction() as db:
                     row = db.execute(
                         "SELECT state,wire_sha,input_bound,funding FROM provider_attempts_v1 "
@@ -357,6 +369,8 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
 
     def configure_denial(self, fixture, denial):
         fixture.denial = denial
+        if denial == "live_iam":
+            fixture.google.granted = []
         fixture.configure_source()
 
     def assert_denial_observed(self, fixture):
@@ -387,6 +401,18 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
         ):
             with self.subTest(denial=denial):
                 await self.exercise_paper(recover_score=False, denial=denial)
+
+    async def test_bounded_first_call_without_signed_generation_observation(self):
+        fixture = make_gemini_fixture()
+        fixture.bounded_first_call = True
+        with patch.object(self, "make_fixture", return_value=fixture):
+            await self.exercise_paper(recover_score=False, real_pdf=self.real_pdf)
+
+    async def test_bounded_first_call_denies_revoked_iam_before_claim(self):
+        fixture = make_gemini_fixture()
+        fixture.bounded_first_call = True
+        with patch.object(self, "make_fixture", return_value=fixture):
+            await self.exercise_paper(recover_score=False, denial="live_iam")
 
     async def test_generation_score_explanation_and_cached_http_replay(self):
         await self.exercise_paper(recover_score=False, real_pdf=self.real_pdf)

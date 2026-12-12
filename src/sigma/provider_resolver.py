@@ -202,10 +202,7 @@ class RouteResolver:
             if (
                 saved.requested not in (None, selected.connection_id)
                 or saved.revision != selected.selection_revision
-                or (
-                    self.bounded_vertex_admission
-                    and saved.requested != selected.connection_id
-                )
+                or (self.bounded_vertex_admission and saved.requested != selected.connection_id)
             ):
                 raise projects.ProjectError("Saved provider selection changed.")
         if selected.kind == "chatgpt" and (

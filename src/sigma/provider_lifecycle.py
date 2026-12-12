@@ -291,15 +291,18 @@ class GeminiAttemptAuthority:
             # Current non-generation IAM/project validation, outside claim
             # locks. Do not create a signed successful-generation observation.
             # A valid grant may still face upstream model access or quota denial.
-            async with gemini_connection.service_for_verified_principal(
-                principal, browser_binding=self._browser.proof
-            ) as service:
-                current = await service.access(binding.connection_id)
-                if current != expected or not _matches(binding, current):
-                    raise ProjectError("Gemini credential binding changed.")
-                validation = await service._validate_project(token, binding.billing_project)
-                if validation.get("iam") != "verified":
-                    raise ProjectError("Gemini project authorization unavailable.")
+            try:
+                async with gemini_connection.service_for_verified_principal(
+                    principal, browser_binding=self._browser.proof
+                ) as service:
+                    current = await service.access(binding.connection_id)
+                    if current != expected or not _matches(binding, current):
+                        raise ProjectError("Gemini credential binding changed.")
+                    validation = await service._validate_project(token, binding.billing_project)
+                    if validation.get("iam") != "verified":
+                        raise ProjectError("Gemini project authorization unavailable.")
+            except gemini_connection.GeminiConnectionError:
+                raise ProjectError("Gemini project authorization unavailable.") from None
             prepared = prepare_vertex_grant(wire, lease, now=int(time.time()))
         else:
             prepared = await prepare_vertex_evidence(
