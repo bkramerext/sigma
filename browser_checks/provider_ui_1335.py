@@ -257,7 +257,9 @@ def provider_api(route):
             "availability": "available",
         }
         state["connections"] = [personal, sponsored, connection]
-        state.update(selected=connection["connection_id"], mode="explicit")
+        state.update(
+            selected=connection["connection_id"], mode="explicit", model_selection_enabled=True
+        )
         state["revision"] += 1
         result = {
             "operation_id": operation_id,
