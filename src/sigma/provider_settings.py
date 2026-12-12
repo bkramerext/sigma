@@ -6,6 +6,7 @@ this store. No credentials, provider tokens, project data or ledger rows.
 
 import hashlib
 import json
+import secrets
 import sqlite3
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -21,7 +22,7 @@ from sigma.provider_routing import (
     validate_choice,
 )
 
-_SCHEMA = 2
+_SCHEMA = 5
 _APPLICATION_ID = 0x53475052
 _MAX_OWNER_RECEIPTS = 4096
 
@@ -32,6 +33,7 @@ class SavedSelection:
     requested: str | None
     unresolved_legacy: str | None
     last_selected: tuple[tuple[str, str], ...]
+    model_selection_enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -54,8 +56,10 @@ class ProviderSettings:
     Auto: future admission must block pending explicit verified selection.
     """
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, explicit_only: bool = False) -> None:
         self._path = path
+        self.explicit_only = explicit_only
+        self._identity: str | None = None
         with self._write() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             app_id = db.execute("PRAGMA application_id").fetchone()[0]
@@ -66,11 +70,13 @@ class ProviderSettings:
                 )
             }
             expected = {"provider_selection", "provider_preferences"}
-            if version == 2:
+            if version in (2, 3, 4, 5):
                 expected.add("provider_mutations")
+            if version == 5:
+                expected.add("provider_store_identity")
             if (
                 app_id not in (0, _APPLICATION_ID)
-                or version not in (0, 1, _SCHEMA)
+                or version not in (0, 1, 2, 3, 4, _SCHEMA)
                 or tables != (expected if version else set())
             ):
                 raise ValueError("Database is not an isolated provider settings store")
@@ -81,7 +87,9 @@ class ProviderSettings:
                     revision INTEGER NOT NULL,
                     requested TEXT,
                     unresolved_legacy TEXT,
-                    last_selected TEXT NOT NULL
+                    last_selected TEXT NOT NULL,
+                    model_selection_enabled INTEGER NOT NULL DEFAULT 1
+                        CHECK(model_selection_enabled IN (0,1))
                 )"""
             )
             db.execute(
@@ -103,16 +111,50 @@ class ProviderSettings:
                     status TEXT NOT NULL CHECK(status IN ('applied','rejected')),
                     revision TEXT,
                     error_code TEXT,
+                    staged_binding TEXT,
+                    staged_connection TEXT,
                     PRIMARY KEY(owner, operation_id)
                 )"""
             )
-            db.execute("PRAGMA user_version = 2")
+            if version in (1, 2):
+                db.execute(
+                    "ALTER TABLE provider_selection ADD COLUMN model_selection_enabled "
+                    "INTEGER NOT NULL DEFAULT 1 CHECK(model_selection_enabled IN (0,1))"
+                )
+            if version in (2, 3):
+                db.execute("ALTER TABLE provider_mutations ADD COLUMN staged_binding TEXT")
+                db.execute("ALTER TABLE provider_mutations ADD COLUMN staged_connection TEXT")
+            if version < 5:
+                db.execute(
+                    "CREATE TABLE provider_store_identity ("
+                    "singleton INTEGER PRIMARY KEY CHECK(singleton=1), identity TEXT NOT NULL)"
+                )
+                db.execute(
+                    "INSERT INTO provider_store_identity VALUES (1,?)", (secrets.token_hex(32),)
+                )
+            self._identity = self._read_identity(db)
+            db.execute("PRAGMA user_version = 5")
+
+    @staticmethod
+    def _read_identity(db: sqlite3.Connection) -> str:
+        row = db.execute(
+            "SELECT identity FROM provider_store_identity WHERE singleton=1"
+        ).fetchone()
+        if row is None or not isinstance(row[0], str) or len(row[0]) != 64:
+            raise ValueError("Provider settings identity unavailable")
+        return row[0]
+
+    def identity(self) -> str:
+        with self._write() as db:
+            return self._read_identity(db)
 
     @contextmanager
     def _write(self):
         db = sqlite3.connect(self._path, timeout=5, isolation_level=None)
         try:
             db.execute("BEGIN IMMEDIATE")
+            if self._identity is not None and self._read_identity(db) != self._identity:
+                raise ValueError("Provider settings store changed")
             yield db
             db.commit()
         except BaseException:
@@ -124,14 +166,14 @@ class ProviderSettings:
     @staticmethod
     def _selection(db: sqlite3.Connection, owner: str) -> SavedSelection:
         row = db.execute(
-            "SELECT revision,requested,unresolved_legacy,last_selected "
+            "SELECT revision,requested,unresolved_legacy,last_selected,model_selection_enabled "
             "FROM provider_selection WHERE owner=?",
             (owner,),
         ).fetchone()
         if row is None:
             return SavedSelection("0", None, None, ())
         return SavedSelection(
-            str(row[0]), row[1], row[2], tuple(sorted(json.loads(row[3]).items()))
+            str(row[0]), row[1], row[2], tuple(sorted(json.loads(row[3]).items())), bool(row[4])
         )
 
     def initialize(self, owner: str, *, legacy_explicit_kind: Kind | None = None) -> SavedSelection:
@@ -140,7 +182,8 @@ class ProviderSettings:
             raise ValueError("Invalid legacy selection")
         with self._write() as db:
             db.execute(
-                "INSERT OR IGNORE INTO provider_selection VALUES (?,1,NULL,?,?)",
+                "INSERT OR IGNORE INTO provider_selection "
+                "(owner,revision,requested,unresolved_legacy,last_selected) VALUES (?,1,NULL,?,?)",
                 (owner, legacy_explicit_kind, "{}"),
             )
             return self._selection(db, owner)
@@ -182,6 +225,8 @@ class ProviderSettings:
             if (
                 selection.revision != selection_revision
                 or selection.revision == "0"
+                or not selection.model_selection_enabled
+                or (self.explicit_only and selection.requested != connection_id)
                 or selection.unresolved_legacy is not None
                 or selection.requested not in (None, connection_id)
                 or (
@@ -204,7 +249,8 @@ class ProviderSettings:
     @staticmethod
     def _receipt(db: sqlite3.Connection, owner: str, operation_id: str):
         return db.execute(
-            "SELECT session_generation,digest,status,revision,error_code FROM provider_mutations "
+            "SELECT session_generation,digest,status,revision,error_code,"
+            "staged_binding,staged_connection FROM provider_mutations "
             "WHERE owner=? AND operation_id=?",
             (owner, operation_id),
         ).fetchone()
@@ -218,6 +264,28 @@ class ProviderSettings:
                 return {"operation_id": operation_id, "status": "unknown"}
             return self._public_receipt(operation_id, row)
 
+    def staged_status(
+        self,
+        owner: str,
+        session_generation: str,
+        operation_id: str,
+        binding: str,
+        *,
+        expected_identity: str | None = None,
+    ) -> dict:
+        """Resolve a staged transaction only with its exact server-computed identity."""
+        for value in (owner, session_generation, operation_id, binding):
+            _identifier(value)
+        with self._write() as db:
+            if expected_identity is not None and self._read_identity(db) != expected_identity:
+                raise ValueError("Provider settings identity changed")
+            row = self._receipt(db, owner, operation_id)
+            if row is None:
+                return {"operation_id": operation_id, "status": "unknown"}
+            if row[0] != session_generation or row[5] != binding:
+                raise ValueError("Conflicting staged operation identity")
+            return self._public_receipt(operation_id, row)
+
     @staticmethod
     def _public_receipt(operation_id: str, row) -> dict:
         receipt = {"operation_id": operation_id, "status": row[2]}
@@ -225,6 +293,8 @@ class ProviderSettings:
             receipt["revision"] = row[3]
         if row[4] is not None:
             receipt["error_code"] = row[4]
+        if row[6] is not None and row[2] == "applied":
+            receipt["connection_id"] = row[6]
         return receipt
 
     def mutate(
@@ -243,6 +313,8 @@ class ProviderSettings:
         capability: ReviewedCapability | None = None,
         evidence: ModelEvidence | None = None,
         require_streaming: bool = False,
+        model_selection_enabled: bool = True,
+        staged_binding: str | None = None,
     ) -> dict:
         """Atomic settings change + receipt, not a network operation.
 
@@ -257,9 +329,26 @@ class ProviderSettings:
                 _identifier(optional)
         if action not in ("select", "preference"):
             raise ValueError("Invalid mutation")
+        if type(model_selection_enabled) is not bool:
+            raise ValueError("Invalid model selection state")
+        payload = [action, expected_revision, connection_id, model_id, thinking_id]
+        # Preserve old enabled-operation receipts across schema migration.
+        if not model_selection_enabled:
+            payload.append(False)
+        if staged_binding is not None:
+            _identifier(staged_binding)
+            if (
+                not self.explicit_only
+                or action != "select"
+                or not model_selection_enabled
+                or connection_id is None
+                or verified_connections.get(connection_id) not in ("gemini", "chatgpt")
+            ):
+                raise ValueError("Invalid staged provider selection")
+            payload.extend(("staged", staged_binding))
         digest = hashlib.sha256(
             json.dumps(
-                [action, expected_revision, connection_id, model_id, thinking_id],
+                payload,
                 separators=(",", ":"),
             ).encode()
         ).hexdigest()
@@ -284,7 +373,12 @@ class ProviderSettings:
                 current = self._selection(db, owner)
                 if current.revision == "0" or current.revision != expected_revision:
                     error = "stale_revision"
-                elif model_id is not None or thinking_id is not None:
+                elif (
+                    model_id is not None
+                    or thinking_id is not None
+                    or (not model_selection_enabled and connection_id is not None)
+                    or (self.explicit_only and model_selection_enabled and connection_id is None)
+                ):
                     error = "invalid_selection"
                 elif connection_id is not None and verified_connections.get(connection_id) not in (
                     "chatgpt",
@@ -292,18 +386,27 @@ class ProviderSettings:
                     "chatgpt_sponsored",
                 ):
                     error = "connection_unavailable"
+                elif not model_selection_enabled:
+                    db.execute(
+                        "UPDATE provider_selection SET revision=revision+1,"
+                        "model_selection_enabled=0 WHERE owner=?",
+                        (owner,),
+                    )
+                    revision = self._selection(db, owner).revision
                 else:
                     last = dict(current.last_selected)
                     if connection_id is not None:
                         last[verified_connections[connection_id]] = connection_id
                     db.execute(
                         "UPDATE provider_selection SET revision=revision+1,requested=?,"
-                        "unresolved_legacy=NULL,last_selected=? WHERE owner=?",
+                        "unresolved_legacy=NULL,last_selected=?,model_selection_enabled=1 WHERE owner=?",
                         (connection_id, json.dumps(last, sort_keys=True), owner),
                     )
                     revision = self._selection(db, owner).revision
             elif (
-                connection_id is None
+                not model_selection_enabled
+                or not self._selection(db, owner).model_selection_enabled
+                or connection_id is None
                 or model_id is None
                 or thinking_id is None
                 or connection_id not in verified_connections
@@ -340,10 +443,18 @@ class ProviderSettings:
                     )
                     revision = self._preference(db, owner, connection_id).revision
             status = "rejected" if error is not None else "applied"
+            staged_connection = connection_id if staged_binding is not None else None
+            row = (
+                session_generation,
+                digest,
+                status,
+                revision,
+                error,
+                staged_binding,
+                staged_connection,
+            )
             db.execute(
-                "INSERT INTO provider_mutations VALUES (?,?,?,?,?,?,?)",
-                (owner, operation_id, session_generation, digest, status, revision, error),
+                "INSERT INTO provider_mutations VALUES (?,?,?,?,?,?,?,?,?)",
+                (owner, operation_id, *row),
             )
-            return self._public_receipt(
-                operation_id, (session_generation, digest, status, revision, error)
-            )
+            return self._public_receipt(operation_id, row)

@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from sigma import cloud_auth
+from sigma import cloud_auth, cloud_workspaces
 from sigma import gemini_connection as gemini
+from sigma.projects import ProjectError
 
 router = APIRouter(tags=["gemini"])
 _PREFIX = "/api/ai/gemini"
@@ -26,10 +27,17 @@ class Pending(BaseModel):
     pending_id: str = Field(min_length=20, max_length=128)
 
 
-class Selection(Pending):
-    operation_id: str = Field(pattern="^" + gemini._OPERATION_ID.pattern.removesuffix(r"\Z") + "$")
+class ProjectVerification(Pending):
     project_id: str = Field(max_length=30)
     location: str = Field(max_length=64)
+
+
+class Selection(ProjectVerification):
+    operation_id: str = Field(pattern="^" + gemini._OPERATION_ID.pattern.removesuffix(r"\Z") + "$")
+
+
+class TransactionalSelection(Selection):
+    expected_revision: str = Field(min_length=1, max_length=128)
 
 
 class Connection(BaseModel):
@@ -158,8 +166,84 @@ async def projects(request: Request, body: Pending):
         return await service.projects(body.pending_id, _browser(request))
 
 
+@router.post(_PREFIX + "/verify")
+async def verify(request: Request, response: Response, body: ProjectVerification):
+    response.headers["Cache-Control"] = "no-store"
+    async with _service(request) as service:
+        validation = await service.verify_pending_project(
+            body.pending_id, _browser(request), body.project_id, body.location
+        )
+    return {"project_id": body.project_id, "location": body.location, "validation": validation}
+
+
+def _explicit_registration(request: Request):
+    from sigma.provider_registration import ProviderRegistration
+
+    registration = getattr(request.app.state, "provider_registration", None)
+    if (
+        cloud_auth.config().local
+        and getattr(request.app.state, "provider_registration_enabled", False) is True
+        and isinstance(registration, ProviderRegistration)
+        and registration.store.explicit_only
+    ):
+        return registration
+    return None
+
+
+@router.post(_PREFIX + "/commit-selection")
+async def commit_selection(request: Request, response: Response, body: TransactionalSelection):
+    from sigma.provider_inventory import _live_policy
+    from sigma.provider_lifecycle import BrowserAuthority, role_fence
+
+    response.headers["Cache-Control"] = "no-store"
+    registration = _explicit_registration(request)
+    if registration is None:
+        raise HTTPException(503, "Transactional provider selection is unavailable.")
+    async with _service(request) as service:
+        binding = _browser(request)
+        try:
+            authority = BrowserAuthority.verify(binding)
+        except ProjectError:
+            raise HTTPException(401, "Verified provider session required.") from None
+
+        @contextmanager
+        def fence():
+            try:
+                with role_fence(authority) as live:
+                    workspace = cloud_workspaces.current()
+                    if (
+                        workspace is None
+                        or workspace.guest
+                        or workspace.verified_subject != authority.owner
+                        or workspace.email != live.principal.email
+                        or _live_policy(live)[1]
+                    ):
+                        raise ProjectError("Provider selection is not authorized.")
+                    yield
+            except ProjectError:
+                raise gemini._fail(
+                    "access_denied", "Provider selection is not authorized."
+                ) from None
+
+        receipt = await service.confirm_selected(
+            body.pending_id,
+            binding,
+            body.project_id,
+            body.location,
+            operation_id=body.operation_id,
+            expected_revision=body.expected_revision,
+            commit_fence=fence,
+            selection_store=registration.store,
+        )
+    if receipt.get("error_code") == "stale_revision":
+        response.status_code = 409
+    return receipt
+
+
 @router.post(_PREFIX + "/confirm")
 async def confirm(request: Request, body: Selection):
+    if _explicit_registration(request) is not None:
+        raise HTTPException(409, "Use the transactional provider selection action.")
     async with _service(request) as service:
         return await service.confirm(
             body.pending_id,
