@@ -183,6 +183,9 @@ class Attempt:
     verifier: str = field(default_factory=lambda: secrets.token_urlsafe(48))
     account_id: str | None = None
     sponsor: bool = False
+    staged_generation: str | None = None
+    staged_baseline: str | None = None
+    staged_record: dict | None = field(default=None, repr=False)
     hosted: bool = False
     store_directory: Path | None = None
     owner_subject: str | None = None
@@ -226,9 +229,10 @@ def _owned_attempt(identifier: str) -> Attempt:
 
 
 def _cancel_attempt(attempt: Attempt) -> None:
-    if attempt.status != "connecting":
+    if attempt.status not in {"connecting", "account_selection"}:
         return
-    if attempt.task:
+    attempt.staged_record = None
+    if attempt.task and not attempt.task.done():
         attempt.task.cancel()
     finish(
         attempt,
@@ -239,6 +243,8 @@ def _cancel_attempt(attempt: Attempt) -> None:
 
 def finish(attempt: Attempt, status: str, message: str) -> None:
     attempt.status, attempt.message = status, message
+    if status != "account_selection":
+        attempt.staged_record = None
     if attempt.sponsor:
         record("sponsor_oauth", status)
     _urls.pop(attempt.id, None)
@@ -256,7 +262,12 @@ async def begin(
     retry_attempt_id: str | None = None,
     *,
     sponsor: bool = False,
+    staged_generation: str | None = None,
 ) -> dict:
+    if staged_generation is not None and (
+        sponsor or account_id is not None or retry_attempt_id is not None
+    ):
+        raise ProjectError("Staged Personal authorization requires a new grant.")
     for key, attempt in list(_attempts.items()):
         if time.monotonic() > attempt.expires + 60:
             _attempts.pop(key)
@@ -271,6 +282,7 @@ async def begin(
         attempt = Attempt(
             account_id=account_id,
             sponsor=sponsor,
+            staged_generation=staged_generation,
             hosted=cloud_workspaces.enabled(),
             store_directory=_attempt_store_directory(sponsor),
             owner_subject=_owner_subject(),
@@ -303,6 +315,10 @@ async def begin(
             if previous:
                 attempt.client_id = previous["client_id"]
             host = state["ext_agent_host_id"]
+            if staged_generation is not None:
+                from sigma.personal_staged_auth import state_digest
+
+                attempt.staged_baseline = state_digest(state)
         attempt.server = await asyncio.start_server(
             lambda reader, writer: callback(attempt, reader, writer), "127.0.0.1", 0, limit=8192
         )
@@ -376,7 +392,7 @@ _urls: dict[str, str] = {}
 
 def attempt_status(identifier: str) -> dict:
     attempt = _owned_attempt(identifier)
-    if attempt.status == "connecting" and time.monotonic() > attempt.expires:
+    if attempt.status in {"connecting", "account_selection"} and time.monotonic() > attempt.expires:
         _cancel_attempt(attempt)
     return {
         "id": attempt.id,
@@ -471,6 +487,10 @@ async def callback(
                     previous = (
                         state["accounts"].get(attempt.account_id) if attempt.account_id else None
                     )
+                    if attempt.staged_generation is not None and any(
+                        account["client_id"] == client_id for account in state["accounts"].values()
+                    ):
+                        raise ValueError("Staged authorization requires an independent grant")
                     result, raw = await http(
                         "POST",
                         EXPECTED_ENDPOINTS["token_endpoint"],
@@ -521,10 +541,20 @@ async def callback(
                     identifier = attempt.account_id or (
                         existing[0] if existing else secrets.token_urlsafe(18)
                     )
-                    state["accounts"][identifier] = record
-                    state["active"], state["mode"] = identifier, "chatgpt"
+                    if attempt.staged_generation is not None:
+                        if record["plan_authorized"]:
+                            attempt.staged_record = record
+                    else:
+                        state["accounts"][identifier] = record
+                        state["active"], state["mode"] = identifier, "chatgpt"
                 permitted = PLAN_SCOPES.issubset(record["scopes"])
-                if (
+                if attempt.staged_generation is not None:
+                    finish(
+                        attempt,
+                        "account_selection" if permitted else "plan_not_permitted",
+                        "ChatGPT account authorized for selection." if permitted else "ChatGPT plan permission was not granted.",
+                    )
+                elif (
                     permitted
                     and not attempt.sponsor
                     and not attempt.hosted
@@ -533,13 +563,14 @@ async def callback(
                     from sigma import cloud_auth
 
                     cloud_auth.record_personal_authorization(attempt.owner_subject)
-                finish(
-                    attempt,
-                    "connected" if permitted else "plan_not_permitted",
-                    "ChatGPT connected. Return to SIGMA."
-                    if permitted
-                    else "Signed in; ChatGPT plan permission was not granted. Enable plan use or choose another billing mode.",
-                )
+                if attempt.staged_generation is None:
+                    finish(
+                        attempt,
+                        "connected" if permitted else "plan_not_permitted",
+                        "ChatGPT connected. Return to SIGMA."
+                        if permitted
+                        else "Signed in; ChatGPT plan permission was not granted. Enable plan use or choose another billing mode.",
+                    )
     except asyncio.CancelledError:
         if accepted:
             finish(attempt, "cancelled", "Sign-in cancelled; no new account was activated.")
