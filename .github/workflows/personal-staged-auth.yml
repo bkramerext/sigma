@@ -1,0 +1,48 @@
+name: Personal staged authorization offline verification
+
+on:
+  pull_request:
+    paths:
+      - 'src/sigma/chatgpt_auth.py'
+      - 'src/sigma/ai_store.py'
+      - 'src/sigma/personal_staged_auth.py'
+      - 'src/sigma/personal_staged_router.py'
+      - 'src/sigma/provider_settings.py'
+      - 'src/sigma/provider_lifecycle.py'
+      - 'src/sigma/cloud_personal.py'
+      - 'src/sigma/cloud_auth.py'
+      - 'src/sigma/api.py'
+      - 'tests/test_personal_staged_auth_1496.py'
+      - 'tests/test_provider_sponsored_route_1340.py'
+      - 'tests/siwc_fixture.py'
+      - '.github/workflows/personal-staged-auth.yml'
+      - 'pyproject.toml'
+      - 'uv.lock'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Run synthetic authorization and recovery with network disabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+            PATH="$PATH" HOME="$HOME" CI=true \
+            "$PWD/.venv/bin/python" tests/test_personal_staged_auth_1496.py

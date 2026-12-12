@@ -268,8 +268,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       if (isPersonal) {
         const candidate = new URL(result.authorization_url, window.location.origin);
         if (candidate.origin === window.location.origin && !candidate.username && !candidate.password && !candidate.search && !candidate.hash
-          && (candidate.pathname === '/api/ai/auth/open/' + encodeURIComponent(result.attempt_id)
-            || candidate.pathname === '/api/ai/personal/stage/open/' + encodeURIComponent(result.attempt_id))) {
+          && candidate.pathname === '/api/ai/personal/stage/open/' + encodeURIComponent(result.attempt_id)) {
           url = windowAuthUrl(candidate.pathname);
         }
       } else url = safeChooserUrl(result.authorization_url);
