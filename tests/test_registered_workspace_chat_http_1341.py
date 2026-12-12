@@ -68,6 +68,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                 "workspace-fixture-grant",
                 "successful_generation",
             )
+
             def source_for(observation):
                 signature = hmac.new(key, observation.canonical(), hashlib.sha256).hexdigest()
                 return VerifiedVertexGrantSource(
