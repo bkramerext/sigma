@@ -103,6 +103,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
         }
         guidance = "Check the recurrence against base cases and counterexamples."
         sends = []
+        transport_failures = []
         roles = {}
         reached_second_pair = asyncio.Event()
         original = registration.research_resolver
@@ -174,9 +175,8 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         self.assertIn(guidance, input_text)
                         cycle = json.loads(input_text)["cycle"]
                         self.assertEqual(cycle, identity.cycle)
-                        result = (
-                            investigation(cycle) if role == "investigator" else skeptic(cycle)
-                        )
+                        result = investigation(cycle) if role == "investigator" else skeptic(cycle)
+                        result["context_requests"] = []
                     elif role == "supervisor":
                         self.assertIn(
                             investigation(identity.cycle)["claim"], request.content.decode()
@@ -223,7 +223,14 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     },
                 )
 
-            kwargs["transport"] = httpx2.MockTransport(handler)
+            async def checked_handler(request):
+                try:
+                    return await handler(request)
+                except Exception as exc:
+                    transport_failures.append(f"{type(exc).__name__}: {exc}")
+                    raise
+
+            kwargs["transport"] = httpx2.MockTransport(checked_handler)
             identity = roles.get(binding.attempt_id)
             if identity is not None and identity.role == "supervisor":
                 return await dispatch_vertex(binding, **kwargs)
@@ -268,9 +275,8 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(identity.role, ("investigator", "skeptic"))
                     self.assertIn(guidance, body["input"])
                     self.assertEqual(json.loads(body["input"])["cycle"], 2)
-                    result = (
-                        investigation(2) if identity.role == "investigator" else skeptic(2)
-                    )
+                    result = investigation(2) if identity.role == "investigator" else skeptic(2)
+                    result["context_requests"] = []
                 sends.append((binding.attempt_id, "research_" + identity.role, wire))
                 return httpx.Response(
                     200,
@@ -291,7 +297,16 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     },
                 )
 
-            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+            async def checked_handler(request):
+                try:
+                    return await handler(request)
+                except Exception as exc:
+                    transport_failures.append(f"{type(exc).__name__}: {exc}")
+                    raise
+
+            return await dispatch_openai(
+                prepared, **kwargs, transport=httpx.MockTransport(checked_handler)
+            )
 
         def cap(run_id):
             with cloud_research._transaction() as db:
@@ -313,9 +328,26 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     )
                 ]
 
+        def read(run_id):
+            principal = cloud_auth.resolve_session(fixture.raw)
+            assert principal is not None
+            token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+            try:
+                return rs._read(path, run_id)
+            finally:
+                cloud_auth._CURRENT_PRINCIPAL.reset(token)
+
+        profile = {
+            "SIGMA_REFERENCE_COMPILATION_ENABLED": "true",
+            "SIGMA_RESEARCH_ITERATION_CONTRACT": "paired-v1",
+            "SIGMA_RESEARCH_ITERATION_POLICY": "legacy-v1",
+            "SIGMA_RESEARCH_SCHEDULE_POLICY": "legacy-v1",
+            "SIGMA_RESEARCH_CONTEXT_POLICY": "targeted-v1",
+            "SIGMA_OBLIGATION_MODEL_CURATION": "false",
+        }
         task = None
         with (
-            patch.dict(os.environ, {"SIGMA_REFERENCE_COMPILATION_ENABLED": "true"}),
+            patch.dict(os.environ, profile),
             patch.object(cloud_auth, "current_principal", fixture.real_principal),
             patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
             patch.object(api, "_PROVIDER_RELEASE_READY", True),
@@ -381,7 +413,19 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         await asyncio.wait(
                             {task, waiter}, timeout=30, return_when=asyncio.FIRST_COMPLETED
                         )
-                        self.assertTrue(reached_second_pair.is_set(), (sends, ledger()))
+                        state = read(run_id)
+                        self.assertTrue(
+                            reached_second_pair.is_set(),
+                            (
+                                state.get("status"),
+                                state.get("message"),
+                                [(row.get("role"), row.get("status")) for row in state["steps"]],
+                                ledger(),
+                                sends,
+                                transport_failures,
+                            ),
+                        )
+                        self.assertFalse(transport_failures)
                     finally:
                         waiter.cancel()
                         await asyncio.gather(waiter, return_exceptions=True)
@@ -449,6 +493,7 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                     task = rs._tasks[run_id]
                     await asyncio.wait_for(task, timeout=30)
                     after = ledger()
+                    self.assertFalse(transport_failures)
                     self.assertEqual(cap(run_id), original_cap)
                     self.assertEqual(after[: len(before)], before)
                     self.assertEqual(
@@ -483,7 +528,13 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(observation["model"], "gemini-3.5-flash")
                     finally:
                         cloud_auth._CURRENT_PRINCIPAL.reset(token)
-                    replay = await client.post(endpoint + "/start", json=payload)
+                    denied = await client.post(endpoint + "/start", json=payload)
+                    self.assertEqual(denied.status_code, 400, denied.text)
+                    self.assertEqual(ledger(), after)
+                    self.assertEqual(cap(run_id), original_cap)
+                    replay = await client.post(
+                        endpoint + "/start", json={**payload, "expected_binding": sponsored}
+                    )
                     self.assertEqual(replay.status_code, 200, replay.text)
                     self.assertEqual(replay.json()["id"], run_id)
                     self.assertEqual(ledger(), after)
