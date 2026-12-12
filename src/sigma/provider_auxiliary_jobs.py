@@ -224,6 +224,7 @@ def start_auxiliary(
         "preview",
         "agentic",
         "research_qa",
+        "text_conversion",
     ) or not all((project_id, locator, operation_id, reservation_owner)):
         raise projects.ProjectError("Auxiliary execution identity unavailable.")
     if (

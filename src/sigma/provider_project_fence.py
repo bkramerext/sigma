@@ -29,7 +29,15 @@ from sigma.provider_lifecycle import BrowserAuthority
 @dataclass(frozen=True)
 class ExecutionIdentity:
     kind: Literal[
-        "session", "paper", "proposal", "score", "eli5", "preview", "agentic", "research_qa"
+        "session",
+        "paper",
+        "proposal",
+        "score",
+        "eli5",
+        "preview",
+        "agentic",
+        "research_qa",
+        "text_conversion",
     ]
     run_id: str
     published_score: paper_inference.PaperAutomaticScoreIdentity | None = None
@@ -85,6 +93,7 @@ def project_admission_fence(
             "preview",
             "agentic",
             "research_qa",
+            "text_conversion",
         )
         or not execution.run_id
         or not expected_locator
@@ -171,6 +180,7 @@ def project_admission_fence(
                         "preview",
                         "agentic",
                         "research_qa",
+                        "text_conversion",
                     ):
                         raise projects.ProjectError("Project execution lease is occupied.")
                     if (

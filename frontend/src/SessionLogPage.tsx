@@ -1,3 +1,4 @@
+import { conversionRequestId } from './text-conversion-request';
 import { getHoverText } from './sessionHoverText';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import './style.css';
@@ -207,6 +208,7 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
               headers: { 'Content-Type': 'application/json', 'X-Sigma-Error-Handled': 'true' },
               body: JSON.stringify({
                 path, scope: 'session-transcript', session_id: sessionId,
+                request_id: conversionRequestId([path, projectId, 'session-transcript', sessionId, entry.sequence, 'markdown', entry.conversionDigest, settings.binding, settings.model, settings.reasoning_effort]),
                 field_path: `event.${entry.sequence}`, target: 'markdown',
                 expected_digest: entry.conversionDigest,
                 expected_project_id: projectId, expected_binding: settings.binding,

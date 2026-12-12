@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import httpx
 import httpx2
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from research_sessions_part1 import investigation, provider_response, skeptic
 from test_registered_gemini_paper_http_1341 import make_gemini_fixture
 
@@ -27,6 +27,7 @@ from sigma import (
     login_sessions,
     project_transfer,
     projects,
+    provider_router,
     research_role_ingress,
     research_sessions,
 )
@@ -36,6 +37,7 @@ from sigma.inference_vertex import dispatch_vertex, dispatch_vertex_raw
 from sigma.provider_accounting import maximum_liability
 from sigma.provider_admission import _read_tariff, _units, historical_binding
 from sigma.provider_inventory import opaque_connection_id
+from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_registration import ExecutionBudget
 from sigma.provider_settlement_proof import read_research_settlement
 from sigma.research_adaptive_iteration_records import _committed_pairs
@@ -677,12 +679,53 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         )
                         original_sends = list(sends)
                         original_ledger = ledger_snapshot()
-                        with patch.object(
-                            cloud_workspaces,
-                            "workspace_for_subject",
-                            side_effect=lambda subject: (
-                                recipient_workspace if subject == recipient_subject else workspace
+                        original_verified = provider_router._verified
+
+                        def verified(request: Request):
+                            # Diagnose the actual session fence without exposing cookie material
+                            # or replacing authentication with an asserted identity.
+                            raw = cloud_auth._raw_session(request, cloud_auth.config())
+                            resolved = cloud_auth.resolve_session(raw)
+                            current = cloud_auth.current_principal()
+                            bound = cloud_workspaces.current()
+                            self.assertEqual(
+                                {
+                                    "cookie": raw == recipient_cookie,
+                                    "resolved": resolved == recipient_principal,
+                                    "generation": bool(
+                                        cloud_auth.verified_provider_session_generation(raw)
+                                    ),
+                                    "current": current == recipient_principal,
+                                    "role": (
+                                        cloud_auth.account_role(resolved) == "member"
+                                        if resolved is not None
+                                        else False
+                                    ),
+                                    "workspace": bound == recipient_workspace,
+                                },
+                                dict.fromkeys(
+                                    (
+                                        "cookie", "resolved", "generation", "current", "role", "workspace"
+                                    ),
+                                    True,
+                                ),
+                            )
+                            session = original_verified(request)
+                            self.assertEqual(session.owner, recipient_subject)
+                            self.assertEqual(
+                                BrowserAuthority.verify(raw).generation, session.generation
+                            )
+                            return session
+
+                        with (
+                            patch.object(
+                                cloud_workspaces,
+                                "workspace_for_subject",
+                                side_effect=lambda subject: (
+                                    recipient_workspace if subject == recipient_subject else workspace
+                                ),
                             ),
+                            patch.object(provider_router, "_verified", side_effect=verified),
                         ):
                             async with httpx.AsyncClient(
                                 transport=httpx.ASGITransport(app=application),
@@ -690,6 +733,8 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 cookies={"sigma_session": recipient_cookie},
                                 headers={"Origin": "http://localhost:9999"},
                             ) as other:
+                                inventory = await other.get("/api/ai/providers")
+                                self.assertEqual(inventory.status_code, 200, inventory.text)
                                 denied = await other.get(
                                     "/api/projects/export", params={"path": path}
                                 )
