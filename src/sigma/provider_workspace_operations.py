@@ -12,8 +12,8 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
@@ -105,6 +105,9 @@ class WorkspaceJob:
     marker: str
     key: str
     budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None]
+    resource_fence: Callable[[], AbstractContextManager[None]] = field(
+        default=nullcontext, repr=False, compare=False
+    )
 
 
 def _schema(db):
@@ -191,6 +194,7 @@ def start_workspace(
     operation: WorkspaceOperation,
     selected: SelectedProvider,
     budget: ExecutionBudget,
+    *, resource_fence: Callable[[], AbstractContextManager[None]] = nullcontext,
 ) -> WorkspaceJob | dict[str, Any]:
     workspace = verified_workspace(browser)
     if workspace.workspace_id != operation.workspace_id or selected.scope.owner != browser.owner:
@@ -208,7 +212,7 @@ def start_workspace(
         raise ProjectError("Workspace one-call funding budget unavailable.")
     marker = _marker(operation, browser, selected)
     key = semantic_digest((operation.scope_key, operation.operation_id))
-    job = WorkspaceJob(operation, browser.owner, uuid4().hex, uuid4().hex, marker, key, values)
+    job = WorkspaceJob(operation, browser.owner, uuid4().hex, uuid4().hex, marker, key, values, resource_fence)
     funding = "google_project" if selected.kind == "gemini" else "sponsored"
     with role_fence(browser) as live:
         locked_job_quota(live, browser.owner, funding)
@@ -264,9 +268,10 @@ def workspace_fence(browser: BrowserAuthority, job: WorkspaceJob) -> Iterator[No
     if verified_workspace(browser).workspace_id != job.operation.workspace_id or browser.owner != job.owner:
         raise ProjectError("Workspace operation owner changed.")
     # The immutable marker is rechecked inside reserve_intent's transaction.
-    with cloud_research._transaction() as db:
-        _pending(db, job)
-    yield
+    with job.resource_fence():
+        with cloud_research._transaction() as db:
+            _pending(db, job)
+        yield
 
 
 def check_workspace_claim(db, policy: AdmissionPolicy, binding: InferenceBinding) -> None:
@@ -396,7 +401,7 @@ def complete_workspace(
 ) -> dict[str, Any]:
     if verified_workspace(browser).workspace_id != job.operation.workspace_id or browser.owner != job.owner:
         raise ProjectError("Workspace operation owner changed.")
-    with role_fence(browser):
+    with job.resource_fence(), role_fence(browser):
         with cloud_research._transaction() as db:
             saved = _pending(db, job)
             _settlement(db, saved, job.operation, job.owner, observation)

@@ -5265,6 +5265,16 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
                     if semantic_digest(await load_packet()) != packet_sha:
                         raise ProjectError("Lean analysis source changed before publication.")
 
+                from contextlib import nullcontext
+
+                def resource_fence():
+                    if body.dossier_id:
+                        assert dossier_scope is not None
+                        return lean_explorer_dossiers.registered_scope_fence(
+                            body.dossier_id, dossier_scope
+                        )
+                    return nullcontext()
+
                 def publish(explanation: str) -> dict[str, Any]:
                     entry = None
                     if body.dossier_id:
@@ -5284,7 +5294,7 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
                         semantic_input={"request": body.model_dump(), "packet_sha256": packet_sha},
                         speaker="ai_1", messages=[{"speaker": "human", "text": body.objective}],
                         repeated_text=packet, instructions_override=lean_explorer.ANALYSIS_INSTRUCTIONS,
-                        before_publish=verify_source, publish=publish,
+                        before_publish=verify_source, resource_fence=resource_fence, publish=publish,
                     )
                 )
                 try:

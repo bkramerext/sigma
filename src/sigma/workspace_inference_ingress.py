@@ -7,6 +7,7 @@ connection expectation and operation UUID identify intent, never funding.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any, cast
 
 from fastapi import HTTPException, Request
@@ -81,6 +82,7 @@ async def execute(
     supervisor_latched: bool = False,
     instructions_override: str | None = None,
     before_publish: Callable[[], Awaitable[None]] | None = None,
+    resource_fence: Callable[[], AbstractContextManager[None]] = nullcontext,
     publish: Callable[[str], dict[str, Any]],
 ) -> dict[str, Any]:
     workspace = verified_workspace(browser)
@@ -99,7 +101,9 @@ async def execute(
         raise HTTPException(503, "Registered workspace funding is unavailable.")
     if await registration.workspace_selection(browser) != selected:
         raise ProjectError("Workspace provider selection changed before admission.")
-    reserved = start_workspace(browser, operation, selected, budget)
+    if before_publish is not None:
+        await before_publish()
+    reserved = start_workspace(browser, operation, selected, budget, resource_fence=resource_fence)
     if isinstance(reserved, dict):
         return reserved
     try:
