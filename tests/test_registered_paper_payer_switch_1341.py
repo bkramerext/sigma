@@ -101,6 +101,7 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
                             "c.amount_usd,c.maximum_liability_usd,c.status AS call_status "
                             "FROM provider_attempts_v1 p "
                             "JOIN admitted_auxiliary_jobs_v1 a ON a.job_id=p.job_id "
+                            "AND a.workspace_id=p.workspace_id "
                             "JOIN provider_binding_evidence_v1 b ON b.attempt_id=p.attempt_id "
                             "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
                             "AND r.digest=p.receipt_digest "
@@ -111,6 +112,7 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
                     }
 
             def assert_cap(job):
+                assert budget.cost_limit is not None
                 with cloud_research._transaction() as db:
                     expected = (
                         budget.cost_scope,
@@ -490,6 +492,34 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(row["call_status"], "usage_estimated")
                         self.assertGreater(row["charged_units"], 0)
                         self.assertEqual(row["amount_usd"] > 0, funding == "sponsored")
+                    stored = owner_read(papers._read_one, path, paper_id)
+                    provenance = [
+                        original_attempt,
+                        stored["score"]["provider_attempt"],
+                        *stored["generation"]["proofreading_completed_attempts"].values(),
+                        *(attempt for items in accepted.values() for attempt in items.values()),
+                    ]
+                    self.assertEqual(
+                        {attempt["attempt_id"] for attempt in provenance}, set(final)
+                    )
+                    for attempt in provenance:
+                        row = final[attempt["attempt_id"]]
+                        binding = json.loads(row["binding_json"])
+                        self.assertEqual(attempt["provider"], binding["family"])
+                        self.assertEqual(attempt["model"], binding["model"])
+                        self.assertEqual(attempt["effort"], binding["effort"])
+                        self.assertEqual(attempt["funding"], binding["funding"])
+                        self.assertEqual(attempt["connection_id"], binding["connection_id"])
+                        self.assertEqual(
+                            attempt["usage"],
+                            {
+                                "input_tokens": row["input_tokens"],
+                                "output_tokens": row["output_tokens"],
+                                "cached_input_tokens": row["cached_input_tokens"],
+                                "reasoning_output_tokens": row["reasoning_output_tokens"],
+                                "invalid": bool(row["invalid"]),
+                            },
+                        )
                     self.assertEqual(policy_calls, [("paper", run_id)] * 3)
                     decoded = project_transfer.decode_bundle(
                         json.loads(owner_read(project_transfer.export_project, path))
