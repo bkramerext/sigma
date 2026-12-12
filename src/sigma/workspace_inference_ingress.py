@@ -1,0 +1,116 @@
+"""Registered standalone HTTP generation orchestration.
+
+Only the server supplies the budget and native route. Browser models,
+connection expectation and operation UUID identify intent, never funding.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from typing import Any, cast
+
+from fastapi import HTTPException, Request
+
+from sigma import chat
+from sigma.projects import ProjectError
+from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_registration import ExecutionBudget, ProviderRegistration
+from sigma.provider_router import SelectedProvider
+from sigma.provider_workspace_operations import (
+    WorkspaceKind,
+    WorkspaceOperation,
+    complete_workspace,
+    finish_workspace,
+    replay_workspace,
+    semantic_digest,
+    start_workspace,
+    verified_workspace,
+)
+
+
+async def configuration(registration: ProviderRegistration, browser: BrowserAuthority) -> dict[str, Any]:
+    try:
+        selected = await registration.workspace_selection(browser)
+    except ProjectError as exc:
+        return {
+            "registered": True, "available": False, "message": str(exc), "models": [],
+            "binding": "", "model": "", "reasoning_effort": "", "max_messages": chat.MAX_MESSAGES,
+            "mode": "", "status": "unavailable",
+        }
+    return {
+        "registered": True,
+        "available": True,
+        "mode": "gemini" if selected.kind == "gemini" else "api_key",
+        "status": "connected",
+        "message": "Selected provider is eligible; execution requires a server funding grant.",
+        "binding": selected.connection_id,
+        "model": selected.model,
+        "models": [{"id": selected.model, "label": selected.model, "efforts": [selected.effort],
+                    "relative_cost": None}],
+        "reasoning_effort": selected.effort,
+        "max_messages": chat.MAX_MESSAGES,
+    }
+
+
+async def selection(
+    registration: ProviderRegistration, browser: BrowserAuthority,
+    expected_binding: str | None, operation_id: str | None, model: str, effort: str,
+) -> SelectedProvider:
+    if operation_id is None or expected_binding is None:
+        raise ProjectError("Registered workspace generation requires operation and connection identity.")
+    selected = await registration.workspace_selection(browser)
+    if (selected.connection_id, selected.model, selected.effort) != (expected_binding, model, effort):
+        raise ProjectError("Workspace provider selection changed.")
+    return selected
+
+
+async def execute(
+    request: Request,
+    registration: ProviderRegistration,
+    browser: BrowserAuthority,
+    selected: SelectedProvider,
+    *,
+    kind: WorkspaceKind,
+    operation_id: str,
+    resource_id: str,
+    semantic_input: dict[str, Any],
+    speaker: chat.Speaker,
+    messages: list[dict[str, Any]],
+    research_objective: str = "",
+    repeated_text: str = "",
+    supervisor_latched: bool = False,
+    instructions_override: str | None = None,
+    before_publish: Callable[[], Awaitable[None]] | None = None,
+    publish: Callable[[str], dict[str, Any]],
+) -> dict[str, Any]:
+    workspace = verified_workspace(browser)
+    operation = WorkspaceOperation(
+        workspace.workspace_id, kind, operation_id, resource_id, semantic_digest(semantic_input)
+    )
+    previous = replay_workspace(browser, operation, selected)
+    if previous is not None:
+        return previous
+    policy = getattr(request.app.state, "registered_workspace_budget_policy", None)
+    if not callable(policy):
+        raise HTTPException(503, "Registered workspace funding is unavailable.")
+    trusted = cast("Callable[[BrowserAuthority, WorkspaceOperation], Awaitable[ExecutionBudget]]", policy)
+    budget = await trusted(browser, operation)
+    if not isinstance(budget, ExecutionBudget):
+        raise HTTPException(503, "Registered workspace funding is unavailable.")
+    if await registration.workspace_selection(browser) != selected:
+        raise ProjectError("Workspace provider selection changed before admission.")
+    reserved = start_workspace(browser, operation, selected, budget)
+    if isinstance(reserved, dict):
+        return reserved
+    try:
+        route = await registration.workspace_route(browser, reserved, budget)
+        result = await chat.respond_workspace(
+            route, operation.operation_id, speaker=speaker, messages=messages,
+            research_objective=research_objective, repeated_text=repeated_text,
+            supervisor_latched=supervisor_latched, instructions_override=instructions_override,
+        )
+        if before_publish is not None:
+            await before_publish()
+        return complete_workspace(browser, reserved, lambda: publish(result.text), result.observation)
+    finally:
+        finish_workspace(reserved)

@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from decimal import Decimal
@@ -147,6 +147,40 @@ def _marker(operation, browser, selected):
     return _encode({"operation": asdict(operation), "owner": browser.owner, "selection": _selection(selected)})
 
 
+def require_selection(job: WorkspaceJob, selected: SelectedProvider) -> None:
+    if json.loads(job.marker)["selection"] != _selection(selected):
+        raise ProjectError("Workspace operation selection changed.")
+
+
+def _replay(db, previous, marker, operation, owner):
+    if previous["owner"] != owner or previous["marker"] != marker:
+        raise ProjectError("Workspace operation identifier belongs to a different request.")
+    if previous["result"] is None:
+        raise ProjectError("Workspace operation may already have reached the provider.")
+    result = json.loads(previous["result"])
+    if not isinstance(result, dict) or semantic_digest(result) != previous["result_sha"]:
+        raise ProjectError("Workspace operation result changed.")
+    _settlement(db, previous, operation, owner)
+    return result
+
+
+def replay_workspace(
+    browser: BrowserAuthority, operation: WorkspaceOperation, selected: SelectedProvider
+) -> dict[str, Any] | None:
+    if verified_workspace(browser).workspace_id != operation.workspace_id:
+        raise ProjectError("Workspace operation authority changed.")
+    with role_fence(browser):
+        with cloud_research._transaction() as db:
+            _schema(db)
+            previous = db.execute(
+                "SELECT * FROM admitted_workspace_operations_v1 WHERE workspace_id=? AND operation_id=?",
+                (operation.workspace_id, operation.operation_id),
+            ).fetchone()
+            if previous is None:
+                return None
+            return _replay(db, previous, _marker(operation, browser, selected), operation, browser.owner)
+
+
 def _cap(budget):
     calls, tokens, scope, cost = budget
     return calls, tokens, scope, _units(cost) if cost is not None else None
@@ -185,15 +219,14 @@ def start_workspace(
                 (operation.workspace_id, operation.operation_id),
             ).fetchone()
             if previous is not None:
-                if previous["owner"] != browser.owner or previous["marker"] != marker:
-                    raise ProjectError("Workspace operation identifier belongs to a different request.")
-                if previous["result"] is None:
-                    raise ProjectError("Workspace operation may already have reached the provider.")
-                if semantic_digest(json.loads(previous["result"])) != previous["result_sha"]:
-                    raise ProjectError("Workspace operation result changed.")
-                result = json.loads(previous["result"])
-                _settlement(db, previous, operation, browser.owner)
-                return result
+                return _replay(db, previous, marker, operation, browser.owner)
+            totals = db.execute(
+                "SELECT COUNT(*),COALESCE(SUM(length(marker)+COALESCE(length(result),0)),0) "
+                "FROM admitted_workspace_operations_v1 WHERE workspace_id=?",
+                (operation.workspace_id,),
+            ).fetchone()
+            if totals[0] >= 10000 or totals[1] >= 128_000_000:
+                raise ProjectError("Workspace operation journal is full.")
             now = cloud_research._now()
             db.execute(
                 "INSERT INTO jobs(session_id,workspace_id,project_id,idempotency_key,status,created_at,"
@@ -327,10 +360,12 @@ def _settlement(db, saved, operation: WorkspaceOperation, owner: str, observatio
     if digest != row["receipt_digest"]:
         raise ProjectError("Workspace settlement receipt digest changed.")
     tariff = _read_tariff(row["tariff"])
+    if tariff is None:
+        raise ProjectError("Workspace settlement tariff unavailable.")
     measured = usage_cost(tariff, input_tokens=incoming, output_tokens=outgoing,
                           cached_input_tokens=cached, reasoning_output_tokens=reasoning)
     if (
-        tariff is None or measured is None or saved["cost_limit_units"] is None
+        measured is None or saved["cost_limit_units"] is None
         or row["charged_units"] != _units(measured)
         or row["held_units"] != _units(maximum_liability(tariff, row["input_bound"], row["output_bound"]))
         or not 0 <= row["charged_units"] <= row["held_units"] <= saved["cost_limit_units"]
@@ -356,17 +391,19 @@ def _settlement(db, saved, operation: WorkspaceOperation, owner: str, observatio
 
 
 def complete_workspace(
-    browser: BrowserAuthority, job: WorkspaceJob, result: dict[str, Any], observation: InferenceObservation
+    browser: BrowserAuthority, job: WorkspaceJob, publish: Callable[[], dict[str, Any]],
+    observation: InferenceObservation,
 ) -> dict[str, Any]:
     if verified_workspace(browser).workspace_id != job.operation.workspace_id or browser.owner != job.owner:
         raise ProjectError("Workspace operation owner changed.")
-    encoded = _encode(result)
-    if len(encoded.encode()) > MAX_RESULT_BYTES:
-        raise ProjectError("Workspace result exceeds its storage bound.")
     with role_fence(browser):
         with cloud_research._transaction() as db:
             saved = _pending(db, job)
             _settlement(db, saved, job.operation, job.owner, observation)
+            result = publish()
+            encoded = _encode(result)
+            if len(encoded.encode()) > MAX_RESULT_BYTES:
+                raise ProjectError("Workspace result exceeds its storage bound.")
             updated = db.execute(
                 "UPDATE admitted_workspace_operations_v1 SET result=?,result_sha=? "
                 "WHERE workspace_id=? AND operation_id=? AND result IS NULL",

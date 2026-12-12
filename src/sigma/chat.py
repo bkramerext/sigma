@@ -353,6 +353,50 @@ async def _respond_admitted_result(
     return AdmittedChatResult(text, observations[0])
 
 
+async def respond_workspace(
+    route: AdmittedChatRoute,
+    operation_id: str,
+    *,
+    speaker: Speaker,
+    messages: list[dict[str, Any]],
+    research_objective: str = "",
+    repeated_text: str = "",
+    supervisor_latched: bool = False,
+    instructions_override: str | None = None,
+) -> AdmittedChatResult:
+    """Standalone workspace call with a verified receipt, not a project Supervisor."""
+    from sigma.provider_workspace_operations import is_workspace_scope
+
+    binding = route.binding
+    if not is_workspace_scope(binding.project) or binding.operation_id != operation_id:
+        raise ProjectError("Workspace chat execution identity changed.")
+    if (
+        not messages
+        or len(messages) > MAX_MESSAGES
+        or any(
+            item.get("speaker") not in {"human", "ai_1", "ai_2", "supervisor"}
+            or not isinstance(item.get("text"), str)
+            or not item["text"].strip()
+            for item in messages
+        )
+        or (instructions_override is not None and (speaker == "supervisor" or not instructions_override.strip()))
+    ):
+        raise ProjectError("Invalid workspace chat context.")
+    payload = build_response_payload(
+        speaker=speaker,
+        messages=messages,
+        model=binding.model,
+        reasoning_effort=binding.effort,
+        mode="api_key",
+        research_objective=research_objective,
+        repeated_text=repeated_text,
+        supervisor_latched=supervisor_latched,
+        instructions_override=instructions_override,
+        output_cap=min(route.limits.output_tokens, MAX_OUTPUT_TOKENS),
+    )
+    return await _respond_admitted_result(route, operation_id, payload)
+
+
 async def _respond_admitted(
     route: AdmittedChatRoute, conversation_id: str, payload: dict[str, Any]
 ) -> str:

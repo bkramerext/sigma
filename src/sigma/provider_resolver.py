@@ -48,6 +48,7 @@ from sigma.provider_vertex_preflight import EntitlementSource, PreparedVertexEvi
 from sigma.provider_workspace_operations import (
     WorkspaceJob,
     is_workspace_scope,
+    require_selection,
     verified_workspace,
     workspace_fence,
     workspace_scope_key,
@@ -261,6 +262,8 @@ class RouteResolver:
             await self.workspace_selection() if workspace_job is not None
             else await self.selection(request.project_id, request.project_path)
         )
+        if workspace_job is not None:
+            require_selection(workspace_job, selection)
         binding = binding_for(self.browser, selection, request)
         saved = self.store.initialize(self.browser.owner)
         if saved.revision != selection.selection_revision:
