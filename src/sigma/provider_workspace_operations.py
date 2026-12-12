@@ -183,7 +183,7 @@ def replay_workspace(
 
 def _cap(budget):
     calls, tokens, scope, cost = budget
-    return calls, tokens, scope, _units(cost) if cost is not None else None
+    return calls, tokens, scope, cloud_research._ceiling_units(cost) if cost is not None else None
 
 
 def start_workspace(
