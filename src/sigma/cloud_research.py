@@ -1195,8 +1195,8 @@ def _reconcile_foreign_job(candidate: sqlite3.Row, project: Path, owner: str) ->
                 has_session = record_path.is_file()
             with _transaction() as db:
                 row = db.execute(
-                    "SELECT workspace_id,project_id,project_relpath,process_epoch,status "
-                    "FROM jobs WHERE session_id=?",
+                    "SELECT workspace_id,project_id,project_relpath,process_epoch,status,"
+                    "idempotency_key,job_kind,session_slot FROM jobs WHERE session_id=?",
                     (candidate["session_id"],),
                 ).fetchone()
                 if (
@@ -1211,6 +1211,25 @@ def _reconcile_foreign_job(candidate: sqlite3.Row, project: Path, owner: str) ->
                     or row["status"] not in {"queued", "running", "stopping"}
                 ):
                     return
+                marker = None
+                if db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='admitted_research_jobs_v1'"
+                ).fetchone():
+                    marker = db.execute(
+                        "SELECT owner,workspace_id,project_id,project_relpath,idempotency_key "
+                        "FROM admitted_research_jobs_v1 WHERE session_id=?",
+                        (candidate["session_id"],),
+                    ).fetchone()
+                if marker is not None and (
+                    not marker["owner"]
+                    or tuple(marker)[1:] != (
+                        owner, row["project_id"], row["project_relpath"], row["idempotency_key"]
+                    )
+                    or row["job_kind"] != "research"
+                    or row["session_slot"] != 1
+                ):
+                    return
                 unsettled = db.execute(
                     "SELECT 1 FROM calls WHERE session_id=? AND status='reserved' LIMIT 1",
                     (candidate["session_id"],),
@@ -1221,7 +1240,9 @@ def _reconcile_foreign_job(candidate: sqlite3.Row, project: Path, owner: str) ->
                     "SELECT 1 FROM calls WHERE session_id=? LIMIT 1",
                     (candidate["session_id"],),
                 ).fetchone()
-                if row["status"] == "queued" and not has_session and not has_call:
+                if (
+                    marker is None and row["status"] == "queued" and not has_session and not has_call
+                ):
                     db.execute(
                         "DELETE FROM jobs WHERE session_id=? AND workspace_id=? "
                         "AND status='queued' AND process_epoch=?",
@@ -1243,6 +1264,17 @@ def _reconcile_foreign_job(candidate: sqlite3.Row, project: Path, owner: str) ->
                     (stamp, candidate["session_id"], owner),
                 )
                 _reconcile_claimed_unknown(db)
+                if marker is not None:
+                    from sigma.provider_research_auxiliary import close_research_auxiliary_for_job
+
+                    close_research_auxiliary_for_job(
+                        db,
+                        candidate["session_id"],
+                        marker["owner"],
+                        owner,
+                        row["project_id"],
+                        row["project_relpath"],
+                    )
 
 
 def reconcile_orphaned_jobs(*, ledger_only_foreign: bool = False) -> list[str]:
@@ -1267,6 +1299,18 @@ def reconcile_orphaned_jobs(*, ledger_only_foreign: bool = False) -> list[str]:
                 "AND status IN ('queued','running','stopping') AND process_epoch<>?",
                 (owner, _PROCESS_EPOCH),
             ).fetchall()
+            registered = set()
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='admitted_research_jobs_v1'"
+            ).fetchone():
+                registered = {
+                    row["session_id"]
+                    for row in db.execute(
+                        "SELECT session_id FROM admitted_research_jobs_v1 WHERE workspace_id=?",
+                        (owner,),
+                    )
+                }
     except sqlite3.Error as exc:
         raise CloudResearchUnavailable("Cloud research ledger is unavailable.") from exc
 
@@ -1316,9 +1360,10 @@ def reconcile_orphaned_jobs(*, ledger_only_foreign: bool = False) -> list[str]:
             project = lexical_project.resolve(strict=True)
             if not project.is_relative_to(base):
                 continue
-            if ledger_only_foreign:
-                # Cross-account maintenance is ledger-only even for a private
-                # project owned by another workspace.
+            if ledger_only_foreign or session_id in registered:
+                # Maintenance never rewrites a registered checkpoint. Its
+                # authenticated creator reconciles project evidence on reconnect
+                # under the registered authority, even if this retires the slot.
                 _reconcile_foreign_job(candidate, project, owner)
                 continue
             if is_shared and not project_collaboration.authorized_shared_path(project):
