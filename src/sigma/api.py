@@ -113,6 +113,9 @@ if TYPE_CHECKING:
     WorkspaceBudgetPolicy = Callable[
         [BrowserAuthority, WorkspaceOperation], Awaitable[ExecutionBudget]
     ]
+    BudgetPolicyFactory = Callable[
+        [ProviderRegistration], tuple[ProjectBudgetPolicy, WorkspaceBudgetPolicy]
+    ]
 
 
 async def cloud_workspace_scope(request: HTTPConnection) -> AsyncIterator[None]:
@@ -273,7 +276,10 @@ async def _registered_research_budget(
     trusted_policy = cast(
         "Callable[[BrowserAuthority, str, str, str, str], Awaitable[ExecutionBudget]]", policy
     )
-    budget = await trusted_policy(browser, project_id, path, operation, operation_id)
+    try:
+        budget = await trusted_policy(browser, project_id, path, operation, operation_id)
+    except cloud_research.CloudResearchUnavailable as exc:
+        raise ProjectError(str(exc)) from exc
     if not isinstance(budget, ExecutionBudget):
         raise HTTPException(503, "Registered research funding is unavailable.")
     return budget
@@ -291,7 +297,9 @@ async def _registered_research_selection(
 
 
 def _registered_expected_mode(selected: "SelectedProvider") -> str:
-    return "gemini" if selected.kind == "gemini" else "api_key"
+    if selected.transport_mode is None:
+        raise ProjectError("Verified provider transport mode is unavailable.")
+    return selected.transport_mode
 
 
 async def _require_unchanged_registered_selection(
@@ -318,6 +326,7 @@ def _compose_provider_registration(
     factory: "Callable[[Path], ProviderRegistration] | None" = None,
     execution_budget_policy: "ProjectBudgetPolicy | None" = None,
     workspace_budget_policy: "WorkspaceBudgetPolicy | None" = None,
+    policy_factory: "BudgetPolicyFactory | None" = None,
 ) -> None:
     """Mount only a reviewed, explicitly configured, funded local composition.
 
@@ -337,11 +346,20 @@ def _compose_provider_registration(
     cfg = cloud_auth.config()
     if not cfg.local or cfg.error or not local_ready:
         raise RuntimeError("Registered local provider setup is not ready.")
-    if not all(
-        callable(item) for item in (factory, execution_budget_policy, workspace_budget_policy)
+    if not callable(factory) or (
+        policy_factory is None
+        and not (callable(execution_budget_policy) and callable(workspace_budget_policy))
     ):
         raise RuntimeError("Registered provider funding composition is unavailable.")
+    if policy_factory is not None and (
+        execution_budget_policy is not None or workspace_budget_policy is not None
+    ):
+        raise RuntimeError("Ambiguous registered provider funding composition.")
     registration = _prepare_provider_registration(factory)
+    if policy_factory is not None:
+        execution_budget_policy, workspace_budget_policy = policy_factory(registration)
+    if not callable(execution_budget_policy) or not callable(workspace_budget_policy):
+        raise TypeError("Registered provider funding composition is unavailable.")
     application.include_router(
         registration.router(), dependencies=[Depends(_require_provider_execution_context)]
     )
@@ -817,9 +835,29 @@ async def local_browser_only(request: Request, call_next):
     return response
 
 
+def _provider_limit_projection(exc: BaseException) -> dict[str, Any]:
+    """Only a typed, confirmed limit can request manual provider guidance."""
+    from sigma.inference_adapter import ProviderRateLimitError
+    from sigma.provider_admission import ProviderLimitError
+
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (ProviderLimitError, ProviderRateLimitError)):
+            return {"provider_limit": current.availability()}
+        current = current.__cause__
+    return {}
+
+
 @app.exception_handler(ProjectError)
 async def project_error(request: Request, exc: ProjectError):
-    return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"error": str(exc), **_provider_limit_projection(exc)}, status_code=400)
+
+
+@app.exception_handler(cloud_research.CloudResearchUnavailable)
+async def registered_funding_error(request: Request, exc: cloud_research.CloudResearchUnavailable):
+    return JSONResponse({"error": str(exc), **_provider_limit_projection(exc)}, status_code=400)
 
 
 @app.exception_handler(WorkspaceAccessError)
@@ -2258,7 +2296,11 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             )
             yield "data: " + json.dumps({"type": "error", "error": reason}) + "\n\n"
         except ProjectError as exc:
-            event: dict[str, str | int] = {"type": "error", "error": str(exc)}
+            event: dict[str, Any] = {
+                "type": "error",
+                "error": str(exc),
+                **_provider_limit_projection(exc),
+            }
             provider_calls_attempted = getattr(exc, "provider_calls_attempted", None)
             if type(provider_calls_attempted) is int:
                 event["provider_calls_attempted"] = provider_calls_attempted
@@ -2953,7 +2995,11 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
             )
         except (ProjectError, OSError, ValueError):
             return JSONResponse(
-                {"error": safe_message, "diagnostic_recorded": False},
+                {
+                    "error": safe_message,
+                    "diagnostic_recorded": False,
+                    **_provider_limit_projection(exc),
+                },
                 status_code=400,
             )
         return JSONResponse(
@@ -2961,6 +3007,7 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
                 "error": diagnostic["message"],
                 "diagnostic_recorded": True,
                 "diagnostic": diagnostic,
+                **_provider_limit_projection(exc),
             },
             status_code=400,
         )
@@ -4844,7 +4891,11 @@ async def chat_turn_view(body: ChatTurnRequest, request: Request):
             raise
         except (ProjectError, HTTPException) as exc:
             error = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
-            yield "data: " + json.dumps({"type": "error", "error": error}) + "\n\n"
+            yield (
+                "data: "
+                + json.dumps({"type": "error", "error": error, **_provider_limit_projection(exc)})
+                + "\n\n"
+            )
         finally:
             if not turn.done():
                 turn.cancel()
@@ -5462,7 +5513,7 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
             raise
         except (ProjectError, HTTPException) as exc:
             error = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
-            yield _lean_sse({"type": "error", "error": error})
+            yield _lean_sse({"type": "error", "error": error, **_provider_limit_projection(exc)})
 
     return StreamingResponse(
         events(),
@@ -5792,5 +5843,65 @@ def forget_recent_view(body: ForgetRecentRequest, path: str | None = None):
     return {"forgotten": True}
 
 
+def _compose_local_provider_registration(application: FastAPI) -> None:
+    """Ordinary local bootstrap; configuration is not execution authority."""
+    requested = os.environ.get("SIGMA_PROVIDER_REGISTRATION_ENABLED", "")
+    if requested in ("", "0"):
+        return
+    if requested != "1" or not _PROVIDER_RELEASE_READY:
+        raise RuntimeError("Registered provider release has not been approved.")
+    cfg = cloud_auth.config()
+    if (
+        not cfg.local
+        or cfg.error
+        or cfg.database is None
+        or not cfg.client_id
+        or not cfg.client_secret
+        or not cfg.admin_contact_email
+        or personal_browser.enabled()
+        or os.environ.get("SIGMA_MOCK_AUTH") == "1"
+        or os.environ.get("SIGMA_LOCAL_AUTO_ADMIN", "").lower() in ("1", "true", "yes")
+    ):
+        raise RuntimeError("Registered provider requires configured local Google sign-in.")
+
+    from sigma.provider_registration import ProviderRegistration
+    from sigma.provider_release_policy import OrdinaryExecutionBudgetPolicy
+    from sigma.setup_configuration import gemini_configuration_issues
+
+    issues = gemini_configuration_issues(
+        identity_client_id=cfg.client_id, auth_root=cfg.database.parent, local=cfg.local
+    )
+    if issues:
+        names = ", ".join(issue.variable for issue in issues)
+        raise RuntimeError(f"Registered local provider setup requires attention: {names}")
+
+    def registration_factory(directory: Path) -> ProviderRegistration:
+        registration = ProviderRegistration(directory, bounded_vertex_admission=True)
+        if not registration.store.explicit_only:
+            raise RuntimeError("Explicit provider selection is not available.")
+        return registration
+
+    def funding_factory(
+        registration: ProviderRegistration,
+    ) -> "tuple[ProjectBudgetPolicy, WorkspaceBudgetPolicy]":
+        policy = OrdinaryExecutionBudgetPolicy(registration)
+        return policy, policy.workspace
+
+    _compose_provider_registration(
+        application,
+        local_ready=True,
+        factory=registration_factory,
+        policy_factory=funding_factory,
+    )
+    from sigma.personal_staged_router import router as personal_staged_router
+
+    application.include_router(
+        personal_staged_router, dependencies=[Depends(_require_provider_execution_context)]
+    )
+    application.state.personal_staging_available = True
+    # Public UX capability only; never a session or an execution grant.
+    application.state.provider_ui_version = 2
+
+
 app.include_router(cloud_auth.router)
-_compose_provider_registration(app)
+_compose_local_provider_registration(app)
