@@ -66,11 +66,15 @@ def valid_conversion_provenance(value: Any) -> bool:
         return False
     funding = {"openai": {"personal", "sponsored", "api_key"}, "vertex": {"google_project"}}
     if (
-        value["funding"] not in funding.get(value["provider"], set())
+        not isinstance(value["funding"], str)
+        or value["funding"] not in funding.get(value["provider"], set())
         or value["receipt_state"] != "terminal"
-        or not re.fullmatch(r"[0-9a-f]{32}", str(value["attempt_id"]))
-        or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", str(value["claim_id"]))
-        or not re.fullmatch(r"[0-9a-f]{64}", str(value["wire_sha256"]))
+        or not isinstance(value["attempt_id"], str)
+        or not re.fullmatch(r"[0-9a-f]{32}", value["attempt_id"])
+        or not isinstance(value["claim_id"], str)
+        or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value["claim_id"])
+        or not isinstance(value["wire_sha256"], str)
+        or not re.fullmatch(r"[0-9a-f]{64}", value["wire_sha256"])
     ):
         return False
     usage = value["usage"]

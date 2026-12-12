@@ -285,7 +285,11 @@ def _resolve_source(
             "source_format": "plain",
             "source_digest": digest(record["answer"]),
             "plain": {"body": record["answer"]},
-            "markdown": {"body": record["markdown_answer"], "current": True, "provenance": record["markdown_provenance"]}
+            "markdown": {
+                "body": record["markdown_answer"],
+                "current": True,
+                **({"provenance": record["markdown_provenance"]} if preferences else {}),
+            }
             if isinstance(record["markdown_answer"], str)
             and record["markdown_answer"].strip()
             and isinstance(record.get("markdown_provenance"), dict)
@@ -486,6 +490,7 @@ async def _convert_text(
             )
             if len(source_body) > limit:
                 raise ProjectError("Source text exceeds the conversion limit")
+            binding = None
             if registered is None:
                 binding = await auth_context()
                 config = await configuration(view=view, context=binding)
@@ -592,11 +597,18 @@ async def _convert_text(
 
                 cached = source.get(target_format)
                 if target_format == source_format or (
-                    isinstance(cached, dict) and cached.get("current") is True
+                    isinstance(cached, dict)
+                    and cached.get("current") is True
                     and text_conversion_requests.trusted_cache(marker, cached)
                 ):
+                    def cached_result():
+                        latest = resolve_source()
+                        if latest.get(target_format) != cached:
+                            raise ProjectError("Conversion cache changed.")
+                        return latest
+
                     return text_conversion_requests.complete(
-                        path, marker, lambda: resolve_source(), verify_source, paid=False
+                        path, marker, cached_result, verify_source, paid=False
                     )
                 observations: list[InferenceObservation] = []
                 async with registered.lifecycle(
@@ -633,6 +645,7 @@ async def _convert_text(
                         "usage": asdict(observation.receipt.usage),
                     }
             else:
+                assert binding is not None
                 worker_selected = model_dispatch.uses_personal_worker(binding)
                 if binding["mode"] == "chatgpt":
                     del payload["max_output_tokens"]
@@ -818,7 +831,8 @@ async def _convert_text(
                 if registered is not None:
                     assert marker is not None
                     return text_conversion_requests.complete(
-                        path, marker, mutate, verify_source, paid=True
+                        path, marker, mutate, verify_source, paid=True,
+                        paid_provenance=provenance,
                     )
                 return mutate()
 

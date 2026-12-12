@@ -4089,9 +4089,34 @@ def agentic_runs_view(path: str, run_id: str | None = None):
     return get_run(path, run_id) if run_id else {"runs": list_runs(path)}
 
 
-@app.get("/api/projects/text")
 def text_view(path: str, scope: str, strategy_id: str | None = None):
     return inspect_text(path, scope, strategy_id)
+
+
+@app.get("/api/projects/text")
+async def text_view_http(
+    request: Request, path: str, scope: str, strategy_id: str | None = None
+):
+    if not getattr(request.app.state, "provider_registration_enabled", False):
+        return text_view(path, scope, strategy_id)
+    preferences = {"provider": "", "ai_model": "", "reasoning_effort": ""}
+    try:
+        registered = _provider_execution_context(request)
+        if registered is not None:
+            registration, browser = registered
+            view = inspect_project(path)
+            selected = await _registered_research_selection(
+                registration, browser, view.project.id, view.path
+            )
+            preferences = {
+                "provider": selected.family,
+                "ai_model": selected.model,
+                "reasoning_effort": selected.effort,
+            }
+    except (ProjectError, HTTPException, ValueError):
+        # Saved authored text stays readable even without an eligible AI route.
+        pass
+    return inspect_text(path, scope, strategy_id, conversion_preferences=preferences)
 
 
 class TextSourceRequest(OpenRequest):

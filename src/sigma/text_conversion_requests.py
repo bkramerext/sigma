@@ -177,6 +177,12 @@ def reserve(path: str, operation_id: str, marker: dict[str, Any], verify_source)
                 if row["paid"]:
                     _settled(db, previous, _provenance(previous, result))
                 return result
+            totals = db.execute(
+                "SELECT COUNT(*),COALESCE(SUM(length(marker)+COALESCE(length(result),0)),0) "
+                "FROM registered_text_conversion_v1 WHERE project_id=?", (marker["project_id"],),
+            ).fetchone()
+            if totals[0] >= 2000 or totals[1] >= 64_000_000:
+                raise ProjectError("Conversion request journal is full.")
             db.execute(
                 "INSERT INTO registered_text_conversion_v1(project_id,operation_id,marker) VALUES(?,?,?)",
                 (marker["project_id"], operation_id, _encode(marker)),
@@ -208,26 +214,42 @@ def trusted_cache(marker, cached):
             _validate_result(previous, result, True)
             _settled(db, previous, _provenance(previous, result))
             target = result.get(marker["target"])
-            return isinstance(target, dict) and target.get("body") == cached.get("body")
+            return (
+                isinstance(target, dict)
+                and target.get("body") == cached.get("body")
+                and target.get("provenance") == provenance
+            )
     return False
 
 
 def complete(
     path: str, marker: dict[str, Any], mutate: Callable[[], dict[str, Any]],
     verify_source: Callable[[], None], *, paid: bool,
+    paid_provenance: dict[str, Any] | None = None,
 ):
     with project_write_lock(path):
         _check_owner(path, marker)
         verify_source()
-        if read(marker["project_id"], marker["operation_id"]) != marker:
-            raise ProjectError("Conversion request reservation changed.")
-        result = mutate()
-        verify_source()
-        _validate_result(marker, result, paid)
-        encoded = _encode(result)
         with cloud_research._transaction() as db:
+            pending = db.execute(
+                "SELECT marker,result FROM registered_text_conversion_v1 "
+                "WHERE project_id=? AND operation_id=?",
+                (marker["project_id"], marker["operation_id"]),
+            ).fetchone()
+            if pending is None or pending["marker"] != _encode(marker) or pending["result"] is not None:
+                raise ProjectError("Conversion request reservation changed.")
             if paid:
-                _settled(db, marker, _provenance(marker, result))
+                from sigma.text_views import valid_conversion_provenance
+
+                if not valid_conversion_provenance(paid_provenance) or paid_provenance is None:
+                    raise ProjectError("Invalid conversion settlement provenance.")
+                _settled(db, marker, paid_provenance)
+            result = mutate()
+            verify_source()
+            _validate_result(marker, result, paid)
+            encoded = _encode(result)
+            if paid and _provenance(marker, result) != paid_provenance:
+                raise ProjectError("Conversion settlement attribution changed.")
             updated = db.execute(
                 "UPDATE registered_text_conversion_v1 SET result=?,result_sha=?,paid=? "
                 "WHERE project_id=? AND operation_id=? AND marker=? AND result IS NULL",
