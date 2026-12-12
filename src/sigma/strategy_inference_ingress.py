@@ -50,9 +50,7 @@ class AdmittedProposalRoute:
     personal_worker: bool = False
 
 
-def _openai_role_result(
-    raw: dict[str, Any], schema_type: type[T]
-) -> T:
+def _openai_role_result(raw: dict[str, Any], schema_type: type[T]) -> T:
     contents = [
         part
         for item in raw.get("output", [])
@@ -250,5 +248,3 @@ async def infer_proposal_text(
     ):
         raise ProjectError("Proposal attempt has no matching terminal receipt.")
     return text, observations[0]
-
-

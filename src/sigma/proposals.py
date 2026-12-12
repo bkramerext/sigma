@@ -33,7 +33,6 @@ from sigma.projects import (
     project_path,
     project_write_lock,
 )
-
 from sigma.strategy_inference_ingress import (
     AdmittedProposalRoute as AdmittedProposalRoute,
 )
@@ -1404,7 +1403,9 @@ async def run_admitted_preview(
             _admitted_requests.pop(task_key, None)
 
 
-def _proposal_spec(*, infer_strategy: bool, suggestion_only: bool) -> tuple[str, str, dict[str, Any]]:
+def _proposal_spec(
+    *, infer_strategy: bool, suggestion_only: bool
+) -> tuple[str, str, dict[str, Any]]:
     schema = (
         InferredStrategy if infer_strategy else StrategySuggestion if suggestion_only else Proposal
     ).model_json_schema()

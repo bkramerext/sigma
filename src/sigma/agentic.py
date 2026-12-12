@@ -36,7 +36,6 @@ from sigma.proposals import (
     configuration,
     context_for,
 )
-
 from sigma.strategy_inference_ingress import (
     AdmittedAgenticRoute as AdmittedAgenticRoute,
 )
