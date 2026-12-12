@@ -112,6 +112,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
         rs = research_sessions
         with patch.dict(os.environ, info["env"], clear=True):
             cfg = cloud_auth.config()
+            assert cfg.database is not None and not cfg.error
             principal = cloud_auth.resolve_session(info["raw"])
             assert principal is not None
             self.assertEqual(principal.subject, info["owner"])
@@ -167,12 +168,12 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         side_effect=AssertionError("Historical Vertex replay forbidden"),
                     ),
                 ):
-                    await self._verify_process_replacement(child, info, scenario)
+                    await self._verify_process_replacement(child, info, scenario, foreign_raw)
             finally:
                 cloud_auth._CURRENT_PRINCIPAL.reset(principal_token)
                 cloud_workspaces.reset(workspace_token)
 
-    async def _verify_process_replacement(self, child, info, scenario):
+    async def _verify_process_replacement(self, child, info, scenario, foreign_raw):
         rs = research_sessions
         path, run_id = info["path"], info["run_id"]
         registration = ProviderRegistration(Path(info["root"]))
@@ -248,9 +249,25 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     if identity.role == "skeptic":
                         result["next_question"] = ""
                         result["prior_opportunity_outcome"] = None
-                return httpx.Response(
-                    200, json={**provider_response(result), "model": binding.model}
+                response = (
+                    {
+                        "status": "completed",
+                        "usage": {
+                            "input_tokens": 120,
+                            "output_tokens": 80,
+                            "input_tokens_details": {"cached_tokens": 20},
+                        },
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [{"type": "output_text", "text": json.dumps(result)}],
+                            }
+                        ],
+                    }
+                    if identity.role == "supervisor"
+                    else provider_response(result)
                 )
+                return httpx.Response(200, json={**response, "model": binding.model})
 
             return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
 
@@ -309,6 +326,20 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(retired, ("interrupted", info["epoch"]))
                 self.assertEqual(retired_cap, cap)
                 self.assertEqual(len(retired_rows), len(before))
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://localhost:9999",
+                    cookies={"sigma_session": foreign_raw},
+                    headers={"Origin": "http://localhost:9999"},
+                ) as foreign_client:
+                    forbidden = await foreign_client.get(url, params={"path": path})
+                    self.assertEqual(forbidden.status_code, 404, forbidden.text)
+                    forbidden_resume = await foreign_client.post(
+                        control, json={"path": path, "action": "resume"}
+                    )
+                    self.assertEqual(forbidden_resume.status_code, 404, forbidden_resume.text)
+                self.assertEqual(rs._read(path, run_id), saved)
+                self.assertEqual(ledger(), (retired, cap, retired_rows))
                 response = await client.get(url, params={"path": path})
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json()["status"], "paused")
