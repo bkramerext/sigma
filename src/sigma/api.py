@@ -297,7 +297,9 @@ async def _registered_research_selection(
 
 
 def _registered_expected_mode(selected: "SelectedProvider") -> str:
-    return "gemini" if selected.kind == "gemini" else "api_key"
+    if selected.transport_mode is None:
+        raise ProjectError("Verified provider transport mode is unavailable.")
+    return selected.transport_mode
 
 
 async def _require_unchanged_registered_selection(

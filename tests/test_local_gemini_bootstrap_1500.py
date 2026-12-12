@@ -68,6 +68,7 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
             "SIGMA_CLOUD_USER_TOKEN_BUDGET": "20000000",
         }
         calls = []
+        throttled = False
 
         def google_http(request):
             if str(request.url).split("?", 1)[0] == _VERTEX_LIST:
@@ -95,6 +96,12 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
                     ).fetchone()
                     self.assertEqual(tuple(row), ("intent", wire, "google_project"))
                 calls.append(binding.attempt_id)
+                if throttled:
+                    return httpx2.Response(
+                        429,
+                        headers={"retry-after": "17"},
+                        json={"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}},
+                    )
                 return httpx2.Response(
                     200,
                     json={
@@ -225,6 +232,7 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
                 project = created.json()
                 principal = cloud_auth.resolve_session(raw)
                 assert principal is not None
+                principal_token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
                 token = cloud_workspaces.bind(principal)
                 try:
                     budget = await policy(
@@ -239,6 +247,7 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
                     self.assertGreater(budget.cost_limit, 0)
                 finally:
                     cloud_workspaces.reset(token)
+                    cloud_auth._CURRENT_PRINCIPAL.reset(principal_token)
                 opened = await client.post("/api/chat/session")
                 self.assertEqual(opened.status_code, 200, opened.text)
                 turn = {
@@ -264,7 +273,27 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
                 replay = await client.post("/api/chat/turn", json=turn)
                 self.assertIn("Local bootstrap fixture reply.", replay.text)
                 self.assertEqual(len(calls), 1)
+                throttled = True
+                limited_turn = {**turn, "operation_id": str(uuid4())}
+                limited = await client.post("/api/chat/turn", json=limited_turn)
+                self.assertEqual(limited.status_code, 200, limited.text)
+                limited_events = [
+                    json.loads(line.removeprefix("data: "))
+                    for line in limited.text.splitlines()
+                    if line.startswith("data: ")
+                ]
+                self.assertEqual(limited_events[-1]["type"], "error")
+                guidance = limited_events[-1]["provider_limit"]
+                self.assertEqual(guidance["provider"], "gemini")
+                self.assertEqual(guidance["code"], "provider_rate_limit")
+                self.assertEqual(guidance["scope"], "provider")
+                self.assertEqual(guidance["retry_after_seconds"], 17)
+                self.assertEqual(len(calls), 2)
+                await client.post("/api/chat/turn", json=limited_turn)
+                self.assertEqual(len(calls), 2)
                 current = await client.get("/api/ai/providers")
+                self.assertEqual(current.json()["effective_connection_id"], connection)
+                self.assertEqual(current.json()["requested_connection_id"], connection)
                 browse = await client.post(
                     "/api/ai/providers/select",
                     json={
@@ -279,7 +308,7 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
                 turn["operation_id"] = str(uuid4())
                 refused = await client.post("/api/chat/turn", json=turn)
                 self.assertGreaterEqual(refused.status_code, 400)
-                self.assertEqual(len(calls), 1)
+                self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__":

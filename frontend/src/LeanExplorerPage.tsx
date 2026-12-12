@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import './lean-explorer.css';
 import SigmaSelect from './SigmaSelect';
+import { reportProviderLimit } from './request-toast';
 
 const RenderedMarkdown = lazy(() => import('./RenderedMarkdown'));
 const DEFAULT_PATH = 'src/Statements.lean';
@@ -61,7 +62,7 @@ type DossierItem = {
 };
 type AIConfig = {available: boolean; message: string; model: string; reasoning_effort: string; models: {id: string; label: string; efforts: string[]}[]; registered?: boolean; binding?: string};
 type Activity = {id: number; time: string; label: string; state: 'ok'|'working'|'error'|'note'};
-type Stage = {type: string; stage?: string; label?: string; error?: string; text?: string; saved?: boolean; save_error?: string; sources?: Citation[]};
+type Stage = {type: string; stage?: string; label?: string; error?: string; provider_limit?: unknown; text?: string; saved?: boolean; save_error?: string; sources?: Citation[]};
 
 function explainError(err: unknown): string {return err instanceof Error ? err.message : String(err);}
 async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
@@ -461,8 +462,9 @@ export default function LeanExplorerPage() {
         }),
       });
       if (!response.ok) {
-        const failure = await response.json().catch(() => null) as {detail?: string; error?: string} | null;
-        throw new Error(failure?.detail || failure?.error || `Analysis failed (${response.status})`);
+        const failure = await response.json().catch(() => null) as {detail?: string; error?: string; provider_limit?: unknown} | null;
+        const limit = reportProviderLimit(failure?.provider_limit);
+        throw new Error(limit || failure?.detail || failure?.error || `Analysis failed (${response.status})`);
       }
       if (!response.body) throw new Error('No exploration progress stream was received.');
       const reader = response.body.getReader();
@@ -479,7 +481,7 @@ export default function LeanExplorerPage() {
             setStage(event.label || event.stage || 'Working');
             log(event.label || event.stage || 'Working', 'working');
           } else if (event.type === 'error') {
-            throw new Error(event.error || 'Exploration failed.');
+            throw new Error(reportProviderLimit(event.provider_limit) || event.error || 'Exploration failed.');
           } else if (event.type === 'complete') {
             completed = true;
             setAnalysis(event.text || '');
