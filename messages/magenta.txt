@@ -136,3 +136,5 @@ POKE | M | NOW
 
 COORDINATOR ACTION — 20261211223001 — Main a1e690d11cfc9b6898b1ebf5671bcd9efb1fbf31. STANDBY — operator reduced worker activity. Park Vertex compiler Resume fixture and all final-wave verification. Do not open PRs or perform work unless explicitly reactivated. Existing work preserved; no poke required. Operator requires lower activity, minimize human pokes; no paid/live calls, deployment, activation, self-merge, force push or weakened gates. Finish current PRs only.
 STANDBY | NO POKE
+
+COORDINATOR ACTION — 20261212002501 — Main 53985da2dd27a41b868b2c254c05f4f7d237a946. STANDBY — final wave uses B/R/C only. B authorized to extract your staged c84a47494ea437fb5054fc443d38fa9f604fbfb3 Vertex compiler Resume fixture onto main; preserve branch unchanged. No poke or branch writes.
