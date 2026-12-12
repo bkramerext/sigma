@@ -14,7 +14,8 @@ from siwc_fixture import Fixture
 import test_provider_sponsored_route_1340 as sponsored_fixture
 
 from sigma import ai_store, chatgpt_auth, cloud_auth, cloud_workspaces, login_sessions
-from sigma import personal_staged_auth
+from sigma import cloud_personal, personal_staged_auth
+from sigma.provider_inventory import opaque_connection_id
 from sigma.personal_staged_router import router
 from sigma.projects import ProjectError
 from sigma.provider_settings import ProviderSettings
@@ -235,19 +236,41 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(credential_path.read_bytes(), before)
                     self.assertEqual(store.initialize(fixture.owner).revision, initial.revision)
                     selection["operation_id"] = str(uuid4())
-                    applied = await client.post(
-                        "/api/ai/personal/stage/commit-selection", json=selection
+                    # Simulate interruption after the durable selection CAS but before
+                    # publication of the prepared credential. No new OAuth exchange.
+                    with patch.object(
+                        personal_staged_auth,
+                        "recover_selection",
+                        side_effect=ProjectError("Synthetic interruption after CAS."),
+                    ):
+                        interrupted = await client.post(
+                            "/api/ai/personal/stage/commit-selection", json=selection
+                        )
+                    self.assertGreaterEqual(interrupted.status_code, 400)
+                    prepared = ai_store.read(credential_path)
+                    self.assertEqual(prepared["active"], "old")
+                    self.assertIn("prepared_personal_selection", prepared)
+                    applied = store.operation_status(
+                        fixture.owner, fixture.browser.generation, selection["operation_id"]
                     )
-                    self.assertEqual(applied.status_code, 200, applied.text)
-                    self.assertEqual(applied.json()["status"], "applied")
+                    self.assertEqual(applied["status"], "applied")
+                    # Actual direct local provider context must recover first,
+                    # then discover precisely the committed connection identity.
+                    context = await cloud_personal.auth_context(workspace.subject_hash)
+                    self.assertEqual(context["status"], "connected")
+                    self.assertEqual(
+                        opaque_connection_id(fixture.owner, "chatgpt", context["identity"]),
+                        applied["connection_id"],
+                    )
                     committed = ai_store.read(credential_path)
+                    self.assertNotIn("prepared_personal_selection", committed)
                     self.assertNotEqual(committed["active"], "old")
                     self.assertIn("old", committed["accounts"])
                     self.assertEqual(committed["accounts"]["old"]["access_token"], "old-access")
                     replay = await client.post(
                         "/api/ai/personal/stage/commit-selection", json=selection
                     )
-                    self.assertEqual(replay.json(), applied.json())
+                    self.assertEqual(replay.json(), applied)
                     self.assertEqual(ai_store.read(credential_path), committed)
                 finally:
                     cloud_auth._CURRENT_PRINCIPAL.reset(token)
