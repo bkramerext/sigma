@@ -48,9 +48,11 @@ class LocalProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
 
     def test_explicit_invalid_activation_does_not_mount(self):
         application = FastAPI()
-        with patch.dict(os.environ, {"SIGMA_PROVIDER_REGISTRATION_ENABLED": "invalid"}):
-            with self.assertRaises(RuntimeError):
-                api._compose_provider_registration(application)
+        with (
+            patch.dict(os.environ, {"SIGMA_PROVIDER_REGISTRATION_ENABLED": "invalid"}),
+            self.assertRaises(RuntimeError),
+        ):
+            api._compose_provider_registration(application)
         self.assertFalse(getattr(application.state, "provider_registration_enabled", False))
         self.assertFalse(
             any(getattr(route, "path", None) == "/api/ai/providers" for route in application.routes)
@@ -98,9 +100,11 @@ class LocalProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outside.read_bytes(), b"sentinel")
 
     def test_prepare_requires_verified_account_scoping(self):
-        with patch.dict(os.environ, {"SIGMA_CLOUD_AUTH_ENABLED": "0"}):
-            with self.assertRaises(RuntimeError):
-                api._prepare_provider_registration()
+        with (
+            patch.dict(os.environ, {"SIGMA_CLOUD_AUTH_ENABLED": "0"}),
+            self.assertRaises(RuntimeError),
+        ):
+            api._prepare_provider_registration()
 
 
 class CallbackAccessLogTests(unittest.TestCase):

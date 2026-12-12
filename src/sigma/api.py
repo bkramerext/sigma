@@ -107,8 +107,12 @@ if TYPE_CHECKING:
     from sigma.provider_router import SelectedProvider
     from sigma.provider_workspace_operations import WorkspaceOperation
 
-    ProjectBudgetPolicy = Callable[[BrowserAuthority, str, str, str, str], Awaitable[ExecutionBudget]]
-    WorkspaceBudgetPolicy = Callable[[BrowserAuthority, WorkspaceOperation], Awaitable[ExecutionBudget]]
+    ProjectBudgetPolicy = Callable[
+        [BrowserAuthority, str, str, str, str], Awaitable[ExecutionBudget]
+    ]
+    WorkspaceBudgetPolicy = Callable[
+        [BrowserAuthority, WorkspaceOperation], Awaitable[ExecutionBudget]
+    ]
 
 
 async def cloud_workspace_scope(request: HTTPConnection) -> AsyncIterator[None]:
@@ -212,7 +216,7 @@ def _prepare_provider_registration(
         os.close(fd)
     registration = (factory or ProviderRegistration)(directory)
     if not isinstance(registration, ProviderRegistration):
-        raise RuntimeError("Invalid server provider registration factory.")
+        raise TypeError("Invalid server provider registration factory.")
     return registration
 
 
@@ -333,7 +337,9 @@ def _compose_provider_registration(
     cfg = cloud_auth.config()
     if not cfg.local or cfg.error or not local_ready:
         raise RuntimeError("Registered local provider setup is not ready.")
-    if not all(callable(item) for item in (factory, execution_budget_policy, workspace_budget_policy)):
+    if not all(
+        callable(item) for item in (factory, execution_budget_policy, workspace_budget_policy)
+    ):
         raise RuntimeError("Registered provider funding composition is unavailable.")
     registration = _prepare_provider_registration(factory)
     application.include_router(
