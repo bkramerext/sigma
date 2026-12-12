@@ -1,7 +1,7 @@
 import { useLayoutEffect, useSyncExternalStore } from 'react';
 import './request-toast.css';
 import { RequestToastStore } from './request-toast-store.js';
-import { providerInterruptionCopy } from './provider-usage-guidance';
+import { normalizedProviderLimitMessage, providerInterruptionCopy } from './provider-usage-guidance';
 
 const toastStore = new RequestToastStore();
 const warningStore = new RequestToastStore({ preserveOverflow: true });
@@ -83,8 +83,11 @@ export function installRequestErrorToasts() {
       const handledReadError = requestMethod === 'GET' && response.status >= 400 && response.status < 500
         && response.status !== 401 && response.status !== 403;
       // Read-only stale resources are reported by their owner, not globally.
-      if (isApi && !response.ok && !expectedSignedOutCheck && !handledLocally && !handledReadError)
-        reportRequestFailure(await responseError(response));
+      if (isApi && !response.ok && !expectedSignedOutCheck && !handledLocally && !handledReadError) {
+        const body = await response.clone().json().catch(() => null);
+        const limit = normalizedProviderLimitMessage(body?.provider_limit ?? body?.detail?.provider_limit ?? body?.detail);
+        reportRequestFailure(limit ?? await responseError(response));
+      }
       return response;
     } catch (error) {
       const aborted = init?.signal?.aborted || (input instanceof Request && input.signal.aborted)

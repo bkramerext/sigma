@@ -8,3 +8,20 @@
 .sigma-select-options [role="option"]:disabled { opacity: .55; cursor: default; }
 .sigma-select-options [role="option"]:disabled:hover { border-color: transparent; }
 .provider-model-position .global-model-pill-current { max-width: min(240px, calc(100vw - 42px)); overflow: hidden; }
+
+.model-provider-dialog .model-provider-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.model-provider-dialog .model-provider-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; }
+.model-provider-dialog .model-provider-fields, .model-provider-dialog .model-provider-project { display: grid; gap: 12px; justify-items: start; }
+.model-provider-dialog .model-provider-fields p { margin: 0; }
+.model-provider-dialog .model-provider-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.model-provider-dialog .model-provider-inline .sigma-select { flex: 0 1 auto; width: fit-content; max-width: 100%; min-width: 0; }
+.model-provider-dialog .model-provider-caption { padding-left: 24px; }
+.model-provider-dialog .model-provider-project label { display: inline-flex; align-items: center; gap: 6px; }
+.model-provider-dialog .text-view-link:disabled { opacity: .5; cursor: default; }
+
+/* Existing modal headings and action buttons have full-width defaults; the
+   provider heading is the one intentionally inline action. */
+.model-provider-dialog .model-provider-title { flex: 0 1 auto; align-items: center; flex-wrap: nowrap; min-width: 0; }
+.model-provider-dialog .model-provider-title h2 { flex: 0 0 auto; width: auto; margin: 0; }
+.model-provider-dialog .model-provider-title .text-view-link { flex: 0 1 auto; width: auto; min-width: 0; margin: 0; white-space: normal; text-align: left; }
+.model-provider-dialog .model-provider-inline .sigma-select.sigma-select-compact { width: max-content; }

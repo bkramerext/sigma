@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from sigma.local_config import load_local_config
+from sigma.setup_configuration import validate_setup
 
 with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
     root = Path(temporary)
@@ -58,3 +59,109 @@ with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
 print(
     "PASS checkout dotenv syntax, missing file, environment precedence, no evaluation/expansion, atomic rejection and safe errors"
 )
+
+# Setup diagnostics use the same dotenv precedence and never print secrets.
+
+with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+    root = Path(temporary)
+    output = StringIO()
+    with redirect_stdout(output):
+        assert validate_setup(root)
+    assert "provider access has not been tested" in output.getvalue()
+    (root / ".env").write_text(
+        "GOOGLE_GEMINI_OAUTH_CLIENT_ID=bad-client\n"
+        "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET=synthetic-sentinel\n"
+        "SIGMA_GEMINI_VAULT_KEY_FILE=relative-key\n"
+        "SIGMA_CLOUD_USER_TOKEN_BUDGET=0\n"
+        "SIGMA_CLOUD_GLOBAL_SPEND_CEILING_USD=NaN\n",
+        encoding="utf-8",
+    )
+    output = StringIO()
+    with redirect_stdout(output):
+        assert not validate_setup(root)
+    for name in (
+        "GOOGLE_GEMINI_OAUTH_CLIENT_ID",
+        "SIGMA_GEMINI_VAULT_KEY_FILE",
+        "SIGMA_CLOUD_USER_TOKEN_BUDGET",
+        "SIGMA_CLOUD_GLOBAL_SPEND_CEILING_USD",
+    ):
+        assert name in output.getvalue()
+    assert "synthetic-sentinel" not in output.getvalue()
+
+# Existing vault and opened key must meet the same ownership/mode rules as runtime.
+with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+    root = Path(temporary)
+    vault_root = root / "auth"
+    vault_root.mkdir(mode=0o700)
+    (vault_root / "gemini-vault").mkdir(mode=0o755)
+    key_file = root / "key"
+    key_file.write_bytes(b"k" * 32)
+    key_file.chmod(0o644)
+    os.environ.update(
+        GOOGLE_GEMINI_OAUTH_CLIENT_ID="222-gemini.apps.googleusercontent.com",
+        GOOGLE_GEMINI_OAUTH_CLIENT_SECRET="synthetic-secret",
+        GOOGLE_OIDC_CLIENT_ID="111-signin.apps.googleusercontent.com",
+        GOOGLE_OIDC_CLIENT_SECRET="synthetic-signin-secret",
+        SIGMA_CLOUD_ADMIN_CONTACT_EMAIL="admin@example.invalid",
+        SIGMA_GEMINI_VAULT_KEY_FILE=str(key_file),
+        SIGMA_CLOUD_AUTH_HOME=str(vault_root),
+    )
+    output = StringIO()
+    with redirect_stdout(output):
+        assert not validate_setup(root)
+    assert "SIGMA_CLOUD_AUTH_HOME" in output.getvalue()
+    assert "SIGMA_GEMINI_VAULT_KEY_FILE" in output.getvalue()
+    assert "synthetic-secret" not in output.getvalue()
+    key_file.chmod(0o600)
+    (vault_root / "gemini-vault").chmod(0o700)
+    with redirect_stdout(StringIO()):
+        assert validate_setup(root)
+
+# Existing optional settings and explicit registration activation are checked together.
+with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+    root = Path(temporary)
+    os.environ.update(
+        SIGMA_STORAGE_BACKEND="invalid",
+        SIGMA_PROJECTS_ROOT="relative",
+        SIGMA_PROVIDER_REGISTRATION_ENABLED="1",
+        SIGMA_CLOUD_GLOBAL_SPEND_WINDOW="weekly",
+        SIGMA_CLOUD_INFERENCE_PROVIDER="other",
+        SIGMA_EMAIL_SMTP_PORT="70000",
+        SIGMA_GMAIL_TOKEN_FILE="relative-secret-sentinel",
+    )
+    output = StringIO()
+    with redirect_stdout(output):
+        assert not validate_setup(root)
+    for name in (
+        "SIGMA_STORAGE_BACKEND",
+        "SIGMA_PROJECTS_ROOT",
+        "SIGMA_PROVIDER_REGISTRATION_ENABLED",
+        "GOOGLE_OIDC_CLIENT_ID",
+        "GOOGLE_GEMINI_OAUTH_CLIENT_ID",
+        "SIGMA_CLOUD_GLOBAL_SPEND_WINDOW",
+        "SIGMA_CLOUD_INFERENCE_PROVIDER",
+        "SIGMA_EMAIL_SMTP_PORT",
+        "SIGMA_GMAIL_TOKEN_FILE",
+    ):
+        assert name in output.getvalue()
+    assert "relative-secret-sentinel" not in output.getvalue()
+
+with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+    root = Path(temporary)
+    storage = root / "private"
+    storage.mkdir(mode=0o700)
+    os.environ.update(
+        SIGMA_STORAGE_BACKEND="persistent_disk",
+        SIGMA_STORAGE_ROOT=str(storage),
+        SIGMA_CLOUD_PUBLIC_ORIGIN="https://sigma.example.invalid",
+        GOOGLE_OIDC_CLIENT_ID="111-signin.apps.googleusercontent.com",
+        GOOGLE_OIDC_CLIENT_SECRET="synthetic-signin-secret",
+        SIGMA_CLOUD_ADMIN_CONTACT_EMAIL="admin@example.invalid",
+        SIGMA_CLOUD_SPONSOR_EMAIL="sponsor@example.invalid",
+        SIGMA_CLOUD_USER_SPEND_CEILING_USD="15",
+        SIGMA_CLOUD_GLOBAL_SPEND_CEILING_USD="100",
+    )
+    with redirect_stdout(StringIO()):
+        assert validate_setup(root)
+    assert not (storage / "access.sqlite3").exists()
+    assert "SIGMA_CLOUD_AUTH_HOME" not in os.environ

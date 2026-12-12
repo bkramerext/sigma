@@ -34,6 +34,7 @@ class SelectBody(BaseModel):
     operation_id: str = Field(min_length=36, max_length=36)
     expected_revision: str = Field(min_length=1, max_length=128)
     connection_id: str | None = Field(min_length=1, max_length=128)
+    model_selection_enabled: bool = True
 
 
 class PreferenceBody(BaseModel):
@@ -164,7 +165,7 @@ def _inventory(store: ProviderSettings, session: VerifiedSession, snapshot: Prov
             last_selected["chatgpt_sponsored"] = identifier
         else:
             raise HTTPException(503, "Saved provider selection is invalid.")
-    return inventory_dto(
+    result = inventory_dto(
         owner=session.owner,
         options=snapshot.options,
         requested=requested,
@@ -173,6 +174,16 @@ def _inventory(store: ProviderSettings, session: VerifiedSession, snapshot: Prov
         sponsor_eligible=snapshot.sponsor_eligible,
         force_sponsored=snapshot.force_sponsored,
     )
+    result["model_selection_enabled"] = saved.model_selection_enabled
+    if store.explicit_only:
+        result["explicit_selection"] = True
+    if not saved.model_selection_enabled:
+        result.update(mode="browse", effective_connection_id=None, unavailable_reason="browse_only")
+    elif store.explicit_only and requested is None:
+        result.update(
+            mode="explicit", effective_connection_id=None, unavailable_reason="selection_required"
+        )
+    return result
 
 
 @dataclass(frozen=True)
@@ -268,7 +279,12 @@ def make_provider_router(
         session = _verified(request)
         async with for_request(request, session)(session, None) as snapshot:
             _check(session, snapshot)
-            return _inventory(store, session, snapshot)
+            result = _inventory(store, session, snapshot)
+            if store.explicit_only:
+                result["personal_staging_available"] = (
+                    getattr(request.app.state, "personal_staging_available", False) is True
+                )
+            return result
 
     @router.get(_PREFIX + "/operations/{operation_id}")
     async def operation(request: Request, response: Response, operation_id: str):
@@ -295,6 +311,7 @@ def make_provider_router(
                     expected_revision=body.expected_revision,
                     connection_id=body.connection_id,
                     verified_connections=_authorized(snapshot),
+                    model_selection_enabled=body.model_selection_enabled,
                 )
             except ValueError:
                 raise HTTPException(400, "Conflicting operation identity.") from None

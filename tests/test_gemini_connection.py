@@ -7,6 +7,7 @@ import os
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -16,12 +17,14 @@ from uuid import uuid4
 import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from jwt.algorithms import RSAAlgorithm
 
-from sigma import cloud_auth, gemini_router
+from sigma import api, cloud_auth, gemini_router, login_sessions
 from sigma import gemini_connection as g
 from sigma.personal_vault import Vault
+from sigma.provider_registration import ProviderRegistration
+from sigma.provider_settings import ProviderSettings
 
 
 class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
@@ -185,6 +188,347 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.other.status(self.browser, state)["status"], "expired")
         return result["pending_id"]
+
+    async def test_staged_project_verification_never_confirms_connection(self):
+        pending = await self.pending()
+        result = await self.service.verify_pending_project(
+            pending, self.browser, "first-project", "global"
+        )
+        self.assertEqual(result["iam"], "verified")
+        self.assertEqual(result["inference"], "unverified")
+        self.assertEqual(self.service.connections(), [])
+        with self.assertRaises(g.GeminiConnectionError):
+            await self.other.verify_pending_project(
+                pending, self.browser, "first-project", "global"
+            )
+        with self.assertRaises(g.GeminiConnectionError):
+            await self.service.verify_pending_project(
+                pending, "other-browser-proof" * 2, "first-project", "global"
+            )
+        self.billing_enabled = False
+        with self.assertRaises(g.GeminiConnectionError) as denied:
+            await self.service.verify_pending_project(
+                pending, self.browser, "first-project", "global"
+            )
+        self.assertEqual(denied.exception.code, "billing_disabled")
+        self.assertEqual(self.service.connections(), [])
+        await self.service.cancel(pending, self.browser)
+        with self.assertRaises(g.GeminiConnectionError):
+            await self.service.verify_pending_project(
+                pending, self.browser, "first-project", "global"
+            )
+        self.assertEqual(self.service.connections(), [])
+
+    async def test_verify_rechecks_authority_after_token_refresh(self):
+        async def check(expire: bool):
+            pending = await self.pending()
+            stored = self.vault.read(self.service._owner)
+            assert stored is not None
+            stored["pending"]["account"]["expires_at"] = 0
+            deadline = stored["pending"]["expires_at"]
+            self.vault.write(self.service._owner, stored)
+            live = True
+            self.service._revalidate = lambda: live
+            original_json = self.service._json
+
+            async def invalidate_after_userinfo(*args, **kwargs):
+                nonlocal live
+                result = await original_json(*args, **kwargs)
+                if args[1] == g._USERINFO:
+                    if expire:
+                        clock.return_value = deadline + 1
+                    else:
+                        live = False
+                return result
+
+            self.calls.clear()
+            with (
+                patch.object(g.time, "time", return_value=time.time()) as clock,
+                patch.object(self.service, "_json", side_effect=invalidate_after_userinfo),
+                self.assertRaises(g.GeminiConnectionError) as denied,
+            ):
+                await self.service.verify_pending_project(
+                    pending, self.browser, "first-project", "global"
+                )
+            self.assertEqual(
+                denied.exception.code, "confirmation_expired" if expire else "session_invalid"
+            )
+            self.assertEqual([url for _, url in self.calls], [g._TOKEN, g._USERINFO])
+            live = True
+            await self.service.cancel(pending, self.browser)
+            self.assertEqual(self.service.connections(), [])
+
+        await check(False)
+        await check(True)
+
+    async def test_transactional_confirmation_receipt_and_recovery(self):
+        store = ProviderSettings(Path(self.tmp.name) / "provider.sqlite3", explicit_only=True)
+        initial = store.initialize("sigma-owner-a")
+        self.service._settings = lambda: store
+        self.service._revalidate = lambda: True
+        pending = await self.pending()
+        operation = str(uuid4())
+
+        @contextmanager
+        def denied_fence():
+            with nullcontext():
+                if operation:
+                    raise g._fail("access_denied", "Synthetic policy denial.")
+                yield
+
+        with self.assertRaises(g.GeminiConnectionError) as denied:
+            await self.service.confirm_selected(
+                pending,
+                self.browser,
+                "first-project",
+                "global",
+                operation_id=operation,
+                expected_revision=initial.revision,
+                commit_fence=denied_fence,
+            )
+        self.assertEqual(denied.exception.code, "access_denied")
+        self.assertEqual(self.service.connections(), [])
+        self.assertEqual(store.initialize("sigma-owner-a"), initial)
+        original_write = self.service._write
+
+        def fail_after_commit(stored):
+            if "prepared_selection" not in stored and stored["connections"]:
+                raise g.VaultError("synthetic failure before final promotion")
+            original_write(stored)
+
+        with (
+            patch.object(self.service, "_write", side_effect=fail_after_commit),
+            self.assertRaises(g.GeminiConnectionError),
+        ):
+            await self.service.confirm_selected(
+                pending,
+                self.browser,
+                "first-project",
+                "global",
+                operation_id=operation,
+                expected_revision=initial.revision,
+                commit_fence=nullcontext,
+            )
+        # SQLite CAS is the one commit point; raw vault is still prepared.
+        raw = self.vault.read(self.service._owner)
+        assert raw is not None
+        self.assertEqual(raw["connections"], {})
+        self.assertIn("prepared_selection", raw)
+        epoch = cloud_auth._provider_session_generation(self.browser)
+        receipt = store.operation_status("sigma-owner-a", epoch, operation)
+        self.assertEqual(receipt["status"], "applied")
+        identifier = receipt["connection_id"]
+        self.assertEqual(store.initialize("sigma-owner-a").requested, identifier)
+        # A fresh service (not the failed request) resolves the durable prepare.
+        fresh = g.GeminiService(
+            "sigma-owner-a",
+            "primary@example.invalid",
+            self.config,
+            self.vault,
+            self.client,
+            revalidate=lambda: True,
+            settings=lambda: store,
+        )
+        self.assertEqual(fresh.connections()[0]["connection_id"], identifier)
+        calls = list(self.calls)
+        self.assertEqual(
+            await fresh.confirm_selected(
+                pending,
+                self.browser,
+                "first-project",
+                "global",
+                operation_id=operation,
+                expected_revision=initial.revision,
+                commit_fence=nullcontext,
+            ),
+            receipt,
+        )
+        self.assertEqual(self.calls, calls)
+        with self.assertRaises(g.GeminiConnectionError) as conflict:
+            await fresh.confirm_selected(
+                pending,
+                self.browser,
+                "other-project",
+                "global",
+                operation_id=operation,
+                expected_revision=initial.revision,
+                commit_fence=nullcontext,
+            )
+        self.assertEqual(conflict.exception.code, "operation_conflict")
+        # A stale revision must not replace the existing same-account grant.
+        original = await fresh.access(identifier)
+        pending = await self.pending()
+        rejected = await fresh.confirm_selected(
+            pending,
+            self.browser,
+            "first-project",
+            "global",
+            operation_id=str(uuid4()),
+            expected_revision=initial.revision,
+            commit_fence=nullcontext,
+        )
+        self.assertEqual(rejected["error_code"], "stale_revision")
+        self.assertEqual(
+            (await fresh.access(identifier)).credential_generation, original.credential_generation
+        )
+        await fresh.cancel(pending, self.browser)
+        self.assertEqual(fresh.connections()[0]["connection_id"], identifier)
+
+    async def test_reauthorized_same_connection_recovery_fences_old_grant(self):
+        store = ProviderSettings(Path(self.tmp.name) / "provider.sqlite3", explicit_only=True)
+        initial = store.initialize("sigma-owner-a")
+        self.service._settings = lambda: store
+        self.service._revalidate = lambda: True
+        first = await self.service.confirm_selected(
+            await self.pending(),
+            self.browser,
+            "first-project",
+            "global",
+            operation_id=str(uuid4()),
+            expected_revision=initial.revision,
+            commit_fence=nullcontext,
+        )
+        identifier = first["connection_id"]
+        original = await self.service.access(identifier)
+        with self.service.dispatch_fence(original):
+            pass
+        pending = await self.pending()
+        operation = str(uuid4())
+        original_write = self.service._write
+
+        def fail_after_commit(stored):
+            if "prepared_selection" not in stored and stored["connections"]:
+                raise g.VaultError("synthetic crash before promotion")
+            original_write(stored)
+
+        with (
+            patch.object(self.service, "_write", side_effect=fail_after_commit),
+            self.assertRaises(g.GeminiConnectionError),
+        ):
+            await self.service.confirm_selected(
+                pending,
+                self.browser,
+                "first-project",
+                "global",
+                operation_id=operation,
+                expected_revision=first["revision"],
+                commit_fence=nullcontext,
+            )
+        raw = self.vault.read(self.service._owner)
+        assert raw is not None
+        self.assertEqual(raw["prepared_selection"]["connection_id"], identifier)
+        fresh = g.GeminiService(
+            "sigma-owner-a",
+            "primary@example.invalid",
+            self.config,
+            self.vault,
+            self.client,
+            revalidate=lambda: True,
+            settings=lambda: store,
+        )
+        with (
+            self.assertRaises(g.GeminiConnectionError) as blocked,
+            fresh.dispatch_fence(original),
+        ):
+            self.fail("Old generation was admitted after committed reauthorization")
+        self.assertEqual(blocked.exception.code, "binding_changed")
+        current = await fresh.access(identifier)
+        self.assertNotEqual(current.credential_generation, original.credential_generation)
+        with fresh.dispatch_fence(current):
+            pass
+        epoch = cloud_auth._provider_session_generation(self.browser)
+        receipt = store.operation_status("sigma-owner-a", epoch, operation)
+        self.assertEqual(receipt["connection_id"], identifier)
+        browse = store.mutate(
+            "sigma-owner-a",
+            epoch,
+            str(uuid4()),
+            action="select",
+            expected_revision=receipt["revision"],
+            connection_id=None,
+            verified_connections={},
+            model_selection_enabled=False,
+        )
+        self.assertEqual(browse["status"], "applied")
+        calls = list(self.calls)
+        self.assertEqual(
+            await fresh.confirm_selected(
+                pending,
+                self.browser,
+                "first-project",
+                "global",
+                operation_id=operation,
+                expected_revision=first["revision"],
+                commit_fence=nullcontext,
+            ),
+            receipt,
+        )
+        self.assertEqual(self.calls, calls)
+        self.assertFalse(store.initialize("sigma-owner-a").model_selection_enabled)
+
+    async def test_recovery_refuses_replaced_settings_database(self):
+        path = Path(self.tmp.name) / "provider-recovery.sqlite3"
+        store = ProviderSettings(path, explicit_only=True)
+        initial = store.initialize("sigma-owner-a")
+        self.service._settings = lambda: ProviderSettings(path, explicit_only=True)
+        self.service._revalidate = lambda: True
+        pending = await self.pending()
+        original_write = self.service._write
+
+        def fail_after_commit(stored):
+            if "prepared_selection" not in stored and stored["connections"]:
+                raise g.VaultError("synthetic promotion failure")
+            original_write(stored)
+
+        with (
+            patch.object(self.service, "_write", side_effect=fail_after_commit),
+            self.assertRaises(g.GeminiConnectionError),
+        ):
+            await self.service.confirm_selected(
+                pending,
+                self.browser,
+                "first-project",
+                "global",
+                operation_id=str(uuid4()),
+                expected_revision=initial.revision,
+                commit_fence=nullcontext,
+                selection_store=store,
+            )
+        path.rename(path.with_suffix(".original"))
+        replacement = ProviderSettings(path, explicit_only=True)
+        self.assertNotEqual(replacement.identity(), store._identity)
+        with self.assertRaises(g.GeminiConnectionError) as blocked:
+            self.service.connections()
+        self.assertEqual(blocked.exception.code, "storage_unavailable")
+        raw = self.vault.read(self.service._owner)
+        assert raw is not None
+        self.assertIn("prepared_selection", raw)
+        self.assertEqual(raw["connections"], {})
+        path.unlink()
+        path.with_suffix(".original").rename(path)
+        self.assertEqual(len(self.service.connections()), 1)
+
+    async def test_staged_same_subject_refresh_cancel_preserves_confirmed_generation(self):
+        confirmed = await self.service.confirm(
+            await self.pending(), self.browser, "first-project", "global", operation_id=str(uuid4())
+        )
+        identifier = confirmed["connection_id"]
+        original = await self.service.access(identifier)
+        pending = await self.pending()
+        stored = self.vault.read(self.service._owner)
+        assert stored is not None
+        stored["pending"]["account"]["expires_at"] = 0
+        self.vault.write(self.service._owner, stored)
+        await self.service.verify_pending_project(pending, self.browser, "second-project", "global")
+        await self.service.cancel(pending, self.browser)
+        current = await self.service.access(identifier)
+        self.assertEqual(current.credential_generation, original.credential_generation)
+        self.assertEqual(current.project_id, original.project_id)
+        self.assertEqual(current.account_subject, original.account_subject)
+        self.assertEqual(current.access_token, "fixture-refreshed")
+        self.assertEqual(len(self.service.connections()), 1)
+        self.assertEqual(self.refresh_calls, 1)
+        self.assertEqual(self.revoke_calls, 0)
 
     async def test_singleton_requires_confirmation_secondary_account_and_encrypted_storage(self):
         pending = await self.pending()
@@ -761,6 +1105,134 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.operation(operation_id, self.browser)["status"], "applied")
         self.assertEqual(len(self.service.connections()), 1)
 
+    async def test_real_local_commit_route_uses_mounted_store_and_issued_session(self):
+        origin = "http://127.0.0.1:8026"
+        auth_root = Path(self.tmp.name) / "auth"
+        subject = "sigma-transaction-owner"
+        email = "primary@example.invalid"
+        raw = uuid4().hex
+        self.config = g.OAuthConfig(
+            "222-gemini.apps.googleusercontent.com",
+            "fixture-secret",
+            origin + "/api/ai/auth/callback/gemini",
+        )
+        env = {
+            "SIGMA_CLOUD_AUTH_ENABLED": "1",
+            "SIGMA_CLOUD_AUTH_LOCAL": "1",
+            "SIGMA_CLOUD_AUTH_HOME": str(auth_root),
+            "SIGMA_CLOUD_PUBLIC_ORIGIN": origin,
+            "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL": "admin@example.invalid",
+            "SIGMA_LOCAL_AUTO_ADMIN": "0",
+            "SIGMA_MOCK_AUTH": "0",
+            "GOOGLE_OIDC_CLIENT_ID": "111-login.apps.googleusercontent.com",
+            "GOOGLE_OIDC_CLIENT_SECRET": "fixture-login-secret",
+            "GOOGLE_GEMINI_OAUTH_CLIENT_ID": self.config.client_id,
+            "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET": self.config.client_secret,
+            "SIGMA_GEMINI_VAULT_KEY_FILE": str(self.vault.key_file),
+        }
+        real_client = httpx.AsyncClient
+        with patch.dict(os.environ, env, clear=True):
+            cfg = cloud_auth.config()
+            self.assertIsNone(cfg.error)
+            with cloud_auth._db(cfg) as db:
+                db.execute(
+                    "INSERT INTO grants(kind,value,role,active,updated_at) "
+                    "VALUES ('email',?,'member',1,?)",
+                    (email, cloud_auth._now()),
+                )
+                login_sessions.issue(db, raw, subject, email, cloud_auth._now(), persistent=True)
+            directory = auth_root / "provider-registration"
+            directory.mkdir(mode=0o700)
+            path = directory / "provider-settings.sqlite3"
+            path.touch(mode=0o600)
+            registration = ProviderRegistration(directory)
+            registration.store = ProviderSettings(path, explicit_only=True)
+            initial = registration.store.initialize(subject)
+            app = FastAPI(dependencies=[Depends(api.cloud_workspace_scope)])
+            app.middleware("http")(cloud_auth.middleware)
+            app.state.provider_registration = registration
+            app.state.provider_registration_enabled = True
+            app.include_router(gemini_router.router)
+            app.include_router(registration.router())
+            async with real_client(
+                transport=httpx.ASGITransport(app=app),
+                base_url=origin,
+                headers={"Origin": origin},
+            ) as browser:
+                with patch.object(
+                    g.httpx,
+                    "AsyncClient",
+                    side_effect=lambda **_: real_client(transport=httpx.MockTransport(self.google)),
+                ):
+                    prefix = "/api/ai/gemini"
+                    denied = await browser.post(prefix + "/commit-selection", json={})
+                    self.assertEqual(denied.status_code, 401)
+                    browser.cookies.set(cloud_auth._session_cookie_name(cfg, None), raw)
+                    start = await browser.post(prefix + "/start")
+                    self.assertEqual(start.status_code, 200, start.text)
+                    state = start.json()["attempt_id"]
+                    self.nonce = parse_qs(urlsplit(start.json()["authorization_url"]).query)[
+                        "nonce"
+                    ][0]
+                    callback = await browser.get(
+                        "/api/ai/auth/callback/gemini",
+                        params={"state": state, "code": "fixture-code"},
+                    )
+                    self.assertEqual(callback.status_code, 200, callback.text)
+                    status = await browser.post(prefix + "/status", json={"attempt_id": state})
+                    payload = {
+                        "operation_id": str(uuid4()),
+                        "pending_id": status.json()["pending_id"],
+                        "project_id": "first-project",
+                        "location": "global",
+                        "expected_revision": initial.revision,
+                    }
+                    self.assertEqual(registration.store.initialize(subject), initial)
+                    # Force the genuine policy predicate's denied result while
+                    # retaining the real role fence, workspace and issued session.
+                    with patch("sigma.provider_inventory._live_policy", return_value=(True, True)):
+                        blocked = await browser.post(prefix + "/commit-selection", json=payload)
+                    self.assertEqual(blocked.status_code, 403, blocked.text)
+                    self.assertEqual(blocked.json()["detail"]["code"], "access_denied")
+                    self.assertEqual(registration.store.initialize(subject), initial)
+                    stale = {
+                        **payload,
+                        "operation_id": str(uuid4()),
+                        "expected_revision": "0",
+                    }
+                    rejected = await browser.post(prefix + "/commit-selection", json=stale)
+                    self.assertEqual(rejected.status_code, 409, rejected.text)
+                    self.assertEqual(rejected.json()["error_code"], "stale_revision")
+                    self.assertEqual(registration.store.initialize(subject), initial)
+                    committed = await browser.post(prefix + "/commit-selection", json=payload)
+                    self.assertEqual(committed.status_code, 200, committed.text)
+                    self.assertEqual(committed.headers["cache-control"], "no-store")
+                    receipt = committed.json()
+                    identifier = receipt["connection_id"]
+                    self.assertEqual(registration.store.initialize(subject).requested, identifier)
+                    recovered = await browser.get(
+                        "/api/ai/providers/operations/" + payload["operation_id"]
+                    )
+                    self.assertEqual(recovered.json(), receipt)
+                    before = list(self.calls)
+                    replay = await browser.post(prefix + "/commit-selection", json=payload)
+                    self.assertEqual(replay.json(), receipt)
+                    self.assertEqual(self.calls, before)
+                    connections = await browser.get(prefix + "/connections")
+                    self.assertEqual(
+                        connections.json()["connections"][0]["connection_id"], identifier
+                    )
+                    self.assertNotIn("fixture-access", connections.text)
+                    legacy = await browser.post(
+                        prefix + "/confirm",
+                        json={
+                            key: value
+                            for key, value in payload.items()
+                            if key != "expected_revision"
+                        },
+                    )
+                    self.assertEqual(legacy.status_code, 409)
+
     async def test_real_router_and_cloud_middleware_window_csrf_and_callback(self):
         origin = "https://sigma.example"
         window = "a" * 32
@@ -897,6 +1369,52 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                     "project_id": "first-project",
                     "location": "global",
                 }
+                verification = {
+                    key: value for key, value in selection.items() if key != "operation_id"
+                }
+                forbidden = await browser.post(
+                    prefix + "/verify",
+                    headers={"origin": "https://evil.invalid", "x-sigma-window": window},
+                    json=verification,
+                )
+                self.assertEqual(forbidden.status_code, 403)
+                hosted = await browser.post(prefix + "/verify", headers=headers, json=verification)
+                self.assertEqual(hosted.status_code, 403)
+                self.assertEqual(
+                    hosted.json()["error"],
+                    "AI provider authorization is unavailable in cloud mode.",
+                )
+                # The new staged endpoint is local-only in this campaign. Use the
+                # actual local middleware and window-cookie names, not a bypass.
+                local_cfg = replace(cfg, local=True, origin="http://127.0.0.1:8026")
+                local_headers = {"origin": local_cfg.origin, "x-sigma-window": window}
+                async with real_client(
+                    transport=httpx.ASGITransport(app=observe),
+                    base_url="http://127.0.0.1:8026",
+                ) as local_browser:
+                    local_browser.cookies.set(
+                        cloud_auth._session_cookie_name(local_cfg, window), selector
+                    )
+                    local_browser.cookies.set(
+                        cloud_auth._proof_cookie_name(local_cfg, selector), proof
+                    )
+                    with patch.object(cloud_auth, "config", return_value=local_cfg):
+                        self.granted = []
+                        rejected = await local_browser.post(
+                            prefix + "/verify", headers=local_headers, json=verification
+                        )
+                        self.assertEqual(rejected.status_code, 403, rejected.text)
+                        self.assertEqual(rejected.json()["detail"]["code"], "project_denied")
+                        self.granted = sorted(g._PERMISSIONS)
+                        verified = await local_browser.post(
+                            prefix + "/verify", headers=local_headers, json=verification
+                        )
+                        self.assertEqual(verified.status_code, 200, verified.text)
+                        self.assertEqual(verified.headers["cache-control"], "no-store")
+                        self.assertEqual(verified.json()["project_id"], "first-project")
+                        self.assertEqual(verified.json()["location"], "global")
+                        self.assertEqual(verified.json()["validation"]["inference"], "unverified")
+                        self.assertNotIn("fixture-access", verified.text)
                 confirmed = await browser.post(prefix + "/confirm", headers=headers, json=selection)
                 self.assertEqual(confirmed.status_code, 200, confirmed.text)
                 self.assertNotIn("fixture-access", confirmed.text)

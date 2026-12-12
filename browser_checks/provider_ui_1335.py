@@ -43,6 +43,10 @@ state = {
     "capability": True,
     "session_generation": "fixture-session-a",
     "selection_uncertain": False,
+    "explicit_selection": False,
+    "personal_staging_available": False,
+    "model_selection_enabled": True,
+    "signed_out": False,
 }
 calls = []
 preferences = {}
@@ -57,9 +61,20 @@ def inventory():
         "provider_ui_version": 1,
         "revision": str(state["revision"]),
         "mode": state["mode"],
-        "requested_connection_id": state["selected"] if state["mode"] == "explicit" else None,
-        "effective_connection_id": state["selected"],
+        "requested_connection_id": state["selected"]
+        if state["mode"] in ("explicit", "browse")
+        else None,
+        "effective_connection_id": state["selected"] if state["model_selection_enabled"] else None,
         "connections": state["connections"],
+        **(
+            {
+                "explicit_selection": True,
+                "personal_staging_available": state["personal_staging_available"],
+                "model_selection_enabled": state["model_selection_enabled"],
+            }
+            if state["explicit_selection"]
+            else {}
+        ),
     }
 
 
@@ -133,11 +148,17 @@ def provider_api(route):
             route.fulfill(status=503, json={"detail": "fixture outcome unknown"})
             return
         receipts[operation_id] = {"operation_id": operation_id, "status": "applied"}
-        if body["connection_id"] is None:
+        if body.get("model_selection_enabled") is False:
+            assert state["explicit_selection"] and body["connection_id"] is None
+            state.update(mode="browse", model_selection_enabled=False)
+        elif body["connection_id"] is None:
+            assert not state["explicit_selection"]
             state.update(selected=personal["connection_id"], mode="auto")
         else:
             assert body["connection_id"] in {c["connection_id"] for c in state["connections"]}
-            state.update(selected=body["connection_id"], mode="explicit")
+            state.update(
+                selected=body["connection_id"], mode="explicit", model_selection_enabled=True
+            )
         state["revision"] += 1
         result = inventory()
     elif path.startswith("providers/"):
@@ -206,6 +227,90 @@ def provider_api(route):
             {"pending_id": f"pending-{state['attempt']}"},
         )
         result = {"cancelled": True, "remote_revoked": False}
+    elif path == "personal/stage/start":
+        state["attempt"] += 1
+        attempt = f"personal-attempt-{state['attempt']}"
+        result = {
+            "attempt_id": attempt,
+            "authorization_url": f"/api/ai/personal/stage/open/{attempt}",
+        }
+    elif path == "personal/stage/status":
+        assert body["attempt_id"] == f"personal-attempt-{state['attempt']}"
+        result = {
+            "status": "account_selection",
+            "pending_id": f"personal-pending-{state['attempt']}",
+            "account_label": "staged-chatgpt@example.invalid",
+        }
+    elif path == "personal/stage/cancel":
+        assert body == {"pending_id": f"personal-pending-{state['attempt']}"}
+        result = {"cancelled": True}
+    elif path == "personal/stage/commit-selection":
+        assert body["pending_id"] == f"personal-pending-{state['attempt']}"
+        assert body["expected_revision"] == str(state["revision"])
+        operation_id = body["operation_id"]
+        assert operation_id not in receipts
+        connection = {
+            **personal,
+            "account_label": "staged-chatgpt@example.invalid",
+        }
+        state["connections"] = [
+            connection if c["provider"] == "chatgpt" else c for c in state["connections"]
+        ]
+        state.update(
+            selected=connection["connection_id"], mode="explicit", model_selection_enabled=True
+        )
+        state["revision"] += 1
+        result = {
+            "operation_id": operation_id,
+            "status": "applied",
+            "connection_id": connection["connection_id"],
+            "revision": str(state["revision"]),
+        }
+        receipts[operation_id] = result
+    elif path == "gemini/verify":
+        assert state["explicit_selection"]
+        assert body["pending_id"] == f"pending-{state['attempt']}"
+        assert body["location"] == "global"
+        if body["project_id"] == "denied-project":
+            route.fulfill(status=403, json={"detail": {"code": "project_denied"}})
+            return
+        result = {
+            "project_id": body["project_id"],
+            "location": body["location"],
+            "validation": {
+                "iam": "verified",
+                "vertex_api": "enabled",
+                "billing": "enabled",
+                "inference": "unverified",
+            },
+        }
+    elif path == "gemini/commit-selection":
+        assert state["explicit_selection"]
+        operation_id = body["operation_id"]
+        assert operation_id not in receipts
+        assert body["expected_revision"] == str(state["revision"])
+        assert body["pending_id"] == f"pending-{state['attempt']}"
+        assert body["location"] == "global"
+        assert body["project_id"] != "denied-project"
+        connection = {
+            "connection_id": "gemini-fixture",
+            "provider": "gemini",
+            "account_label": "fixture-a@example.invalid",
+            "project_id": body["project_id"],
+            "availability": "available",
+        }
+        state["connections"] = [personal, sponsored, connection]
+        state.update(
+            selected=connection["connection_id"], mode="explicit", model_selection_enabled=True
+        )
+        state["revision"] += 1
+        result = {
+            "operation_id": operation_id,
+            "status": "applied",
+            "connection_id": connection["connection_id"],
+            "revision": str(state["revision"]),
+        }
+        receipts[operation_id] = result
     elif path == "gemini/confirm":
         operation_id = body["operation_id"]
         assert operation_id not in receipts
@@ -272,13 +377,18 @@ with sync_playwright() as playwright:
         response = route.fetch(url=route.request.url.replace(BASE_URL, FIXTURE_URL))
         result = response.json()
         if state["capability"]:
-            result["provider_ui_version"] = 1
-        result["provider_session_generation"] = state["session_generation"]
+            result["provider_ui_version"] = 2 if state["explicit_selection"] else 1
+        if state["signed_out"]:
+            result.update(enabled=True, ready=True, authenticated=False, user=None, account=None)
+            result.pop("provider_session_generation", None)
+        else:
+            result["provider_session_generation"] = state["session_generation"]
         route.fulfill(response=response, json=result)
 
     page.route("**/api/cloud-auth/status", cloud_status)
     page.route(re.compile(r"/api/ai/providers(?:/.*)?$"), provider_api)
     page.route("**/api/ai/gemini/**", provider_api)
+    page.route("**/api/ai/personal/stage/**", provider_api)
     page.route("**/api/projects/research-presence?*", lambda route: route.fulfill(status=204))
     page.goto(BASE_URL)
     pill = page.get_by_role("combobox", name="Provider · ChatGPT", exact=True)
@@ -519,6 +629,134 @@ with sync_playwright() as playwright:
     page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
     expect(sponsor_pill).to_be_visible()
     assert count("providers/select") == select_count
+    # Explicit configuration is a separate, opt-in server contract. No old
+    # immediate selection or two-write Gemini confirmation is permitted.
+    state.update(explicit_selection=True, mode="explicit", selected=personal["connection_id"])
+    page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+    expect(pill).to_be_visible()
+    pill.click()
+    dialog = page.get_by_role("dialog", name="Model provider")
+    expect(dialog).to_be_visible()
+    action = dialog.get_by_role("button", name="Use selected provider")
+    provider = dialog.get_by_role("combobox", name="Provider", exact=True)
+    checkbox = dialog.get_by_role("checkbox", name="Enable model selection")
+    expect(checkbox).to_be_checked()
+    expect(action).to_be_enabled()
+    before = count("providers/select")
+    checkbox.uncheck()
+    expect(provider).to_be_disabled()
+    expect(dialog.get_by_text("ChatGPT account", exact=True)).to_have_count(0)
+    dialog.get_by_role("button", name="Close model provider").click()
+    expect(dialog).to_have_count(0)
+    assert count("providers/select") == before
+    pill.click()
+    checkbox.uncheck()
+    action.click()
+    expect(dialog).to_have_count(0)
+    browse_pill = page.get_by_role("combobox", name="Provider · Browse projects", exact=True)
+    expect(browse_pill).to_be_visible()
+    assert state["mode"] == "browse" and state["selected"] == personal["connection_id"]
+    browse_pill.click()
+    expect(checkbox).not_to_be_checked()
+    checkbox.check()
+    expect(provider).to_be_enabled()
+    provider.click()
+    options = page.get_by_role("listbox", name="Provider", exact=True)
+    assert options.get_by_role("option").all_text_contents() == [
+        "ChatGPT",
+        "ChatGPT Sponsored",
+        "Gemini",
+    ]
+    options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    expect(dialog.get_by_text(re.compile("SIGMA-sponsored inference"))).to_be_visible()
+    provider.click()
+    options.get_by_role("option", name="Gemini", exact=True).click()
+    state["scenario"] = "manual"
+    dialog.get_by_role("button", name="Connect", exact=True).click()
+    expect(dialog.get_by_role("radio", name="Manually enter")).to_be_checked()
+    expect(dialog.get_by_role("combobox", name="Google Cloud project")).to_be_disabled()
+    field = dialog.get_by_role("textbox", name="Google Cloud project ID")
+    field.fill("denied-project")
+    expect(dialog.get_by_role("alert")).to_contain_text("Project access could not be verified")
+    expect(action).to_be_disabled()
+    field.fill("manual-project")
+    expect(action).to_be_enabled()
+    before = count("providers/select")
+    old_confirm = count("gemini/confirm")
+    assert count("gemini/commit-selection") == 0
+    action.click()
+    expect(dialog).to_have_count(0)
+    expect(gemini_pill).to_be_visible()
+    expect(model).to_contain_text("Fixture Gemini")
+    assert count("providers/select") == before
+    assert count("gemini/confirm") == old_confirm
+    assert count("gemini/commit-selection") == 1
+    gemini_pill.click()
+    expect(dialog.get_by_text(re.compile("Google Cloud project: manual-project"))).to_be_visible()
+    # Real geometry: title action is adjacent, provider picker is not stretched.
+    geometry = dialog.evaluate(
+        """d => {
+          const h = d.querySelector('h2').getBoundingClientRect();
+          const a = d.querySelector('.model-provider-title button').getBoundingClientRect();
+          const p = d.querySelector('.sigma-select-compact').getBoundingClientRect();
+          return {gap: a.left - h.right, width: p.width, dialog: d.clientWidth,
+                  sameRow: a.top < h.bottom && a.bottom > h.top};
+        }"""
+    )
+    assert 0 <= geometry["gap"] <= 20 and geometry["sameRow"], geometry
+    assert geometry["width"] < geometry["dialog"] * 0.8, geometry
+    dialog.get_by_role("button", name="Close model provider").click()
+    expect(dialog).to_have_count(0)
+    # A dormant installation must not advertise a working Personal chooser.
+    gemini_pill.click()
+    provider.click()
+    options.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(dialog.get_by_role("button", name="Change account", exact=True)).to_be_disabled()
+    assert count("personal/stage/start") == 0
+    dialog.get_by_role("button", name="Close model provider").click()
+    expect(dialog).to_have_count(0)
+    state["personal_staging_available"] = True
+    with page.expect_response(re.compile(r"/api/ai/providers$")):
+        page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+    # Personal account authorization must not commit during exploration.
+    gemini_pill.click()
+    provider.click()
+    options.get_by_role("option", name="ChatGPT", exact=True).click()
+    dialog.get_by_role("button", name="Change account", exact=True).click()
+    expect(dialog.get_by_text("staged-chatgpt@example.invalid")).to_be_visible()
+    assert state["selected"] == "gemini-fixture"
+    assert count("personal/stage/commit-selection") == 0
+    dialog.get_by_role("button", name="Close model provider").click()
+    expect(dialog).to_have_count(0)
+    assert count("personal/stage/cancel") == 1
+    assert state["selected"] == "gemini-fixture"
+    gemini_pill.click()
+    provider.click()
+    options.get_by_role("option", name="ChatGPT", exact=True).click()
+    dialog.get_by_role("button", name="Change account", exact=True).click()
+    expect(dialog.get_by_text("staged-chatgpt@example.invalid")).to_be_visible()
+    before = count("providers/select")
+    action.click()
+    expect(dialog).to_have_count(0)
+    expect(pill).to_be_visible()
+    assert count("personal/stage/commit-selection") == 1
+    assert count("providers/select") == before
+    # Version 2 exposes only a noncredential capability while signed out.
+    state["signed_out"] = True
+    page.evaluate("sessionStorage.setItem('sigma.guestWelcomeDismissed', 'true')")
+    before = count("providers")
+    page.reload()
+    signed_out_pill = page.get_by_role("combobox", name="Model provider", exact=True)
+    expect(signed_out_pill).to_be_visible()
+    signed_out_pill.click()
+    expect(dialog).to_be_visible()
+    expect(checkbox).to_be_checked()
+    expect(checkbox).to_be_disabled()
+    expect(provider).to_be_disabled()
+    expect(action).to_be_disabled()
+    assert count("providers") == before
+    dialog.get_by_role("button", name="Close model provider").click()
+    expect(dialog).to_have_count(0)
     assert not errors, errors
     browser.close()
 

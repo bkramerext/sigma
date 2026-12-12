@@ -15,10 +15,11 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import stat
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ import jwt
 from sigma import cloud_auth
 from sigma.config_secrets import SecretConfigurationError, secret_value
 from sigma.personal_vault import Vault, VaultError
+from sigma.provider_settings import ProviderSettings
 
 _AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 _TOKEN = "https://oauth2.googleapis.com/token"
@@ -137,7 +139,10 @@ class GeminiService:
         vault: Vault,
         client: httpx.AsyncClient,
         revalidate: Callable[[], bool] | None = None,
+        settings: Callable[[], ProviderSettings] | None = None,
     ) -> None:
+        self._owner_subject = owner_subject
+        self._settings = settings
         self._owner = _digest("sigma-gemini-owner-v1:" + _subject(owner_subject))[:32]
         self._primary = _email(primary_email)
         self._config = config
@@ -204,6 +209,44 @@ class GeminiService:
             for key in ("flow", "pending", "attempt"):
                 state.pop(key, None)
             state["browser_epoch_version"] = 2
+        return self._recover_selection(state)
+
+    def _recover_selection(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Resolve an encrypted prepared grant using the single SQLite commit receipt.
+
+        All vault readers hold the owner lock. An unknown/rejected receipt
+        leaves the old grant and pending authorization intact; an applied
+        receipt publishes the exact prepared grant before it can be used.
+        """
+        prepared = state.get("prepared_selection")
+        if prepared is None:
+            return state
+        if self._settings is None:
+            raise _fail("storage_unavailable", "Provider selection recovery is unavailable.")
+        store = self._settings()
+        try:
+            receipt = store.staged_status(
+                self._owner_subject,
+                prepared["epoch"],
+                prepared["operation_id"],
+                prepared["binding"],
+                expected_identity=prepared["store_identity"],
+            )
+        except (KeyError, ValueError, sqlite3.Error):
+            # A replaced DB or inconsistent receipt cannot prove rollback.
+            raise _fail(
+                "storage_unavailable", "Provider selection recovery is unavailable."
+            ) from None
+        if receipt["status"] == "applied":
+            key = prepared["connection_id"]
+            if receipt.get("connection_id") != key:
+                raise _fail("storage_unavailable", "Provider selection recovery is inconsistent.")
+            account = prepared["account"]
+            state["accounts"][account["subject"]] = account
+            state["connections"][key] = prepared["connection"]
+            state.pop("pending", None)
+        state.pop("prepared_selection")
+        self._write(state)
         return state
 
     def _write(self, state: dict[str, Any]) -> None:
@@ -806,6 +849,30 @@ class GeminiService:
             stored = self._read()
             return [self._public(stored, key) for key in sorted(stored["connections"])]
 
+    async def verify_pending_project(
+        self, pending_id: str, browser_binding: str, project_id: str, location: str
+    ) -> dict[str, str]:
+        """Check the staged grant without confirming a connection or selecting a provider."""
+        if (
+            not isinstance(project_id, str)
+            or not _PROJECT.fullmatch(project_id)
+            or not isinstance(location, str)
+            or len(location) > 64
+            or not _LOCATION.fullmatch(location)
+        ):
+            raise _fail("selection_invalid", "Enter a valid Google Cloud project ID and location.")
+        browser = self._browser(browser_binding)
+        with self._locked():
+            stored = self._read()
+            pending = self._pending(stored, pending_id, browser)
+            token = await self._access_token(stored, pending["account"])
+            self._check_live()
+            self._pending(stored, pending_id, browser)
+            validation = await self._validate_project(token, project_id)
+            self._check_live()
+            self._pending(stored, pending_id, browser)
+            return validation
+
     async def confirm(
         self,
         pending_id: str,
@@ -837,6 +904,8 @@ class GeminiService:
                 pending = self._pending(stored, pending_id, browser)
                 account = pending["account"]
                 token = await self._access_token(stored, account)
+                self._check_live()
+                self._pending(stored, pending_id, browser)
                 validation = await self._validate_project(token, project_id)
                 self._check_live()
                 self._pending(stored, pending_id, browser)
@@ -881,6 +950,111 @@ class GeminiService:
             return self._operation_finish(
                 stored, operation_id, browser, fingerprint, connection_id=key
             )
+
+    async def confirm_selected(
+        self,
+        pending_id: str,
+        browser_binding: str,
+        project_id: str,
+        location: str,
+        *,
+        operation_id: str,
+        expected_revision: str,
+        commit_fence: Callable[[], AbstractContextManager[None]],
+        selection_store: ProviderSettings | None = None,
+    ) -> dict[str, Any]:
+        """Commit staged credentials and explicit selection via a recoverable prepare.
+
+        The server supplies the role/policy fence; acquire it after the owner
+        vault lock, then commit selection and receipt together in SQLite.
+        No network await occurs within the role or settings transaction.
+        """
+        if self._settings is None or self._revalidate is None:
+            raise _fail("not_configured", "Transactional Gemini selection is unavailable.")
+        if (
+            not _OPERATION_ID.fullmatch(operation_id)
+            or not _opaque(pending_id)
+            or not _PROJECT.fullmatch(project_id)
+            or len(location) > 64
+            or not _LOCATION.fullmatch(location)
+        ):
+            raise _fail("selection_invalid", "Enter a valid Google Cloud project ID and location.")
+        browser = self._browser(browser_binding)
+        epoch = cloud_auth._provider_session_generation(browser_binding)
+        binding = _digest(
+            json.dumps([pending_id, project_id, location, expected_revision], separators=(",", ":"))
+        )
+        with self._locked():
+            self._check_live()
+            stored = self._read()
+            recovery_store = self._settings()
+            store = selection_store if selection_store is not None else recovery_store
+            identity = store.identity()
+            if identity != recovery_store.identity() or store._path != recovery_store._path:
+                raise _fail("storage_unavailable", "Provider selection storage is inconsistent.")
+            if not store.explicit_only:
+                raise _fail("not_configured", "Explicit provider selection is unavailable.")
+            try:
+                prior = store.staged_status(self._owner_subject, epoch, operation_id, binding)
+            except ValueError:
+                raise _fail(
+                    "operation_conflict", "Gemini operation identifier cannot be reused."
+                ) from None
+            if prior["status"] != "unknown":
+                return prior
+            pending = self._pending(stored, pending_id, browser)
+            account = pending["account"]
+            token = await self._access_token(stored, account)
+            self._check_live()
+            self._pending(stored, pending_id, browser)
+            validation = await self._validate_project(token, project_id)
+            self._check_live()
+            self._pending(stored, pending_id, browser)
+            key = next(
+                (
+                    identifier
+                    for identifier, item in stored["connections"].items()
+                    if (item["subject"], item["project_id"], item["location"])
+                    == (account["subject"], project_id, location)
+                ),
+                None,
+            )
+            if key is None and len(stored["connections"]) >= _MAX_CONNECTIONS:
+                raise _fail("connection_limit", "Disconnect an unused Gemini connection first.")
+            key = key or secrets.token_urlsafe(32)
+            # Durable prepare contains no visible account or connection change.
+            # The prior grant remains in place even for same-subject reauth.
+            stored["prepared_selection"] = {
+                "epoch": epoch,
+                "store_identity": identity,
+                "operation_id": operation_id,
+                "binding": binding,
+                "connection_id": key,
+                "account": account,
+                "connection": {
+                    "subject": account["subject"],
+                    "project_id": project_id,
+                    "location": location,
+                    "validation": validation,
+                },
+            }
+            self._write(stored)
+            with commit_fence():
+                # No auth revalidation here: the supplied fence holds the
+                # already-verified session transaction through the CAS.
+                self._pending(stored, pending_id, browser)
+                receipt = store.mutate(
+                    self._owner_subject,
+                    epoch,
+                    operation_id,
+                    action="select",
+                    expected_revision=expected_revision,
+                    connection_id=key,
+                    verified_connections={key: "gemini"},
+                    staged_binding=binding,
+                )
+            self._recover_selection(stored)
+            return receipt
 
     async def cancel(self, pending_id: str, browser_binding: str) -> dict[str, bool]:
         browser = self._browser(browser_binding)
@@ -973,6 +1147,26 @@ class GeminiService:
             )
 
 
+def local_selection_store(auth_root: Path) -> ProviderSettings:
+    """Open the existing private registration store for recovery, never create it."""
+    directory = auth_root / "provider-registration"
+    path = directory / "provider-settings.sqlite3"
+    try:
+        root = directory.lstat()
+        if not stat.S_ISDIR(root.st_mode) or root.st_uid != os.getuid() or root.st_mode & 0o077:
+            raise ValueError
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError
+        finally:
+            os.close(fd)
+        return ProviderSettings(path, explicit_only=True)
+    except (OSError, ValueError, sqlite3.Error):
+        raise _fail("storage_unavailable", "Provider selection storage is unavailable.") from None
+
+
 @asynccontextmanager
 async def current_service(browser_binding: str | None = None) -> AsyncIterator[GeminiService]:
     """Production boundary: verified member/admin, no browser-selected owner.
@@ -1032,6 +1226,10 @@ async def service_for_verified_principal(
         raise _fail("storage_unavailable", "Gemini credential storage is unavailable.") from None
     config = OAuthConfig(client_id, client_secret, cfg.origin + "/api/ai/auth/callback/gemini")
     vault = Vault(root, Path(key_name))
+    auth_root = cfg.database.parent
+
+    def settings() -> ProviderSettings:
+        return local_selection_store(auth_root)
 
     def revalidate() -> bool:
         if cloud_auth.account_role(principal) not in {"member", "admin"}:
@@ -1044,5 +1242,11 @@ async def service_for_verified_principal(
         raise _fail("session_invalid", "The SIGMA session is no longer authorized.")
     async with httpx.AsyncClient(timeout=10, trust_env=False, follow_redirects=False) as client:
         yield GeminiService(
-            principal.subject, principal.email, config, vault, client, revalidate=revalidate
+            principal.subject,
+            principal.email,
+            config,
+            vault,
+            client,
+            revalidate=revalidate,
+            settings=settings if cfg.local else None,
         )
