@@ -823,6 +823,8 @@ class GeminiService:
             stored = self._read()
             pending = self._pending(stored, pending_id, browser)
             token = await self._access_token(stored, pending["account"])
+            self._check_live()
+            self._pending(stored, pending_id, browser)
             validation = await self._validate_project(token, project_id)
             self._check_live()
             self._pending(stored, pending_id, browser)
@@ -859,6 +861,8 @@ class GeminiService:
                 pending = self._pending(stored, pending_id, browser)
                 account = pending["account"]
                 token = await self._access_token(stored, account)
+                self._check_live()
+                self._pending(stored, pending_id, browser)
                 validation = await self._validate_project(token, project_id)
                 self._check_live()
                 self._pending(stored, pending_id, browser)

@@ -303,9 +303,12 @@ class ProviderSettings:
                 current = self._selection(db, owner)
                 if current.revision == "0" or current.revision != expected_revision:
                     error = "stale_revision"
-                elif model_id is not None or thinking_id is not None or (
-                    not model_selection_enabled and connection_id is not None
-                ) or (self.explicit_only and model_selection_enabled and connection_id is None):
+                elif (
+                    model_id is not None
+                    or thinking_id is not None
+                    or (not model_selection_enabled and connection_id is not None)
+                    or (self.explicit_only and model_selection_enabled and connection_id is None)
+                ):
                     error = "invalid_selection"
                 elif connection_id is not None and verified_connections.get(connection_id) not in (
                     "chatgpt",

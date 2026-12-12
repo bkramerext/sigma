@@ -79,7 +79,11 @@ with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
     output = StringIO()
     with redirect_stdout(output):
         assert not validate_setup(root)
-    for name in ("GOOGLE_GEMINI_OAUTH_CLIENT_ID", "SIGMA_GEMINI_VAULT_KEY_FILE",
-                 "SIGMA_CLOUD_USER_TOKEN_BUDGET", "SIGMA_CLOUD_GLOBAL_SPEND_CEILING_USD"):
+    for name in (
+        "GOOGLE_GEMINI_OAUTH_CLIENT_ID",
+        "SIGMA_GEMINI_VAULT_KEY_FILE",
+        "SIGMA_CLOUD_USER_TOKEN_BUDGET",
+        "SIGMA_CLOUD_GLOBAL_SPEND_CEILING_USD",
+    ):
         assert name in output.getvalue()
     assert "synthetic-sentinel" not in output.getvalue()

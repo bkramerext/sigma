@@ -216,6 +216,70 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(self.service.connections(), [])
 
+    async def test_verify_rechecks_authority_after_token_refresh(self):
+        async def check(expire: bool):
+            pending = await self.pending()
+            stored = self.vault.read(self.service._owner)
+            assert stored is not None
+            stored["pending"]["account"]["expires_at"] = 0
+            deadline = stored["pending"]["expires_at"]
+            self.vault.write(self.service._owner, stored)
+            live = True
+            self.service._revalidate = lambda: live
+            original_json = self.service._json
+
+            async def invalidate_after_userinfo(*args, **kwargs):
+                nonlocal live
+                result = await original_json(*args, **kwargs)
+                if args[1] == g._USERINFO:
+                    if expire:
+                        clock.return_value = deadline + 1
+                    else:
+                        live = False
+                return result
+
+            self.calls.clear()
+            with (
+                patch.object(g.time, "time", return_value=time.time()) as clock,
+                patch.object(self.service, "_json", side_effect=invalidate_after_userinfo),
+                self.assertRaises(g.GeminiConnectionError) as denied,
+            ):
+                await self.service.verify_pending_project(
+                    pending, self.browser, "first-project", "global"
+                )
+            self.assertEqual(
+                denied.exception.code, "confirmation_expired" if expire else "session_invalid"
+            )
+            self.assertEqual([url for _, url in self.calls], [g._TOKEN, g._USERINFO])
+            live = True
+            await self.service.cancel(pending, self.browser)
+            self.assertEqual(self.service.connections(), [])
+
+        await check(False)
+        await check(True)
+
+    async def test_staged_same_subject_refresh_cancel_preserves_confirmed_generation(self):
+        confirmed = await self.service.confirm(
+            await self.pending(), self.browser, "first-project", "global", operation_id=str(uuid4())
+        )
+        identifier = confirmed["connection_id"]
+        original = await self.service.access(identifier)
+        pending = await self.pending()
+        stored = self.vault.read(self.service._owner)
+        assert stored is not None
+        stored["pending"]["account"]["expires_at"] = 0
+        self.vault.write(self.service._owner, stored)
+        await self.service.verify_pending_project(pending, self.browser, "second-project", "global")
+        await self.service.cancel(pending, self.browser)
+        current = await self.service.access(identifier)
+        self.assertEqual(current.credential_generation, original.credential_generation)
+        self.assertEqual(current.project_id, original.project_id)
+        self.assertEqual(current.account_subject, original.account_subject)
+        self.assertEqual(current.access_token, "fixture-refreshed")
+        self.assertEqual(len(self.service.connections()), 1)
+        self.assertEqual(self.refresh_calls, 1)
+        self.assertEqual(self.revoke_calls, 0)
+
     async def test_singleton_requires_confirmation_secondary_account_and_encrypted_storage(self):
         pending = await self.pending()
         projects = await self.service.projects(pending, self.browser)
@@ -927,6 +991,27 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                     "project_id": "first-project",
                     "location": "global",
                 }
+                verification = {
+                    key: value for key, value in selection.items() if key != "operation_id"
+                }
+                forbidden = await browser.post(
+                    prefix + "/verify",
+                    headers={"origin": "https://evil.invalid", "x-sigma-window": window},
+                    json=verification,
+                )
+                self.assertEqual(forbidden.status_code, 403)
+                self.granted = []
+                rejected = await browser.post(prefix + "/verify", headers=headers, json=verification)
+                self.assertEqual(rejected.status_code, 403)
+                self.assertEqual(rejected.json()["detail"]["code"], "project_denied")
+                self.granted = sorted(g._PERMISSIONS)
+                verified = await browser.post(prefix + "/verify", headers=headers, json=verification)
+                self.assertEqual(verified.status_code, 200, verified.text)
+                self.assertEqual(verified.headers["cache-control"], "no-store")
+                self.assertEqual(verified.json()["project_id"], "first-project")
+                self.assertEqual(verified.json()["location"], "global")
+                self.assertEqual(verified.json()["validation"]["inference"], "unverified")
+                self.assertNotIn("fixture-access", verified.text)
                 confirmed = await browser.post(prefix + "/confirm", headers=headers, json=selection)
                 self.assertEqual(confirmed.status_code, 200, confirmed.text)
                 self.assertNotIn("fixture-access", confirmed.text)

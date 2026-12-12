@@ -178,7 +178,9 @@ def _inventory(store: ProviderSettings, session: VerifiedSession, snapshot: Prov
     if not saved.model_selection_enabled:
         result.update(mode="browse", effective_connection_id=None, unavailable_reason="browse_only")
     elif store.explicit_only and requested is None:
-        result.update(mode="explicit", effective_connection_id=None, unavailable_reason="selection_required")
+        result.update(
+            mode="explicit", effective_connection_id=None, unavailable_reason="selection_required"
+        )
     return result
 
 

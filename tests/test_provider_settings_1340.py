@@ -162,14 +162,23 @@ class SettingsTests(unittest.TestCase):
             store = ProviderSettings(path, explicit_only=True)
             initial = store.initialize("owner")
             selected = store.mutate(
-                "owner", "session", "select", action="select",
-                expected_revision=initial.revision, connection_id="g",
+                "owner",
+                "session",
+                "select",
+                action="select",
+                expected_revision=initial.revision,
+                connection_id="g",
                 verified_connections={"g": "gemini"},
             )
             disabled = store.mutate(
-                "owner", "session", "browse", action="select",
-                expected_revision=selected["revision"], connection_id=None,
-                verified_connections={}, model_selection_enabled=False,
+                "owner",
+                "session",
+                "browse",
+                action="select",
+                expected_revision=selected["revision"],
+                connection_id=None,
+                verified_connections={},
+                model_selection_enabled=False,
             )
             self.assertEqual(disabled["status"], "applied")
             reopened = ProviderSettings(path, explicit_only=True)
@@ -178,18 +187,29 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(saved.requested, "g")
             self.assertEqual(dict(saved.last_selected), {"gemini": "g"})
             self.assertEqual(reopened.operation_status("owner", "session", "browse"), disabled)
-            with self.assertRaises(ValueError):
-                with reopened.dispatch_fence("owner", "g", saved.revision, "0", "m", "high"):
-                    self.fail("Browse-only state admitted dispatch")
+            with (
+                self.assertRaises(ValueError),
+                reopened.dispatch_fence("owner", "g", saved.revision, "0", "m", "high"),
+            ):
+                self.fail("Browse-only state admitted dispatch")
             rejected = reopened.mutate(
-                "owner", "session", "auto", action="select",
-                expected_revision=saved.revision, connection_id=None, verified_connections={},
+                "owner",
+                "session",
+                "auto",
+                action="select",
+                expected_revision=saved.revision,
+                connection_id=None,
+                verified_connections={},
             )
             self.assertEqual(rejected["status"], "rejected")
             self.assertFalse(reopened.initialize("owner").model_selection_enabled)
             resumed = reopened.mutate(
-                "owner", "session", "resume", action="select",
-                expected_revision=saved.revision, connection_id="g",
+                "owner",
+                "session",
+                "resume",
+                action="select",
+                expected_revision=saved.revision,
+                connection_id="g",
                 verified_connections={"g": "gemini"},
             )
             self.assertEqual(resumed["status"], "applied")
