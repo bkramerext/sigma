@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
@@ -607,7 +608,7 @@ def _recover_registered_checkpoint_locked(
     result = recover_registered_orphan_job(browser, path, record)
     if result is None:
         return
-    _, blocked = result
+    blocked = result
     changed = False
     stamp = rs._now()
     for step in record.get("steps", []):
@@ -704,7 +705,7 @@ async def recover_admitted_orphans(
                         path, "session", run_id, "Research session"
                     )
                     _recover_registered_checkpoint_locked(path, rs._read(path, run_id), browser)
-        except (ProjectError, OSError, rs.cloud_research.CloudResearchUnavailable):
+        except (ProjectError, OSError, sqlite3.Error, rs.cloud_research.CloudResearchUnavailable):
             # Read-only history remains available to other collaborators.
             continue
 
