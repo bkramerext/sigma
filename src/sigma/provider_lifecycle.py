@@ -29,6 +29,7 @@ from sigma.provider_vertex_preflight import (
     EntitlementSource,
     PreparedVertexEvidence,
     prepare_vertex_evidence,
+    prepare_vertex_grant,
 )
 
 ProjectFence = Callable[[], AbstractContextManager[None]]
@@ -213,6 +214,7 @@ class GeminiAttemptAuthority:
         ],
         *,
         entitlement_source: EntitlementSource | None,
+        bounded_vertex_admission: bool = False,
         project_fence: ProjectFence = nullcontext,
         preference_fence: ProjectFence = nullcontext,
         selection_fence: SelectionFence | None = None,
@@ -220,7 +222,10 @@ class GeminiAttemptAuthority:
     ) -> None:
         self._browser = browser
         self._policy = policy
+        if bounded_vertex_admission and entitlement_source is not None:
+            raise ValueError("Ambiguous Vertex admission mode.")
         self._entitlement_source = entitlement_source
+        self._bounded_vertex_admission = bounded_vertex_admission
         self._project_fence = project_fence
         self._preference_fence = preference_fence
         self._selection_fence = selection_fence
@@ -273,11 +278,6 @@ class GeminiAttemptAuthority:
             or binding.location is None
         ):
             raise ProjectError("Gemini credential lease unavailable.")
-        prepared = await prepare_vertex_evidence(
-            wire, lease, source=self._entitlement_source, clock=lambda: int(time.time())
-        )
-        # The source may await. All authorization must be re-fenced after it.
-        principal = self._principal(binding)
         expected = gemini_connection.GeminiAccess(
             connection_id=binding.connection_id,
             credential_generation=binding.authorization_generation,
@@ -287,6 +287,26 @@ class GeminiAttemptAuthority:
             access_token=token,
             expires_at=expires,
         )
+        if self._bounded_vertex_admission:
+            # Current non-generation IAM/project validation, outside claim
+            # locks. Do not create a signed successful-generation observation.
+            # A valid grant may still face upstream model access or quota denial.
+            async with gemini_connection.service_for_verified_principal(
+                principal, browser_binding=self._browser.proof
+            ) as service:
+                current = await service.access(binding.connection_id)
+                if current != expected or not _matches(binding, current):
+                    raise ProjectError("Gemini credential binding changed.")
+                validation = await service._validate_project(token, binding.billing_project)
+                if validation.get("iam") != "verified":
+                    raise ProjectError("Gemini project authorization unavailable.")
+            prepared = prepare_vertex_grant(wire, lease, now=int(time.time()))
+        else:
+            prepared = await prepare_vertex_evidence(
+                wire, lease, source=self._entitlement_source, clock=lambda: int(time.time())
+            )
+        # Authorization must be re-fenced after all metadata I/O.
+        principal = self._principal(binding)
         async with (
             (
                 self._personal_competition()

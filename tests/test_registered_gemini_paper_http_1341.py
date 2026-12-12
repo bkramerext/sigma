@@ -113,6 +113,9 @@ def make_gemini_fixture():
             self.configure_source()
 
         def configure_source(self):
+            if getattr(self, "bounded_first_call", False):
+                self.registration = ProviderRegistration(self.root, bounded_vertex_admission=True)
+                return
             if not self.verified_source:
                 self.registration = ProviderRegistration(self.root)
                 return

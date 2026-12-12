@@ -524,6 +524,7 @@ def make_snapshot_fence(
     cache: CatalogCache,
     *,
     vertex_scope_verifier: VertexScopeVerifier | None = None,
+    bounded_vertex_admission: bool = False,
     personal_source: VerifiedPersonalBoundSource | None = None,
 ) -> SnapshotFence:
     """Request/task-scoped resolver, not a mounted production route.
@@ -575,8 +576,13 @@ def make_snapshot_fence(
                 supported = row.option.kind in supported_dispatch_kinds() or (
                     row.option.kind == "gemini"
                     and row.scope is not None
-                    and vertex_scope_verifier is not None
-                    and vertex_scope_verifier(row.scope, None)
+                    and (
+                        bounded_vertex_admission
+                        or (
+                            vertex_scope_verifier is not None
+                            and vertex_scope_verifier(row.scope, None)
+                        )
+                    )
                 )
                 supported = supported or (
                     row.option.kind == "chatgpt" and personal_supported(row.scope)
@@ -595,6 +601,22 @@ def make_snapshot_fence(
                 verified_catalog = tuple(
                     (capability, replace(evidence, access_verified=True))
                     if capability.model_id == _VERTEX_MODEL and evidence.scope == current.scope
+                    else (capability, evidence)
+                    for capability, evidence in catalog
+                )
+            if (
+                bounded_vertex_admission
+                and current is not None
+                and current.option.kind == "gemini"
+                and current.scope is not None
+                and current.option.authorized
+                and current.option.health == "available"
+            ):
+                verified_catalog = tuple(
+                    (capability, replace(evidence, admission_eligible=True))
+                    if evidence.scope == current.scope
+                    and evidence.advertised
+                    and evidence.health == "available"
                     else (capability, evidence)
                     for capability, evidence in catalog
                 )

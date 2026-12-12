@@ -157,6 +157,7 @@ class RouteResolver:
         ],
         *,
         vertex_source: EntitlementSource | None = None,
+        bounded_vertex_admission: bool = False,
         vertex_scope_verifier: VertexScopeVerifier | None = None,
         personal_source: VerifiedPersonalBoundSource | None = None,
     ) -> None:
@@ -165,6 +166,7 @@ class RouteResolver:
         self.snapshot = snapshot
         self.policy_factory = policy_factory
         self.vertex_source = vertex_source
+        self.bounded_vertex_admission = bounded_vertex_admission
         self.vertex_scope_verifier = vertex_scope_verifier
         self.personal_source = personal_source
 
@@ -191,11 +193,19 @@ class RouteResolver:
             if str(exc) != message:
                 message = "Verified provider selection is unavailable."
             raise projects.ProjectError(message) from None
-        if self.vertex_scope_verifier is not None or self.personal_source is not None:
+        if (
+            self.bounded_vertex_admission
+            or self.vertex_scope_verifier is not None
+            or self.personal_source is not None
+        ):
             saved = self.store.initialize(self.browser.owner)
             if (
                 saved.requested not in (None, selected.connection_id)
                 or saved.revision != selected.selection_revision
+                or (
+                    self.bounded_vertex_admission
+                    and saved.requested != selected.connection_id
+                )
             ):
                 raise projects.ProjectError("Saved provider selection changed.")
         if selected.kind == "chatgpt" and (
@@ -206,7 +216,7 @@ class RouteResolver:
             )
         ):
             raise projects.ProjectError("No verified Personal project output-bound evidence.")
-        if selected.kind == "gemini" and (
+        if selected.kind == "gemini" and not self.bounded_vertex_admission and (
             self.vertex_source is None
             or self.vertex_scope_verifier is None
             or not self.vertex_scope_verifier(selected.scope, project_id)
@@ -283,7 +293,9 @@ class RouteResolver:
             require_selection(workspace_job, selection)
         binding = binding_for(self.browser, selection, request)
         saved = self.store.initialize(self.browser.owner)
-        if saved.revision != selection.selection_revision:
+        if saved.revision != selection.selection_revision or (
+            self.bounded_vertex_admission and saved.requested != selection.connection_id
+        ):
             raise projects.ProjectError("Saved provider selection changed.")
         auto = saved.requested is None and self.vertex_scope_verifier is not None
         personal_source = self.personal_source
@@ -394,13 +406,16 @@ class RouteResolver:
 
         @contextmanager
         def selection_fence(service: gemini_connection.GeminiService | None, live: FencedRole):
-            if binding.family == "vertex" and (
+            if binding.family == "vertex" and not self.bounded_vertex_admission and (
                 self.vertex_scope_verifier is None
                 or not self.vertex_scope_verifier(selection.scope, request.project_id)
             ):
                 raise projects.ProjectError("Vertex project entitlement expired or changed.")
 
             def authorized(saved: SavedSelection) -> bool:
+                if self.bounded_vertex_admission:
+                    # No Auto dispatch in the new explicitly selected mode.
+                    return False
                 if binding.kind == "chatgpt":
                     return personal_source is not None and personal_source.verifies_scope(
                         selection.scope, request.project_id, binding.model, binding.effort
@@ -445,6 +460,7 @@ class RouteResolver:
                 self.browser,
                 vertex_policy,
                 entitlement_source=self.vertex_source,
+                bounded_vertex_admission=self.bounded_vertex_admission,
                 project_fence=project_fence,
                 selection_fence=selection_fence,
                 personal_competition=personal_competition,
