@@ -137,7 +137,9 @@ class ProviderSettings:
 
     @staticmethod
     def _read_identity(db: sqlite3.Connection) -> str:
-        row = db.execute("SELECT identity FROM provider_store_identity WHERE singleton=1").fetchone()
+        row = db.execute(
+            "SELECT identity FROM provider_store_identity WHERE singleton=1"
+        ).fetchone()
         if row is None or not isinstance(row[0], str) or len(row[0]) != 64:
             raise ValueError("Provider settings identity unavailable")
         return row[0]
@@ -340,7 +342,7 @@ class ProviderSettings:
                 or action != "select"
                 or not model_selection_enabled
                 or connection_id is None
-                or verified_connections.get(connection_id) != "gemini"
+                or verified_connections.get(connection_id) not in ("gemini", "chatgpt")
             ):
                 raise ValueError("Invalid staged provider selection")
             payload.extend(("staged", staged_binding))

@@ -116,3 +116,52 @@ with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
     (vault_root / "gemini-vault").chmod(0o700)
     with redirect_stdout(StringIO()):
         assert validate_setup(root)
+
+# Existing optional settings and explicit registration activation are checked together.
+with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+    root = Path(temporary)
+    os.environ.update(
+        SIGMA_STORAGE_BACKEND="invalid",
+        SIGMA_PROJECTS_ROOT="relative",
+        SIGMA_PROVIDER_REGISTRATION_ENABLED="1",
+        SIGMA_CLOUD_GLOBAL_SPEND_WINDOW="weekly",
+        SIGMA_CLOUD_INFERENCE_PROVIDER="other",
+        SIGMA_EMAIL_SMTP_PORT="70000",
+        SIGMA_GMAIL_TOKEN_FILE="relative-secret-sentinel",
+    )
+    output = StringIO()
+    with redirect_stdout(output):
+        assert not validate_setup(root)
+    for name in (
+        "SIGMA_STORAGE_BACKEND",
+        "SIGMA_PROJECTS_ROOT",
+        "SIGMA_PROVIDER_REGISTRATION_ENABLED",
+        "GOOGLE_OIDC_CLIENT_ID",
+        "GOOGLE_GEMINI_OAUTH_CLIENT_ID",
+        "SIGMA_CLOUD_GLOBAL_SPEND_WINDOW",
+        "SIGMA_CLOUD_INFERENCE_PROVIDER",
+        "SIGMA_EMAIL_SMTP_PORT",
+        "SIGMA_GMAIL_TOKEN_FILE",
+    ):
+        assert name in output.getvalue()
+    assert "relative-secret-sentinel" not in output.getvalue()
+
+with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+    root = Path(temporary)
+    storage = root / "private"
+    storage.mkdir(mode=0o700)
+    os.environ.update(
+        SIGMA_STORAGE_BACKEND="persistent_disk",
+        SIGMA_STORAGE_ROOT=str(storage),
+        SIGMA_CLOUD_PUBLIC_ORIGIN="https://sigma.example.invalid",
+        GOOGLE_OIDC_CLIENT_ID="111-signin.apps.googleusercontent.com",
+        GOOGLE_OIDC_CLIENT_SECRET="synthetic-signin-secret",
+        SIGMA_CLOUD_ADMIN_CONTACT_EMAIL="admin@example.invalid",
+        SIGMA_CLOUD_SPONSOR_EMAIL="sponsor@example.invalid",
+        SIGMA_CLOUD_USER_SPEND_CEILING_USD="15",
+        SIGMA_CLOUD_GLOBAL_SPEND_CEILING_USD="100",
+    )
+    with redirect_stdout(StringIO()):
+        assert validate_setup(root)
+    assert not (storage / "access.sqlite3").exists()
+    assert "SIGMA_CLOUD_AUTH_HOME" not in os.environ

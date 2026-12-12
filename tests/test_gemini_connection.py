@@ -1096,6 +1096,22 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                         "expected_revision": initial.revision,
                     }
                     self.assertEqual(registration.store.initialize(subject), initial)
+                    # Force the genuine policy predicate's denied result while
+                    # retaining the real role fence, workspace and issued session.
+                    with patch("sigma.provider_inventory._live_policy", return_value=(True, True)):
+                        blocked = await browser.post(prefix + "/commit-selection", json=payload)
+                    self.assertEqual(blocked.status_code, 403, blocked.text)
+                    self.assertEqual(blocked.json()["detail"]["code"], "access_denied")
+                    self.assertEqual(registration.store.initialize(subject), initial)
+                    stale = {
+                        **payload,
+                        "operation_id": str(uuid4()),
+                        "expected_revision": "0",
+                    }
+                    rejected = await browser.post(prefix + "/commit-selection", json=stale)
+                    self.assertEqual(rejected.status_code, 409, rejected.text)
+                    self.assertEqual(rejected.json()["error_code"], "stale_revision")
+                    self.assertEqual(registration.store.initialize(subject), initial)
                     committed = await browser.post(prefix + "/commit-selection", json=payload)
                     self.assertEqual(committed.status_code, 200, committed.text)
                     self.assertEqual(committed.headers["cache-control"], "no-store")
@@ -1118,7 +1134,9 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                     legacy = await browser.post(
                         prefix + "/confirm",
                         json={
-                            key: value for key, value in payload.items() if key != "expected_revision"
+                            key: value
+                            for key, value in payload.items()
+                            if key != "expected_revision"
                         },
                     )
                     self.assertEqual(legacy.status_code, 409)

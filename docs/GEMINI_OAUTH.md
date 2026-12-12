@@ -172,3 +172,33 @@ admission in the auth database; the vault lock alone cannot guarantee that.
 A competing disconnect or reauthorization either wins before admission, making
 the old lease stale, or fails busy while the claim is fenced. A later revocation
 cannot erase an admitted attempt or its original payer. Do not persist a token.
+
+## Local transactional selection (#1495)
+
+With the explicitly mounted local provider registration, the dialog uses
+`POST /api/ai/gemini/commit-selection` with pending_id, project_id, location,
+expected_revision and operation_id; the old independent confirm route is
+disabled in that mode. The encrypted vault prepares the staged grant, then
+the mounted settings store atomically commits the selection and receipt.
+Recovery checks the exact durable database identity and operation binding
+before promoting the grant. Query
+`GET /api/ai/providers/operations/{operation_id}` to reconcile an ambiguous
+response; do not repeat a mutation with a fresh ID blindly. The store
+identity detects replacement, not arbitrary same-store backup rollback.
+
+For a fresh administrator key, create an owned private directory outside
+the vault, then use a system-provided cryptographic generator with a
+restrictive umask (example for a new key only):
+
+```sh
+umask 077
+mkdir -p "$HOME/.sigma/gemini-keys"
+chmod 700 "$HOME/.sigma/gemini-keys"
+(set -C; openssl rand 32 > "$HOME/.sigma/gemini-keys/vault.key")
+```
+
+Do not overwrite an existing key; existing encrypted grants depend on it.
+Set SIGMA_GEMINI_VAULT_KEY_FILE to the absolute key path. Supply the separate
+OAuth client secret via a protected file or environment override. Do not
+print keys or copy them into the checkout. Run `./sigma setup` for local
+checks; passing does not authorize live provider use.

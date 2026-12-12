@@ -124,9 +124,90 @@ def gemini_configuration_issues(
 def configuration_issues() -> tuple[ConfigurationIssue, ...]:
     """Evaluate effective process configuration after loading checkout dotenv."""
     issues: list[ConfigurationIssue] = []
-    auth = _enabled("SIGMA_CLOUD_AUTH_ENABLED")
+    storage = os.environ.get("SIGMA_STORAGE_BACKEND", "local").strip()
+    persistent = storage.casefold() == "persistent_disk"
+    if storage.casefold() not in {"local", "persistent_disk"}:
+        issues.append(
+            ConfigurationIssue("SIGMA_STORAGE_BACKEND", "Choose local or persistent_disk.")
+        )
+    auth = _enabled("SIGMA_CLOUD_AUTH_ENABLED") or persistent
     local = _enabled("SIGMA_CLOUD_AUTH_LOCAL")
     root = _value("SIGMA_CLOUD_AUTH_HOME")
+    if persistent:
+        try:
+            candidate = Path(_value("SIGMA_STORAGE_ROOT")).expanduser()
+            if not candidate.is_absolute() or candidate == Path(candidate.anchor):
+                raise ValueError
+            project_root = Path(os.environ.get("SIGMA_PROJECTS_ROOT", str(ROOT / "projects")))
+            resolved = candidate.resolve()
+            projects = project_root.expanduser().resolve()
+            if (
+                candidate.is_symlink()
+                or resolved.is_relative_to(ROOT.resolve())
+                or resolved.is_relative_to(projects)
+                or projects.is_relative_to(resolved)
+            ):
+                raise ValueError
+            existing = candidate if candidate.exists() else candidate.parent
+            info = existing.lstat()
+            if (
+                not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o077
+            ):
+                raise ValueError
+            for name, expected in (
+                ("SIGMA_CLOUD_AUTH_HOME", resolved),
+                ("SIGMA_CLOUD_WORKSPACES_ROOT", resolved / "workspaces"),
+            ):
+                supplied = _value(name)
+                if supplied:
+                    path = Path(supplied).expanduser()
+                    if not path.is_absolute() or path.is_symlink() or path.resolve() != expected:
+                        issues.append(
+                            ConfigurationIssue(
+                                name, "Use the private path derived from SIGMA_STORAGE_ROOT."
+                            )
+                        )
+            root = root or str(resolved)
+        except (OSError, RuntimeError, ValueError):
+            issues.append(
+                ConfigurationIssue(
+                    "SIGMA_STORAGE_ROOT",
+                    "Set an absolute private directory outside the checkout and project root, with an owned private parent if new.",
+                )
+            )
+    for name in ("SIGMA_PROJECTS_ROOT", "SIGMA_CLOUD_WORKSPACES_ROOT", "SIGMA_AUTH_HOME"):
+        if name not in os.environ:
+            continue
+        try:
+            path = Path(_value(name)).expanduser()
+            if not path.is_absolute() or path.is_symlink():
+                raise ValueError
+            if path.exists():
+                info = path.stat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                    raise ValueError
+                if name != "SIGMA_PROJECTS_ROOT" and info.st_mode & 0o077:
+                    raise ValueError
+            elif name == "SIGMA_PROJECTS_ROOT":
+                raise ValueError
+        except (OSError, ValueError):
+            issues.append(
+                ConfigurationIssue(
+                    name, "Use an owned absolute directory; project root must already exist."
+                )
+            )
+    registration = _value("SIGMA_PROVIDER_REGISTRATION_ENABLED")
+    if registration not in {"", "0", "1"}:
+        issues.append(ConfigurationIssue("SIGMA_PROVIDER_REGISTRATION_ENABLED", "Use 0 or 1."))
+    if registration == "1" and (not auth or not local or _enabled("SIGMA_MOCK_AUTH")):
+        issues.append(
+            ConfigurationIssue(
+                "SIGMA_PROVIDER_REGISTRATION_ENABLED",
+                "Local registration requires real local SIGMA Google sign-in, not mock or hosted mode.",
+            )
+        )
     if auth:
         origin = _value("SIGMA_CLOUD_PUBLIC_ORIGIN")
         try:
@@ -184,7 +265,7 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
             "GOOGLE_OIDC_CLIENT_SECRET_FILE",
         )
     )
-    oidc_required = (auth and not local) or oidc_configured
+    oidc_required = (auth and not local) or oidc_configured or registration == "1"
     if oidc_required and not _GOOGLE_CLIENT.fullmatch(_value("GOOGLE_OIDC_CLIENT_ID")):
         issues.append(
             ConfigurationIssue(
@@ -196,7 +277,7 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
     if secret is not None:
         issues.append(secret)
     contact = _value("SIGMA_CLOUD_ADMIN_CONTACT_EMAIL")
-    if ((auth and not local) or oidc_configured or contact) and (
+    if ((auth and not local) or oidc_configured or contact or registration == "1") and (
         not re.fullmatch(r"[^\s@]+@[^\s@]+", contact)
     ):
         issues.append(
@@ -214,7 +295,7 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
             "SIGMA_GEMINI_VAULT_KEY_FILE",
         )
     )
-    if gemini_configured:
+    if gemini_configured or registration == "1":
         issues.extend(
             gemini_configuration_issues(
                 identity_client_id=_value("GOOGLE_OIDC_CLIENT_ID"),
@@ -222,7 +303,7 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
                 local=local or not auth,
             )
         )
-        if not oidc_configured:
+        if not oidc_required:
             issues.append(
                 ConfigurationIssue(
                     "GOOGLE_OIDC_CLIENT_ID",
@@ -259,10 +340,64 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
             valid = False
         if not valid:
             issues.append(ConfigurationIssue(name, f"Set a USD amount from 0.01 to {limit}."))
-    for name in ("SIGMA_CLOUD_OPENAI_API_KEY",):
-        secret = _secret_issue(name, required=False)
-        if secret is not None:
-            issues.append(secret)
+    spend_window = _value("SIGMA_CLOUD_GLOBAL_SPEND_WINDOW").lower()
+    if spend_window and spend_window not in {"cumulative", "calendar_month"}:
+        issues.append(
+            ConfigurationIssue(
+                "SIGMA_CLOUD_GLOBAL_SPEND_WINDOW", "Choose cumulative or calendar_month."
+            )
+        )
+    funding = os.environ.get("SIGMA_CLOUD_INFERENCE_PROVIDER", "chatgpt").strip()
+    if funding not in {"chatgpt", "api_key"}:
+        issues.append(
+            ConfigurationIssue("SIGMA_CLOUD_INFERENCE_PROVIDER", "Choose chatgpt or api_key.")
+        )
+    sponsor = _value("SIGMA_CLOUD_SPONSOR_EMAIL")
+    if (sponsor or (auth and not local and funding == "chatgpt")) and not re.fullmatch(
+        r"[^\s@]+@[^\s@]+", sponsor
+    ):
+        issues.append(
+            ConfigurationIssue(
+                "SIGMA_CLOUD_SPONSOR_EMAIL", "Set the designated sponsored ChatGPT account email."
+            )
+        )
+    secret = _secret_issue("SIGMA_CLOUD_OPENAI_API_KEY", required=auth and funding == "api_key")
+    if secret is not None:
+        issues.append(secret)
+    port = _value("SIGMA_EMAIL_SMTP_PORT")
+    if port:
+        try:
+            valid = 1 <= int(port) <= 65535
+        except ValueError:
+            valid = False
+        if not valid:
+            issues.append(
+                ConfigurationIssue("SIGMA_EMAIL_SMTP_PORT", "Use a TCP port from 1 to 65535.")
+            )
+    # Optional mail integration remains disabled unless the operator configures it.
+    for name in (
+        "SIGMA_EMAIL_SMTP_PASSWORD_FILE",
+        "SIGMA_GMAIL_TOKEN_FILE",
+        "SIGMA_EMAIL_GMAIL_TOKEN_FILE",
+        "SIGMA_INVITATION_GMAIL_TOKEN_FILE",
+    ):
+        if not _value(name):
+            continue
+        try:
+            path = Path(_value(name))
+            if not path.is_absolute():
+                raise ValueError
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or not info.st_size:
+                    raise ValueError
+            finally:
+                os.close(fd)
+        except (OSError, ValueError):
+            issues.append(
+                ConfigurationIssue(name, "Use an absolute readable nonempty regular credential file.")
+            )
     return tuple(issues)
 
 

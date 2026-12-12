@@ -43,7 +43,7 @@ test('explicit selection and browse never derive an effective provider from save
 
 import { normalizedProviderLimitMessage } from '../src/provider-usage-guidance.ts';
 test('normalized manual fallback distinguishes provider-specific and shared limits', () => {
-  assert.match(normalizedProviderLimitMessage({ provider: 'gemini', code: 'provider_rate_limit', scope: 'provider' }), /Choose another provider/);
+  assert.match(normalizedProviderLimitMessage({ provider: 'gemini', code: 'rate_limited', scope: 'provider' }), /Choose another provider/);
   assert.match(normalizedProviderLimitMessage({ provider: 'chatgpt_sponsored', code: 'sponsored_allowance', scope: 'provider' }), /Choose another provider/);
   assert.doesNotMatch(normalizedProviderLimitMessage({ provider: 'gemini', code: 'operation_cap', scope: 'shared' }), /Choose another provider/);
   assert.equal(normalizedProviderLimitMessage({ provider: 'gemini', code: 'operation_cap', scope: 'provider' }), null);
