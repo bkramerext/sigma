@@ -170,6 +170,25 @@ class SettingsTests(unittest.TestCase):
                 connection_id="g",
                 verified_connections={"g": "gemini"},
             )
+            scope = CatalogScope("owner", "g", "vertex", "a", "p", "global", "generation", "v")
+            cap = ReviewedCapability("m", "M", (("high", "High"),), True, True)
+            preference = store.mutate(
+                "owner",
+                "session",
+                "pref",
+                action="preference",
+                expected_revision="0",
+                connection_id="g",
+                model_id="m",
+                thinking_id="high",
+                verified_connections={"g": "gemini"},
+                current_scope=scope,
+                capability=cap,
+                evidence=ModelEvidence(scope, "m", True, True, "available"),
+            )
+            self.assertEqual(preference["status"], "applied")
+            with store.dispatch_fence("owner", "g", selected["revision"], "1", "m", "high"):
+                pass
             disabled = store.mutate(
                 "owner",
                 "session",
@@ -187,11 +206,12 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(saved.requested, "g")
             self.assertEqual(dict(saved.last_selected), {"gemini": "g"})
             self.assertEqual(reopened.operation_status("owner", "session", "browse"), disabled)
-            with (
-                self.assertRaises(ValueError),
-                reopened.dispatch_fence("owner", "g", saved.revision, "0", "m", "high"),
-            ):
-                self.fail("Browse-only state admitted dispatch")
+            for revision in (selected["revision"], saved.revision):
+                with (
+                    self.assertRaises(ValueError),
+                    reopened.dispatch_fence("owner", "g", revision, "1", "m", "high"),
+                ):
+                    self.fail("Browse-only state admitted dispatch")
             rejected = reopened.mutate(
                 "owner",
                 "session",
@@ -214,6 +234,9 @@ class SettingsTests(unittest.TestCase):
             )
             self.assertEqual(resumed["status"], "applied")
             self.assertTrue(reopened.initialize("owner").model_selection_enabled)
+            self.assertEqual(reopened.preference("owner", "g").revision, "1")
+            with reopened.dispatch_fence("owner", "g", resumed["revision"], "1", "m", "high"):
+                pass
 
     def test_preference_rejects_foreign_catalog_or_generation(self):
         with tempfile.TemporaryDirectory() as directory:

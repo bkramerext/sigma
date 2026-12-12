@@ -1000,18 +1000,44 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                     json=verification,
                 )
                 self.assertEqual(forbidden.status_code, 403)
-                self.granted = []
-                rejected = await browser.post(prefix + "/verify", headers=headers, json=verification)
-                self.assertEqual(rejected.status_code, 403)
-                self.assertEqual(rejected.json()["detail"]["code"], "project_denied")
-                self.granted = sorted(g._PERMISSIONS)
-                verified = await browser.post(prefix + "/verify", headers=headers, json=verification)
-                self.assertEqual(verified.status_code, 200, verified.text)
-                self.assertEqual(verified.headers["cache-control"], "no-store")
-                self.assertEqual(verified.json()["project_id"], "first-project")
-                self.assertEqual(verified.json()["location"], "global")
-                self.assertEqual(verified.json()["validation"]["inference"], "unverified")
-                self.assertNotIn("fixture-access", verified.text)
+                hosted = await browser.post(
+                    prefix + "/verify", headers=headers, json=verification
+                )
+                self.assertEqual(hosted.status_code, 403)
+                self.assertEqual(
+                    hosted.json()["error"], "AI provider authorization is unavailable in cloud mode."
+                )
+                # The new staged endpoint is local-only in this campaign. Use the
+                # actual local middleware and window-cookie names, not a bypass.
+                local_cfg = replace(cfg, local=True, origin="http://127.0.0.1:8026")
+                local_headers = {"origin": local_cfg.origin, "x-sigma-window": window}
+                async with real_client(
+                    transport=httpx.ASGITransport(app=observe),
+                    base_url=local_cfg.origin,
+                ) as local_browser:
+                    local_browser.cookies.set(
+                        cloud_auth._session_cookie_name(local_cfg, window), selector
+                    )
+                    local_browser.cookies.set(
+                        cloud_auth._proof_cookie_name(local_cfg, selector), proof
+                    )
+                    with patch.object(cloud_auth, "config", return_value=local_cfg):
+                        self.granted = []
+                        rejected = await local_browser.post(
+                            prefix + "/verify", headers=local_headers, json=verification
+                        )
+                        self.assertEqual(rejected.status_code, 403, rejected.text)
+                        self.assertEqual(rejected.json()["detail"]["code"], "project_denied")
+                        self.granted = sorted(g._PERMISSIONS)
+                        verified = await local_browser.post(
+                            prefix + "/verify", headers=local_headers, json=verification
+                        )
+                        self.assertEqual(verified.status_code, 200, verified.text)
+                        self.assertEqual(verified.headers["cache-control"], "no-store")
+                        self.assertEqual(verified.json()["project_id"], "first-project")
+                        self.assertEqual(verified.json()["location"], "global")
+                        self.assertEqual(verified.json()["validation"]["inference"], "unverified")
+                        self.assertNotIn("fixture-access", verified.text)
                 confirmed = await browser.post(prefix + "/confirm", headers=headers, json=selection)
                 self.assertEqual(confirmed.status_code, 200, confirmed.text)
                 self.assertNotIn("fixture-access", confirmed.text)

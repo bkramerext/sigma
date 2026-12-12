@@ -63,25 +63,46 @@ def gemini_configuration_issues(
     secret = _secret_issue("GOOGLE_GEMINI_OAUTH_CLIENT_SECRET", required=True)
     if secret is not None:
         issues.append(secret)
+    if auth_root is not None:
+        try:
+            if not auth_root.is_absolute():
+                raise ValueError
+            for path, exact in ((auth_root, False), (auth_root / "gemini-vault", True)):
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    continue
+                if (
+                    not stat.S_ISDIR(info.st_mode)
+                    or info.st_uid != os.geteuid()
+                    or info.st_mode & 0o077
+                    or (exact and stat.S_IMODE(info.st_mode) != 0o700)
+                ):
+                    raise ValueError
+        except (OSError, ValueError):
+            issues.append(
+                ConfigurationIssue(
+                    "SIGMA_CLOUD_AUTH_HOME",
+                    "Use a private directory owned by the SIGMA process; Gemini vault mode must be 0700.",
+                )
+            )
     key = Path(_value("SIGMA_GEMINI_VAULT_KEY_FILE"))
     try:
-        if not key.is_absolute():
-            raise ValueError
-        info = key.lstat()
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid not in (0, os.geteuid())
-            or stat.S_IMODE(info.st_mode) != 0o600
-            or info.st_size != 32
-            or (
-                auth_root is not None
-                and key.resolve().is_relative_to((auth_root / "gemini-vault").resolve())
-            )
+        if not key.is_absolute() or (
+            auth_root is not None
+            and key.resolve().is_relative_to((auth_root / "gemini-vault").resolve())
         ):
             raise ValueError
-        fd = os.open(key, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(key, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as stream:
-            if len(stream.read(33)) != 32:
+            info = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid not in (0, os.geteuid())
+                or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_size != 32
+                or len(stream.read(33)) != 32
+            ):
                 raise ValueError
     except (OSError, ValueError):
         issues.append(
@@ -132,11 +153,26 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
                     "Set the exact HTTPS origin (or loopback HTTP with port in local auth mode).",
                 )
             )
-        if not root or not Path(root).is_absolute():
+        try:
+            path = Path(root)
+            if not root or not path.is_absolute():
+                raise ValueError
+            for entry, directory in ((path, True), (path / "access.sqlite3", False)):
+                try:
+                    info = entry.lstat()
+                except FileNotFoundError:
+                    continue
+                if (
+                    not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
+                    or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077
+                ):
+                    raise ValueError
+        except (OSError, ValueError):
             issues.append(
                 ConfigurationIssue(
                     "SIGMA_CLOUD_AUTH_HOME",
-                    "Set an absolute path to private authentication storage.",
+                    "Set an absolute path to private authentication storage owned by SIGMA.",
                 )
             )
     # Local sign-in is optional; partial OAuth configuration is not.
@@ -214,7 +250,7 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
         ("SIGMA_CLOUD_USER_SPEND_CEILING_USD", Decimal(15)),
         ("SIGMA_CLOUD_GLOBAL_SPEND_CEILING_USD", Decimal(1000)),
     ):
-        if name not in os.environ:
+        if name not in os.environ and not (auth and not local):
             continue
         try:
             value = Decimal(_value(name))
