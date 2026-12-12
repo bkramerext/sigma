@@ -239,6 +239,21 @@ def check_ci_rebalance_inventory() -> None:
     assert _blob_digest(ruff) == inventory["baseline"]["ruff"]
     # #1100: reverse the two normal owner changes before earlier rounds.
     tooling = _read("src/sigma/tooling.py")
+    # #1496: reverse only the approved setup configuration validation hook.
+    # Preserve the historical test-command inventory and baseline digest.
+    setup_validation = (
+        '    if command == "setup":\n'
+        "        from sigma.setup_configuration import validate_setup\n"
+        "\n"
+        "        if not validate_setup(ROOT):\n"
+        "            return 2\n"
+        "        install_zstd = _zstd_setup_steps()\n"
+    )
+    tooling = _replace_once(
+        tooling,
+        setup_validation,
+        '    if command == "setup":\n        install_zstd = _zstd_setup_steps()\n',
+    )
     # #1246: reverse exactly the new audit test and its shard-1 ownership.
     # Keep the original command inventory digest and historical moves intact.
     tooling = _replace_once(
