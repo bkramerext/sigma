@@ -22,6 +22,7 @@ from sigma import (
     cloud_auth,
     cloud_research,
     cloud_workspaces,
+    gemini_connection,
     lean_explorer,
     login_sessions,
 )
@@ -29,6 +30,7 @@ from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
+from sigma.provider_release_policy import OrdinaryExecutionBudgetPolicy
 from sigma.provider_release_policy import (
     SignedVertexObservation,
     VerifiedVertexGrantSource,
@@ -39,7 +41,14 @@ from sigma.provider_workspace_operations import workspace_scope_key
 
 class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
     async def test_native_workspace_turn_supervisor_and_lean_replay(self):
+        await self._exercise_workspace(ordinary=False)
+
+    async def test_ordinary_workspace_bounded_first_call(self):
+        await self._exercise_workspace(ordinary=True)
+
+    async def _exercise_workspace(self, *, ordinary: bool):
         fixture = make_gemini_fixture()
+        fixture.bounded_first_call = ordinary
         original_principal = cloud_auth.current_principal
         try:
             await fixture.asyncSetUp()
@@ -78,9 +87,14 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
 
             source = source_for(grant)
             project_source = source_for(replace(grant, project=fixture.view.project.id))
-            registration = ProviderRegistration(
-                fixture.root, vertex_source=source, vertex_scope_verifier=source.verifies_scope
+            registration = (
+                fixture.registration
+                if ordinary
+                else ProviderRegistration(
+                    fixture.root, vertex_source=source, vertex_scope_verifier=source.verifies_scope
+                )
             )
+            ordinary_policy = OrdinaryExecutionBudgetPolicy(registration)
             with cloud_research._transaction() as db:
                 db.execute("DELETE FROM jobs WHERE session_id=?", (fixture.run_id,))
             budget = ExecutionBudget(
@@ -131,6 +145,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
             application.state.provider_registration_enabled = True
             calls = []
             policies = []
+            budgets = {}
 
             async def policy(browser, operation):
                 self.assertEqual(browser, fixture.browser)
@@ -138,7 +153,9 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(operation.scope_key, scope)
                 self.assertEqual(len(operation.input_sha256), 64)
                 policies.append((operation.kind, operation.operation_id))
-                return budget
+                result = await ordinary_policy.workspace(browser, operation) if ordinary else budget
+                budgets[operation.operation_id] = result
+                return result
 
             application.state.registered_workspace_budget_policy = policy
             assessment = {
@@ -442,17 +459,30 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         "include_guide": False,
                         "include_announcement": False,
                     }
-                    with patch.object(
-                        registration,
-                        "_vertex_scope_verifier",
-                        side_effect=project_source.verifies_scope,
-                    ):
-                        rejected = await client.post("/api/explorelean/analyze", json=analysis)
-                        if rejected.status_code == 200:
-                            self.assertEqual(events(rejected)[-1]["type"], "error")
-                        else:
-                            self.assertIn(rejected.status_code, (400, 409, 503))
-                    self.assertEqual(len(calls), 2)
+                    if ordinary:
+                        # Literal IAM denial on the fresh non-generation grant check.
+                        fixture.google.granted = []
+                        try:
+                            rejected = await client.post("/api/explorelean/analyze", json=analysis)
+                            if rejected.status_code == 200:
+                                self.assertEqual(events(rejected)[-1]["type"], "error")
+                            else:
+                                self.assertIn(rejected.status_code, (400, 409, 503))
+                            self.assertEqual(len(calls), 2)
+                        finally:
+                            fixture.google.granted = sorted(gemini_connection._PERMISSIONS)
+                    else:
+                        with patch.object(
+                            registration,
+                            "_vertex_scope_verifier",
+                            side_effect=project_source.verifies_scope,
+                        ):
+                            rejected = await client.post("/api/explorelean/analyze", json=analysis)
+                            if rejected.status_code == 200:
+                                self.assertEqual(events(rejected)[-1]["type"], "error")
+                            else:
+                                self.assertIn(rejected.status_code, (400, 409, 503))
+                        self.assertEqual(len(calls), 2)
                     analysis["operation_id"] = str(uuid4())
                     result = events(await client.post("/api/explorelean/analyze", json=analysis))[
                         -1
@@ -492,7 +522,12 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(
                                 tuple(joined)[:4], ("workspace", scope, workspace.workspace_id, 1)
                             )
-                            self.assertEqual(joined["cost_limit_units"], 10_000_000_000)
+                            original_budget = budgets[operation]
+                            assert original_budget.cost_limit is not None
+                            self.assertEqual(
+                                joined["cost_limit_units"],
+                                cloud_research._ceiling_units(original_budget.cost_limit),
+                            )
                             self.assertIsNotNone(joined["result"])
                             self.assertTrue(joined["result_sha"])
                             self.assertEqual(joined["status"], "usage_estimated")

@@ -1,4 +1,5 @@
 """Offline ordinary budget arithmetic and immutable cap regression."""
+
 import unittest
 from decimal import Decimal
 from pathlib import Path
@@ -18,6 +19,7 @@ class OrdinaryBudgetTests(unittest.TestCase):
         self.assertEqual(budget.call_limit, 1)
         self.assertEqual(budget.cost_scope, "metered")
         self.assertLessEqual(budget.token_limit, 2_000_000)
+        assert budget.cost_limit is not None
         self.assertGreater(budget.cost_limit, Decimal(0))
 
     def test_explicit_user_cap_is_not_widened(self):

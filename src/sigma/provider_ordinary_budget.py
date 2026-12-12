@@ -8,6 +8,7 @@ reserves usage nor interprets a prior catalog row as execution permission.
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from decimal import Decimal, localcontext
 from typing import Literal
 
@@ -73,7 +74,7 @@ def _fresh_budget(
             cost = min(cost, Decimal(str(user_cost)))
     # Store the same representable nano-dollar ceiling for both research
     # and auxiliary jobs; never round a user ceiling upward.
-    cost = Decimal(cloud_research._ceiling_units(cost)) / cloud_research.USD_UNITS
+        cost = Decimal(cloud_research._ceiling_units(cost)) / cloud_research.USD_UNITS
     if tokens < 1 or cost <= 0:
         raise projects.ProjectError("Ordinary execution funding is unavailable.")
     return ExecutionBudget(calls, tokens, cost, scope, limits)
@@ -93,7 +94,10 @@ def _restore_cap(row, limits: Limits) -> ExecutionBudget:
         or units <= 0
     ):
         raise projects.ProjectError("Original registered budget requires reconciliation.")
-    return ExecutionBudget(calls, tokens, Decimal(units) / cloud_research.USD_UNITS, scope, limits)
+    with localcontext() as context:
+        context.prec = 80
+        cost = Decimal(units) / cloud_research.USD_UNITS
+    return ExecutionBudget(calls, tokens, cost, scope, limits)
 
 
 def _table(db, name: str) -> bool:
@@ -152,19 +156,18 @@ def _check_allowance(db, quota: FencedQuota, selected: SelectedProvider) -> None
         cloud_research._user_call_tokens(db, workspace_id) >= quota.user_token_budget
     ):
         raise ProviderLimitError(selected.kind, "user_token_cap", "Per-user token allowance exhausted.")
-    if selected.kind == "chatgpt_sponsored" and (
-        quota.global_cap_units is None
-        or quota.user_cap_units is None
-        or (
-            not quota.global_cap_exempt
-            and cloud_research._global_call_amount_units_for_window(
-                db, quota.global_window_start, include_exempt=quota.include_exempt
-            ) >= quota.global_cap_units
-        )
-        or (
-            not quota.unlimited_admin
-            and cloud_research._user_call_amount_units(db, workspace_id) >= quota.user_cap_units
-        )
+    if selected.kind != "chatgpt_sponsored":
+        return
+    if quota.global_cap_units is None or quota.user_cap_units is None:
+        raise projects.ProjectError("Sponsored provider allowance is unavailable.")
+    if (
+        not quota.global_cap_exempt
+        and cloud_research._global_call_amount_units_for_window(
+            db, quota.global_window_start, include_exempt=quota.include_exempt
+        ) >= quota.global_cap_units
+    ) or (
+        not quota.unlimited_admin
+        and cloud_research._user_call_amount_units(db, workspace_id) >= quota.user_cap_units
     ):
         raise ProviderLimitError(
             selected.kind, "sponsored_allowance", "Sponsored provider allowance exhausted."
@@ -182,6 +185,8 @@ class OrdinaryExecutionBudgetPolicy:
         operation: str, operation_id: str,
     ) -> ExecutionBudget:
         view = projects.inspect_project(path)
+        if operation not in _ONE_CALL | {"start", "resume", "research", "paper", "agentic"}:
+            raise projects.ProjectError("Unsupported ordinary execution operation.")
         if not operation_id or view.project.id != project_id:
             raise projects.ProjectError("Registered operation identity changed.")
         locator = execution_locator(browser, path)
@@ -191,15 +196,25 @@ class OrdinaryExecutionBudgetPolicy:
         kind = "research" if operation in ("start", "resume", "research") else operation
         limits = _limits(kind)
         identity = None
+        record = {}
         if operation == "resume":
             record = research_sessions._read(path, operation_id)
             identity = FundedResearchJobs._identity_for(browser, path, record)
             if identity[0] != operation_id or identity[1] != project_id or identity[3] != locator:
                 raise projects.ProjectError("Original registered research identity changed.")
         if kind == "research":
-            # 2 role calls + optional supervisor per strategy/turn; at most
-            # one curation per turn and one reference compilation.
-            calls = max(settings["model_calls"], (3 * len(view.project.strategies) + 1) * _MAX_TURNS + 1)
+            # This pre-admission callable has no frozen session settings yet.
+            # Bound the ledger envelope using the supported domain maximum;
+            # the session scheduler independently enforces exact requested
+            # turns, selected strategies, supervision and deadline.
+            calls = max(
+                settings["model_calls"],
+                (3 * len(view.project.strategies) + 1) * _MAX_TURNS + 1,
+            )
+            output = record["output_token_limit"] if identity is not None else settings["output_tokens_per_call"]
+            if type(output) is not int or not 256 <= output <= 20_000:
+                raise projects.ProjectError("Research output bound is unavailable.")
+            limits = replace(limits, output_tokens=output)
         elif kind == "paper":
             calls = papers.MAX_LONG_PAPER_CALLS + papers.MAX_PROOFREAD_CALLS + paper_editorial_revision.MAX_ATTEMPTS
         elif kind == "agentic":

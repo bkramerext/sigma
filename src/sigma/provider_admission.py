@@ -37,7 +37,12 @@ class ProviderLimitError(_ERROR):
         self.code = code
 
     def availability(self) -> dict[str, str]:
-        return {"provider": self.provider, "code": self.code, "message": str(self)}
+        return {
+            "provider": self.provider,
+            "code": self.code,
+            "message": str(self),
+            "scope": "provider" if self.code == "sponsored_allowance" else "shared",
+        }
 
 
 @dataclass(frozen=True)
@@ -311,7 +316,9 @@ def reserve_intent(
             (policy.job_id, policy.workspace_id),
         ).fetchone()
         if count + 1 > policy.call_limit or tokens + token_hold > policy.token_limit:
-            raise ProviderLimitError(binding.kind, "operation_cap", "Project call or token cap would be exceeded.")
+            raise ProviderLimitError(
+                binding.kind, "operation_cap", "Project call or token cap would be exceeded."
+            )
         if db.execute(
             "SELECT 1 FROM provider_attempts_v1 WHERE job_id=? AND workspace_id=? AND conflict=1",
             (policy.job_id, policy.workspace_id),
@@ -363,7 +370,9 @@ def reserve_intent(
                     max(amount, liability) if state in ("reserved", "unknown") else amount
                 )
             if used + (held_units if held_units is not None else 0) > cap_units:
-                raise ProviderLimitError(binding.kind, "operation_cap", "Project dollar cap would be exceeded.")
+                raise ProviderLimitError(
+                    binding.kind, "operation_cap", "Project dollar cap would be exceeded."
+                )
         unlimited = quota.unlimited_admin if quota else cloud_research._admin_has_unlimited_spend()
         exempt = (
             quota.global_cap_exempt
@@ -377,7 +386,9 @@ def reserve_intent(
                 else cloud_research._positive_int("SIGMA_CLOUD_USER_TOKEN_BUDGET", 2_000_000)
             )
             if cloud_research._user_call_tokens(db, policy.workspace_id) + token_hold > budget:
-                raise ProviderLimitError(binding.kind, "user_token_cap", "Per-user token cap would be exceeded.")
+                raise ProviderLimitError(
+                    binding.kind, "user_token_cap", "Per-user token cap would be exceeded."
+                )
         if sponsor:
             global_cap = (
                 quota.global_cap_units
@@ -405,7 +416,9 @@ def reserve_intent(
                 and cloud_research._user_call_amount_units(db, policy.workspace_id) + sponsor_units
                 > user_cap
             ):
-                raise ProviderLimitError(binding.kind, "sponsored_allowance", "Sponsored provider allowance would be exceeded.")
+                raise ProviderLimitError(
+                    binding.kind, "sponsored_allowance", "Sponsored provider allowance would be exceeded."
+                )
         now = cloud_research._now()
         sponsor_amount = sponsor_units / cloud_research.USD_UNITS
         db.execute(

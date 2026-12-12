@@ -40,6 +40,7 @@ from sigma.provider_admission import _read_tariff, _units, historical_binding
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_registration import ExecutionBudget
+from sigma.provider_release_policy import OrdinaryExecutionBudgetPolicy
 from sigma.provider_settlement_proof import read_research_settlement
 from sigma.research_adaptive_iteration_records import _committed_pairs
 from sigma.research_admitted_evidence import FIELD, accepted_evidence, settled_evidence
@@ -49,6 +50,9 @@ from sigma.research_iteration import AcceptedRole, PairObservation, Scope
 class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
     async def test_registered_switch_and_resume(self):
         await self._exercise_mixed_recovery(unknown_vertex=False, recipient_acceptance=True)
+
+    async def test_ordinary_budget_switch_and_resume(self):
+        await self._exercise_mixed_recovery(unknown_vertex=False, ordinary=True)
 
     async def test_registered_switch_and_resume_retains_unknown_vertex_liability(self):
         await self._exercise_mixed_recovery(unknown_vertex=True)
@@ -65,10 +69,11 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
             )
 
     async def _exercise_mixed_recovery(
-        self, *, unknown_vertex, optimization=None, recipient_acceptance=False
+        self, *, unknown_vertex, optimization=None, recipient_acceptance=False, ordinary=False
     ):
         optimization = optimization if optimization is not None else OptimizationConfig()
         fixture = make_gemini_fixture()
+        fixture.bounded_first_call = ordinary
         await fixture.asyncSetUp()
         self.addCleanup(fixture.doCleanups)
         self.addCleanup(fixture.google.tmp.cleanup)
@@ -102,8 +107,11 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
         )
 
         recipient_authority = None
+        ordinary_policy = OrdinaryExecutionBudgetPolicy(registration)
+        original_budget = budget
 
         async def policy(browser, candidate_project, candidate_path, operation, operation_id):
+            nonlocal budget, original_budget
             if browser == fixture.browser:
                 self.assertEqual((candidate_project, candidate_path), (project_id, path))
             else:
@@ -112,10 +120,18 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertIn(operation, ("start", "resume"))
             self.assertTrue(operation_id)
+            if ordinary:
+                resolved = await ordinary_policy(
+                    browser, candidate_project, candidate_path, operation, operation_id
+                )
+                if operation == "start" and not resumed:
+                    budget = original_budget = resolved
+                elif operation == "resume":
+                    self.assertEqual(resolved, original_budget)
+                return resolved
             return budget
 
         application.state.registered_execution_budget_policy = policy
-        original_budget = budget
         routes = {}
         sends = []
         role_inputs = {}
@@ -337,10 +353,10 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         original_cap,
                         (
-                            "all_provider",
-                            cloud_research._ceiling_units(Decimal(100)),
-                            6,
-                            20000000,
+                            original_budget.cost_scope,
+                            cloud_research._ceiling_units(original_budget.cost_limit or Decimal(0)),
+                            original_budget.call_limit,
+                            original_budget.token_limit,
                         ),
                     )
                     self.assertEqual(
@@ -495,6 +511,16 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                             cloud_auth._CURRENT_PRINCIPAL.reset(token)
                         self.assertEqual(len(sends), 3)
                         budget = original_budget
+                    if ordinary:
+                        # A settings edit must not replace the original durable cap.
+                        token = cloud_auth._CURRENT_PRINCIPAL.set(fixture.principal)
+                        try:
+                            rs.save_limits(
+                                path,
+                                {**rs.DEFAULT_LIMITS, "model_calls": 2, "maximum_estimated_cost_usd": 0.25},
+                            )
+                        finally:
+                            cloud_auth._CURRENT_PRINCIPAL.reset(token)
                     resumed = True
                     response = await client.post(control, json={"path": path, "action": "resume"})
                     self.assertEqual(response.status_code, 200, response.text)
@@ -521,7 +547,11 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     final_cap, after = ledger_snapshot()
                     self.assertEqual(final_cap, original_cap)
                     self.assertEqual(after[:3], before)
-                    self.assertEqual(len(after), original_budget.call_limit)
+                    if ordinary:
+                        self.assertEqual(len(after), 6)
+                        self.assertLessEqual(len(after), original_budget.call_limit)
+                    else:
+                        self.assertEqual(len(after), original_budget.call_limit)
                     replay = await client.post(f"{url}/start", json=payload)
                     self.assertEqual(replay.status_code, 200, replay.text)
                     self.assertEqual(replay.json()["id"], run_id)
