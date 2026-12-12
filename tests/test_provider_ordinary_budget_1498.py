@@ -11,7 +11,9 @@ from sigma.provider_ordinary_budget import _fresh_budget, _limits, _restore_cap
 
 class OrdinaryBudgetTests(unittest.TestCase):
     def quota(self, *, admin=False):
-        workspace = cloud_workspaces.Workspace("workspace", "hash", Path("/tmp"), "a@invalid", "owner")
+        workspace = cloud_workspaces.Workspace(
+            "workspace", "hash", Path("/tmp"), "a@invalid", "owner"
+        )
         return FencedQuota(workspace, admin, False, 100, 100, 2_000_000, None, True)
 
     def test_finite_job_cap_and_subscription_scope(self):

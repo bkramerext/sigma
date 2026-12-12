@@ -26,13 +26,14 @@ from sigma import (
     lean_explorer,
     login_sessions,
 )
+from sigma.cloud_auth import current_principal as real_current_principal
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex
 from sigma.provider_admission import ProviderLimitError
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
-from sigma.provider_release_policy import OrdinaryExecutionBudgetPolicy
 from sigma.provider_release_policy import (
+    OrdinaryExecutionBudgetPolicy,
     SignedVertexObservation,
     VerifiedVertexGrantSource,
     VertexGrantObservation,
@@ -50,7 +51,6 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
     async def _exercise_workspace(self, *, ordinary: bool):
         fixture = make_gemini_fixture()
         fixture.bounded_first_call = ordinary
-        original_principal = cloud_auth.current_principal
         try:
             await fixture.asyncSetUp()
             workspace = cloud_workspaces.current()
@@ -330,7 +330,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch.object(api, "_PROVIDER_RELEASE_READY", True),
-                patch.object(cloud_auth, "current_principal", original_principal),
+                patch.object(cloud_auth, "current_principal", real_current_principal),
                 patch.object(
                     cloud_workspaces,
                     "workspace_for_subject",
@@ -513,7 +513,23 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                                     (analysis["operation_id"],),
                                 ).fetchone()
                             )
-                        await fixture.select_gemini()
+                        # Recommit using the same real signed-in HTTP application.
+                        # Do not nest the fixture helper's separate ASGI middleware
+                        # and workspace patches inside this two-user scenario.
+                        inventory = await client.get(prefix)
+                        self.assertEqual(inventory.status_code, 200, inventory.text)
+                        chosen = await client.post(
+                            prefix + "/select",
+                            json={
+                                "operation_id": str(uuid4()),
+                                "expected_revision": inventory.json()["revision"],
+                                "connection_id": vertex,
+                            },
+                        )
+                        self.assertEqual(chosen.status_code, 200, chosen.text)
+                        self.assertEqual(chosen.json()["status"], "applied")
+                        config = await client.get("/api/chat/config")
+                        self.assertEqual(config.json()["binding"], vertex)
                     else:
                         with patch.object(
                             registration,
@@ -598,6 +614,9 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         "chatgpt_sponsored",
                         f"cloud_service_api_key:{foreign_workspace.subject_hash}",
                     )
+                    self.assertEqual(cloud_auth.resolve_session(foreign_raw), principal)
+                    self.assertIsNotNone(cloud_auth.verified_provider_session_generation(foreign_raw))
+                    self.assertIs(cloud_auth.current_principal, real_current_principal)
                     async with httpx.AsyncClient(
                         transport=httpx.ASGITransport(app=application),
                         base_url="http://localhost:9999",

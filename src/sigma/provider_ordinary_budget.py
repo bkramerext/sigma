@@ -104,9 +104,7 @@ def _restore_cap(row, limits: Limits) -> ExecutionBudget:
 
 def _table(db, name: str) -> bool:
     return (
-        db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
-        ).fetchone()
+        db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
         is not None
     )
 
@@ -180,7 +178,8 @@ def _check_allowance(db, quota: FencedQuota, selected: SelectedProvider) -> None
         not quota.global_cap_exempt
         and cloud_research._global_call_amount_units_for_window(
             db, quota.global_window_start, include_exempt=quota.include_exempt
-        ) >= quota.global_cap_units
+        )
+        >= quota.global_cap_units
     ) or (
         not quota.unlimited_admin
         and cloud_research._user_call_amount_units(db, workspace_id) >= quota.user_cap_units

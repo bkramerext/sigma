@@ -417,7 +417,9 @@ def reserve_intent(
                 > user_cap
             ):
                 raise ProviderLimitError(
-                    binding.kind, "sponsored_allowance", "Sponsored provider allowance would be exceeded."
+                    binding.kind,
+                    "sponsored_allowance",
+                    "Sponsored provider allowance would be exceeded.",
                 )
         now = cloud_research._now()
         sponsor_amount = sponsor_units / cloud_research.USD_UNITS
