@@ -82,7 +82,9 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 deadline = time.monotonic() + 75
                 while not ready.is_file():
                     if child.poll() is not None or time.monotonic() >= deadline:
-                        self.fail("Crash worker did not reach its durable gate:\n" + log_path.read_text())
+                        self.fail(
+                            "Crash worker did not reach its durable gate:\n" + log_path.read_text()
+                        )
                     await asyncio.sleep(0.05)
                 info = json.loads(ready.read_text())
                 self.assertNotEqual(info["epoch"], cloud_research._PROCESS_EPOCH)
@@ -123,8 +125,12 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     (foreign_email, cloud_auth._now()),
                 )
                 login_sessions.issue(
-                    db, foreign_raw, foreign_subject, foreign_email,
-                    cloud_auth._now(), persistent=True,
+                    db,
+                    foreign_raw,
+                    foreign_subject,
+                    foreign_email,
+                    cloud_auth._now(),
+                    persistent=True,
                 )
             key = hashlib.sha256(
                 ("api_key" + os.environ["SIGMA_CLOUD_OPENAI_API_KEY"]).encode()
@@ -147,8 +153,11 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 with (
                     patch.object(cloud_workspaces, "storage_root", return_value=root),
                     patch.object(
-                        cloud_workspaces, "workspace_for_subject",
-                        side_effect=lambda subject: workspace if subject == info["owner"] else foreign,
+                        cloud_workspaces,
+                        "workspace_for_subject",
+                        side_effect=lambda subject: (
+                            workspace if subject == info["owner"] else foreign
+                        ),
                     ),
                     patch.dict(openai_connection._credential_states, {key: credential}, clear=True),
                     patch.object(
@@ -160,11 +169,13 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     patch.object(rs, "configuration", side_effect=AssertionError("Legacy config")),
                     patch.object(chat, "respond", side_effect=AssertionError("Legacy Supervisor")),
                     patch.object(
-                        research_role_ingress, "dispatch_vertex_raw",
+                        research_role_ingress,
+                        "dispatch_vertex_raw",
                         side_effect=AssertionError("Historical Vertex replay forbidden"),
                     ),
                     patch.object(
-                        chat, "dispatch_vertex",
+                        chat,
+                        "dispatch_vertex",
                         side_effect=AssertionError("Historical Vertex replay forbidden"),
                     ),
                 ):
@@ -278,13 +289,15 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 ).fetchone()
                 cap = db.execute(
                     "SELECT cost_scope,cost_limit_units,call_limit,token_limit "
-                    "FROM provider_job_caps_v1 WHERE job_id=?", (run_id,)
+                    "FROM provider_job_caps_v1 WHERE job_id=?",
+                    (run_id,),
                 ).fetchone()
                 attempts = db.execute(
                     "SELECT p.attempt_id,p.funding,p.state,p.wire_sha,p.held_units,p.charged_units,"
                     "c.status,c.amount_usd,c.token_reservation,c.maximum_liability_usd "
                     "FROM provider_attempts_v1 p JOIN calls c ON c.call_id=p.attempt_id "
-                    "WHERE p.job_id=? ORDER BY p.rowid", (run_id,)
+                    "WHERE p.job_id=? ORDER BY p.rowid",
+                    (run_id,),
                 ).fetchall()
                 assert job is not None and cap is not None
                 return tuple(job), tuple(cap), [tuple(row) for row in attempts]
@@ -400,21 +413,25 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 final = rs._read(path, run_id)
                 self.assertEqual(final["status"], "ended", final.get("message"))
                 self.assertGreater(len(final["artifacts"]), len(saved["artifacts"]))
-                self.assertEqual(final["artifacts"][:len(saved["artifacts"])], saved["artifacts"])
-                self.assertEqual(final["steps"][:len(saved["steps"])], saved["steps"])
+                self.assertEqual(final["artifacts"][: len(saved["artifacts"])], saved["artifacts"])
+                self.assertEqual(final["steps"][: len(saved["steps"])], saved["steps"])
                 self.assertEqual(
-                    final["supervisor_reviews"][:len(saved["supervisor_reviews"])],
+                    final["supervisor_reviews"][: len(saved["supervisor_reviews"])],
                     saved["supervisor_reviews"],
                 )
                 job, final_cap, after = ledger()
                 self.assertEqual(job, ("terminal", cloud_research._PROCESS_EPOCH))
                 self.assertEqual(final_cap, cap)
-                self.assertEqual(after[:len(before)], before)
+                self.assertEqual(after[: len(before)], before)
                 self.assertGreaterEqual(len(sends), 2)
-                self.assertEqual([row[0] for row in after[len(before):]], sends)
-                self.assertTrue(all(row[1:3] == ("sponsored", "settled") for row in after[len(before):]))
+                self.assertEqual([row[0] for row in after[len(before) :]], sends)
+                self.assertTrue(
+                    all(row[1:3] == ("sponsored", "settled") for row in after[len(before) :])
+                )
 
-    async def _exercise_adaptive_recovery(self, scenario, *, process_ready_path: Path | None = None):
+    async def _exercise_adaptive_recovery(
+        self, scenario, *, process_ready_path: Path | None = None
+    ):
         fixture = make_gemini_fixture()
         await fixture.asyncSetUp()
         self.addCleanup(fixture.doCleanups)
