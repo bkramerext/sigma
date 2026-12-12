@@ -499,9 +499,7 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
                         *stored["generation"]["proofreading_completed_attempts"].values(),
                         *(attempt for items in accepted.values() for attempt in items.values()),
                     ]
-                    self.assertEqual(
-                        {attempt["attempt_id"] for attempt in provenance}, set(final)
-                    )
+                    self.assertEqual({attempt["attempt_id"] for attempt in provenance}, set(final))
                     for attempt in provenance:
                         row = final[attempt["attempt_id"]]
                         binding = json.loads(row["binding_json"])

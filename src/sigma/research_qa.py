@@ -1621,6 +1621,8 @@ def store_markdown_answer(
     markdown: str,
     provenance: dict[str, Any],
     warnings: list[str],
+    *,
+    fresh_registered: bool = False,
 ) -> dict[str, Any]:
     """Publish one derived representation without changing the original answer."""
     if not re.fullmatch(r"[0-9a-f]{32}", qa_id):
@@ -1641,7 +1643,8 @@ def store_markdown_answer(
         existing = record.get("markdown_answer")
         existing_provenance = record.get("markdown_provenance")
         if (
-            isinstance(existing, str)
+            not fresh_registered
+            and isinstance(existing, str)
             and existing.strip()
             and isinstance(existing_provenance, dict)
             and existing_provenance.get("model") == provenance.get("model")
@@ -1663,7 +1666,11 @@ def store_markdown_answer(
             "source_format": "plain",
             "source_digest": expected_digest,
             "plain": {"body": source, "current": True},
-            "markdown": {"body": selected_markdown, "current": True},
+            "markdown": {
+                "body": selected_markdown,
+                "current": True,
+                **({"provenance": provenance} if fresh_registered else {}),
+            },
         }
         return records, pending, representation, changed
 
