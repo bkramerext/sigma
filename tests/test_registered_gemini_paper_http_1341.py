@@ -36,6 +36,8 @@ def make_gemini_fixture():
     class GeminiPaperFixture(sponsored_fixture.SponsoredRouteTests):
         verified_source = True
         bounded_first_call = False
+        selected_model = "gemini-3.5-flash"
+        selected_effort = "high"
 
         async def asyncSetUp(self):
             self.real_principal = cloud_auth.current_principal
@@ -67,6 +69,7 @@ def make_gemini_fixture():
             )
             self.entitlements = []
             self.iam_checks = 0
+            self.iam_http_denied = False
             self.native_iam_checks = 0
             self.denial = None
             self.denial_observed = False
@@ -74,12 +77,21 @@ def make_gemini_fixture():
             def google_http(request):
                 if str(request.url).endswith(":testIamPermissions"):
                     self.iam_checks += 1
+                    if self.iam_http_denied:
+                        return httpx.Response(403)
                     if self.denial == "live_iam":
                         self.denial_observed = True
                 if str(request.url).split("?", 1)[0] == _VERTEX_LIST:
                     self.assertEqual(request.headers["Authorization"], "Bearer fixture-access")
                     return httpx.Response(
-                        200, json={"publisherModels": [{"name": _VERTEX_RESOURCE}]}
+                        200,
+                        json={
+                            "publisherModels": [
+                                {"name": _VERTEX_RESOURCE},
+                                {"name": "publishers/google/models/" + self.selected_model},
+                                {"name": "publishers/google/models/unreviewed-model"},
+                            ]
+                        },
                     )
                 return self.google.google(request)
 
@@ -225,7 +237,7 @@ def make_gemini_fixture():
                     catalog = await client.get(f"{prefix}/{self.connection}/models")
                     self.assertEqual(catalog.status_code, 200, catalog.text)
                     model = next(
-                        row for row in catalog.json()["models"] if row["id"] == "gemini-3.5-flash"
+                        row for row in catalog.json()["models"] if row["id"] == self.selected_model
                     )
                     self.assertEqual(
                         model["availability"], "available" if self.verified_source else "advertised"
@@ -235,8 +247,8 @@ def make_gemini_fixture():
                         json={
                             "operation_id": str(uuid4()),
                             "expected_revision": catalog.json()["revision"],
-                            "model_id": "gemini-3.5-flash",
-                            "thinking_id": "high",
+                            "model_id": self.selected_model,
+                            "thinking_id": self.selected_effort,
                         },
                     )
                     self.assertEqual(selected.status_code, 200, selected.text)
@@ -292,7 +304,13 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
             async def handler(request):
                 self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                 self.assertIn("/projects/first-project/locations/global/", request.url.path)
-                self.assertIn("gemini-3.5-flash", request.url.path)
+                self.assertIn(fixture.selected_model, request.url.path)
+                self.assertEqual(binding.model, fixture.selected_model)
+                self.assertEqual(binding.effort, fixture.selected_effort)
+                self.assertEqual(
+                    json.loads(request.content)["generationConfig"]["thinkingConfig"],
+                    {"thinkingLevel": fixture.selected_effort.upper()},
+                )
                 self.assertEqual(request.headers["Authorization"], "Bearer fixture-access")
                 digest = hashlib.sha256(request.content).hexdigest()
                 if fixture.bounded_first_call:
@@ -408,6 +426,20 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
         fixture.bounded_first_call = True
         with patch.object(self, "make_fixture", return_value=fixture):
             await self.exercise_paper(recover_score=False, real_pdf=self.real_pdf)
+
+    async def test_dynamic_model_and_effort_native_paper(self):
+        for model, effort in (
+            ("gemini-3.8-flash", "medium"),
+            ("gemini-4-argon", "low"),
+            ("gemini-4-neon", "xhigh"),
+        ):
+            with self.subTest(model=model, effort=effort):
+                fixture = make_gemini_fixture()
+                fixture.bounded_first_call = True
+                fixture.selected_model = model
+                fixture.selected_effort = effort
+                with patch.object(self, "make_fixture", return_value=fixture):
+                    await self.exercise_paper(recover_score=False, real_pdf=self.real_pdf)
 
     async def test_bounded_first_call_denies_revoked_iam_before_claim(self):
         fixture = make_gemini_fixture()

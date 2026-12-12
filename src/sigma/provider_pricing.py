@@ -15,6 +15,7 @@ from decimal import Decimal, localcontext
 
 from sigma.inference_adapter import Limits, WireAdmission
 from sigma.provider_accounting import Tariff, maximum_liability
+from sigma.provider_vertex_models import VERTEX_MODELS
 from sigma.research_sessions import MODEL_OUTPUT_LIMITS, TOKEN_PRICES_PER_MILLION
 
 
@@ -115,13 +116,14 @@ def research_headroom_upper_bound(limits: Limits, *, vertex_enabled: bool) -> tu
             )
         )
     if vertex_enabled:
-        output_bound = min(limits.output_tokens, _VERTEX_OUTPUT_MAX)
-        candidates.append(
-            (
-                _VERTEX_INPUT_MAX + output_bound,
-                maximum_liability(_VERTEX_TARIFF, _VERTEX_INPUT_MAX, output_bound),
+        for model in VERTEX_MODELS.values():
+            output_bound = min(limits.output_tokens, model.output_tokens)
+            candidates.append(
+                (
+                    model.input_tokens + output_bound,
+                    maximum_liability(model.tariff, model.input_tokens, output_bound),
+                )
             )
-        )
     return max(item[0] for item in candidates), max(item[1] for item in candidates)
 
 
@@ -158,15 +160,16 @@ def reviewed_vertex_bounds(wire: WireAdmission) -> ReviewedBounds:
     require separate billable-category review. Never make this a fallback.
     """
     binding = wire.binding
+    model = VERTEX_MODELS.get(binding.model)
     if (
-        binding.family != "vertex"
+        model is None
+        or binding.family != "vertex"
         or binding.kind != "gemini"
         or binding.funding != "google_project"
-        or binding.model != "gemini-3.5-flash"
         or binding.location != "global"
-        or binding.effort != "high"
+        or binding.effort not in model.efforts
         or type(wire.output_limit) is not int
-        or not 0 < wire.output_limit <= _VERTEX_OUTPUT_MAX
+        or not 0 < wire.output_limit <= model.output_tokens
         or not 0 < wire.body_bytes <= 4_000_000
         or wire.body_bytes != len(wire.body)
         or wire.body_sha256 != hashlib.sha256(wire.body).hexdigest()
@@ -213,7 +216,7 @@ def reviewed_vertex_bounds(wire: WireAdmission) -> ReviewedBounds:
     if (
         type(config.get("maxOutputTokens")) is not int
         or config["maxOutputTokens"] != wire.output_limit
-        or config.get("thinkingConfig") != {"thinkingLevel": "HIGH"}
+        or config.get("thinkingConfig") != {"thinkingLevel": binding.effort.upper()}
         or type(config.get("candidateCount", 1)) is not int
         or config.get("candidateCount", 1) != 1
         or config.get("responseModalities", ["TEXT"]) != ["TEXT"]
@@ -221,8 +224,8 @@ def reviewed_vertex_bounds(wire: WireAdmission) -> ReviewedBounds:
     ):
         raise ValueError("Unreviewed Vertex generation bounds.")
     return ReviewedBounds(
-        _VERTEX_INPUT_MAX,
+        model.input_tokens,
         wire.output_limit,
-        _VERTEX_TARIFF,
+        _VERTEX_TARIFF if binding.model == "gemini-3.5-flash" else model.tariff,
         "google_project_standard_text_upper_estimate",
     )

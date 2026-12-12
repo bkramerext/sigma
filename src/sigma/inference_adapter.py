@@ -247,6 +247,26 @@ class InferenceObservation:
     response_bytes: bytes | None = field(default=None, repr=False)
 
 
+class ProviderRateLimitError(ProjectError):
+    """An actual HTTP 429 from the admitted provider, not a guessed quota."""
+
+    def __init__(self, provider: str, retry_after_seconds: float | None) -> None:
+        super().__init__("The selected provider returned HTTP 429 (rate limited).")
+        self.provider = provider
+        self.retry_after_seconds = retry_after_seconds
+
+    def availability(self) -> dict[str, str | float]:
+        result: dict[str, str | float] = {
+            "provider": self.provider,
+            "code": "rate_limited",
+            "scope": "provider",
+            "message": str(self),
+        }
+        if self.retry_after_seconds is not None:
+            result["retry_after_seconds"] = self.retry_after_seconds
+        return result
+
+
 class IncompleteInference(ProjectError):
     """Proven incomplete terminal; never a successful domain result."""
 
@@ -616,6 +636,8 @@ async def dispatch_openai(
                         if not isinstance(raw, dict):
                             raw = {}
                         receipt = AttemptReceipt("unknown", openai_usage(raw), response.status_code)
+                        if response.status_code == 429:
+                            raise ProviderRateLimitError(binding.kind, retry_after_seconds)
                         if response.status_code != 200:
                             failure(response.status_code, raw, mode, guard)
             status = raw.get("status")
