@@ -1223,9 +1223,8 @@ def _reconcile_foreign_job(candidate: sqlite3.Row, project: Path, owner: str) ->
                     ).fetchone()
                 if marker is not None and (
                     not marker["owner"]
-                    or tuple(marker)[1:] != (
-                        owner, row["project_id"], row["project_relpath"], row["idempotency_key"]
-                    )
+                    or tuple(marker)[1:]
+                    != (owner, row["project_id"], row["project_relpath"], row["idempotency_key"])
                     or row["job_kind"] != "research"
                     or row["session_slot"] != 1
                 ):
@@ -1241,7 +1240,10 @@ def _reconcile_foreign_job(candidate: sqlite3.Row, project: Path, owner: str) ->
                     (candidate["session_id"],),
                 ).fetchone()
                 if (
-                    marker is None and row["status"] == "queued" and not has_session and not has_call
+                    marker is None
+                    and row["status"] == "queued"
+                    and not has_session
+                    and not has_call
                 ):
                     db.execute(
                         "DELETE FROM jobs WHERE session_id=? AND workspace_id=? "
