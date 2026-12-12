@@ -97,7 +97,7 @@ from sigma.proposals import (
     unregister_request,
 )
 from sigma.research_tools import execution_capabilities
-from sigma.text_conversion import convert_text
+from sigma.text_conversion import RegisteredConversion, convert_text
 from sigma.text_views import inspect_text, save_source
 
 if TYPE_CHECKING:
@@ -1155,10 +1155,54 @@ def research_qa_list(path: str):
 
 
 @app.post("/api/projects/research-qa")
-async def research_qa_answer(body: ResearchQARequest):
-    await require_cloud_inference_binding(
-        body.expected_binding, body.expected_project_id, body.path
-    )
+async def research_qa_answer(body: ResearchQARequest, request: Request):
+    registered = _provider_execution_context(request)
+    kwargs: dict[str, Any] = {}
+    if registered is None:
+        await require_cloud_inference_binding(
+            body.expected_binding, body.expected_project_id, body.path
+        )
+    else:
+        from contextlib import asynccontextmanager
+
+        from sigma.provider_qa_lifecycle import qa_lifecycle
+
+        memory_guard.require_capacity()
+        registration, browser = registered
+        selected = await _registered_research_selection(
+            registration, browser, body.expected_project_id, body.path
+        )
+        if selected.connection_id != body.expected_binding:
+            raise ProjectError("Q/A provider selection changed.")
+
+        @asynccontextmanager
+        async def lifecycle(path, project_id, operation_id, attempt_id, verify_checkpoint):
+            budget = await _registered_research_budget(
+                request, browser, project_id, path, "research_qa", operation_id
+            )
+            await _require_unchanged_registered_selection(
+                registration, browser, project_id, path, selected
+            )
+            async with qa_lifecycle(
+                registration,
+                browser,
+                budget,
+                selected,
+                path,
+                project_id,
+                operation_id,
+                attempt_id,
+                verify_checkpoint,
+            ) as route:
+                yield route
+
+        kwargs["registered"] = research_qa.RegisteredQA(
+            selected.connection_id,
+            selected.model,
+            selected.effort,
+            {"gemini": "gemini", "chatgpt": "chatgpt"}.get(selected.kind, "api_key"),
+            lifecycle,
+        )
     key = (os.path.realpath(body.path), body.request_id)
     # A collaborator must never attach to another creator's paid task by
     # replaying its request ID, even if both share the sponsored provider.
@@ -1176,6 +1220,7 @@ async def research_qa_answer(body: ResearchQARequest):
                 body.expected_project_id,
                 body.expected_binding,
                 body.request_id,
+                **kwargs,
             )
         )
         memory_guard.track_task(task)
@@ -2561,7 +2606,27 @@ def set_section_layout_preference(body: SectionLayoutPreference):
     }
 
 
-@app.get("/api/projects/research-sessions")
+async def _recover_registered_research_view(request: Request, path: str) -> None:
+    """Authenticated history reads may reconcile a dead worker, never dispatch."""
+    if not getattr(request.app.state, "provider_registration_enabled", False):
+        return
+    try:
+        registered = _provider_execution_context(request)
+    except HTTPException:
+        # Provider release/authorization availability must not hide saved history.
+        return
+    if registered is not None:
+        from sigma.research_role_scheduler import recover_admitted_orphans
+
+        _, browser = registered
+        await recover_admitted_orphans(
+            path, browser, session_id=request.path_params.get("session_id")
+        )
+
+
+@app.get(
+    "/api/projects/research-sessions", dependencies=[Depends(_recover_registered_research_view)]
+)
 async def research_sessions_view(path: str):
     principal = cloud_auth.current_principal()
     if not (principal and principal.role == "guest"):
@@ -2579,7 +2644,10 @@ async def research_sessions_view(path: str):
     }
 
 
-@app.get("/api/projects/research-sessions/{session_id}")
+@app.get(
+    "/api/projects/research-sessions/{session_id}",
+    dependencies=[Depends(_recover_registered_research_view)],
+)
 async def research_session_view(session_id: str, path: str):
     principal = cloud_auth.current_principal()
     if not (principal and principal.role == "guest"):
@@ -3824,12 +3892,8 @@ async def proposal_config(
             "project_id": view.project.id,
             "model": selected.model,
             "reasoning_effort": selected.effort,
-            "available": purpose is None,
-            "message": (
-                "Selected connection and model are eligible; execution requires funding."
-                if purpose is None
-                else "Registered Markdown execution awaits reviewed parity."
-            ),
+            "available": True,
+            "message": "Selected connection and model are eligible; execution requires funding.",
             "connection": {"status": "connected", "guidance": "Verified selection."},
             "timeout_seconds": proposals.TIMEOUT_SECONDS,
             "max_context_characters": proposals.MAX_CONTEXT,
@@ -4049,6 +4113,7 @@ def text_source_view(body: TextSourceRequest):
 
 class TextConversionRequest(OpenRequest):
     scope: str
+    request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     qa_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     strategy_id: str | None = None
     session_id: str | None = Field(default=None, max_length=36)
@@ -4061,9 +4126,51 @@ class TextConversionRequest(OpenRequest):
 
 @app.post("/api/projects/text/convert")
 async def text_conversion_view(body: TextConversionRequest, request: Request):
-    await require_cloud_inference_binding(
-        body.expected_binding, body.expected_project_id, body.path, require_project=False
-    )
+    registered = _provider_execution_context(request)
+    kwargs: dict[str, Any] = {}
+    if registered is None:
+        await require_cloud_inference_binding(
+            body.expected_binding, body.expected_project_id, body.path, require_project=False
+        )
+    else:
+        from contextlib import asynccontextmanager
+
+        from sigma.provider_conversion_lifecycle import conversion_lifecycle
+        from sigma.provider_project_fence import execution_locator
+
+        memory_guard.require_capacity()
+        if body.request_id is None or body.expected_project_id is None:
+            raise ProjectError("Registered conversion requires project and request identity.")
+        registration, browser = registered
+        view = inspect_project(body.path)
+        project_id = body.expected_project_id
+        if view.project.id != project_id:
+            raise ProjectError("Project identity changed.")
+        selected = await _registered_research_selection(
+            registration, browser, project_id, view.path
+        )
+        if selected.connection_id != body.expected_binding:
+            raise ProjectError("Text conversion selection changed.")
+
+        @asynccontextmanager
+        async def lifecycle(path, project_id, operation_id, attempt_id, verify_checkpoint):
+            budget = await _registered_research_budget(
+                request, browser, project_id, path, "text_conversion", operation_id
+            )
+            await _require_unchanged_registered_selection(
+                registration, browser, project_id, path, selected
+            )
+            async with conversion_lifecycle(
+                registration, browser, budget, selected, path, project_id,
+                operation_id, attempt_id, verify_checkpoint,
+            ) as route:
+                yield route
+
+        kwargs["registered"] = RegisteredConversion(
+            body.request_id, selected.connection_id, selected.family,
+            selected.model, selected.effort, browser.owner,
+            execution_locator(browser, view.path), lifecycle,
+        )
 
     async def disconnected():
         while (await request.receive())["type"] != "http.disconnect":
@@ -4081,6 +4188,7 @@ async def text_conversion_view(body: TextConversionRequest, request: Request):
             body.session_id,
             body.field_path,
             body.qa_id,
+            **kwargs,
         )
     )
     memory_guard.track_task(task)

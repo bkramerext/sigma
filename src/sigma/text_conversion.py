@@ -1,5 +1,7 @@
 """One explicit, cancellable AI formatting conversion; never edits the source."""
 
+from __future__ import annotations
+
 import asyncio
 import hashlib
 import json
@@ -35,6 +37,8 @@ class RegisteredConversion:
     family: str
     model: str
     effort: str
+    owner: str
+    locator: str
     lifecycle: Callable[
         [str, str, str, str, Callable[[], None]],
         AbstractAsyncContextManager[
@@ -281,10 +285,11 @@ def _resolve_source(
             "source_format": "plain",
             "source_digest": digest(record["answer"]),
             "plain": {"body": record["answer"]},
-            "markdown": {"body": record["markdown_answer"], "current": True}
+            "markdown": {"body": record["markdown_answer"], "current": True, "provenance": record["markdown_provenance"]}
             if isinstance(record["markdown_answer"], str)
             and record["markdown_answer"].strip()
             and isinstance(record.get("markdown_provenance"), dict)
+            and (preferences is None or record["markdown_provenance"].get("provider") == preferences["provider"])
             and record["markdown_provenance"].get("model")
             == (preferences or global_research_settings.load_config())["ai_model"]
             and record["markdown_provenance"].get("reasoning_effort")
@@ -436,10 +441,12 @@ async def _convert_text(
     async with _gate:
         async with asyncio.timeout(CALL_SECONDS + 5):
             view = inspect_project(path)
+            if registered is not None:
+                path = view.path
             if expected_project_id is not None and view.project.id != expected_project_id:
                 raise ProjectError("Project identity changed; reopen it before converting")
             preferences = (
-                {"ai_model": registered.model, "reasoning_effort": registered.effort}
+                {"ai_model": registered.model, "reasoning_effort": registered.effort, "provider": registered.family}
                 if registered is not None else None
             )
 
@@ -542,6 +549,8 @@ async def _convert_text(
                     "attempt_id": uuid4().hex,
                     "status": "pending",
                     "creator": creator,
+                    "owner": registered.owner,
+                    "locator": registered.locator,
                     "project_id": view.project.id,
                     "connection_id": registered.connection_id,
                     "family": registered.family,
@@ -578,14 +587,17 @@ async def _convert_text(
 
                 def verify_checkpoint():
                     verify_source()
-                    if text_conversion_requests.read(path, registered.operation_id) != marker:
+                    if text_conversion_requests.read(view.project.id, registered.operation_id) != marker:
                         raise ProjectError("Registered conversion reservation changed.")
 
-                if target_format == source_format:
-                    text_conversion_requests.complete(
-                        path, registered.operation_id, marker, source, verify_source
+                cached = source.get(target_format)
+                if target_format == source_format or (
+                    isinstance(cached, dict) and cached.get("current") is True
+                    and text_conversion_requests.trusted_cache(marker, cached)
+                ):
+                    return text_conversion_requests.complete(
+                        path, marker, lambda: resolve_source(), verify_source, paid=False
                     )
-                    return source
                 observations: list[InferenceObservation] = []
                 async with registered.lifecycle(
                     path, view.project.id, registered.operation_id, marker["attempt_id"],
@@ -802,20 +814,20 @@ async def _convert_text(
                 not note.strip() or len(note) > 300 for note in result.warnings
             ):
                 raise ProjectError("Provider returned invalid conversion notes")
-            def publish(value: dict[str, Any]) -> dict[str, Any]:
+            def publish(mutate: Callable[[], dict[str, Any]]) -> dict[str, Any]:
                 if registered is not None:
                     assert marker is not None
-                    text_conversion_requests.complete(
-                        path, registered.operation_id, marker, value, verify_source
+                    return text_conversion_requests.complete(
+                        path, marker, mutate, verify_source, paid=True
                     )
-                return value
+                return mutate()
 
             # The conversion provenance reflects the user selection at dispatch.
             if scope == "session-transcript":
                 _verify_transcript_source(
                     path, session_id, field_path, view.project.id, source["source_digest"]
                 )
-                return publish({
+                return publish(lambda: {
                     "body": body,
                     "warnings": result.warnings,
                     "source_digest": source["source_digest"],
@@ -829,7 +841,7 @@ async def _convert_text(
                     raise ProjectError(
                         "Current Understanding changed during conversion; reopen before retrying"
                     )
-                return publish({
+                return publish(lambda: {
                     "body": body,
                     "warnings": result.warnings,
                     "source_digest": source["source_digest"],
@@ -846,13 +858,14 @@ async def _convert_text(
                         raise ProjectError(
                             "Saved Q/A answer changed during conversion; reopen before retrying"
                         )
-                    return publish(store_markdown_answer(
+                    return publish(lambda: store_markdown_answer(
                         path,
                         qa_id,
                         source["source_digest"],
                         body,
                         provenance,
                         result.warnings,
+                        fresh_registered=registered is not None,
                     ))
                 if scope == "research-block":
                     if session_id is None or field_path is None:
@@ -872,13 +885,13 @@ async def _convert_text(
                     raise ProjectError(
                         "Saved research text changed during conversion; reopen before retrying"
                     )
-                return publish({
+                return publish(lambda: {
                     "body": body,
                     "warnings": result.warnings,
                     "source_digest": source["source_digest"],
                     "provenance": provenance,
                 })
-            return publish(store_conversion(
+            return publish(lambda: store_conversion(
                 path,
                 scope,
                 strategy_id,
@@ -889,4 +902,5 @@ async def _convert_text(
                 provenance,
                 result.warnings,
                 conversion_preferences=preferences,
+                fresh_registered=registered is not None,
             ))

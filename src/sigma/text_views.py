@@ -13,6 +13,7 @@ import os
 import re
 import stat
 import threading
+from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,8 +44,49 @@ def _matches_conversion_preferences(
     provenance = version.get("provenance")
     return (
         isinstance(provenance, dict)
+        and (preferences is None or provenance.get("provider") == preferences.get("provider"))
         and provenance.get("model") == selected["ai_model"]
         and provenance.get("reasoning_effort") == selected["reasoning_effort"]
+    )
+
+
+def valid_conversion_provenance(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    common = {"provider", "model", "reasoning_effort"}
+    if not common <= set(value) or any(
+        not isinstance(value[key], str) or not 1 <= len(value[key]) <= 128 for key in common
+    ):
+        return False
+    if set(value) == common:
+        return value["provider"] == "openai"
+    if set(value) != common | {
+        "funding", "attempt_id", "claim_id", "wire_sha256", "receipt_state", "usage",
+    }:
+        return False
+    funding = {"openai": {"personal", "sponsored", "api_key"}, "vertex": {"google_project"}}
+    if (
+        value["funding"] not in funding.get(value["provider"], set())
+        or value["receipt_state"] != "terminal"
+        or not re.fullmatch(r"[0-9a-f]{32}", str(value["attempt_id"]))
+        or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", str(value["claim_id"]))
+        or not re.fullmatch(r"[0-9a-f]{64}", str(value["wire_sha256"]))
+    ):
+        return False
+    usage = value["usage"]
+    if not isinstance(usage, dict) or set(usage) != {
+        "input_tokens", "output_tokens", "cached_input_tokens", "reasoning_output_tokens", "invalid",
+    } or usage["invalid"] is not False:
+        return False
+    for key in ("input_tokens", "output_tokens", "cached_input_tokens", "reasoning_output_tokens"):
+        n = usage[key]
+        if n is None and key in ("cached_input_tokens", "reasoning_output_tokens"):
+            continue
+        if type(n) is not int or not 0 <= n <= 2**63 - 1:
+            return False
+    return (
+        (usage["cached_input_tokens"] is None or usage["cached_input_tokens"] <= usage["input_tokens"])
+        and (usage["reasoning_output_tokens"] is None or usage["reasoning_output_tokens"] <= usage["output_tokens"])
     )
 
 
@@ -180,27 +222,7 @@ def _load(path: Path, project: Project) -> dict[str, Any]:
                     raise ProjectError("Invalid text conversion notes")
                 attribution = version["provenance"]
                 if version["kind"] == "ai_derived":
-                    if (
-                        not isinstance(attribution, dict)
-                        or attribution.get("provider") not in {"openai", "vertex"}
-                        or not {"provider", "model", "reasoning_effort"} <= set(attribution)
-                        or (
-                            set(attribution) != {"provider", "model", "reasoning_effort"}
-                            and (
-                                set(attribution) != {
-                                    "provider", "model", "reasoning_effort", "funding",
-                                    "attempt_id", "claim_id", "wire_sha256", "receipt_state", "usage",
-                                }
-                                or attribution.get("receipt_state") != "terminal"
-                                or not isinstance(attribution.get("usage"), dict)
-                                or not re.fullmatch(r"[0-9a-f]{64}", str(attribution.get("wire_sha256")))
-                            )
-                        )
-                        or not isinstance(attribution["model"], str)
-                        or not attribution["model"]
-                        or not isinstance(attribution["reasoning_effort"], str)
-                        or not attribution["reasoning_effort"]
-                    ):
+                    if not valid_conversion_provenance(attribution):
                         raise ProjectError("Invalid conversion attribution")
                 elif attribution is not None:
                     raise ProjectError("Authored text cannot claim AI conversion")
@@ -408,11 +430,19 @@ def store_conversion(
     body: str,
     provenance: dict[str, Any],
     warnings: list[str],
-    *, conversion_preferences: dict[str, str] | None = None,
+    *,
+    conversion_preferences: dict[str, str] | None = None,
+    fresh_registered: bool = False,
 ) -> dict[str, Any]:
     view = inspect_project(value)
     path = Path(view.path)
-    with _lock(path):
+    if fresh_registered:
+        from sigma import project_collaboration
+
+        transaction = project_collaboration._current_write_transaction()
+        if transaction is None or transaction[0] != str(path):
+            raise ProjectError("Registered conversion publication requires the project writer.")
+    with nullcontext() if fresh_registered else _lock(path):
         current = inspect_text(path, scope, strategy_id, conversion_preferences=conversion_preferences)
         if (
             current["source_digest"] != expected_digest
@@ -426,7 +456,7 @@ def store_conversion(
             raise ProjectError("Project identity changed during conversion; nothing was saved")
         # Model/Thinking are user-scoped live preferences, not a write condition.
         # Provenance records the settings actually used for the conversion.
-        if current[target] and current[target]["current"]:
+        if not fresh_registered and current[target] and current[target]["current"]:
             return current
         raw = _load(path, latest_project)
         key = "project" if scope == "project" else f"strategy:{strategy_id}"

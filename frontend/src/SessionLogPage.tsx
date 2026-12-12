@@ -207,6 +207,7 @@ function SessionLogContent({ path, sessionId, onSessionChange, resetSignal }: {
               headers: { 'Content-Type': 'application/json', 'X-Sigma-Error-Handled': 'true' },
               body: JSON.stringify({
                 path, scope: 'session-transcript', session_id: sessionId,
+                request_id: crypto.randomUUID().replaceAll('-', ''),
                 field_path: `event.${entry.sequence}`, target: 'markdown',
                 expected_digest: entry.conversionDigest,
                 expected_project_id: projectId, expected_binding: settings.binding,

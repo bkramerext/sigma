@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from sigma import cloud_research, cloud_workspaces
 from sigma.inference_adapter import InferenceBinding, InferenceObservation
+from sigma.projects import ProjectError
 from sigma.provider_admission import _binding_json, _digest, _units
 from sigma.provider_auxiliary_jobs import finish_auxiliary, start_auxiliary
 from sigma.provider_lifecycle import BrowserAuthority, role_fence
@@ -21,7 +22,6 @@ from sigma.provider_project_fence import (
     project_admission_fence,
 )
 from sigma.provider_resolver import AttemptRequest
-from sigma.projects import ProjectError
 from sigma.research_role_ingress import ResearchRoleRoute
 
 if TYPE_CHECKING:

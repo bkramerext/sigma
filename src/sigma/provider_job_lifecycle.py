@@ -263,6 +263,12 @@ class FundedResearchJobs:
                 self._check_budget(db, workspace_id, identity[0])
 
     def _identity(self, path: str, record: dict[str, Any]) -> tuple[str, str, str, str]:
+        return self._identity_for(self.browser, path, record)
+
+    @staticmethod
+    def _identity_for(
+        browser: BrowserAuthority, path: str, record: dict[str, Any]
+    ) -> tuple[str, str, str, str]:
         run_id = record.get("id")
         project_id = record.get("project_id")
         key = record.get("idempotency_key")
@@ -278,7 +284,7 @@ class FundedResearchJobs:
             or projects.inspect_project(path).project.id != project_id
         ):
             raise projects.ProjectError("Funded research identity changed.")
-        return run_id, project_id, key, execution_locator(self.browser, path)
+        return run_id, project_id, key, execution_locator(browser, path)
 
     @staticmethod
     def _schema(db) -> None:
@@ -478,6 +484,131 @@ class FundedResearchJobs:
                 "UPDATE jobs SET status=?,updated_at=? WHERE session_id=?",
                 (next_state, cloud_research._now(), run_id),
             )
+
+
+def recover_registered_orphan_job(
+    browser: BrowserAuthority, path: str, record: dict[str, Any]
+) -> bool | None:
+    """Retire an old epoch under the caller's manager, idle worker and project locks.
+
+    No new funding authority is created. A previous ledger-only maintenance
+    pass may already have interrupted the job; repeat settlement idempotently.
+    Return whether unresolved non-curation work prevents continuation, or
+    None when no old registered job can be recovered.
+    """
+    identity = FundedResearchJobs._identity_for(browser, path, record)
+    run_id, project_id, _, locator = identity
+    transaction = project_collaboration._current_write_transaction()
+    workspace = cloud_workspaces.current()
+    if (
+        transaction is None
+        or transaction[0] != path
+        or workspace is None
+        or workspace.guest
+        or workspace.verified_subject != browser.owner
+    ):
+        raise projects.ProjectError("Registered recovery requires the creator's project fence.")
+    reservation = (
+        transaction[1]
+        .execute(
+            "SELECT creator_hash,runner_hash,status,artifact_id FROM shared_run_reservations "
+            "WHERE path=? AND kind='session' AND run_id=?",
+            (path, run_id),
+        )
+        .fetchone()
+    )
+    if (
+        reservation is None
+        or reservation["creator_hash"] != workspace.subject_hash
+        or (reservation["runner_hash"] or reservation["creator_hash"]) != workspace.subject_hash
+        or reservation["status"] != "reserved"
+        or reservation["artifact_id"] not in (None, run_id)
+    ):
+        raise projects.ProjectError(
+            "Registered recovery requires the original execution reservation."
+        )
+    with role_fence(browser) as live:
+        if live.principal.subject != workspace.verified_subject:
+            raise projects.ProjectError("Registered recovery creator changed.")
+        with cloud_research._transaction() as db:
+            FundedResearchJobs._schema(db)
+            job = FundedResearchJobs._check_job(db, identity, browser.owner, workspace.workspace_id)
+            if (
+                job is None
+                or job["process_epoch"] == cloud_research._PROCESS_EPOCH
+                or job["status"] not in ("queued", "running", "stopping", "interrupted")
+            ):
+                return None
+            _admission_schema(db)
+            if (
+                db.execute(
+                    "SELECT 1 FROM provider_job_caps_v1 WHERE workspace_id=? AND job_id=?",
+                    (workspace.workspace_id, run_id),
+                ).fetchone()
+                is None
+            ):
+                raise projects.ProjectError("Registered recovery has no original funded cap.")
+            # The old epoch is not adopted. An absent receipt retains its
+            # full liability, even if a crash occurs before checkpoint publication.
+            stamp = cloud_research._now()
+            db.execute(
+                "UPDATE calls SET status='unknown',updated_at=? "
+                "WHERE session_id=? AND workspace_id=? AND status='reserved'",
+                (stamp, run_id, workspace.workspace_id),
+            )
+            cloud_research._reconcile_claimed_unknown(db)
+            from sigma.provider_research_auxiliary import close_research_auxiliary_for_job
+
+            close_research_auxiliary_for_job(
+                db,
+                run_id,
+                browser.owner,
+                workspace.workspace_id,
+                project_id,
+                locator,
+                expected_epoch=job["process_epoch"],
+            )
+            # A closed curation attempt can use the existing explicit fallback;
+            # every other unknown physical call is a replay blocker, even if the
+            # corresponding domain checkpoint was lost.
+            curation = {
+                row.get("admitted_attempt_id")
+                for row in record.get("obligation_curation_attempts", [])
+                if isinstance(row, dict)
+                and row.get("attempt_status") in ("registered_pending", "registered_unknown")
+            }
+            unknown = {
+                row["call_id"]
+                for row in db.execute(
+                    "SELECT call_id FROM calls WHERE session_id=? AND workspace_id=? "
+                    "AND status='unknown'",
+                    (run_id, workspace.workspace_id),
+                )
+            }
+            if (
+                curation & unknown
+                and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='admitted_research_auxiliary_intents_v1'"
+                ).fetchone()
+            ):
+                proven_curation = {
+                    row["attempt_id"]
+                    for row in db.execute(
+                        "SELECT attempt_id FROM admitted_research_auxiliary_intents_v1 "
+                        "WHERE session_id=? AND owner=? AND workspace_id=? AND project_id=? "
+                        "AND locator=? AND purpose='obligation_curation' AND closed=1",
+                        (run_id, browser.owner, workspace.workspace_id, project_id, locator),
+                    )
+                }
+                unknown -= curation & proven_curation
+            if job["status"] != "interrupted":
+                db.execute(
+                    "UPDATE jobs SET status='interrupted',updated_at=? "
+                    "WHERE session_id=? AND workspace_id=? AND process_epoch=?",
+                    (stamp, run_id, workspace.workspace_id, job["process_epoch"]),
+                )
+            return bool(unknown)
 
 
 def _has_auxiliary_headroom(

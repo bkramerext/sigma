@@ -1266,6 +1266,7 @@ function ResearchSessionContents({ path, session, expanded, busy, guest, advance
             'text/convert',
             {
               path, scope: 'research-block', session_id: session.id, field_path: block.field,
+              request_id: crypto.randomUUID().replaceAll('-', ''),
               target: 'markdown', expected_digest: expectedDigest,
               expected_binding: settings.binding, expected_project_id: session.project_id,
             },
@@ -1615,6 +1616,7 @@ function CurrentUnderstandingView({ state, path, projectId, nextOrdinal, onInfer
         if (controller.signal.aborted) return;
         const result = await post<{ body: string; source_digest: string }>('text/convert', {
           path, scope: 'current-understanding', field_path: item.field,
+          request_id: crypto.randomUUID().replaceAll('-', ''),
           target: 'markdown', expected_digest: expectedDigest,
           expected_project_id: projectId, expected_binding: settings.binding,
         }, controller.signal, true);
@@ -6684,7 +6686,7 @@ function TextViews({ path, scope, strategyId, source, projectTitle, contentClass
       if (!settingsResponse.ok || !settings.available) { if (settingsResponse.ok) reportRequestFailure(settings.message ?? settings.error ?? 'Connect AI in the header, then retry.'); throw new Error(settings.message ?? settings.error ?? 'Connect AI in the header, then retry.'); }
       finishProviderRequest = beginProviderRequest('text-conversion');
       const response = await fetch('/api/projects/text/convert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
-        body: JSON.stringify({ path, scope, strategy_id: strategyId, target: targetFormat, expected_digest: data.source_digest, expected_binding: settings.binding }) });
+        body: JSON.stringify({ path, scope, strategy_id: strategyId, target: targetFormat, expected_digest: data.source_digest, expected_binding: settings.binding, expected_project_id: settings.project_id, request_id: crypto.randomUUID().replaceAll('-', '') }) });
       const next = await response.json();
       if (!response.ok) throw new Error(next.error ?? 'Conversion failed; source text was kept.');
       setData(next as TextRepresentations); setDraft(next[targetFormat]?.body ?? ''); chooseView(targetFormat === 'markdown' ? 'rendered' : 'plain');
@@ -7689,7 +7691,7 @@ function ResearchQADialog({ path, projectId, guest, viewerEmail, projectOwnerEma
       finishProviderRequest = beginProviderRequest('text-conversion');
       const response = await fetch('/api/projects/text/convert', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
-        body: JSON.stringify({ path, scope: 'research-qa', qa_id: record.qa_id, target: 'markdown',
+        body: JSON.stringify({ path, scope: 'research-qa', qa_id: record.qa_id, target: 'markdown', request_id: crypto.randomUUID().replaceAll('-', ''),
           expected_digest: expectedDigest, expected_binding: markdownSettings.binding, expected_project_id: projectId }),
       });
       const data = await response.json();

@@ -28,7 +28,10 @@ from sigma.provider_lifecycle import BrowserAuthority
 
 @dataclass(frozen=True)
 class ExecutionIdentity:
-    kind: Literal["session", "paper", "proposal", "score", "eli5", "preview", "agentic"]
+    kind: Literal[
+        "session", "paper", "proposal", "score", "eli5", "preview", "agentic", "research_qa",
+        "text_conversion"
+    ]
     run_id: str
     published_score: paper_inference.PaperAutomaticScoreIdentity | None = None
 
@@ -74,7 +77,17 @@ def project_admission_fence(
     workspace = _workspace(browser)
     if (
         execution.kind
-        not in ("session", "paper", "proposal", "score", "eli5", "preview", "agentic")
+        not in (
+            "session",
+            "paper",
+            "proposal",
+            "score",
+            "eli5",
+            "preview",
+            "agentic",
+            "research_qa",
+            "text_conversion",
+        )
         or not execution.run_id
         or not expected_locator
         or project_collaboration._current_write_transaction() is not None
@@ -153,7 +166,15 @@ def project_admission_fence(
                 # A worker may not adopt another actor's lease merely by
                 # knowing the run ID; use only the existing task-bound token.
                 if lease is not None and lease["expires_at"] > time.time():
-                    if execution.kind in ("proposal", "score", "eli5", "preview", "agentic"):
+                    if execution.kind in (
+                        "proposal",
+                        "score",
+                        "eli5",
+                        "preview",
+                        "agentic",
+                        "research_qa",
+                        "text_conversion",
+                    ):
                         raise projects.ProjectError("Project execution lease is occupied.")
                     if (
                         lease["activity"] == "Project deletion"
