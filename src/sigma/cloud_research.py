@@ -1274,6 +1274,7 @@ def _reconcile_foreign_job(candidate: sqlite3.Row, project: Path, owner: str) ->
                         owner,
                         row["project_id"],
                         row["project_relpath"],
+                        expected_epoch=row["process_epoch"],
                     )
 
 
@@ -1307,7 +1308,8 @@ def reconcile_orphaned_jobs(*, ledger_only_foreign: bool = False) -> list[str]:
                 registered = {
                     row["session_id"]
                     for row in db.execute(
-                        "SELECT session_id FROM admitted_research_jobs_v1 WHERE workspace_id=?",
+                        "SELECT a.session_id FROM admitted_research_jobs_v1 a "
+                        "JOIN jobs j ON j.session_id=a.session_id WHERE j.workspace_id=?",
                         (owner,),
                     )
                 }
