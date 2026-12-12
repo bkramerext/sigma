@@ -253,6 +253,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
             lean_sha = hashlib.sha256(lean_bytes).hexdigest()
             claimed = asyncio.Event()
             unknown = False
+            throttled = False
             hold = False
             release = asyncio.Event()
 
@@ -285,6 +286,12 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     if hold:
                         claimed.set()
                         await release.wait()
+                    if throttled:
+                        return httpx2.Response(
+                            429,
+                            headers={"retry-after": "17"},
+                            json={"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}},
+                        )
                     if unknown:
                         claimed.set()
                         raise httpx2.ReadTimeout(
@@ -701,6 +708,29 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertIn(retry.status_code, (400, 409, 503))
                     self.assertEqual(calls, before)
+                    if ordinary:
+                        throttled = True
+                        rate_limited = {**analysis, "operation_id": str(uuid4())}
+                        result = events(
+                            await client.post("/api/explorelean/analyze", json=rate_limited)
+                        )[-1]
+                        self.assertEqual(result["type"], "error")
+                        self.assertIn("429", result["error"])
+                        self.assertEqual(len(calls), len(before) + 1)
+                        before = list(calls)
+                        retry = await client.post("/api/explorelean/analyze", json=rate_limited)
+                        self.assertEqual(events(retry)[-1]["type"], "error")
+                        self.assertEqual(calls, before)
+                        with cloud_research._transaction() as db:
+                            row = db.execute(
+                                "SELECT state,held_units FROM provider_attempts_v1 WHERE operation_id=?",
+                                (rate_limited["operation_id"],),
+                            ).fetchone()
+                            self.assertEqual(row["state"], "unknown")
+                            self.assertGreater(row["held_units"], 0)
+                        inventory = await client.get(prefix)
+                        self.assertEqual(inventory.json()["requested_connection_id"], vertex)
+                        throttled = False
                     unknown = True
                     failed = {**analysis, "operation_id": str(uuid4())}
                     failure = events(await client.post("/api/explorelean/analyze", json=failed))[-1]

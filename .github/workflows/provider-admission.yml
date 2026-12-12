@@ -13,6 +13,7 @@ on:
       - 'src/sigma/provider_project_fence.py'
       - 'src/sigma/provider_openai_authority.py'
       - 'src/sigma/provider_pricing.py'
+      - 'src/sigma/provider_vertex_models.py'
       - 'src/sigma/provider_accounting.py'
       - 'src/sigma/provider_catalog_cache.py'
       - 'src/sigma/cloud_research.py'

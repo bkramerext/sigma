@@ -11,7 +11,7 @@ from unittest.mock import Mock
 import httpx
 
 from sigma.gemini_connection import GeminiAccess, GeminiService, OAuthConfig
-from sigma.inference_adapter import InferenceBinding, WireAdmission
+from sigma.inference_adapter import InferenceBinding, ProviderRateLimitError, WireAdmission
 from sigma.personal_vault import Vault
 from sigma.provider_accounting import Tariff, maximum_liability, usage_cost
 from sigma.provider_catalog_cache import CatalogCache
@@ -242,6 +242,53 @@ class VertexPricingTests(unittest.TestCase):
         self.assertEqual(capability.thinking_level, "HIGH")
         self.assertTrue(capability.supports_stream)
 
+    def test_actual_rate_limit_projection(self):
+        limited = ProviderRateLimitError("gemini", 17)
+        self.assertEqual(
+            limited.availability(),
+            {
+                "provider": "gemini",
+                "code": "provider_rate_limit",
+                "scope": "provider",
+                "message": str(limited),
+                "retry_after_seconds": 17,
+            },
+        )
+        self.assertNotIn(
+            "retry_after_seconds", ProviderRateLimitError("gemini", None).availability()
+        )
+
+    def test_dynamic_native_bounds_match_model_and_effort(self):
+        for model, effort, rate in (
+            ("gemini-3.8-flash", "medium", "7.50"),
+            ("gemini-4-argon", "low", "20.00"),
+            ("gemini-4-neon", "xhigh", "15.00"),
+        ):
+            binding = replace(VERTEX_BINDING, model=model, effort=effort)
+            wire = self.wire(
+                generationConfig={
+                    "maxOutputTokens": 1000,
+                    "thinkingConfig": {"thinkingLevel": effort.upper()},
+                }
+            )
+            bounds = reviewed_vertex_bounds(replace(wire, binding=binding))
+            self.assertEqual(bounds.output_tokens, 1000)
+            self.assertEqual(reviewed_vertex_capability(binding).thinking_level, effort.upper())
+            self.assertEqual(
+                usage_cost(
+                    bounds.tariff,
+                    input_tokens=0,
+                    output_tokens=1_000_000,
+                    cached_input_tokens=0,
+                    reasoning_output_tokens=0,
+                ),
+                Decimal(rate),
+            )
+        for model, effort in (("gemini-4-argon", "xhigh"), ("gemini-3.8-flash", "minimal")):
+            binding = replace(VERTEX_BINDING, model=model, effort=effort)
+            with self.assertRaises(ValueError):
+                reviewed_vertex_capability(binding)
+
     def test_unreviewed_billable_categories_and_capability_fail_closed(self):
         for extra in (
             {"cachedContent": "cache"},
@@ -258,7 +305,7 @@ class VertexPricingTests(unittest.TestCase):
         for binding in (
             replace(VERTEX_BINDING, model="unreviewed"),
             replace(VERTEX_BINDING, location="us"),
-            replace(VERTEX_BINDING, effort="low"),
+            replace(VERTEX_BINDING, effort="xhigh"),
         ):
             with self.assertRaises(ValueError):
                 reviewed_vertex_capability(binding)
