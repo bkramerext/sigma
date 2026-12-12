@@ -186,6 +186,36 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.other.status(self.browser, state)["status"], "expired")
         return result["pending_id"]
 
+    async def test_staged_project_verification_never_confirms_connection(self):
+        pending = await self.pending()
+        result = await self.service.verify_pending_project(
+            pending, self.browser, "first-project", "global"
+        )
+        self.assertEqual(result["iam"], "verified")
+        self.assertEqual(result["inference"], "unverified")
+        self.assertEqual(self.service.connections(), [])
+        with self.assertRaises(g.GeminiConnectionError):
+            await self.other.verify_pending_project(
+                pending, self.browser, "first-project", "global"
+            )
+        with self.assertRaises(g.GeminiConnectionError):
+            await self.service.verify_pending_project(
+                pending, "other-browser-proof" * 2, "first-project", "global"
+            )
+        self.billing_enabled = False
+        with self.assertRaises(g.GeminiConnectionError) as denied:
+            await self.service.verify_pending_project(
+                pending, self.browser, "first-project", "global"
+            )
+        self.assertEqual(denied.exception.code, "billing_disabled")
+        self.assertEqual(self.service.connections(), [])
+        await self.service.cancel(pending, self.browser)
+        with self.assertRaises(g.GeminiConnectionError):
+            await self.service.verify_pending_project(
+                pending, self.browser, "first-project", "global"
+            )
+        self.assertEqual(self.service.connections(), [])
+
     async def test_singleton_requires_confirmation_secondary_account_and_encrypted_storage(self):
         pending = await self.pending()
         projects = await self.service.projects(pending, self.browser)

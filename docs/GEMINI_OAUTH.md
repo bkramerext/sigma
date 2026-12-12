@@ -79,6 +79,13 @@ authorization_url and attempt_id.
 POST status returns authorizing/project_selection/denied/failed/expired;
 project_selection includes pending_id and account_label. POST projects
 returns projects, discovery_status, manual_allowed, confirmation_required.
+POST verify requires pending_id, project_id, location. It validates the staged
+account/project without confirming a connection or mutating the provider
+selection; the response echoes project_id and location and returns IAM/API/
+billing validation with inference explicitly unverified. It may refresh the
+pending grant using the existing owner-locked token rotation rules. Cancel
+remains available, and confirm repeats validation rather than trusting the
+browser's previous response.
 POST confirm requires pending_id, project_id, location. POST cancel
 accepts exactly one attempt_id or pending_id. POST disconnect accepts
 connection_id. GET connections returns public metadata only.
