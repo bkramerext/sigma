@@ -66,7 +66,8 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
             ready = root / "worker-ready.json"
             log_path = root / "worker.log"
             with log_path.open("wb") as log:
-                child = subprocess.Popen(
+                child = await asyncio.to_thread(
+                    subprocess.Popen,
                     [
                         sys.executable,
                         str(Path(__file__).resolve()),
@@ -98,8 +99,6 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
 
     async def _replace_process(self, child, info, scenario):
         root = Path(info["root"])
-        path = info["path"]
-        run_id = info["run_id"]
         workspace = cloud_workspaces.Workspace(
             info["workspace_id"], info["subject_hash"], root, info["email"], info["owner"]
         )
