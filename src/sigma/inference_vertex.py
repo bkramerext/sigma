@@ -37,6 +37,7 @@ from sigma.inference_adapter import (
     InferenceBinding,
     InferenceObservation,
     Limits,
+    ProviderRateLimitError,
     WireAdmission,
     _assert_credential_absent,
     _emit_observation,
@@ -635,6 +636,12 @@ async def _dispatch_vertex_text(
                     model_request_parameters=parameters,
                     instrument=False,
                 )
+    except Exception:
+        # Only a response captured after the durable claim establishes 429.
+        # CancelledError is not caught; settlement runs in the finally below.
+        if capture.admitted and capture.status == 429:
+            raise ProviderRateLimitError(binding.kind, capture.retry_after_seconds) from None
+        raise
     finally:
         receipt, reason, actual_model = capture.observed()
         if capture.admission_started:
