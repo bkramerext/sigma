@@ -10,6 +10,10 @@ on:
       - 'src/sigma/gemini_router.py'
       - 'src/sigma/gemini_connection.py'
       - 'tests/test_local_provider_composition_1500.py'
+      - 'tests/test_local_gemini_bootstrap_1500.py'
+      - 'src/sigma/provider_ordinary_budget.py'
+      - 'src/sigma/provider_settings.py'
+      - 'src/sigma/setup_configuration.py'
       - '.github/workflows/local-provider-composition.yml'
 
 permissions:
@@ -31,5 +35,7 @@ jobs:
         run: SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
       - name: Verify actual local composition boundary offline
         run: |
-          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
-            PATH="$PATH" PYTHONPATH="$PWD/src" "$PWD/.venv/bin/python" tests/test_local_provider_composition_1500.py
+          for fixture in tests/test_local_provider_composition_1500.py tests/test_local_gemini_bootstrap_1500.py; do
+            sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+              PATH="$PATH" PYTHONPATH="$PWD/src" "$PWD/.venv/bin/python" "$fixture"
+          done

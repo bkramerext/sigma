@@ -276,7 +276,10 @@ async def _registered_research_budget(
     trusted_policy = cast(
         "Callable[[BrowserAuthority, str, str, str, str], Awaitable[ExecutionBudget]]", policy
     )
-    budget = await trusted_policy(browser, project_id, path, operation, operation_id)
+    try:
+        budget = await trusted_policy(browser, project_id, path, operation, operation_id)
+    except cloud_research.CloudResearchUnavailable as exc:
+        raise ProjectError(str(exc)) from exc
     if not isinstance(budget, ExecutionBudget):
         raise HTTPException(503, "Registered research funding is unavailable.")
     return budget
@@ -830,9 +833,29 @@ async def local_browser_only(request: Request, call_next):
     return response
 
 
+def _provider_limit_projection(exc: BaseException) -> dict[str, Any]:
+    """Only a typed, confirmed limit can request manual provider guidance."""
+    from sigma.inference_adapter import ProviderRateLimitError
+    from sigma.provider_admission import ProviderLimitError
+
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (ProviderLimitError, ProviderRateLimitError)):
+            return {"provider_limit": current.availability()}
+        current = current.__cause__
+    return {}
+
+
 @app.exception_handler(ProjectError)
 async def project_error(request: Request, exc: ProjectError):
-    return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"error": str(exc), **_provider_limit_projection(exc)}, status_code=400)
+
+
+@app.exception_handler(cloud_research.CloudResearchUnavailable)
+async def registered_funding_error(request: Request, exc: cloud_research.CloudResearchUnavailable):
+    return JSONResponse({"error": str(exc), **_provider_limit_projection(exc)}, status_code=400)
 
 
 @app.exception_handler(WorkspaceAccessError)
@@ -2271,7 +2294,9 @@ async def paper_generate_view(body: PaperGenerateRequest, request: Request):
             )
             yield "data: " + json.dumps({"type": "error", "error": reason}) + "\n\n"
         except ProjectError as exc:
-            event: dict[str, str | int] = {"type": "error", "error": str(exc)}
+            event: dict[str, Any] = {
+                "type": "error", "error": str(exc), **_provider_limit_projection(exc)
+            }
             provider_calls_attempted = getattr(exc, "provider_calls_attempted", None)
             if type(provider_calls_attempted) is int:
                 event["provider_calls_attempted"] = provider_calls_attempted
@@ -2966,7 +2991,11 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
             )
         except (ProjectError, OSError, ValueError):
             return JSONResponse(
-                {"error": safe_message, "diagnostic_recorded": False},
+                {
+                    "error": safe_message,
+                    "diagnostic_recorded": False,
+                    **_provider_limit_projection(exc),
+                },
                 status_code=400,
             )
         return JSONResponse(
@@ -2974,6 +3003,7 @@ async def research_start_view(body: ResearchStartRequest, request: Request):
                 "error": diagnostic["message"],
                 "diagnostic_recorded": True,
                 "diagnostic": diagnostic,
+                **_provider_limit_projection(exc),
             },
             status_code=400,
         )
@@ -4857,7 +4887,9 @@ async def chat_turn_view(body: ChatTurnRequest, request: Request):
             raise
         except (ProjectError, HTTPException) as exc:
             error = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
-            yield "data: " + json.dumps({"type": "error", "error": error}) + "\n\n"
+            yield "data: " + json.dumps(
+                {"type": "error", "error": error, **_provider_limit_projection(exc)}
+            ) + "\n\n"
         finally:
             if not turn.done():
                 turn.cancel()
@@ -5475,7 +5507,7 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
             raise
         except (ProjectError, HTTPException) as exc:
             error = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
-            yield _lean_sse({"type": "error", "error": error})
+            yield _lean_sse({"type": "error", "error": error, **_provider_limit_projection(exc)})
 
     return StreamingResponse(
         events(),

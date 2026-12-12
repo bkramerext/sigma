@@ -18,12 +18,23 @@ import test_gemini_connection as google_fixture
 from sigma import api, chat, cloud_auth, cloud_research, cloud_workspaces, login_sessions
 from sigma import gemini_connection as gemini
 from sigma.inference_vertex import dispatch_vertex
+from sigma.provider_admission import ProviderLimitError
 from sigma.provider_inventory import _VERTEX_LIST, _VERTEX_RESOURCE
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_release_policy import OrdinaryExecutionBudgetPolicy
+from sigma.projects import ProjectError
 
 
 class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
+    def test_only_typed_confirmed_limit_is_projected(self):
+        plain = ProjectError("Gemini rate limit exceeded")
+        self.assertEqual(api._provider_limit_projection(plain), {})
+        typed = ProviderLimitError("gemini", "user_token_cap", "Shared token cap")
+        wrapped = ProjectError("Funding unavailable")
+        wrapped.__cause__ = typed
+        self.assertEqual(api._provider_limit_projection(wrapped), {"provider_limit": typed.availability()})
+        self.assertEqual(api._provider_limit_projection(typed)["provider_limit"]["scope"], "shared")
+
     async def test_actual_bootstrap_commit_browse_and_funded_native_turn(self):
         fixture = google_fixture.GeminiConnectionTests()
         await fixture.asyncSetUp()
