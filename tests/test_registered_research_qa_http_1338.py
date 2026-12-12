@@ -1,5 +1,6 @@
 """Real registered Q/A endpoint with synthetic native provider wires only."""
 
+import asyncio
 import hashlib
 import json
 import unittest
@@ -17,6 +18,8 @@ from sigma import (
     cloud_auth,
     cloud_research,
     cloud_workspaces,
+    login_sessions,
+    project_collaboration,
     research_auxiliary_ingress,
     research_qa,
 )
@@ -55,6 +58,29 @@ class RegisteredQAHTTP(unittest.IsolatedAsyncioTestCase):
         policies = []
         sends = []
         unknown = False
+        held_request = None
+        claimed = asyncio.Event()
+        release = asyncio.Event()
+        foreign_subject = "foreign-qa-subject"
+        foreign_email = "foreign-qa@example.invalid"
+        foreign_raw = uuid4().hex
+        foreign_root = workspace.path / "foreign-qa"
+        foreign_root.mkdir(mode=0o700)
+        foreign_workspace = cloud_workspaces.Workspace(
+            "foreign-qa-workspace", "foreign-qa-hash", foreign_root, foreign_email, foreign_subject
+        )
+        cfg = cloud_auth.config()
+        with cloud_auth._db(cfg) as db:
+            db.execute(
+                "INSERT INTO grants(kind,value,role,active,updated_at) VALUES ('email',?,'member',1,?)",
+                (foreign_email, cloud_auth._now()),
+            )
+            login_sessions.issue(
+                db, foreign_raw, foreign_subject, foreign_email, cloud_auth._now(), persistent=True
+            )
+        foreign_principal = cloud_auth.resolve_session(foreign_raw)
+        assert foreign_principal is not None
+        self.assertEqual(foreign_principal.subject, foreign_subject)
 
         async def policy(browser, candidate_project, candidate_path, operation, operation_id):
             self.assertEqual(browser, fixture.browser)
@@ -131,6 +157,9 @@ class RegisteredQAHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(binding.funding, "google_project")
                 body = json.loads(request.content)
                 result = record(binding, request, body["contents"][0]["parts"][0]["text"])
+                if binding.operation_id == held_request:
+                    claimed.set()
+                    await asyncio.wait_for(release.wait(), timeout=15)
                 usage = {
                     "promptTokenCount": 120,
                     "candidatesTokenCount": 80,
@@ -161,6 +190,15 @@ class RegisteredQAHTTP(unittest.IsolatedAsyncioTestCase):
                 binding, **kwargs, transport=httpx2.MockTransport(handler)
             )
 
+        def archive():
+            principal = cloud_auth.resolve_session(fixture.raw)
+            assert principal is not None
+            token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+            try:
+                return research_qa._load_archive(path)
+            finally:
+                cloud_auth._CURRENT_PRINCIPAL.reset(token)
+
         def ledger():
             with cloud_research._transaction() as db:
                 return [
@@ -176,7 +214,13 @@ class RegisteredQAHTTP(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(cloud_auth, "current_principal", fixture.real_principal),
-            patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+            patch.object(
+                cloud_workspaces,
+                "workspace_for_subject",
+                side_effect=lambda subject: (
+                    workspace if subject == fixture.owner else foreign_workspace
+                ),
+            ),
             patch.object(api, "_PROVIDER_RELEASE_READY", True),
             patch.object(research_qa, "auth_context", side_effect=AssertionError("Legacy auth")),
             patch.object(research_qa, "configuration", side_effect=AssertionError("Legacy config")),
@@ -277,34 +321,140 @@ class RegisteredQAHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(replay.json(), answer)
                 self.assertEqual(len(sends), 2)
 
+                # Real second signed-in account, initially unauthorized, then a
+                # collaborator with its own sponsored connection. Neither may
+                # attach to or replay the creator's exact request.
+                foreign_connection = opaque_connection_id(
+                    foreign_subject,
+                    "chatgpt_sponsored",
+                    f"cloud_service_api_key:{foreign_workspace.subject_hash}",
+                )
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://localhost:9999",
+                    cookies={"sigma_session": foreign_raw},
+                    headers={"Origin": "http://localhost:9999"},
+                ) as other:
+                    snapshot = ledger()
+                    denied = await other.post(
+                        endpoint, json={**first, "expected_binding": foreign_connection}
+                    )
+                    self.assertGreaterEqual(denied.status_code, 400, denied.text)
+                    self.assertEqual(ledger(), snapshot)
+                    principal = cloud_auth.resolve_session(fixture.raw)
+                    assert principal is not None
+                    token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+                    try:
+                        prior_archive = research_qa._load_archive(path)
+                        revision = project_collaboration.summary(path)["revision"]
+                        project_collaboration.save_settings(
+                            path, revision, [foreign_email], "gpt-6.1-sol", "high", "Fixture"
+                        )
+                    finally:
+                        cloud_auth._CURRENT_PRINCIPAL.reset(token)
+                    inventory = await other.get(prefix)
+                    self.assertEqual(inventory.status_code, 200, inventory.text)
+                    chosen = await other.post(
+                        prefix + "/select",
+                        json={
+                            "operation_id": str(uuid4()),
+                            "expected_revision": inventory.json()["revision"],
+                            "connection_id": foreign_connection,
+                        },
+                    )
+                    self.assertEqual(chosen.status_code, 200, chosen.text)
+                    self.assertEqual(chosen.json()["status"], "applied")
+                    models = await other.get(f"{prefix}/{foreign_connection}/models")
+                    self.assertEqual(models.status_code, 200, models.text)
+                    chosen = await other.put(
+                        f"{prefix}/{foreign_connection}/preferences",
+                        json={
+                            "operation_id": str(uuid4()),
+                            "expected_revision": models.json()["revision"],
+                            "model_id": "gpt-6.1-sol",
+                            "thinking_id": "high",
+                        },
+                    )
+                    self.assertEqual(chosen.status_code, 200, chosen.text)
+                    self.assertEqual(chosen.json()["status"], "applied")
+                    denied = await other.post(
+                        endpoint, json={**first, "expected_binding": foreign_connection}
+                    )
+                    self.assertEqual(denied.status_code, 400, denied.text)
+                    self.assertIn("another collaborator", denied.text)
+                    self.assertEqual(ledger(), snapshot)
+                    self.assertEqual(archive(), prior_archive)
+
+                    # Cancel the real HTTP waiter only after the native
+                    # transport has observed the durable physical claim.
+                    interrupted = payload(vertex)
+                    held_request = interrupted["request_id"]
+                    waiter = asyncio.create_task(client.post(endpoint, json=interrupted))
+                    try:
+                        await asyncio.wait_for(claimed.wait(), timeout=10)
+                        active = ledger()
+                        self.assertEqual(active[-1][4], "intent")
+                        self.assertEqual(len(active), len(snapshot) + 1)
+                        key = (path, held_request)
+                        worker = api._research_qa_tasks[key][1]
+                        waiter.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await asyncio.wait_for(waiter, timeout=5)
+                        self.assertFalse(worker.done())
+                        self.assertEqual(ledger(), active)
+                        pending_archive = archive()
+                        self.assertEqual(pending_archive[0], prior_archive[0])
+                        denied = await other.post(
+                            endpoint,
+                            json={**interrupted, "expected_binding": foreign_connection},
+                        )
+                        self.assertEqual(denied.status_code, 400, denied.text)
+                        self.assertEqual(ledger(), active)
+                        self.assertEqual(archive(), pending_archive)
+                    finally:
+                        release.set()
+                        if not waiter.done():
+                            waiter.cancel()
+                        await asyncio.gather(waiter, return_exceptions=True)
+                    accepted = await asyncio.wait_for(asyncio.shield(worker), timeout=15)
+                    self.assertEqual(accepted["generation"]["attempt_id"], sends[2][0])
+                    self.assertEqual(ledger()[-1][4], "settled")
+                    after_disconnect = ledger()
+                    replay = await client.post(endpoint, json=interrupted)
+                    self.assertEqual(replay.status_code, 200, replay.text)
+                    self.assertEqual(replay.json(), accepted)
+                    self.assertEqual(ledger(), after_disconnect)
+                    self.assertEqual(len(sends), 3)
+
                 unknown = True
                 third = payload(vertex)
                 denied = await client.post(endpoint, json=third)
                 self.assertGreaterEqual(denied.status_code, 400, denied.text)
                 after = ledger()
-                self.assertEqual(len(sends), 3)
+                self.assertEqual(len(sends), 4)
                 self.assertEqual(
                     after,
                     [
                         (*send, state, 0, 1, budget.token_limit, "terminal")
                         for send, state in zip(
-                            sends, ("settled", "settled", "unknown"), strict=True
+                            sends, ("settled", "settled", "settled", "unknown"), strict=True
                         )
                     ],
                 )
                 replay = await client.post(endpoint, json=third)
                 self.assertGreaterEqual(replay.status_code, 400, replay.text)
                 self.assertEqual(ledger(), after)
-                self.assertEqual(len(sends), 3)
+                self.assertEqual(len(sends), 4)
                 self.assertEqual(
-                    policies, [first["request_id"], second["request_id"], third["request_id"]]
+                    policies,
+                    [first["request_id"], second["request_id"], held_request, third["request_id"]],
                 )
                 principal = cloud_auth.resolve_session(fixture.raw)
                 assert principal is not None
                 token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
                 try:
                     records, pending = research_qa._load_archive(path)
-                    self.assertEqual(records, [answer, answer2])
+                    self.assertEqual(records, [answer, answer2, accepted])
                     self.assertEqual([row["request_id"] for row in pending], [third["request_id"]])
                 finally:
                     cloud_auth._CURRENT_PRINCIPAL.reset(token)
