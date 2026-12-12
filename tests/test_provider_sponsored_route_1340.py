@@ -255,7 +255,9 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
 
         with (
-            patch.object(strategy_inference_ingress, "dispatch_proposal_openai", side_effect=adapter),
+            patch.object(
+                strategy_inference_ingress, "dispatch_proposal_openai", side_effect=adapter
+            ),
             patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
         ):
             action, reservation = proposals.begin_admitted_inference(
