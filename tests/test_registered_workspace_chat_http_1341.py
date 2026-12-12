@@ -23,6 +23,7 @@ from sigma import (
     cloud_research,
     cloud_workspaces,
     lean_explorer,
+    login_sessions,
 )
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex
@@ -44,7 +45,6 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
             await fixture.asyncSetUp()
             workspace = cloud_workspaces.current()
             assert workspace is not None
-            registration = fixture.registration
             vertex = fixture.connection
             sponsor = opaque_connection_id(
                 fixture.owner, "chatgpt_sponsored", f"cloud_service_api_key:{workspace.subject_hash}"
@@ -73,8 +73,31 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
             with cloud_research._transaction() as db:
                 db.execute("DELETE FROM jobs WHERE session_id=?", (fixture.run_id,))
             budget = ExecutionBudget(
-                1, 2_000_000, Decimal(10), "all_provider", Limits(30, 500000, 1000000, 4000)
+                1, 2_000_000, Decimal("10.0000001"), "all_provider", Limits(30, 500000, 1000000, 4000)
             )
+            foreign_subject = "foreign-workspace-chat-subject"
+            foreign_email = "foreign-workspace-chat@example.invalid"
+            foreign_raw = uuid4().hex
+            foreign_root = workspace.path / "foreign-chat"
+            foreign_root.mkdir(mode=0o700)
+            foreign_workspace = cloud_workspaces.Workspace(
+                "foreign-chat-workspace", "foreign-chat-hash", foreign_root,
+                foreign_email, foreign_subject,
+            )
+            cfg = cloud_auth.config()
+            with cloud_auth._db(cfg) as db:
+                db.execute(
+                    "INSERT INTO grants(kind,value,role,active,updated_at) "
+                    "VALUES ('email',?,'member',1,?)",
+                    (foreign_email, cloud_auth._now()),
+                )
+                login_sessions.issue(
+                    db, foreign_raw, foreign_subject, foreign_email, cloud_auth._now(),
+                    persistent=True,
+                )
+            principal = cloud_auth.resolve_session(foreign_raw)
+            assert principal is not None
+            self.assertEqual(principal.subject, foreign_subject)
             application = FastAPI()
             application.exception_handlers.update(api.app.exception_handlers)
             application.router.routes.extend(api.app.router.routes)
@@ -170,6 +193,8 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
             lean_sha = hashlib.sha256(lean_bytes).hexdigest()
             claimed = asyncio.Event()
             unknown = False
+            hold = False
+            release = asyncio.Event()
 
             async def vertex_adapter(binding, **kwargs):
                 async def handler(request):
@@ -191,6 +216,9 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                             ("intent", wire, "google_project", workspace.workspace_id, binding.operation_id),
                         )
                     calls.append((binding.attempt_id, binding.operation_id, wire))
+                    if hold:
+                        claimed.set()
+                        await release.wait()
                     if unknown:
                         claimed.set()
                         raise httpx2.ReadTimeout("fixture unknown after physical claim", request=request)
@@ -235,7 +263,13 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
             with (
                 patch.object(api, "_PROVIDER_RELEASE_READY", True),
                 patch.object(cloud_auth, "current_principal", original_principal),
-                patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+                patch.object(
+                    cloud_workspaces,
+                    "workspace_for_subject",
+                    side_effect=lambda subject, *args, **kwargs: (
+                        workspace if subject == fixture.owner else foreign_workspace
+                    ),
+                ),
                 patch.object(chat, "dispatch_openai", side_effect=adapter),
                 patch.object(chat, "dispatch_vertex", side_effect=vertex_adapter),
                 patch.object(
@@ -418,6 +452,102 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                             self.assertTrue(joined["result_sha"])
                             self.assertEqual(joined["status"], "usage_estimated")
                             self.assertEqual(joined["amount_usd"] > 0, operation != analysis["operation_id"])
+                    application.state.registered_workspace_budget_policy = None
+                    missing = {**analysis, "operation_id": str(uuid4())}
+                    denied = await client.post("/api/explorelean/analyze", json=missing)
+                    if denied.status_code == 200:
+                        self.assertEqual(events(denied)[-1]["type"], "error")
+                    else:
+                        self.assertIn(denied.status_code, (400, 503))
+                    application.state.registered_workspace_budget_policy = policy
+                    self.assertEqual(len(calls), 3)
+                    with cloud_research._transaction() as db:
+                        self.assertIsNone(db.execute(
+                            "SELECT 1 FROM admitted_workspace_operations_v1 WHERE operation_id=?",
+                            (missing["operation_id"],),
+                        ).fetchone())
+                    foreign_connection = opaque_connection_id(
+                        foreign_subject, "chatgpt_sponsored",
+                        f"cloud_service_api_key:{foreign_workspace.subject_hash}",
+                    )
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=application),
+                        base_url="http://localhost:9999",
+                        cookies={"sigma_session": foreign_raw},
+                        headers={"Origin": "http://localhost:9999"},
+                    ) as other:
+                        other_inventory = await other.get(prefix)
+                        self.assertEqual(other_inventory.status_code, 200, other_inventory.text)
+                        chosen = await other.post(
+                            prefix + "/select",
+                            json={
+                                "operation_id": str(uuid4()),
+                                "expected_revision": other_inventory.json()["revision"],
+                                "connection_id": foreign_connection,
+                            },
+                        )
+                        self.assertEqual(chosen.status_code, 200, chosen.text)
+                        self.assertEqual(chosen.json()["status"], "applied")
+                        other_catalog = await other.get(f"{prefix}/{foreign_connection}/models")
+                        self.assertEqual(other_catalog.status_code, 200, other_catalog.text)
+                        chosen = await other.put(
+                            f"{prefix}/{foreign_connection}/preferences",
+                            json={
+                                "operation_id": str(uuid4()),
+                                "expected_revision": other_catalog.json()["revision"],
+                                "model_id": "gpt-6.1-sol",
+                                "thinking_id": "high",
+                            },
+                        )
+                        self.assertEqual(chosen.status_code, 200, chosen.text)
+                        self.assertEqual(chosen.json()["status"], "applied")
+                        foreign_config = await other.get("/api/chat/config")
+                        self.assertEqual(foreign_config.status_code, 200, foreign_config.text)
+                        self.assertEqual(foreign_config.json()["binding"], foreign_connection)
+                        inaccessible = await other.get(f"/api/explorelean/dossiers/{dossier_id}")
+                        self.assertGreaterEqual(inaccessible.status_code, 400)
+                        denied = await other.post(
+                            "/api/explorelean/analyze",
+                            json={**analysis, "expected_binding": foreign_connection,
+                                  "model": "gpt-6.1-sol"},
+                        )
+                        if denied.status_code == 200:
+                            self.assertEqual(events(denied)[-1]["type"], "error")
+                        else:
+                            self.assertGreaterEqual(denied.status_code, 400)
+                        self.assertEqual(len(calls), 3)
+                    hold = True
+                    interrupted = {**analysis, "operation_id": str(uuid4())}
+                    waiter = asyncio.create_task(
+                        client.post("/api/explorelean/analyze", json=interrupted)
+                    )
+                    try:
+                        await asyncio.wait_for(claimed.wait(), timeout=10)
+                        waiter.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await asyncio.wait_for(waiter, timeout=5)
+                    finally:
+                        release.set()
+                        if not waiter.done():
+                            waiter.cancel()
+                        await asyncio.gather(waiter, return_exceptions=True)
+                        hold = False
+                        claimed.clear()
+                    with cloud_research._transaction() as db:
+                        row = db.execute(
+                            "SELECT state,token_hold,held_units FROM provider_attempts_v1 "
+                            "WHERE operation_id=?", (interrupted["operation_id"],)
+                        ).fetchone()
+                        self.assertEqual(row["state"], "unknown")
+                        self.assertGreater(row["token_hold"], 0)
+                        self.assertGreater(row["held_units"], 0)
+                    before = list(calls)
+                    retry = await client.post("/api/explorelean/analyze", json=interrupted)
+                    if retry.status_code == 200:
+                        self.assertEqual(events(retry)[-1]["type"], "error")
+                    else:
+                        self.assertIn(retry.status_code, (400, 409, 503))
+                    self.assertEqual(calls, before)
                     unknown = True
                     failed = {**analysis, "operation_id": str(uuid4())}
                     failure = events(await client.post("/api/explorelean/analyze", json=failed))[-1]
@@ -440,6 +570,25 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         self.assertGreater(row["held_units"], 0)
                     saved = await client.get(f"/api/explorelean/dossiers/{dossier_id}")
                     self.assertEqual(len(saved.json()["entries"]), 1)
+                    legacy_config = {
+                        "available": True,
+                        "models": [{"id": "gpt-6.1-sol", "efforts": ["high"]}],
+                    }
+                    with (
+                        patch.object(api, "_PROVIDER_RELEASE_READY", False),
+                        patch.object(chat, "configuration", return_value=legacy_config),
+                        patch.object(chat, "respond", return_value="Legacy fixture reply") as legacy,
+                    ):
+                        config = await client.get("/api/chat/config")
+                        self.assertEqual(config.json(), legacy_config)
+                        legacy_turn = {
+                            key: value for key, value in turn.items()
+                            if key not in ("operation_id", "expected_binding")
+                        }
+                        result = events(await client.post("/api/chat/turn", json=legacy_turn))
+                        self.assertEqual(result[-1], {"type": "complete", "text": "Legacy fixture reply"})
+                        legacy.assert_awaited_once()
+                    self.assertEqual(calls, before)
         finally:
             try:
                 if hasattr(fixture, "google"):
