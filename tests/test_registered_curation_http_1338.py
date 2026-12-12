@@ -113,6 +113,7 @@ class RegisteredCurationHTTP(unittest.IsolatedAsyncioTestCase):
             ],
         }
         sends = []
+        transport_failures = []
         identities = {}
         reached_second_pair = asyncio.Event()
         original = registration.research_resolver
@@ -206,7 +207,6 @@ class RegisteredCurationHTTP(unittest.IsolatedAsyncioTestCase):
                     result = (
                         investigation(cycle) if name == "research_investigator" else skeptic(cycle)
                     )
-                    result["next_opportunities"] = []
                     result["context_requests"] = []
                     if name == "research_investigator" and cycle == 1:
                         result["open_obligations"] = [
@@ -242,13 +242,26 @@ class RegisteredCurationHTTP(unittest.IsolatedAsyncioTestCase):
                                     ("settled", attempt["inference_observation"]["wire_sha256"]),
                                 )
                         else:
-                            self.assertNotEqual(diagnostic["curation_source"], "validated_auxiliary")
+                            self.assertNotEqual(
+                                diagnostic["curation_source"], "validated_auxiliary"
+                            )
                 response = provider_response(result)
                 if name == "research_supervisor":
                     response["output"][0]["content"][0]["text"] = json.dumps(result)
                 return httpx.Response(200, json={**response, "model": binding.model})
 
-            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+            async def checked_handler(request):
+                try:
+                    return await handler(request)
+                except httpx.ReadError:
+                    raise
+                except Exception as exc:
+                    transport_failures.append(f"{type(exc).__name__}: {exc}")
+                    raise
+
+            return await dispatch_openai(
+                prepared, **kwargs, transport=httpx.MockTransport(checked_handler)
+            )
 
         def snapshot(run_id):
             with cloud_research._transaction() as db:
@@ -349,7 +362,27 @@ class RegisteredCurationHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(start.status_code, 200, start.text)
                     run_id = start.json()["id"]
                     task = rs._tasks[run_id]
-                    await asyncio.wait_for(reached_second_pair.wait(), timeout=30)
+                    waiter = asyncio.create_task(reached_second_pair.wait())
+                    try:
+                        await asyncio.wait(
+                            {task, waiter}, timeout=30, return_when=asyncio.FIRST_COMPLETED
+                        )
+                        state = read(run_id)
+                        self.assertTrue(
+                            reached_second_pair.is_set(),
+                            (
+                                state.get("status"),
+                                state.get("message"),
+                                [(row.get("role"), row.get("status")) for row in state["steps"]],
+                                snapshot(run_id),
+                                sends,
+                                transport_failures,
+                            ),
+                        )
+                        self.assertFalse(transport_failures)
+                    finally:
+                        waiter.cancel()
+                        await asyncio.gather(waiter, return_exceptions=True)
                     control = f"{endpoint}/{run_id}/control"
                     stopped = await client.post(control, json={"path": path, "action": "stop"})
                     self.assertEqual(stopped.status_code, 200, stopped.text)
@@ -396,6 +429,7 @@ class RegisteredCurationHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(final_claims[: len(claims)], claims)
                     self.assertEqual(final.get("obligation_curation_attempts", []), attempts)
                     self.assertEqual(len(final["artifacts"]), 2)
+                    self.assertFalse(transport_failures)
                     self.assertTrue(second_role_seen)
                     self.assertEqual(
                         [name for _, name, _ in sends].count("administrative_obligation_curation"),
