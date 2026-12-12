@@ -281,7 +281,7 @@ def catalog_dto(
         if evidence.admission_eligible:
             row["admission_eligible"] = True
             row["generation_verified"] = evidence.access_verified
-        if capability.relative_cost in ("$", "$", "$$"):
+        if capability.relative_cost in ("$", "$$", "$$$"):
             row["relative_cost"] = capability.relative_cost
         rows.append(row)
     return {

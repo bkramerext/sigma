@@ -35,6 +35,7 @@ from sigma.provider_release_policy import (
 def make_gemini_fixture():
     class GeminiPaperFixture(sponsored_fixture.SponsoredRouteTests):
         verified_source = True
+        bounded_first_call = False
 
         async def asyncSetUp(self):
             self.real_principal = cloud_auth.current_principal
@@ -120,7 +121,7 @@ def make_gemini_fixture():
             self.configure_source()
 
         def configure_source(self):
-            if getattr(self, "bounded_first_call", False):
+            if self.bounded_first_call:
                 self.registration = ProviderRegistration(self.root, bounded_vertex_admission=True)
                 return
             if not self.verified_source:
@@ -294,7 +295,7 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
                 self.assertIn("gemini-3.5-flash", request.url.path)
                 self.assertEqual(request.headers["Authorization"], "Bearer fixture-access")
                 digest = hashlib.sha256(request.content).hexdigest()
-                if getattr(fixture, "bounded_first_call", False):
+                if fixture.bounded_first_call:
                     self.assertEqual(fixture.entitlements, [])
                     self.assertGreater(fixture.iam_checks, fixture.native_iam_checks)
                     fixture.native_iam_checks = fixture.iam_checks

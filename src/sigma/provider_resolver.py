@@ -213,10 +213,14 @@ class RouteResolver:
             )
         ):
             raise projects.ProjectError("No verified Personal project output-bound evidence.")
-        if selected.kind == "gemini" and not self.bounded_vertex_admission and (
-            self.vertex_source is None
-            or self.vertex_scope_verifier is None
-            or not self.vertex_scope_verifier(selected.scope, project_id)
+        if (
+            selected.kind == "gemini"
+            and not self.bounded_vertex_admission
+            and (
+                self.vertex_source is None
+                or self.vertex_scope_verifier is None
+                or not self.vertex_scope_verifier(selected.scope, project_id)
+            )
         ):
             raise projects.ProjectError("No verified Vertex project entitlement.")
         return selected
@@ -403,9 +407,13 @@ class RouteResolver:
 
         @contextmanager
         def selection_fence(service: gemini_connection.GeminiService | None, live: FencedRole):
-            if binding.family == "vertex" and not self.bounded_vertex_admission and (
-                self.vertex_scope_verifier is None
-                or not self.vertex_scope_verifier(selection.scope, request.project_id)
+            if (
+                binding.family == "vertex"
+                and not self.bounded_vertex_admission
+                and (
+                    self.vertex_scope_verifier is None
+                    or not self.vertex_scope_verifier(selection.scope, request.project_id)
+                )
             ):
                 raise projects.ProjectError("Vertex project entitlement expired or changed.")
 
