@@ -25,6 +25,11 @@ from sigma.provider_project_fence import execution_locator
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_routing import CatalogScope
 from sigma.provider_vertex_evidence import VertexEntitlement
+from sigma.provider_workspace_operations import (
+    WorkspaceKind,
+    WorkspaceOperation,
+    verified_workspace,
+)
 
 _OPERATIONS = frozenset({"research", "paper", "proposal", "score", "eli5", "preview", "agentic"})
 
@@ -85,6 +90,59 @@ class ExplicitBudgetPolicy:
             ):
                 return grant.budget
         raise projects.ProjectError("No approved execution funding grant.")
+
+
+@dataclass(frozen=True)
+class WorkspaceExecutionGrant:
+    """An operator-provisioned standalone grant, never a project grant."""
+
+    owner: str
+    workspace_id: str
+    kind: WorkspaceKind
+    budget: ExecutionBudget
+
+    def __post_init__(self) -> None:
+        from sigma.provider_workspace_operations import workspace_scope_key
+
+        workspace_scope_key(self.workspace_id)
+        b = self.budget
+        if (
+            not self.owner
+            or self.kind not in ("chat_turn", "chat_supervisor", "lean_analysis")
+            or type(b.call_limit) is not int
+            or b.call_limit != 1
+            or type(b.token_limit) is not int
+            or b.token_limit < 1
+            or b.cost_scope not in ("metered", "all_provider")
+            or not isinstance(b.cost_limit, Decimal)
+            or not b.cost_limit.is_finite()
+            or b.cost_limit <= 0
+            or b.limits.output_tokens > b.token_limit
+        ):
+            raise ValueError("Invalid explicit workspace grant.")
+
+
+class ExplicitWorkspaceBudgetPolicy:
+    def __init__(self, grants: tuple[WorkspaceExecutionGrant, ...]) -> None:
+        keys = [(g.owner, g.workspace_id, g.kind) for g in grants]
+        if not grants or len(set(keys)) != len(keys):
+            raise ValueError("Missing or ambiguous workspace grants.")
+        self._grants = tuple(grants)
+
+    async def __call__(
+        self, browser: BrowserAuthority, operation: WorkspaceOperation
+    ) -> ExecutionBudget:
+        workspace = verified_workspace(browser)
+        if workspace.workspace_id != operation.workspace_id:
+            raise projects.ProjectError("Workspace grant identity changed.")
+        for grant in self._grants:
+            if (grant.owner, grant.workspace_id, grant.kind) == (
+                browser.owner,
+                operation.workspace_id,
+                operation.kind,
+            ):
+                return grant.budget
+        raise projects.ProjectError("No approved workspace execution grant.")
 
 
 def require_explicit_quota_configuration() -> None:
@@ -262,12 +320,14 @@ class ReleaseComponents:
 
     registration: ProviderRegistration
     budget_policy: ExplicitBudgetPolicy
+    workspace_budget_policy: ExplicitWorkspaceBudgetPolicy | None = None
 
 
 def prepare_release_components(
     state_directory: Path,
     *,
     grants: tuple[ExecutionGrant, ...],
+    workspace_grants: tuple[WorkspaceExecutionGrant, ...] = (),
     vertex_source: VerifiedVertexGrantSource | None = None,
     personal_source: VerifiedPersonalBoundSource | None = None,
 ) -> ReleaseComponents:
@@ -281,4 +341,5 @@ def prepare_release_components(
             personal_source=personal_source,
         ),
         budget_policy,
+        ExplicitWorkspaceBudgetPolicy(workspace_grants) if workspace_grants else None,
     )

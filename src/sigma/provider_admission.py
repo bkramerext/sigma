@@ -23,6 +23,7 @@ from sigma.provider_accounting import Tariff, maximum_liability, usage_cost
 if TYPE_CHECKING:
     from sigma.provider_auxiliary_jobs import AuxiliaryJob
     from sigma.provider_research_auxiliary import ResearchAuxiliaryIntent
+    from sigma.provider_workspace_operations import WorkspaceJob
 
 _ERROR = cloud_research.CloudResearchUnavailable
 
@@ -49,9 +50,10 @@ class AdmissionPolicy:
     cost_scope: Literal["all_provider", "metered"] = "all_provider"
     session_generation: str = ""
     project_relpath: str | None = None
-    job_kind: Literal["research", "auxiliary"] | None = None
+    job_kind: Literal["research", "auxiliary", "workspace"] | None = None
     auxiliary_job: AuxiliaryJob | None = None
     research_auxiliary: ResearchAuxiliaryIntent | None = None
+    workspace_job: WorkspaceJob | None = None
 
 
 def _binding_json(binding: InferenceBinding) -> str:
@@ -261,6 +263,11 @@ def reserve_intent(
             or (policy.job_kind is not None and job["job_kind"] != policy.job_kind)
         ):
             raise _ERROR("Provider attempt has no active authorized job.")
+        from sigma.provider_workspace_operations import check_workspace_claim
+
+        check_workspace_claim(db, policy, binding)
+        if job["job_kind"] == "workspace" and policy.workspace_job is None:
+            raise _ERROR("Workspace job requires exact registered authority.")
         if policy.auxiliary_job is not None:
             from sigma.provider_auxiliary_jobs import check_auxiliary_binding
 
@@ -309,7 +316,9 @@ def reserve_intent(
         if cap is None:
             # Historical registered research calls without a complete cap cannot
             # establish their original ceilings from a new resume request.
-            if count and (policy.cost_scope == "metered" or policy.job_kind == "research"):
+            if count and (
+                policy.cost_scope == "metered" or policy.job_kind in ("research", "workspace")
+            ):
                 raise _ERROR("Historical budget requires explicit scope reconciliation.")
             db.execute(
                 "INSERT INTO provider_job_caps_v1 "

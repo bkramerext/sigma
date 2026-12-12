@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from sigma import (
     agentic,
+    chat,
     cloud_auth,
     paper_inference,
     projects,
@@ -54,6 +55,7 @@ from sigma.provider_router import (
 )
 from sigma.provider_settings import ProviderSettings
 from sigma.provider_vertex_preflight import EntitlementSource
+from sigma.provider_workspace_operations import WorkspaceJob
 
 
 @dataclass(frozen=True)
@@ -143,6 +145,33 @@ class ProviderRegistration:
             vertex_source=self._vertex_source,
             vertex_scope_verifier=self._vertex_scope_verifier,
             personal_source=self._personal_source,
+        )
+
+    async def workspace_selection(self, browser: BrowserAuthority) -> SelectedProvider:
+        return await self._resolver(browser).workspace_selection()
+
+    async def workspace_route(
+        self, browser: BrowserAuthority, job: WorkspaceJob, budget: ExecutionBudget
+    ) -> chat.AdmittedChatRoute:
+        op = job.operation
+        if budget.auxiliary_budget() != job.budget:
+            raise projects.ProjectError("Workspace route budget changed.")
+        route = await self._resolver(browser).route(
+            AttemptRequest(
+                op.scope_key,
+                op.scope_key,
+                job.job_id,
+                op.operation_id,
+                budget.call_limit,
+                budget.token_limit,
+                budget.cost_limit,
+                budget.cost_scope,
+                attempt_id=job.attempt_id,
+                workspace_job=job,
+            )
+        )
+        return chat.AdmittedChatRoute(
+            route.binding, route.authority, budget.limits, capability=self._capability(route)
         )
 
     def agentic_run_scope(

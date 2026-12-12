@@ -10,6 +10,8 @@ import fcntl
 import json
 import os
 import stat
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -259,6 +261,104 @@ def append(
             return item
     except OSError as exc:
         raise ProjectError("The Lean Explorer dossier could not be updated.") from exc
+
+
+_REGISTERED_WRITER: ContextVar[tuple[Path, str] | None] = ContextVar(
+    "lean_registered_writer", default=None
+)
+
+
+@contextmanager
+def registered_scope_fence(identifier: str, expected_scope: dict):
+    """Hold the actual dossier writer through claim or settled publication."""
+    root = _directory()
+    identifier = _identifier(identifier)
+    lock_path = root / (identifier + ".lock")
+    if _REGISTERED_WRITER.get() is not None:
+        raise ProjectError("Nested registered dossier writer.")
+    try:
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "rb+") as lock:
+            _check(lock.fileno())
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            record = _read(identifier)
+            if {
+                key: record.get(key) for key in ("scope", "source_mode", "formal_commit")
+            } != expected_scope or record.get("formal_commit") != _revision(record["source_mode"]):
+                raise ProjectError("Dossier source changed before registered execution.")
+            token = _REGISTERED_WRITER.set((root, identifier))
+            try:
+                yield
+            finally:
+                _REGISTERED_WRITER.reset(token)
+    except OSError as exc:
+        raise ProjectError("The Lean Explorer dossier writer is unavailable.") from exc
+
+
+def append_registered(
+    identifier: str,
+    *,
+    operation_id: str,
+    expected_scope: dict,
+    selected: dict,
+    text: str,
+    supplementary_sources: list[dict],
+) -> dict:
+    """Publish a settled explanation under the dossier's canonical writer.
+
+    Source evidence was re-read by the registered ingress before settlement
+    publication. The caller holds the verified workspace operation fence.
+    A pending operation cannot reenter publication after a crash.
+    """
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_NOTE_CHARS:
+        raise ProjectError("The exposition text must be nonempty and within 24,000 characters.")
+    source = {
+        key: selected[key]
+        for key in (
+            "path",
+            "name",
+            "kind",
+            "commit",
+            "url",
+            "sha256",
+            "start_line",
+            "end_line",
+            "complete",
+            "excerpt",
+        )
+    }
+    item = {
+        "id": operation_id,
+        "created_at": datetime.now(UTC).isoformat(),
+        "mode": "explain",
+        "interpretation_status": "unverified commentary",
+        "text": text.strip(),
+        "source": source,
+        "supplementary_sources": supplementary_sources,
+    }
+
+    def apply(record: dict) -> bool:
+        if {
+            key: record.get(key) for key in ("scope", "source_mode", "formal_commit")
+        } != expected_scope or record.get("formal_commit") != _revision(record["source_mode"]):
+            raise ProjectError("Dossier source changed before registered publication.")
+        entries = record.get("entries")
+        if not isinstance(entries, list) or len(entries) >= MAX_ENTRIES:
+            raise ProjectError("The dossier has reached its entry limit.")
+        if any(entry.get("id") == operation_id for entry in entries):
+            raise ProjectError("Registered dossier operation already published.")
+        entries.append(item)
+        return True
+
+    root = _directory()
+    identifier = _identifier(identifier)
+    if _REGISTERED_WRITER.get() != (root, identifier):
+        raise ProjectError("Registered dossier publication requires its canonical writer.")
+    record = _read(identifier)
+    if apply(record):
+        record["updated_at"] = datetime.now(UTC).isoformat()
+        _save_locked(root, identifier, record)
+    return item
 
 
 def _save_locked(root: Path, identifier: str, record: dict) -> None:

@@ -4668,6 +4668,11 @@ class ChatTranscriptMessageRequest(BaseModel):
 
 class ChatTurnRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    operation_id: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+    )
+    expected_binding: str | None = Field(default=None, min_length=1, max_length=256)
     conversation_id: str = Field(
         pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
     )
@@ -4680,6 +4685,11 @@ class ChatTurnRequest(BaseModel):
 
 class ChatSupervisorRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    operation_id: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+    )
+    expected_binding: str | None = Field(default=None, min_length=1, max_length=256)
     conversation_id: str = Field(
         pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
     )
@@ -4718,37 +4728,76 @@ def append_chat_transcript_message(body: ChatTranscriptMessageRequest):
 
 
 @app.get("/api/chat/config")
-async def chat_configuration_view():
-    return JSONResponse(await chat.configuration(), headers={"Cache-Control": "no-store"})
+async def chat_configuration_view(request: Request):
+    from sigma import workspace_inference_ingress
+
+    context = _provider_execution_context(request)
+    config = (
+        await workspace_inference_ingress.configuration(*context)
+        if context is not None
+        else await chat.configuration()
+    )
+    return JSONResponse(config, headers={"Cache-Control": "no-store"})
 
 
 CHAT_HEARTBEAT_SECONDS = 15
 
 
 @app.post("/api/chat/turn")
-async def chat_turn_view(body: ChatTurnRequest):
+async def chat_turn_view(body: ChatTurnRequest, request: Request):
     """Stream one of the two ephemeral chat participants' completed turns."""
-    config = await chat.configuration()
-    if not config["available"]:
-        raise HTTPException(503, config["message"] or "Connect an AI account before chatting.")
-    available_model = next(
-        (item for item in config.get("models", []) if item.get("id") == body.model), None
-    )
-    if available_model is None or body.reasoning_effort not in available_model.get("efforts", []):
-        raise HTTPException(422, "Choose a model and Thinking level available to this account.")
+    from sigma import workspace_inference_ingress
+
+    context = _provider_execution_context(request)
+    selected = None
+    if context is not None:
+        selected = await workspace_inference_ingress.selection(
+            *context, body.expected_binding, body.operation_id, body.model, body.reasoning_effort
+        )
+    else:
+        config = await chat.configuration()
+        if not config["available"]:
+            raise HTTPException(503, config["message"] or "Connect an AI account before chatting.")
+        available_model = next(
+            (item for item in config.get("models", []) if item.get("id") == body.model), None
+        )
+        if available_model is None or body.reasoning_effort not in available_model.get(
+            "efforts", []
+        ):
+            raise HTTPException(422, "Choose a model and Thinking level available to this account.")
+
+    async def run_turn() -> str:
+        if context is not None:
+            assert selected is not None and body.operation_id is not None
+            result = await workspace_inference_ingress.execute(
+                request,
+                *context,
+                selected,
+                kind="chat_turn",
+                operation_id=body.operation_id,
+                resource_id=str(UUID(body.conversation_id)),
+                semantic_input=body.model_dump(),
+                speaker=body.speaker,
+                messages=[item.model_dump() for item in body.messages],
+                research_objective=body.research_objective,
+                publish=lambda text: {"text": text},
+            )
+            text = result.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise ProjectError("Registered chat result is invalid.")
+            return text
+        return await chat.respond(
+            speaker=body.speaker,
+            messages=[item.model_dump() for item in body.messages],
+            conversation_id=str(UUID(body.conversation_id)),
+            model=body.model,
+            reasoning_effort=body.reasoning_effort,
+            research_objective=body.research_objective,
+        )
 
     async def events():
         yield 'data: {"type":"started"}\n\n'
-        turn = asyncio.create_task(
-            chat.respond(
-                speaker=body.speaker,
-                messages=[item.model_dump() for item in body.messages],
-                conversation_id=str(UUID(body.conversation_id)),
-                model=body.model,
-                reasoning_effort=body.reasoning_effort,
-                research_objective=body.research_objective,
-            )
-        )
+        turn = asyncio.create_task(run_turn())
         try:
             # Keep the SSE connection active through long model reasoning. SSE
             # comments are ignored by the browser and don't change turn state.
@@ -4760,8 +4809,9 @@ async def chat_turn_view(body: ChatTurnRequest):
             yield "data: " + json.dumps({"type": "complete", "text": result}) + "\n\n"
         except asyncio.CancelledError:
             raise
-        except ProjectError as exc:
-            yield "data: " + json.dumps({"type": "error", "error": str(exc)}) + "\n\n"
+        except (ProjectError, HTTPException) as exc:
+            error = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+            yield "data: " + json.dumps({"type": "error", "error": error}) + "\n\n"
         finally:
             if not turn.done():
                 turn.cancel()
@@ -4778,8 +4828,31 @@ async def chat_turn_view(body: ChatTurnRequest):
 
 
 @app.post("/api/chat/supervisor")
-async def chat_supervisor_view(body: ChatSupervisorRequest):
+async def chat_supervisor_view(body: ChatSupervisorRequest, request: Request):
     """Assess a completed pair without contributing subject-matter ideas."""
+    from sigma import chat_supervisor, workspace_inference_ingress
+
+    context = _provider_execution_context(request)
+    if context is not None:
+        selected = await workspace_inference_ingress.selection(
+            *context, body.expected_binding, body.operation_id, body.model, body.reasoning_effort
+        )
+        assert body.operation_id is not None
+        result = await workspace_inference_ingress.execute(
+            request,
+            *context,
+            selected,
+            kind="chat_supervisor",
+            operation_id=body.operation_id,
+            resource_id=str(UUID(body.conversation_id)),
+            semantic_input=body.model_dump(),
+            speaker="supervisor",
+            messages=[item.model_dump() for item in body.messages],
+            research_objective=body.research_objective,
+            supervisor_latched=body.milestone_latched,
+            publish=chat_supervisor.parse_assessment,
+        )
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
     config = await chat.configuration()
     if not config["available"]:
         raise HTTPException(503, config["message"] or "Connect an AI account before chatting.")
@@ -4788,8 +4861,6 @@ async def chat_supervisor_view(body: ChatSupervisorRequest):
     )
     if not selected or body.reasoning_effort not in selected.get("efforts", []):
         raise HTTPException(422, "Choose a model and Thinking level available to this account.")
-    from sigma import chat_supervisor
-
     raw = await chat.respond(
         speaker="supervisor",
         messages=[item.model_dump() for item in body.messages],
@@ -4807,6 +4878,11 @@ async def chat_supervisor_view(body: ChatSupervisorRequest):
 # Lean Explorer reads actual pinned source; it does not infer formal dependencies.
 class LeanAnalysisRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    operation_id: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+    )
+    expected_binding: str | None = Field(default=None, min_length=1, max_length=256)
     formal_path: str = Field(default=lean_explorer.DEFAULT_PATH, max_length=240)
     source_mode: Literal["mirror", "local"] = "mirror"
     declaration: str = Field(min_length=1, max_length=240)
@@ -5134,15 +5210,54 @@ def lean_explorer_dossier_markdown(identifier: str):
 async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
     if body.source_mode == "local":
         _require_local_lean_request(request)
-    config = await chat.configuration()
-    if not config["available"]:
-        raise HTTPException(503, config["message"] or "Connect an AI account before exploring.")
-    selected_model = next(
-        (item for item in config.get("models", []) if item.get("id") == body.model),
-        None,
-    )
-    if selected_model is None or body.reasoning_effort not in selected_model.get("efforts", []):
-        raise HTTPException(422, "Choose an available Model/Thinking setting.")
+    from sigma import workspace_inference_ingress
+    from sigma.provider_workspace_operations import semantic_digest
+
+    context = _provider_execution_context(request)
+    provider = None
+    if context is not None:
+        provider = await workspace_inference_ingress.selection(
+            *context, body.expected_binding, body.operation_id, body.model, body.reasoning_effort
+        )
+    else:
+        config = await chat.configuration()
+        if not config["available"]:
+            raise HTTPException(503, config["message"] or "Connect an AI account before exploring.")
+        selected_model = next(
+            (item for item in config.get("models", []) if item.get("id") == body.model),
+            None,
+        )
+        if selected_model is None or body.reasoning_effort not in selected_model.get("efforts", []):
+            raise HTTPException(422, "Choose an available Model/Thinking setting.")
+
+    async def load_packet():
+        dossier_scope = None
+        if body.dossier_id:
+            current_dossier = await run_in_threadpool(lean_explorer_dossiers.get, body.dossier_id)
+            if current_dossier.get("source_mode") != body.source_mode:
+                raise ProjectError("Dossier does not match the chosen Lean source.")
+            if not current_dossier.get("scope"):
+                raise ProjectError("Select Lean declarations for this section before analyzing it.")
+            dossier_scope = {
+                key: current_dossier.get(key) for key in ("scope", "source_mode", "formal_commit")
+            }
+            packet, sources, selected = await run_in_threadpool(
+                lean_explorer.section_analysis_packet,
+                current_dossier["scope"],
+                source_mode=body.source_mode,
+                include_guide=body.include_guide,
+                include_announcement=body.include_announcement,
+            )
+        else:
+            packet, sources, selected = await run_in_threadpool(
+                lean_explorer.analysis_packet,
+                body.formal_path,
+                body.declaration,
+                source_mode=body.source_mode,
+                include_guide=body.include_guide,
+                include_announcement=body.include_announcement,
+            )
+        return packet, sources, selected, dossier_scope
 
     async def events():
         yield _lean_sse(
@@ -5153,32 +5268,7 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
             }
         )
         try:
-            if body.dossier_id:
-                current_dossier = await run_in_threadpool(
-                    lean_explorer_dossiers.get, body.dossier_id
-                )
-                if current_dossier.get("source_mode") != body.source_mode:
-                    raise ProjectError("Dossier does not match the chosen Lean source.")
-                if not current_dossier.get("scope"):
-                    raise ProjectError(
-                        "Select Lean declarations for this section before analyzing it."
-                    )
-                packet, sources, selected = await run_in_threadpool(
-                    lean_explorer.section_analysis_packet,
-                    current_dossier["scope"],
-                    source_mode=body.source_mode,
-                    include_guide=body.include_guide,
-                    include_announcement=body.include_announcement,
-                )
-            else:
-                packet, sources, selected = await run_in_threadpool(
-                    lean_explorer.analysis_packet,
-                    body.formal_path,
-                    body.declaration,
-                    source_mode=body.source_mode,
-                    include_guide=body.include_guide,
-                    include_announcement=body.include_announcement,
-                )
+            packet, sources, selected, dossier_scope = await load_packet()
             yield _lean_sse(
                 {
                     "type": "stage",
@@ -5198,6 +5288,78 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
                     },
                 }
             )
+            if context is not None:
+                assert provider is not None and body.operation_id is not None
+                packet_sha = semantic_digest([packet, sources, selected, dossier_scope])
+
+                async def verify_source():
+                    if semantic_digest(await load_packet()) != packet_sha:
+                        raise ProjectError("Lean analysis source changed before publication.")
+
+                from contextlib import nullcontext
+
+                def resource_fence():
+                    if body.dossier_id:
+                        assert dossier_scope is not None
+                        return lean_explorer_dossiers.registered_scope_fence(
+                            body.dossier_id, dossier_scope
+                        )
+                    return nullcontext()
+
+                def publish(explanation: str) -> dict[str, Any]:
+                    entry = None
+                    if body.dossier_id:
+                        assert dossier_scope is not None and body.operation_id is not None
+                        entry = lean_explorer_dossiers.append_registered(
+                            body.dossier_id,
+                            operation_id=body.operation_id,
+                            expected_scope=dossier_scope,
+                            selected=selected,
+                            text=explanation,
+                            supplementary_sources=sources[1:],
+                        )
+                    return {
+                        "type": "complete",
+                        "text": explanation,
+                        "saved": entry is not None,
+                        "entry": entry,
+                        "sources": sources,
+                    }
+
+                registered_task = asyncio.create_task(
+                    workspace_inference_ingress.execute(
+                        request,
+                        *context,
+                        provider,
+                        kind="lean_analysis",
+                        operation_id=body.operation_id,
+                        resource_id=body.dossier_id or "standalone",
+                        semantic_input={"request": body.model_dump(), "packet_sha256": packet_sha},
+                        speaker="ai_1",
+                        messages=[{"speaker": "human", "text": body.objective}],
+                        repeated_text=packet,
+                        instructions_override=lean_explorer.ANALYSIS_INSTRUCTIONS,
+                        before_publish=verify_source,
+                        resource_fence=resource_fence,
+                        publish=publish,
+                    )
+                )
+                try:
+                    while not registered_task.done():
+                        done, _ = await asyncio.wait(
+                            {registered_task}, timeout=CHAT_HEARTBEAT_SECONDS
+                        )
+                        if not done:
+                            yield ": keepalive\n\n"
+                    yield _lean_sse(await registered_task)
+                finally:
+                    if not registered_task.done():
+                        registered_task.cancel()
+                        try:
+                            await registered_task
+                        except asyncio.CancelledError:
+                            pass
+                return
             task = asyncio.create_task(
                 chat.respond(
                     speaker="ai_1",
@@ -5265,8 +5427,9 @@ async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
             )
         except asyncio.CancelledError:
             raise
-        except ProjectError as exc:
-            yield _lean_sse({"type": "error", "error": str(exc)})
+        except (ProjectError, HTTPException) as exc:
+            error = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+            yield _lean_sse({"type": "error", "error": error})
 
     return StreamingResponse(
         events(),
