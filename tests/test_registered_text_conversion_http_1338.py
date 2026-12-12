@@ -20,11 +20,11 @@ from sigma import (
     cloud_workspaces,
     login_sessions,
     project_collaboration,
+    projects,
     research_auxiliary_ingress,
     text_conversion,
     text_conversion_requests,
     text_views,
-    projects,
 )
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex_raw
@@ -127,7 +127,7 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
             async def handler(request):
                 self.assertEqual(binding.funding, "sponsored")
                 body = json.loads(request.content)
-                self.assertEqual(body["text"]["format"]["name"], "sigma_text_conversion")
+                self.assertEqual(body["text"]["format"]["name"], "text_conversion")
                 result = record(binding, request, body["input"])
                 return httpx.Response(
                     200,
@@ -229,14 +229,8 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 ),
             ),
             patch.object(api, "_PROVIDER_RELEASE_READY", True),
-            patch.object(text_conversion,
-    text_conversion_requests,
-    text_views,
-    projects, "auth_context", side_effect=AssertionError("Legacy auth")),
-            patch.object(text_conversion,
-    text_conversion_requests,
-    text_views,
-    projects, "configuration", side_effect=AssertionError("Legacy config")),
+            patch.object(text_conversion, "auth_context", side_effect=AssertionError("Legacy auth")),
+            patch.object(text_conversion, "configuration", side_effect=AssertionError("Legacy config")),
             patch.object(
                 api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy guard")
             ),
@@ -299,10 +293,10 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                     assert principal is not None
                     token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
                     try:
-                        strategy = projects.create_strategy(path, title, body).project.strategies[-1]
+                        strategy = projects.create_strategy(path, title, body if fmt == "plain" else "Initial plain text.").project.strategies[-1]
                         if fmt == "markdown":
                             text_views.save_source(
-                                path, "strategy", body, "markdown", text_views.digest(body), strategy.id
+                                path, "strategy", body, "markdown", text_views.digest(strategy.approach), strategy.id
                             )
                         return strategy.id
                     finally:
