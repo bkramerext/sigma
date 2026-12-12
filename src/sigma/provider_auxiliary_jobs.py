@@ -216,9 +216,9 @@ def start_auxiliary(
     require_new_paper: bool = False,
 ) -> AuxiliaryJob:
     """Caller holds canonical project authorization and logical reservation fence."""
-    if kind not in ("proposal", "paper", "score", "eli5", "preview", "agentic", "research_qa") or not all(
-        (project_id, locator, operation_id, reservation_owner)
-    ):
+    if kind not in (
+        "proposal", "paper", "score", "eli5", "preview", "agentic", "research_qa"
+    ) or not all((project_id, locator, operation_id, reservation_owner)):
         raise projects.ProjectError("Auxiliary execution identity unavailable.")
     if (
         (continue_paper or require_new_paper)

@@ -1381,9 +1381,10 @@ async def _answer_locked(
         # Called under the registered project read/membership fence. Never
         # acquire a project writer or resolve credentials from this callback.
         saved, pending = _load_archive(path)
-        if any(row.get("request_id") == request_id for row in saved) or [
-            row for row in pending if row.get("request_id") == request_id
-        ] != [marker]:
+        if (
+            any(row.get("request_id") == request_id for row in saved)
+            or [row for row in pending if row.get("request_id") == request_id] != [marker]
+        ):
             raise ProjectError("Registered Q/A reservation changed.")
 
     # Persist an idempotency marker before dispatch. If the process exits after

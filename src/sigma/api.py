@@ -1184,13 +1184,22 @@ async def research_qa_answer(body: ResearchQARequest, request: Request):
                 registration, browser, project_id, path, selected
             )
             async with qa_lifecycle(
-                registration, browser, budget, selected, path, project_id,
-                operation_id, attempt_id, verify_checkpoint,
+                registration,
+                browser,
+                budget,
+                selected,
+                path,
+                project_id,
+                operation_id,
+                attempt_id,
+                verify_checkpoint,
             ) as route:
                 yield route
 
         kwargs["registered"] = research_qa.RegisteredQA(
-            selected.connection_id, selected.model, selected.effort,
+            selected.connection_id,
+            selected.model,
+            selected.effort,
             {"gemini": "gemini", "chatgpt": "chatgpt"}.get(selected.kind, "api_key"),
             lifecycle,
         )

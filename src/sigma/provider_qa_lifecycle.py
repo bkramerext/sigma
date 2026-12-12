@@ -105,14 +105,19 @@ async def qa_lifecycle(
             require_intent=require_intent,
             auxiliary_job=job,
         )
-        require_intent(route.binding)
+        with project_admission_fence(browser, project_id, path, execution, locator):
+            require_intent(route.binding)
 
         def verify_settled(observation: InferenceObservation) -> None:
             if observation.binding != route.binding or observation.receipt.state != "terminal":
                 raise ProjectError("Registered Q/A receipt changed.")
             receipt = observation.receipt
             usage = receipt.usage
-            if usage.invalid or type(usage.input_tokens) is not int or type(usage.output_tokens) is not int:
+            if (
+                usage.invalid
+                or type(usage.input_tokens) is not int
+                or type(usage.output_tokens) is not int
+            ):
                 raise ProjectError("Registered Q/A usage unavailable.")
             digest = hashlib.sha256(
                 json.dumps(asdict(receipt), sort_keys=True, separators=(",", ":")).encode()
@@ -123,7 +128,11 @@ async def qa_lifecycle(
                 require_intent(route.binding)
                 with role_fence(browser) as live:
                     workspace = cloud_workspaces.current()
-                    if workspace is None or workspace.workspace_id != job.workspace_id or live.principal.subject != job.owner:
+                    if (
+                        workspace is None
+                        or workspace.workspace_id != job.workspace_id
+                        or live.principal.subject != job.owner
+                    ):
                         raise ProjectError("Registered Q/A workspace changed.")
                     uri = cloud_research._database().resolve().as_uri() + "?mode=ro"
                     with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
@@ -162,20 +171,48 @@ async def qa_lifecycle(
                             (job.workspace_id, job.job_id),
                         ).fetchall()
                         expected = (
-                            attempt_id, operation_id, _digest(route.binding), observation.claim_id,
-                            selected.family, funding, selected.model, selected.effort,
-                            observation.request_sha256, observation.request_bytes,
-                            "settled", 0, digest, _binding_json(route.binding), "terminal",
-                            receipt.http_status, usage.input_tokens, usage.output_tokens,
-                            usage.cached_input_tokens, usage.reasoning_output_tokens, 0,
-                            "usage_estimated", usage.input_tokens + usage.output_tokens,
-                            usage.input_tokens, usage.output_tokens,
+                            attempt_id,
+                            operation_id,
+                            _digest(route.binding),
+                            observation.claim_id,
+                            selected.family,
+                            funding,
+                            selected.model,
+                            selected.effort,
+                            observation.request_sha256,
+                            observation.request_bytes,
+                            "settled",
+                            0,
+                            digest,
+                            _binding_json(route.binding),
+                            "terminal",
+                            receipt.http_status,
+                            usage.input_tokens,
+                            usage.output_tokens,
+                            usage.cached_input_tokens,
+                            usage.reasoning_output_tokens,
+                            0,
+                            "usage_estimated",
+                            usage.input_tokens + usage.output_tokens,
+                            usage.input_tokens,
+                            usage.output_tokens,
                         )
                         if (
                             rows != (
-                                browser.owner, project_id, locator, operation_id, "research_qa",
-                                browser.owner, "running", cloud_research._PROCESS_EPOCH, job.key,
-                                1, budget.token_limit, budget.cost_scope, units, job.lifetime,
+                                browser.owner,
+                                project_id,
+                                locator,
+                                operation_id,
+                                "research_qa",
+                                browser.owner,
+                                "running",
+                                cloud_research._PROCESS_EPOCH,
+                                job.key,
+                                1,
+                                budget.token_limit,
+                                budget.cost_scope,
+                                units,
+                                job.lifetime,
                             )
                             or cap != (budget.cost_scope, units, 1, budget.token_limit)
                             or proof != [expected]
