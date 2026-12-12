@@ -6,7 +6,7 @@ export type Connection = {
 };
 export type Inventory = {
   provider_ui_version?: 1; revision: string; mode: 'auto' | 'explicit' | 'browse';
-  explicit_selection?: true; model_selection_enabled?: boolean;
+  explicit_selection?: true; model_selection_enabled?: boolean; personal_staging_available?: boolean;
   requested_connection_id: string | null; effective_connection_id: string | null;
   unavailable_reason?: string; connections: Connection[];
 };

@@ -279,7 +279,12 @@ def make_provider_router(
         session = _verified(request)
         async with for_request(request, session)(session, None) as snapshot:
             _check(session, snapshot)
-            return _inventory(store, session, snapshot)
+            result = _inventory(store, session, snapshot)
+            if store.explicit_only:
+                result["personal_staging_available"] = (
+                    getattr(request.app.state, "personal_staging_available", False) is True
+                )
+            return result
 
     @router.get(_PREFIX + "/operations/{operation_id}")
     async def operation(request: Request, response: Response, operation_id: str):

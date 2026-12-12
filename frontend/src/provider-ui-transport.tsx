@@ -29,6 +29,7 @@ function inventoryValue(value: unknown): Inventory {
   if (!record(value) || value.provider_ui_version !== 1) throw new ProviderRequestError();
   if (typeof value.revision !== 'string' || !['auto', 'explicit', 'browse'].includes(String(value.mode))
     || (value.explicit_selection !== undefined && value.explicit_selection !== true)
+    || (value.personal_staging_available !== undefined && typeof value.personal_staging_available !== 'boolean')
     || (value.model_selection_enabled !== undefined && typeof value.model_selection_enabled !== 'boolean')
     || (value.mode === 'browse' && (value.model_selection_enabled !== false || value.effective_connection_id !== null))
     || (value.explicit_selection === true && value.mode === 'auto')

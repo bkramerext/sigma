@@ -190,7 +190,8 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const [changing, setChanging] = useState(false);
   type StagedAttempt = { id: string; kind: 'attempt' | 'pending'; provider: 'gemini' | 'chatgpt' };
   const attempt = useRef<StagedAttempt | null>(null);
-  const personalSupported = !!transport.beginPersonal && !!transport.waitPersonal && !!transport.cancelPersonal && !!transport.commitPersonal;
+  const personalSupported = inventory.personal_staging_available === true && currentInventory.personal_staging_available === true
+    && !!transport.beginPersonal && !!transport.waitPersonal && !!transport.cancelPersonal && !!transport.commitPersonal;
   function cancelAttempt(pending: StagedAttempt) {
     return pending.provider === 'chatgpt' && transport.cancelPersonal
       ? transport.cancelPersonal(pending.id, pending.kind)
@@ -363,6 +364,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           <span>{personal?.account_label ?? (!changing ? existing?.account_label ?? (existing ? 'Connected' : 'Not connected') : '')}</span>
           <button className="text-view-link" type="button" disabled={!personalSupported || locked || authorizing} onClick={() => void beginAccount()}>{personal || existing ? 'Change account' : 'Connect'}</button>
         </div>
+        {!personalSupported && <p>Connecting or changing a ChatGPT account is not available in this installation.</p>}
         {authorizing && <p role="status">Waiting for ChatGPT account authorization…</p>}
         {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open ChatGPT account chooser</a>}
       </>}

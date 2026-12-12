@@ -44,6 +44,7 @@ state = {
     "session_generation": "fixture-session-a",
     "selection_uncertain": False,
     "explicit_selection": False,
+    "personal_staging_available": False,
     "model_selection_enabled": True,
     "signed_out": False,
 }
@@ -68,6 +69,7 @@ def inventory():
         **(
             {
                 "explicit_selection": True,
+                "personal_staging_available": state["personal_staging_available"],
                 "model_selection_enabled": state["model_selection_enabled"],
             }
             if state["explicit_selection"]
@@ -705,6 +707,17 @@ with sync_playwright() as playwright:
     assert geometry["width"] < geometry["dialog"] * 0.8, geometry
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
+    # A dormant installation must not advertise a working Personal chooser.
+    gemini_pill.click()
+    provider.click()
+    options.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(dialog.get_by_role("button", name="Change account", exact=True)).to_be_disabled()
+    assert count("personal/stage/start") == 0
+    dialog.get_by_role("button", name="Close model provider").click()
+    expect(dialog).to_have_count(0)
+    state["personal_staging_available"] = True
+    with page.expect_response(re.compile(r"/api/ai/providers$")):
+        page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
     # Personal account authorization must not commit during exploration.
     gemini_pill.click()
     provider.click()
