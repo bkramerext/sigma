@@ -97,7 +97,7 @@ from sigma.proposals import (
     unregister_request,
 )
 from sigma.research_tools import execution_capabilities
-from sigma.text_conversion import convert_text
+from sigma.text_conversion import RegisteredConversion, convert_text
 from sigma.text_views import inspect_text, save_source
 
 if TYPE_CHECKING:
@@ -3892,12 +3892,8 @@ async def proposal_config(
             "project_id": view.project.id,
             "model": selected.model,
             "reasoning_effort": selected.effort,
-            "available": purpose is None,
-            "message": (
-                "Selected connection and model are eligible; execution requires funding."
-                if purpose is None
-                else "Registered Markdown execution awaits reviewed parity."
-            ),
+            "available": True,
+            "message": "Selected connection and model are eligible; execution requires funding.",
             "connection": {"status": "connected", "guidance": "Verified selection."},
             "timeout_seconds": proposals.TIMEOUT_SECONDS,
             "max_context_characters": proposals.MAX_CONTEXT,
@@ -4093,9 +4089,32 @@ def agentic_runs_view(path: str, run_id: str | None = None):
     return get_run(path, run_id) if run_id else {"runs": list_runs(path)}
 
 
-@app.get("/api/projects/text")
 def text_view(path: str, scope: str, strategy_id: str | None = None):
     return inspect_text(path, scope, strategy_id)
+
+
+@app.get("/api/projects/text")
+async def text_view_http(request: Request, path: str, scope: str, strategy_id: str | None = None):
+    if not getattr(request.app.state, "provider_registration_enabled", False):
+        return text_view(path, scope, strategy_id)
+    preferences = {"provider": "", "ai_model": "", "reasoning_effort": ""}
+    try:
+        registered = _provider_execution_context(request)
+        if registered is not None:
+            registration, browser = registered
+            view = inspect_project(path)
+            selected = await _registered_research_selection(
+                registration, browser, view.project.id, view.path
+            )
+            preferences = {
+                "provider": selected.family,
+                "ai_model": selected.model,
+                "reasoning_effort": selected.effort,
+            }
+    except (ProjectError, HTTPException, ValueError):
+        # Saved authored text stays readable even without an eligible AI route.
+        pass
+    return inspect_text(path, scope, strategy_id, conversion_preferences=preferences)
 
 
 class TextSourceRequest(OpenRequest):
@@ -4117,6 +4136,7 @@ def text_source_view(body: TextSourceRequest):
 
 class TextConversionRequest(OpenRequest):
     scope: str
+    request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     qa_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     strategy_id: str | None = None
     session_id: str | None = Field(default=None, max_length=36)
@@ -4129,9 +4149,63 @@ class TextConversionRequest(OpenRequest):
 
 @app.post("/api/projects/text/convert")
 async def text_conversion_view(body: TextConversionRequest, request: Request):
-    await require_cloud_inference_binding(
-        body.expected_binding, body.expected_project_id, body.path, require_project=False
-    )
+    registered = _provider_execution_context(request)
+    kwargs: dict[str, Any] = {}
+    if registered is None:
+        await require_cloud_inference_binding(
+            body.expected_binding, body.expected_project_id, body.path, require_project=False
+        )
+    else:
+        from contextlib import asynccontextmanager
+
+        from sigma.provider_conversion_lifecycle import conversion_lifecycle
+        from sigma.provider_project_fence import execution_locator
+
+        memory_guard.require_capacity()
+        if body.request_id is None or body.expected_project_id is None:
+            raise ProjectError("Registered conversion requires project and request identity.")
+        registration, browser = registered
+        view = inspect_project(body.path)
+        project_id = body.expected_project_id
+        if view.project.id != project_id:
+            raise ProjectError("Project identity changed.")
+        selected = await _registered_research_selection(
+            registration, browser, project_id, view.path
+        )
+        if selected.connection_id != body.expected_binding:
+            raise ProjectError("Text conversion selection changed.")
+
+        @asynccontextmanager
+        async def lifecycle(path, project_id, operation_id, attempt_id, verify_checkpoint):
+            budget = await _registered_research_budget(
+                request, browser, project_id, path, "text_conversion", operation_id
+            )
+            await _require_unchanged_registered_selection(
+                registration, browser, project_id, path, selected
+            )
+            async with conversion_lifecycle(
+                registration,
+                browser,
+                budget,
+                selected,
+                path,
+                project_id,
+                operation_id,
+                attempt_id,
+                verify_checkpoint,
+            ) as route:
+                yield route
+
+        kwargs["registered"] = RegisteredConversion(
+            body.request_id,
+            selected.connection_id,
+            selected.family,
+            selected.model,
+            selected.effort,
+            browser.owner,
+            execution_locator(browser, view.path),
+            lifecycle,
+        )
 
     async def disconnected():
         while (await request.receive())["type"] != "http.disconnect":
@@ -4149,6 +4223,7 @@ async def text_conversion_view(body: TextConversionRequest, request: Request):
             body.session_id,
             body.field_path,
             body.qa_id,
+            **kwargs,
         )
     )
     memory_guard.track_task(task)

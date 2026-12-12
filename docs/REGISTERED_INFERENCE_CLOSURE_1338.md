@@ -17,7 +17,7 @@ fixtures are required evidence, not a claim that every future head passes.
 | I09, I36 | Standalone Brainstorm turn, standalone chat Supervisor, Lean Explorer analyze | api.chat_turn_view, chat_supervisor_view, lean_explorer_analyze call chat.configuration and chat.respond **without admitted_route**; tests/test_chat_inference_1338.py only exercises admitted adapter seam | **UNMET**: no registered workspace-scoped execution identity, selected connection and trusted cap composition at these HTTP routes. Do not invent a project ID. Explicit operator scope decision or funded workspace admission/fail-closed migration required before certifying full parity. |
 | I10–12, I21, I23 | Paper writing/plan/evidence/sections/reduction, editorial/rewind/proofread, score and ELI5 via paper_inference | #1424, #1428, #1429, #1434, #1444, #1450, #1454, #1471, #1489; registered paper real PDF and registered Gemini paper real PDF acceptance, tests/test_registered_paper_http_acceptance_1341.py, tests/test_registered_gemini_paper_http_1341.py | Landed basic registered composition and historical attribution; #1491 active same-paper payer switch/editorial acceptance is not yet certified. |
 | I13 | Project Q&A via provider_qa_lifecycle and research_auxiliary_ingress | #1486; Registered research Q&A acceptance, tests/test_registered_research_qa_http_1338.py | Landed; native two providers, durable pending, cancellation and creator isolation. |
-| I29 | Project/strategy/session/current understanding/Q&A formatting conversion | #1488 open at baseline; Registered text conversion acceptance, tests/test_registered_text_conversion_http_1338.py | Conditional: exact f6f47908 native acceptance passed; latest exact head and merge remain mandatory. Main still has legacy conversion endpoint until merge. |
+| I29 | Project/strategy/session/current understanding/Q&A formatting conversion | #1488 merged b6c4ace1 after baseline; Registered text conversion acceptance, tests/test_registered_text_conversion_http_1338.py | Landed after baseline: exact 6acc4247 all 20 workflows green; registered conversion and legacy compatibility retained. |
 | I30 | Direct Paper Markdown preview | #1463, #1466; registered paper rewind/preview fixture tests/test_registered_paper_rewind_preview_1341.py | Landed, independently funded one-shot preview; no text conversion conflation. |
 
 ## Cross-cutting and non-product inventory
@@ -59,5 +59,5 @@ experiment are deferred to #1461, not a blanket waiver of the literal
 
 **No activation, deployment, credential use or paid/live inference is
 authorized by this document.** Full closure additionally requires exact-head
-CI, independent review, #1488/#1491/#1492 dispositions and operator-only
+CI, independent review, #1491/#1492 dispositions and operator-only
 Personal/live gates. No assertion that all 36 original entries are migrated.

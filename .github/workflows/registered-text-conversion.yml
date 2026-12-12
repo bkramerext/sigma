@@ -1,0 +1,40 @@
+name: Registered text conversion acceptance
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/sigma/api.py'
+      - 'src/sigma/research_qa.py'
+      - 'src/sigma/text_conversion.py'
+      - 'src/sigma/text_conversion_requests.py'
+      - 'src/sigma/text_views.py'
+      - 'src/sigma/provider_conversion_lifecycle.py'
+      - 'src/sigma/provider_auxiliary_jobs.py'
+      - 'src/sigma/provider_project_fence.py'
+      - 'src/sigma/provider_resolver.py'
+      - 'src/sigma/provider_admission.py'
+      - 'src/sigma/research_auxiliary_ingress.py'
+      - 'src/sigma/inference_adapter.py'
+      - 'src/sigma/inference_vertex.py'
+      - 'tests/test_registered_text_conversion_http_1338.py'
+      - '.github/workflows/registered-text-conversion.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  registered-conversion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - name: Offline signed-in native conversion, cancellation, source and replay
+        run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_registered_text_conversion_http_1338.py

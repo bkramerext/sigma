@@ -256,6 +256,7 @@ class RouteResolver:
             "preview",
             "agentic",
             "research_qa",
+            "text_conversion",
         ) and (auxiliary_job is None or require_intent is None):
             raise projects.ProjectError("Operation requires registered auxiliary authority.")
         if auxiliary_job is not None and (
