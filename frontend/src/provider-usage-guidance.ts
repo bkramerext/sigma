@@ -99,6 +99,6 @@ export function normalizedProviderLimitMessage(value: unknown): string | null {
   if (limit.scope !== 'provider') return null;
   const name = limit.provider === 'gemini' ? 'Gemini' : limit.provider === 'chatgpt' ? 'ChatGPT' : 'ChatGPT Sponsored';
   if (limit.code === 'sponsored_allowance' && limit.provider === 'chatgpt_sponsored') return 'The SIGMA-sponsored allocation has been exhausted. Choose another provider using the provider pill.';
-  if (limit.code === 'rate_limited') return name + ' rejected a request because of a confirmed rate limit. Choose another provider using the provider pill.';
+  if (limit.code === 'provider_rate_limit') return name + ' rejected a request because of a confirmed rate limit. Choose another provider using the provider pill.';
   return null;
 }
