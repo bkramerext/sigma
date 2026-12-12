@@ -253,7 +253,14 @@ def research_auxiliary_scope(
 
 
 def close_research_auxiliary_for_job(
-    db, session_id: str, owner: str, workspace_id: str, project_id: str, locator: str
+    db,
+    session_id: str,
+    owner: str,
+    workspace_id: str,
+    project_id: str,
+    locator: str,
+    *,
+    expected_epoch: str | None = None,
 ) -> None:
     """Called in the funded worker's final ledger transaction after I/O ends.
 
@@ -271,6 +278,12 @@ def close_research_auxiliary_for_job(
         (session_id, owner, workspace_id, project_id, locator),
     ).fetchone():
         raise projects.ProjectError("Research auxiliary worker ownership changed.")
+    if expected_epoch is not None and db.execute(
+        "SELECT 1 FROM admitted_research_auxiliary_intents_v1 WHERE session_id=? "
+        "AND closed=0 AND process_epoch!=?",
+        (session_id, expected_epoch),
+    ).fetchone():
+        raise projects.ProjectError("Research auxiliary recovery epoch changed.")
     db.execute(
         "UPDATE admitted_research_auxiliary_intents_v1 SET closed=1 "
         "WHERE session_id=? AND closed=0",
