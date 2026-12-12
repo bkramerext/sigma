@@ -517,7 +517,11 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         try:
                             rs.save_limits(
                                 path,
-                                {**rs.DEFAULT_LIMITS, "model_calls": 2, "maximum_estimated_cost_usd": 0.25},
+                                {
+                                    **rs.DEFAULT_LIMITS,
+                                    "model_calls": 2,
+                                    "maximum_estimated_cost_usd": 0.25,
+                                },
                             )
                         finally:
                             cloud_auth._CURRENT_PRINCIPAL.reset(token)

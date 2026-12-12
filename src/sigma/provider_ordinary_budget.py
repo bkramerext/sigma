@@ -72,8 +72,8 @@ def _fresh_budget(
         cost = per_call_cost * calls
         if user_cost is not None:
             cost = min(cost, Decimal(str(user_cost)))
-    # Store the same representable nano-dollar ceiling for both research
-    # and auxiliary jobs; never round a user ceiling upward.
+        # Store the same representable nano-dollar ceiling for both research
+        # and auxiliary jobs; never round a user ceiling upward.
         cost = Decimal(cloud_research._ceiling_units(cost)) / cloud_research.USD_UNITS
     if tokens < 1 or cost <= 0:
         raise projects.ProjectError("Ordinary execution funding is unavailable.")
@@ -101,9 +101,12 @@ def _restore_cap(row, limits: Limits) -> ExecutionBudget:
 
 
 def _table(db, name: str) -> bool:
-    return db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
-    ).fetchone() is not None
+    return (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone()
+        is not None
+    )
 
 
 def _existing_research(db, browser, workspace_id, identity, limits):
@@ -133,9 +136,18 @@ def _existing_paper(db, browser, workspace_id, project_id, locator, operation_id
     ).fetchone()
     if marker is None:
         return None
-    key = hashlib.sha256(repr((workspace_id, project_id, "paper", operation_id)).encode()).hexdigest()
+    key = hashlib.sha256(
+        repr((workspace_id, project_id, "paper", operation_id)).encode()
+    ).hexdigest()
     if tuple(marker)[1:] != (
-        browser.owner, locator, workspace_id, project_id, locator, "auxiliary", 0, key
+        browser.owner,
+        locator,
+        workspace_id,
+        project_id,
+        locator,
+        "auxiliary",
+        0,
+        key,
     ):
         raise projects.ProjectError("Original registered paper budget identity changed.")
     if not _table(db, "admitted_auxiliary_budget_v1"):
@@ -155,7 +167,9 @@ def _check_allowance(db, quota: FencedQuota, selected: SelectedProvider) -> None
     if not quota.unlimited_admin and (
         cloud_research._user_call_tokens(db, workspace_id) >= quota.user_token_budget
     ):
-        raise ProviderLimitError(selected.kind, "user_token_cap", "Per-user token allowance exhausted.")
+        raise ProviderLimitError(
+            selected.kind, "user_token_cap", "Per-user token allowance exhausted."
+        )
     if selected.kind != "chatgpt_sponsored":
         return
     if quota.global_cap_units is None or quota.user_cap_units is None:
@@ -181,8 +195,12 @@ class OrdinaryExecutionBudgetPolicy:
         self.registration = registration
 
     async def __call__(
-        self, browser: BrowserAuthority, project_id: str, path: str,
-        operation: str, operation_id: str,
+        self,
+        browser: BrowserAuthority,
+        project_id: str,
+        path: str,
+        operation: str,
+        operation_id: str,
     ) -> ExecutionBudget:
         view = projects.inspect_project(path)
         if operation not in _ONE_CALL | {"start", "resume", "research", "paper", "agentic"}:
@@ -211,12 +229,20 @@ class OrdinaryExecutionBudgetPolicy:
                 settings["model_calls"],
                 (3 * len(view.project.strategies) + 1) * _MAX_TURNS + 1,
             )
-            output = record["output_token_limit"] if identity is not None else settings["output_tokens_per_call"]
+            output = (
+                record.get("output_token_limit")
+                if identity is not None
+                else settings["output_tokens_per_call"]
+            )
             if type(output) is not int or not 256 <= output <= 20_000:
                 raise projects.ProjectError("Research output bound is unavailable.")
             limits = replace(limits, output_tokens=output)
         elif kind == "paper":
-            calls = papers.MAX_LONG_PAPER_CALLS + papers.MAX_PROOFREAD_CALLS + paper_editorial_revision.MAX_ATTEMPTS
+            calls = (
+                papers.MAX_LONG_PAPER_CALLS
+                + papers.MAX_PROOFREAD_CALLS
+                + paper_editorial_revision.MAX_ATTEMPTS
+            )
         elif kind == "agentic":
             # agentic freezes the exact same saved setting; API compares it.
             calls = settings["model_calls"]
@@ -239,7 +265,9 @@ class OrdinaryExecutionBudgetPolicy:
                         return previous
                 return _fresh_budget(kind, calls, quota, settings, limits)
 
-    async def workspace(self, browser: BrowserAuthority, operation: WorkspaceOperation) -> ExecutionBudget:
+    async def workspace(
+        self, browser: BrowserAuthority, operation: WorkspaceOperation
+    ) -> ExecutionBudget:
         workspace = verified_workspace(browser)
         if workspace.workspace_id != operation.workspace_id:
             raise projects.ProjectError("Workspace operation authority changed.")

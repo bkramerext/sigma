@@ -22,7 +22,6 @@ from sigma import (
     cloud_auth,
     cloud_research,
     cloud_workspaces,
-    gemini_connection,
     lean_explorer,
     login_sessions,
 )
@@ -228,6 +227,26 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                 kwargs["transport"] = httpx.MockTransport(handler)
                 return await dispatch_openai(prepared, **kwargs)
 
+            stale_once = False
+            original_respond = chat.respond_workspace
+
+            async def race_selection(*args, **kwargs):
+                nonlocal stale_once
+                if stale_once:
+                    stale_once = False
+                    saved = registration.store.initialize(fixture.owner)
+                    result = registration.store.mutate(
+                        fixture.owner,
+                        fixture.browser.generation,
+                        str(uuid4()),
+                        action="select",
+                        expected_revision=saved.revision,
+                        connection_id=None,
+                        verified_connections={},
+                    )
+                    self.assertEqual(result["status"], "applied")
+                return await original_respond(*args, **kwargs)
+
             lean_bytes = b"theorem workspace_fixture : True := by\n  trivial\n"
             lean_sha = hashlib.sha256(lean_bytes).hexdigest()
             claimed = asyncio.Event()
@@ -317,6 +336,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         workspace if subject == fixture.owner else foreign_workspace
                     ),
                 ),
+                patch.object(chat, "respond_workspace", side_effect=race_selection),
                 patch.object(chat, "dispatch_openai", side_effect=adapter),
                 patch.object(chat, "dispatch_vertex", side_effect=vertex_adapter),
                 patch.object(
@@ -343,6 +363,10 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     client.cookies.set("sigma_session", fixture.raw)
                     inventory = await client.get(prefix)
                     self.assertEqual(inventory.status_code, 200, inventory.text)
+                    if ordinary:
+                        no_choice = await client.get("/api/chat/config")
+                        self.assertFalse(no_choice.json()["available"])
+                        self.assertEqual(calls, [])
                     selected = await client.post(
                         prefix + "/select",
                         json={
@@ -461,7 +485,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     }
                     if ordinary:
                         # Literal IAM denial on the fresh non-generation grant check.
-                        fixture.google.granted = []
+                        fixture.iam_http_denied = True
                         try:
                             rejected = await client.post("/api/explorelean/analyze", json=analysis)
                             if rejected.status_code == 200:
@@ -470,7 +494,24 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                                 self.assertIn(rejected.status_code, (400, 409, 503))
                             self.assertEqual(len(calls), 2)
                         finally:
-                            fixture.google.granted = sorted(gemini_connection._PERMISSIONS)
+                            fixture.iam_http_denied = False
+                        analysis["operation_id"] = str(uuid4())
+                        stale_once = True
+                        rejected = await client.post("/api/explorelean/analyze", json=analysis)
+                        if rejected.status_code == 200:
+                            self.assertEqual(events(rejected)[-1]["type"], "error")
+                        else:
+                            self.assertIn(rejected.status_code, (400, 409, 503))
+                        self.assertFalse(stale_once)
+                        self.assertEqual(len(calls), 2)
+                        with cloud_research._transaction() as db:
+                            self.assertIsNone(
+                                db.execute(
+                                    "SELECT 1 FROM provider_attempts_v1 WHERE operation_id=?",
+                                    (analysis["operation_id"],),
+                                ).fetchone()
+                            )
+                        await fixture.select_gemini()
                     else:
                         with patch.object(
                             registration,

@@ -5,7 +5,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from sigma import cloud_workspaces, projects
-from sigma.provider_admission import FencedQuota
+from sigma.provider_admission import FencedQuota, ProviderLimitError
 from sigma.provider_ordinary_budget import _fresh_budget, _limits, _restore_cap
 
 
@@ -28,6 +28,12 @@ class OrdinaryBudgetTests(unittest.TestCase):
         self.assertEqual(budget.cost_scope, "all_provider")
         self.assertEqual(budget.cost_limit, Decimal("0.25"))
         self.assertEqual(budget.token_limit, 4096)
+
+    def test_common_limit_is_not_provider_fallback(self):
+        common = ProviderLimitError("gemini", "operation_cap", "Operation limit")
+        sponsor = ProviderLimitError("chatgpt_sponsored", "sponsored_allowance", "Allowance")
+        self.assertEqual(common.availability()["scope"], "shared")
+        self.assertEqual(sponsor.availability()["scope"], "provider")
 
     def test_restore_original_scope_and_cap(self):
         budget = _restore_cap((4, 10000, "metered", 123456789), _limits("research"))

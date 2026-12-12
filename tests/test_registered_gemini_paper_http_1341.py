@@ -67,6 +67,7 @@ def make_gemini_fixture():
             )
             self.entitlements = []
             self.iam_checks = 0
+            self.iam_http_denied = False
             self.native_iam_checks = 0
             self.denial = None
             self.denial_observed = False
@@ -74,6 +75,8 @@ def make_gemini_fixture():
             def google_http(request):
                 if str(request.url).endswith(":testIamPermissions"):
                     self.iam_checks += 1
+                    if self.iam_http_denied:
+                        return httpx.Response(403)
                     if self.denial == "live_iam":
                         self.denial_observed = True
                 if str(request.url).split("?", 1)[0] == _VERTEX_LIST:
