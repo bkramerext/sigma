@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -34,9 +34,7 @@ from sigma.projects import (
     project_write_lock,
 )
 from sigma.strategy_inference_ingress import (
-    AdmittedProposalRoute as AdmittedProposalRoute,
-)
-from sigma.strategy_inference_ingress import (
+    AdmittedProposalRoute,
     _proposal_text,
     infer_proposal_text,
 )

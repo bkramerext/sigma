@@ -37,9 +37,7 @@ from sigma.proposals import (
     context_for,
 )
 from sigma.strategy_inference_ingress import (
-    AdmittedAgenticRoute as AdmittedAgenticRoute,
-)
-from sigma.strategy_inference_ingress import (
+    AdmittedAgenticRoute,
     _openai_role_result,
     infer_agentic_step,
 )
@@ -327,7 +325,10 @@ async def _invoke_admitted(
     view: ProjectView,
     route: AdmittedAgenticRoute,
 ) -> Candidate | Review:
-    if route.binding.project != view.project.id or inspect_project(view.path).project != view.project:
+    if (
+        route.binding.project != view.project.id
+        or inspect_project(view.path).project != view.project
+    ):
         raise ProjectError("Project changed during generation. Reopen it and start a fresh run.")
     schema_type: type[Candidate | Review] = Review if role == "challenge" else Candidate
     context = _bounded_context(data)

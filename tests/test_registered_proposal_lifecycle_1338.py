@@ -423,7 +423,9 @@ class RegisteredVertexPreviewHTTPTests(unittest.IsolatedAsyncioTestCase):
                     strategy_inference_ingress, "dispatch_vertex_raw", side_effect=adapter
                 ),
                 patch.object(
-                    strategy_inference_ingress, "dispatch_proposal_openai", side_effect=AssertionError("Fallback")
+                    strategy_inference_ingress,
+                    "dispatch_proposal_openai",
+                    side_effect=AssertionError("Fallback"),
                 ),
                 patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
             ):

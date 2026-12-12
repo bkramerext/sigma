@@ -539,7 +539,9 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
                         strategy_inference_ingress, "dispatch_vertex", side_effect=negative_route
                     ),
                     patch.object(
-                        strategy_inference_ingress, "dispatch_agentic_openai", new_callable=AsyncMock
+                        strategy_inference_ingress,
+                        "dispatch_agentic_openai",
+                        new_callable=AsyncMock,
                     ) as fallback,
                     patch.object(
                         agentic,

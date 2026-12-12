@@ -784,10 +784,14 @@ class RegisteredVertexProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
                     strategy_inference_ingress, "dispatch_vertex", side_effect=agentic_adapter
                 ),
                 patch.object(
-                    strategy_inference_ingress, "dispatch_proposal_openai", side_effect=AssertionError("Fallback")
+                    strategy_inference_ingress,
+                    "dispatch_proposal_openai",
+                    side_effect=AssertionError("Fallback"),
                 ),
                 patch.object(
-                    strategy_inference_ingress, "dispatch_agentic_openai", side_effect=AssertionError("Fallback")
+                    strategy_inference_ingress,
+                    "dispatch_agentic_openai",
+                    side_effect=AssertionError("Fallback"),
                 ),
                 patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
                 patch.object(agentic, "auth_context", side_effect=AssertionError("Legacy auth")),
@@ -995,7 +999,9 @@ class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_wrong_binding_expired_entitlement_and_immutable_call_cap(self):
         with patch.object(
-            strategy_inference_ingress, "dispatch_vertex", side_effect=AssertionError("Admission must fail")
+            strategy_inference_ingress,
+            "dispatch_vertex",
+            side_effect=AssertionError("Admission must fail"),
         ):
             async with self.client() as client:
                 wrong = await client.post(
@@ -1034,7 +1040,9 @@ class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
 
         self.application.state.registered_execution_budget_policy = delayed_policy
         with patch.object(
-            strategy_inference_ingress, "dispatch_vertex", side_effect=AssertionError("Selection changed")
+            strategy_inference_ingress,
+            "dispatch_vertex",
+            side_effect=AssertionError("Selection changed"),
         ):
             async with self.client() as client:
                 task = asyncio.create_task(client.post(self.url, json=self.payload))
