@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import httpx2
 
-from sigma import agentic, agentic_evidence, proposals
+from sigma import agentic, agentic_evidence, proposals, strategy_inference_ingress
 from sigma.inference_adapter import (
     CredentialLease,
     IncompleteInference,
@@ -104,6 +104,27 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
                 payload = json.loads(request.content)
                 responses.append(payload)
                 challenge = len(responses) == 2
+                schema = agentic.Review if challenge else agentic.Candidate
+                expected = {
+                    "model": "gpt-6.1-sol" if challenge else "gpt-6.1-luna",
+                    "store": False,
+                    "max_output_tokens": agentic.MAX_OUTPUT_TOKENS,
+                    "reasoning": {"effort": "high" if challenge else "low"},
+                    "instructions": agentic.CHALLENGE if challenge else agentic.EXPLORE,
+                    "input": payload["input"],
+                    "text": {
+                        "format": {
+                            "type": "json_schema",
+                            "name": "strategy_challenge" if challenge else "strategy_explore",
+                            "strict": True,
+                            "schema": schema.model_json_schema(),
+                        }
+                    },
+                }
+                self.assertEqual(
+                    request.content,
+                    httpx.Request("POST", str(request.url), json=expected).content,
+                )
                 if challenge:
                     self.assertIn(candidate["mechanism"], payload["input"])
                 return httpx.Response(
@@ -136,7 +157,9 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
                 patch.object(
                     agentic, "configuration", side_effect=AssertionError("Legacy configuration")
                 ),
-                patch.object(agentic, "dispatch_openai", side_effect=adapter),
+                patch.object(
+                    strategy_inference_ingress, "dispatch_agentic_openai", side_effect=adapter
+                ),
             ):
                 events = [
                     event
@@ -406,8 +429,10 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 agentic, "auth_context", side_effect=ProjectError("Old provider disconnected")
             ) as legacy,
-            patch.object(agentic, "dispatch_openai", side_effect=openai_route),
-            patch.object(agentic, "dispatch_vertex", side_effect=vertex_route),
+            patch.object(
+                strategy_inference_ingress, "dispatch_agentic_openai", side_effect=openai_route
+            ),
+            patch.object(strategy_inference_ingress, "dispatch_vertex", side_effect=vertex_route),
         ):
             result = await agentic._invoke(
                 "explore",
@@ -510,8 +535,14 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
                     )
 
                 with (
-                    patch.object(agentic, "dispatch_vertex", side_effect=negative_route),
-                    patch.object(agentic, "dispatch_openai", new_callable=AsyncMock) as fallback,
+                    patch.object(
+                        strategy_inference_ingress, "dispatch_vertex", side_effect=negative_route
+                    ),
+                    patch.object(
+                        strategy_inference_ingress,
+                        "dispatch_agentic_openai",
+                        new_callable=AsyncMock,
+                    ) as fallback,
                     patch.object(
                         agentic,
                         "auth_context",
