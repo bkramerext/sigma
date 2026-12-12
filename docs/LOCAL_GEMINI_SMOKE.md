@@ -32,6 +32,22 @@ recorded here once #1496 and #1498 are integrated. No live smoke is certified.
   an OAuth success alone do not authorize generation. Missing policy or
   unsupported model/effort is a stop condition.
 
+## Candidate bootstrap contract (staged, not approved)
+
+The candidate uses the existing `sigma.server:create_app` launch path, local
+Google identity, the separate Gemini OAuth client and private vault key,
+and the server's ordinary funding policy bound to the same registration
+object used by the routes. Current source release readiness remains false.
+The existing `SIGMA_PROVIDER_REGISTRATION_ENABLED=1` opt-in cannot override
+that gate. Do not set it on an ordinary installation before release approval.
+The final configuration decision must preserve ordinary Personal and Sponsored
+ChatGPT behavior; the current bounded Gemini constructor alone does not
+supply verified subscription authority. That is an outstanding integration
+requirement, not permission to substitute sponsored API-key billing.
+The setup accessor reports prerequisite names, not secret values or proof
+of Google entitlement. Use the approved local setup instructions to obtain
+and configure these inputs; do not copy credentials from another user.
+
 ## Offline first: product and safety checks
 
 Run `./sigma test` and the exact candidate's dedicated provider and browser

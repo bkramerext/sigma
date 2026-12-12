@@ -113,6 +113,9 @@ if TYPE_CHECKING:
     WorkspaceBudgetPolicy = Callable[
         [BrowserAuthority, WorkspaceOperation], Awaitable[ExecutionBudget]
     ]
+    BudgetPolicyFactory = Callable[
+        [ProviderRegistration], tuple[ProjectBudgetPolicy, WorkspaceBudgetPolicy]
+    ]
 
 
 async def cloud_workspace_scope(request: HTTPConnection) -> AsyncIterator[None]:
@@ -318,6 +321,7 @@ def _compose_provider_registration(
     factory: "Callable[[Path], ProviderRegistration] | None" = None,
     execution_budget_policy: "ProjectBudgetPolicy | None" = None,
     workspace_budget_policy: "WorkspaceBudgetPolicy | None" = None,
+    policy_factory: "BudgetPolicyFactory | None" = None,
 ) -> None:
     """Mount only a reviewed, explicitly configured, funded local composition.
 
@@ -337,11 +341,20 @@ def _compose_provider_registration(
     cfg = cloud_auth.config()
     if not cfg.local or cfg.error or not local_ready:
         raise RuntimeError("Registered local provider setup is not ready.")
-    if not all(
-        callable(item) for item in (factory, execution_budget_policy, workspace_budget_policy)
+    if not callable(factory) or (
+        policy_factory is None
+        and not (callable(execution_budget_policy) and callable(workspace_budget_policy))
     ):
         raise RuntimeError("Registered provider funding composition is unavailable.")
+    if policy_factory is not None and (
+        execution_budget_policy is not None or workspace_budget_policy is not None
+    ):
+        raise RuntimeError("Ambiguous registered provider funding composition.")
     registration = _prepare_provider_registration(factory)
+    if policy_factory is not None:
+        execution_budget_policy, workspace_budget_policy = policy_factory(registration)
+    if not callable(execution_budget_policy) or not callable(workspace_budget_policy):
+        raise RuntimeError("Registered provider funding composition is unavailable.")
     application.include_router(
         registration.router(), dependencies=[Depends(_require_provider_execution_context)]
     )
@@ -5792,5 +5805,53 @@ def forget_recent_view(body: ForgetRecentRequest, path: str | None = None):
     return {"forgotten": True}
 
 
+def _compose_local_provider_registration(application: FastAPI) -> None:
+    """Ordinary local bootstrap; configuration is not execution authority."""
+    requested = os.environ.get("SIGMA_PROVIDER_REGISTRATION_ENABLED", "")
+    if requested in ("", "0"):
+        return
+    if requested != "1" or not _PROVIDER_RELEASE_READY:
+        raise RuntimeError("Registered provider release has not been approved.")
+    cfg = cloud_auth.config()
+    if (
+        not cfg.local
+        or cfg.error
+        or cfg.database is None
+        or not cfg.client_id
+        or not cfg.client_secret
+        or not cfg.admin_contact_email
+        or os.environ.get("SIGMA_MOCK_AUTH") == "1"
+        or os.environ.get("SIGMA_LOCAL_AUTO_ADMIN", "").lower() in ("1", "true", "yes")
+    ):
+        raise RuntimeError("Registered provider requires configured local Google sign-in.")
+
+    from sigma.provider_registration import ProviderRegistration
+    from sigma.provider_release_policy import OrdinaryExecutionBudgetPolicy
+    from sigma.setup_configuration import gemini_configuration_issues
+
+    issues = gemini_configuration_issues(
+        identity_client_id=cfg.client_id, auth_root=cfg.database.parent, local=cfg.local
+    )
+    if issues:
+        names = ", ".join(issue.variable for issue in issues)
+        raise RuntimeError(f"Registered local provider setup requires attention: {names}")
+
+    def registration_factory(directory: Path) -> ProviderRegistration:
+        return ProviderRegistration(directory, bounded_vertex_admission=True)
+
+    def funding_factory(
+        registration: ProviderRegistration,
+    ) -> "tuple[ProjectBudgetPolicy, WorkspaceBudgetPolicy]":
+        policy = OrdinaryExecutionBudgetPolicy(registration)
+        return policy, policy.workspace
+
+    _compose_provider_registration(
+        application,
+        local_ready=True,
+        factory=registration_factory,
+        policy_factory=funding_factory,
+    )
+
+
 app.include_router(cloud_auth.router)
-_compose_provider_registration(app)
+_compose_local_provider_registration(app)
