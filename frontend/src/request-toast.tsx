@@ -24,6 +24,13 @@ export function reportRequestFailure(message: string) {
   toastStore.add(actionableRequestMessage(message));
 }
 
+/** Route HTTP and SSE limits through the same message-keyed toast store. */
+export function reportProviderLimit(value: unknown): string | null {
+  const message = normalizedProviderLimitMessage(value);
+  if (message) reportRequestFailure(message);
+  return message;
+}
+
 export function reportScientificExhaustion(identity: string, message: string, onShown: () => void) {
   warningShown.set(identity, onShown);
   warningStore.add(message, identity);
@@ -85,8 +92,8 @@ export function installRequestErrorToasts() {
       // Read-only stale resources are reported by their owner, not globally.
       if (isApi && !response.ok && !expectedSignedOutCheck && !handledLocally && !handledReadError) {
         const body = await response.clone().json().catch(() => null);
-        const limit = normalizedProviderLimitMessage(body?.provider_limit ?? body?.detail?.provider_limit ?? body?.detail);
-        reportRequestFailure(limit ?? await responseError(response));
+        const limit = reportProviderLimit(body?.provider_limit ?? body?.detail?.provider_limit ?? body?.detail);
+        if (!limit) reportRequestFailure(await responseError(response));
       }
       return response;
     } catch (error) {

@@ -1,0 +1,282 @@
+"""Offline receipt recovery: cancellation/rejection never replaces live account."""
+
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+
+import httpx
+from fastapi import FastAPI
+from siwc_fixture import Fixture
+import test_provider_sponsored_route_1340 as sponsored_fixture
+
+from sigma import ai_store, chatgpt_auth, cloud_auth, cloud_workspaces, login_sessions
+from sigma import cloud_personal, personal_staged_auth
+from sigma.provider_inventory import opaque_connection_id
+from sigma.personal_staged_router import router
+from sigma.projects import ProjectError
+from sigma.provider_settings import ProviderSettings
+
+
+class PersonalStagedRecovery(unittest.TestCase):
+    def test_exact_receipt_only_publishes_prepared_grant(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "credentials.json"
+            store = ProviderSettings(Path(root) / "settings.sqlite3", explicit_only=True)
+            owner, generation = "owner", "generation"
+            initial = store.initialize(owner)
+            state = ai_store._blank_credentials()
+            old = {"subject": "old", "access_token": "old-synthetic"}
+            new = {"subject": "new", "access_token": "new-synthetic"}
+            state["accounts"]["old"] = old
+            state["active"] = "old"
+
+            def prepare(operation):
+                state["prepared_personal_selection"] = {
+                    "owner": owner,
+                    "generation": generation,
+                    "operation_id": operation,
+                    "binding": "binding",
+                    "store_identity": store.identity(),
+                    "connection_id": "new-connection",
+                    "account_id": "new",
+                    "account": new,
+                }
+                ai_store.write(path, state)
+
+            prepare(str(uuid4()))
+            personal_staged_auth.recover_selection(path, state, store)
+            self.assertEqual(state["active"], "old")
+            self.assertEqual(state["accounts"], {"old": old})
+            operation = str(uuid4())
+            prepare(operation)
+            rejected = store.mutate(
+                owner,
+                generation,
+                operation,
+                action="select",
+                expected_revision="stale",
+                connection_id="new-connection",
+                verified_connections={"new-connection": "chatgpt"},
+                staged_binding="binding",
+            )
+            self.assertEqual(rejected["status"], "rejected")
+            personal_staged_auth.recover_selection(path, state, store)
+            self.assertEqual(state["active"], "old")
+            operation = str(uuid4())
+            prepare(operation)
+            applied = store.mutate(
+                owner,
+                generation,
+                operation,
+                action="select",
+                expected_revision=initial.revision,
+                connection_id="new-connection",
+                verified_connections={"new-connection": "chatgpt"},
+                staged_binding="binding",
+            )
+            self.assertEqual(applied["status"], "applied")
+            personal_staged_auth.recover_selection(path, state, store)
+            self.assertEqual(state["active"], "new")
+            self.assertEqual(state["accounts"], {"old": old, "new": new})
+            self.assertNotIn("prepared_personal_selection", ai_store.read(path))
+
+
+class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
+    async def test_callback_cancel_and_receipt_commit(self):
+        fixture = sponsored_fixture.SponsoredRouteTests()
+        actual_principal = cloud_auth.current_principal
+        await fixture.asyncSetUp()
+        self.addCleanup(fixture.doCleanups)
+        cfg = cloud_auth.config()
+        assert cfg.database is not None
+        root = cfg.database.parent / "provider-registration"
+        root.mkdir(mode=0o700)
+        store = ProviderSettings(root / "provider-settings.sqlite3", explicit_only=True)
+        store._path.chmod(0o600)
+        initial = store.initialize(fixture.owner)
+        fixture.registration.store = store
+        workspace = cloud_workspaces.current()
+        assert workspace is not None
+        app = FastAPI()
+        from sigma.api import app as original_app
+
+        app.exception_handlers.update(original_app.exception_handlers)
+        app.include_router(router)
+        app.state.provider_registration_enabled = True
+        app.state.provider_registration = fixture.registration
+        app.middleware("http")(cloud_auth.middleware)
+        oauth = Fixture()
+
+        async def provider_http(method, url, data=None):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(oauth.handler)) as client:
+                response = await client.request(method, url, data=data)
+                return response.status_code, response.json()
+
+        async def complete(client):
+            start = await client.post("/api/ai/personal/stage/start", json={})
+            self.assertEqual(start.status_code, 200, start.text)
+            attempt_id = start.json()["attempt_id"]
+            attempt = chatgpt_auth._attempts[attempt_id]
+            with self.assertRaises(ProjectError):
+                chatgpt_auth.authorization_url(attempt_id)
+            with self.assertRaises(ProjectError):
+                chatgpt_auth.cancel(attempt_id)
+            opened = await client.get(start.json()["authorization_url"])
+            self.assertEqual(opened.status_code, 307, opened.text)
+            callback_url = urlsplit(oauth.authorize(opened.headers["location"]))
+            self.assertIn("code", parse_qs(callback_url.query))
+            reader = asyncio.StreamReader()
+            reader.feed_data(
+                (
+                    f"GET {callback_url.path}?{callback_url.query} HTTP/1.1\r\n"
+                    f"Host: {callback_url.netloc}\r\n\r\n"
+                ).encode("ascii")
+            )
+            reader.feed_eof()
+            writer = Mock()
+            writer.drain = AsyncMock()
+            await asyncio.create_task(chatgpt_auth.callback(attempt, reader, writer))
+            status = await client.post(
+                "/api/ai/personal/stage/status", json={"attempt_id": attempt_id}
+            )
+            self.assertEqual(status.status_code, 200, status.text)
+            self.assertEqual(status.json()["status"], "account_selection")
+            self.assertEqual(status.json()["pending_id"], attempt_id)
+            self.assertIsNotNone(attempt.timer)
+            self.assertFalse(attempt.timer.cancelled())
+            return attempt_id
+
+        server = Mock()
+        socket = Mock()
+        socket.getsockname.return_value = ("127.0.0.1", 12345)
+        server.sockets = [socket]
+        with (
+            patch.object(cloud_auth, "current_principal", actual_principal),
+            patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
+            patch.object(chatgpt_auth, "http", side_effect=provider_http),
+            patch.object(chatgpt_auth.asyncio, "start_server", new=AsyncMock(return_value=server)),
+            patch.dict(chatgpt_auth._attempts, {}, clear=True),
+            patch.dict(chatgpt_auth._urls, {}, clear=True),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://localhost:9999",
+                cookies={"sigma_session": fixture.raw},
+                headers={"Origin": "http://localhost:9999"},
+            ) as client:
+                token = cloud_auth._CURRENT_PRINCIPAL.set(fixture.principal)
+                try:
+                    async with ai_store.transaction() as state:
+                        state["active"] = "old"
+                        state["accounts"]["old"] = {
+                            "client_id": "old-client",
+                            "subject": "old",
+                            "access_token": "old-access",
+                            "refresh_token": "old-refresh",
+                        }
+                    credential_path = ai_store.directory() / "credentials.json"
+                    before = credential_path.read_bytes()
+                    pending = await complete(client)
+                    self.assertEqual(credential_path.read_bytes(), before)
+                    cancelled = await client.post(
+                        "/api/ai/personal/stage/cancel", json={"pending_id": pending}
+                    )
+                    self.assertEqual(cancelled.status_code, 200, cancelled.text)
+                    self.assertIsNone(chatgpt_auth._attempts[pending].staged_record)
+                    self.assertEqual(credential_path.read_bytes(), before)
+                    pending = await complete(client)
+                    other_session = uuid4().hex
+                    with cloud_auth._db(cfg) as db:
+                        login_sessions.issue(
+                            db,
+                            other_session,
+                            fixture.owner,
+                            fixture.email,
+                            cloud_auth._now(),
+                            persistent=True,
+                        )
+                    client.cookies.set("sigma_session", other_session)
+                    foreign = await client.post(
+                        "/api/ai/personal/stage/status", json={"attempt_id": pending}
+                    )
+                    self.assertGreaterEqual(foreign.status_code, 400)
+                    client.cookies.set("sigma_session", fixture.raw)
+                    self.assertEqual(credential_path.read_bytes(), before)
+                    attempt = chatgpt_auth._attempts[pending]
+                    attempt.expires = 0
+                    expired = await client.post(
+                        "/api/ai/personal/stage/status", json={"attempt_id": pending}
+                    )
+                    self.assertGreaterEqual(expired.status_code, 400)
+                    self.assertIsNone(attempt.staged_record)
+                    self.assertEqual(credential_path.read_bytes(), before)
+                    pending = await complete(client)
+                    selection = {
+                        "pending_id": pending,
+                        "operation_id": str(uuid4()),
+                        "expected_revision": "stale",
+                    }
+                    rejected = await client.post(
+                        "/api/ai/personal/stage/commit-selection", json=selection
+                    )
+                    self.assertEqual(rejected.status_code, 409, rejected.text)
+                    self.assertEqual(credential_path.read_bytes(), before)
+                    selection.update(operation_id=str(uuid4()), expected_revision=initial.revision)
+                    with patch.object(
+                        personal_staged_auth, "_live_policy", return_value=(True, True)
+                    ):
+                        denied = await client.post(
+                            "/api/ai/personal/stage/commit-selection", json=selection
+                        )
+                    self.assertGreaterEqual(denied.status_code, 400)
+                    self.assertEqual(credential_path.read_bytes(), before)
+                    self.assertEqual(store.initialize(fixture.owner).revision, initial.revision)
+                    selection["operation_id"] = str(uuid4())
+                    # Simulate interruption after the durable selection CAS but before
+                    # publication of the prepared credential. No new OAuth exchange.
+                    with patch.object(
+                        personal_staged_auth,
+                        "recover_selection",
+                        side_effect=ProjectError("Synthetic interruption after CAS."),
+                    ):
+                        interrupted = await client.post(
+                            "/api/ai/personal/stage/commit-selection", json=selection
+                        )
+                    self.assertGreaterEqual(interrupted.status_code, 400)
+                    prepared = ai_store.read(credential_path)
+                    self.assertEqual(prepared["active"], "old")
+                    self.assertIn("prepared_personal_selection", prepared)
+                    applied = store.operation_status(
+                        fixture.owner, fixture.browser.generation, selection["operation_id"]
+                    )
+                    self.assertEqual(applied["status"], "applied")
+                    # Actual direct local provider context must recover first,
+                    # then discover precisely the committed connection identity.
+                    context = await cloud_personal.auth_context(workspace.subject_hash)
+                    self.assertEqual(context["status"], "connected")
+                    self.assertEqual(
+                        opaque_connection_id(fixture.owner, "chatgpt", context["identity"]),
+                        applied["connection_id"],
+                    )
+                    committed = ai_store.read(credential_path)
+                    self.assertNotIn("prepared_personal_selection", committed)
+                    self.assertNotEqual(committed["active"], "old")
+                    self.assertIn("old", committed["accounts"])
+                    self.assertEqual(committed["accounts"]["old"]["access_token"], "old-access")
+                    replay = await client.post(
+                        "/api/ai/personal/stage/commit-selection", json=selection
+                    )
+                    self.assertEqual(replay.json(), applied)
+                    self.assertEqual(ai_store.read(credential_path), committed)
+                finally:
+                    cloud_auth._CURRENT_PRINCIPAL.reset(token)
+                    for attempt in chatgpt_auth._attempts.values():
+                        chatgpt_auth._cancel_attempt(attempt)
+
+
+if __name__ == "__main__":
+    unittest.main()
