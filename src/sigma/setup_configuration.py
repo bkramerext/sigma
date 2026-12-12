@@ -292,13 +292,6 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
                 local=local or not auth,
             )
         )
-        if not oidc_required:
-            issues.append(
-                ConfigurationIssue(
-                    "GOOGLE_OIDC_CLIENT_ID",
-                    "Gemini requires separate, verified SIGMA Google sign-in.",
-                )
-            )
     for name in (
         "SIGMA_CLOUD_USER_MAX_CONCURRENT",
         "SIGMA_CLOUD_GLOBAL_MAX_CONCURRENT",

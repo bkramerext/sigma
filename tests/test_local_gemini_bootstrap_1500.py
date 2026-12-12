@@ -13,6 +13,7 @@ from uuid import uuid4
 import httpx
 import httpx2
 import test_gemini_connection as google_fixture
+from fastapi import FastAPI
 
 from sigma import api, chat, cloud_auth, cloud_research, cloud_workspaces, login_sessions
 from sigma import gemini_connection as gemini
@@ -145,6 +146,11 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
                 login_sessions.issue(db, raw, owner, email, cloud_auth._now(), persistent=True)
             # This file runs in a fresh test process; exercise the actual app.
             self.assertFalse(api._PROVIDER_RELEASE_READY)
+            # Old disabled value must not suppress the ordinary configured connector.
+            with patch.dict(os.environ, {"SIGMA_PROVIDER_REGISTRATION_ENABLED": "0"}):
+                migrated = FastAPI()
+                api._compose_local_provider_registration(migrated)
+                self.assertTrue(migrated.state.local_provider_connector)
             api._compose_local_provider_registration(api.app)
             self.assertTrue(api.app.state.local_provider_connector)
             registration = api.app.state.provider_registration
