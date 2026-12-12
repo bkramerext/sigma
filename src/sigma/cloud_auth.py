@@ -2202,6 +2202,16 @@ def status(request: Request, response: Response):
         "authenticated": principal is not None,
         "user": principal.public() if principal else None,
         "provider_session_generation": provider_epoch,
+        **(
+            {"provider_ui_version": 2}
+            if cfg.local
+            and not cfg.error
+            and getattr(request.app.state, "provider_ui_version", None) == 2
+            and getattr(request.app.state, "provider_registration_enabled", False) is True
+            and callable(getattr(request.app.state, "registered_execution_budget_policy", None))
+            and callable(getattr(request.app.state, "registered_workspace_budget_policy", None))
+            else {}
+        ),
         "account": account,
         "admin_contact_email": cfg.admin_contact_email if cfg.enabled and not cfg.error else None,
         "target": "local" if cfg.local else "hosted" if cfg.enabled else "local",
