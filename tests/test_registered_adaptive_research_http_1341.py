@@ -4,9 +4,15 @@ import asyncio
 import hashlib
 import json
 import os
+import subprocess
+import sys
+import time
 import unittest
 from dataclasses import replace
 from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -22,6 +28,9 @@ from sigma import (
     cloud_auth,
     cloud_research,
     cloud_workspaces,
+    gemini_connection,
+    login_sessions,
+    openai_connection,
     projects,
     research_role_ingress,
     research_sessions,
@@ -31,7 +40,7 @@ from sigma.context_optimization.wire_context import decode_context
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex, dispatch_vertex_raw
 from sigma.provider_inventory import opaque_connection_id
-from sigma.provider_registration import ExecutionBudget
+from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.research_admitted_evidence import settled_evidence
 
 
@@ -45,7 +54,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
     async def test_adaptive_postclaim_stop_retains_unknown_liability(self):
         await self._exercise_adaptive_recovery("cancel")
 
-    async def _exercise_adaptive_recovery(self, scenario):
+    async def _exercise_adaptive_recovery(self, scenario, *, process_ready_path: Path | None = None):
         fixture = make_gemini_fixture()
         await fixture.asyncSetUp()
         self.addCleanup(fixture.doCleanups)
@@ -119,7 +128,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     await proceed.wait()
                 if (
                     identity.strategy_id == first.id
-                    and identity.cycle == 3
+                    and identity.cycle == (2 if scenario == "process_clean" else 3)
                     and identity.role == "investigator"
                     and not resumed
                 ):
@@ -332,7 +341,10 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                 self.assertNotIn("previous_response_id", request.content.decode())
                 value = record(binding, request)
-                if scenario == "cancel" and routes[binding.attempt_id].role == "skeptic":
+                if (
+                    scenario in ("cancel", "process_unknown")
+                    and routes[binding.attempt_id].role == "skeptic"
+                ):
                     claimed.set()
                     await asyncio.Event().wait()
                     raise AssertionError("Cancelled transport completed")
@@ -441,6 +453,49 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     await select(client, vertex, "gemini-3.5-flash")
                     proceed.set()
                     control = f"{url}/{run_id}/control"
+                    if process_ready_path is not None:
+                        gate = claimed if scenario == "process_unknown" else restart
+                        await asyncio.wait_for(gate.wait(), timeout=30)
+                        principal = cloud_auth.resolve_session(fixture.raw)
+                        assert principal is not None
+                        token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+                        try:
+                            saved = rs._read(path, run_id)
+                            self.assertEqual(saved["status"], "running")
+                            if scenario == "process_clean":
+                                self.assertEqual(len(saved["artifacts"]), 1)
+                                self.assertTrue(
+                                    all(row["status"] == "completed" for row in saved["steps"])
+                                )
+                            else:
+                                self.assertTrue(
+                                    any(row["status"] == "running" for row in saved["steps"])
+                                )
+                        finally:
+                            cloud_auth._CURRENT_PRINCIPAL.reset(token)
+                        # All credentials and environment values here are the
+                        # isolated synthetic fixture's, not host credentials.
+                        info = {
+                            "env": dict(os.environ),
+                            "workspace_id": workspace.workspace_id,
+                            "subject_hash": workspace.subject_hash,
+                            "root": str(workspace.path),
+                            "owner": fixture.owner,
+                            "email": fixture.email,
+                            "raw": fixture.raw,
+                            "path": path,
+                            "run_id": run_id,
+                            "epoch": cloud_research._PROCESS_EPOCH,
+                            "sponsored": sponsored,
+                            "vertex": vertex,
+                        }
+                        staging = process_ready_path.with_suffix(".tmp")
+                        staging.write_text(json.dumps(info))
+                        os.replace(staging, process_ready_path)
+                        # Parent sends SIGKILL: no graceful shutdown, task
+                        # cancellation, receipt handling or fixture cleanup.
+                        await asyncio.Event().wait()
+                        raise AssertionError("Crash worker unexpectedly released")
                     if scenario != "reopen":
                         if scenario == "cancel":
                             await asyncio.wait_for(claimed.wait(), timeout=15)
@@ -637,4 +692,14 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 4 and sys.argv[1] == "--orphan-worker":
+        worker = RegisteredAdaptiveResearchHTTP(
+            "test_registered_adaptive_peer_reopening_switch_and_resume"
+        )
+        asyncio.run(
+            worker._exercise_adaptive_recovery(
+                sys.argv[2], process_ready_path=Path(sys.argv[3])
+            )
+        )
+    else:
+        unittest.main()
