@@ -488,13 +488,13 @@ class FundedResearchJobs:
 
 def recover_registered_orphan_job(
     browser: BrowserAuthority, path: str, record: dict[str, Any]
-) -> tuple[str, bool] | None:
+) -> bool | None:
     """Retire an old epoch under the caller's manager, idle worker and project locks.
 
     No new funding authority is created. A previous ledger-only maintenance
     pass may already have interrupted the job; repeat settlement idempotently.
-    Return the old epoch's last durable timestamp and whether any unresolved
-    non-curation attempt prevents continuation.
+    Return whether unresolved non-curation work prevents continuation, or
+    None when no old registered job can be recovered.
     """
     identity = FundedResearchJobs._identity_for(browser, path, record)
     run_id, project_id, _, locator = identity
@@ -551,7 +551,8 @@ def recover_registered_orphan_job(
             from sigma.provider_research_auxiliary import close_research_auxiliary_for_job
 
             close_research_auxiliary_for_job(
-                db, run_id, browser.owner, workspace.workspace_id, project_id, locator
+                db, run_id, browser.owner, workspace.workspace_id, project_id, locator,
+                expected_epoch=job["process_epoch"],
             )
             # A closed curation attempt can use the existing explicit fallback;
             # every other unknown physical call is a replay blocker, even if the
@@ -570,7 +571,10 @@ def recover_registered_orphan_job(
                     (run_id, workspace.workspace_id),
                 )
             }
-            if curation & unknown:
+            if curation & unknown and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='admitted_research_auxiliary_intents_v1'"
+            ).fetchone():
                 proven_curation = {
                     row["attempt_id"]
                     for row in db.execute(
@@ -579,10 +583,7 @@ def recover_registered_orphan_job(
                         "AND locator=? AND purpose='obligation_curation' AND closed=1",
                         (run_id, browser.owner, workspace.workspace_id, project_id, locator),
                     )
-                } if db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' "
-                    "AND name='admitted_research_auxiliary_intents_v1'"
-                ).fetchone() else set()
+                }
                 unknown -= curation & proven_curation
             if job["status"] != "interrupted":
                 db.execute(
@@ -590,7 +591,7 @@ def recover_registered_orphan_job(
                     "WHERE session_id=? AND workspace_id=? AND process_epoch=?",
                     (stamp, run_id, workspace.workspace_id, job["process_epoch"]),
                 )
-            return str(job["updated_at"]), bool(unknown)
+            return bool(unknown)
 
 
 def _has_auxiliary_headroom(
