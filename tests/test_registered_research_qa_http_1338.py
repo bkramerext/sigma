@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import httpx
 import httpx2
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from test_registered_gemini_paper_http_1341 import make_gemini_fixture
 
 from sigma import (
@@ -48,7 +48,7 @@ class RegisteredQAHTTP(unittest.IsolatedAsyncioTestCase):
         app = FastAPI()
         app.exception_handlers.update(api.app.exception_handlers)
         app.router.routes.extend(api.app.router.routes)
-        app.include_router(registration.router())
+        app.include_router(registration.router(), dependencies=[Depends(api.cloud_workspace_scope)])
         app.state.provider_registration = registration
         app.state.provider_registration_enabled = True
         app.middleware("http")(cloud_auth.middleware)
