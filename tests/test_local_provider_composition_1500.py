@@ -1,5 +1,6 @@
 """Local composition prerequisites, exercised without provider I/O."""
 
+import logging
 import os
 import stat
 import tempfile
@@ -7,13 +8,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 from fastapi import FastAPI
 
 from sigma import api, cloud_auth
 from sigma.provider_registration import ProviderRegistration
+from sigma.server import _BuildAccessFormatter
 
 
-class LocalProviderCompositionTests(unittest.TestCase):
+class LocalProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -53,6 +56,21 @@ class LocalProviderCompositionTests(unittest.TestCase):
             any(getattr(route, "path", None) == "/api/ai/providers" for route in application.routes)
         )
 
+    async def test_actual_application_signed_out_status_does_not_grant_execution(self):
+        origin = "http://127.0.0.1:5173"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api.app),
+            base_url=origin,
+            headers={"Origin": origin},
+        ) as client:
+            status = await client.get("/api/cloud-auth/status")
+            self.assertEqual(status.status_code, 200, status.text)
+            self.assertFalse(status.json()["authenticated"])
+            inventory = await client.get("/api/ai/providers")
+            self.assertEqual(inventory.status_code, 401)
+            turn = await client.post("/api/chat/turn", json={})
+            self.assertEqual(turn.status_code, 401)
+
     def test_real_private_store_initializes_and_reopens(self):
         cfg = cloud_auth.config()
         self.assertIsNone(cfg.error)
@@ -83,6 +101,28 @@ class LocalProviderCompositionTests(unittest.TestCase):
         with patch.dict(os.environ, {"SIGMA_CLOUD_AUTH_ENABLED": "0"}):
             with self.assertRaises(RuntimeError):
                 api._prepare_provider_registration()
+
+
+class CallbackAccessLogTests(unittest.TestCase):
+    def test_callback_query_redacted_even_before_handler(self):
+        formatter = _BuildAccessFormatter(logging.Formatter("%(message)s"), "abcdef0")
+        for path in ("/api/ai/auth/callback/gemini", "/api/cloud-auth/callback"):
+            for status in (200, 400, 401, 403, 503):
+                target = path + "?code=code-sentinel&state=state-sentinel&error=error-sentinel"
+                record = logging.LogRecord(
+                    "uvicorn.access",
+                    logging.INFO,
+                    __file__,
+                    1,
+                    '%s - "%s %s HTTP/%s" %d',
+                    ("127.0.0.1:1234", "GET", target, "1.1", status),
+                    None,
+                )
+                output = formatter.format(record)
+                self.assertIn(path, output)
+                self.assertIn("abcdef0", output)
+                self.assertNotIn("sentinel", output)
+                self.assertIn(str(status), output)
 
 
 if __name__ == "__main__":

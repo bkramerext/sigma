@@ -105,6 +105,10 @@ if TYPE_CHECKING:
     from sigma.provider_lifecycle import BrowserAuthority
     from sigma.provider_registration import ExecutionBudget, ProviderRegistration
     from sigma.provider_router import SelectedProvider
+    from sigma.provider_workspace_operations import WorkspaceOperation
+
+    ProjectBudgetPolicy = Callable[[BrowserAuthority, str, str, str, str], Awaitable[ExecutionBudget]]
+    WorkspaceBudgetPolicy = Callable[[BrowserAuthority, WorkspaceOperation], Awaitable[ExecutionBudget]]
 
 
 async def cloud_workspace_scope(request: HTTPConnection) -> AsyncIterator[None]:
@@ -174,7 +178,9 @@ async def cloud_workspace_scope(request: HTTPConnection) -> AsyncIterator[None]:
 _PROVIDER_RELEASE_READY = False
 
 
-def _prepare_provider_registration() -> "ProviderRegistration":
+def _prepare_provider_registration(
+    factory: "Callable[[Path], ProviderRegistration] | None" = None,
+) -> "ProviderRegistration":
     """Construct shared settings/cache only from the server's private auth root."""
     from sigma.provider_registration import ProviderRegistration
 
@@ -204,7 +210,10 @@ def _prepare_provider_registration() -> "ProviderRegistration":
             raise RuntimeError("Provider registration database is not private.")
     finally:
         os.close(fd)
-    return ProviderRegistration(directory)
+    registration = (factory or ProviderRegistration)(directory)
+    if not isinstance(registration, ProviderRegistration):
+        raise RuntimeError("Invalid server provider registration factory.")
+    return registration
 
 
 def _provider_execution_context(
@@ -298,8 +307,19 @@ def _require_provider_execution_context(request: Request) -> None:
         raise HTTPException(503, "Registered provider execution is unavailable.")
 
 
-def _compose_provider_registration(application: FastAPI) -> None:
-    """Default-inactive composition; selection exposure and execution stay coupled."""
+def _compose_provider_registration(
+    application: FastAPI,
+    *,
+    local_ready: bool = False,
+    factory: "Callable[[Path], ProviderRegistration] | None" = None,
+    execution_budget_policy: "ProjectBudgetPolicy | None" = None,
+    workspace_budget_policy: "WorkspaceBudgetPolicy | None" = None,
+) -> None:
+    """Mount only a reviewed, explicitly configured, funded local composition.
+
+    The launcher must supply the reviewed setup and budget contracts. Neither
+    an environment flag nor a browser request can install those policies.
+    """
     requested = os.environ.get("SIGMA_PROVIDER_REGISTRATION_ENABLED", "")
     if requested in ("", "0"):
         return
@@ -310,10 +330,17 @@ def _compose_provider_registration(application: FastAPI) -> None:
         or getattr(application.state, "provider_registration", None) is not None
     ):
         raise RuntimeError("Provider registration is already composed.")
-    registration = _prepare_provider_registration()
+    cfg = cloud_auth.config()
+    if not cfg.local or cfg.error or not local_ready:
+        raise RuntimeError("Registered local provider setup is not ready.")
+    if not all(callable(item) for item in (factory, execution_budget_policy, workspace_budget_policy)):
+        raise RuntimeError("Registered provider funding composition is unavailable.")
+    registration = _prepare_provider_registration(factory)
     application.include_router(
         registration.router(), dependencies=[Depends(_require_provider_execution_context)]
     )
+    application.state.registered_execution_budget_policy = execution_budget_policy
+    application.state.registered_workspace_budget_policy = workspace_budget_policy
     application.state.provider_registration = registration
     application.state.provider_registration_enabled = True
 

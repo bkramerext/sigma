@@ -1,0 +1,35 @@
+name: Local provider composition offline acceptance
+
+on:
+  pull_request:
+    paths:
+      - 'src/sigma/api.py'
+      - 'src/sigma/server.py'
+      - 'src/sigma/provider_registration.py'
+      - 'src/sigma/cloud_auth.py'
+      - 'src/sigma/gemini_router.py'
+      - 'src/sigma/gemini_connection.py'
+      - 'tests/test_local_provider_composition_1500.py'
+      - '.github/workflows/local-provider-composition.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  local-composition:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install pinned dependencies
+        run: SIGMA_SETUP_SKIP_NPM=1 ./sigma setup
+      - name: Verify actual local composition boundary offline
+        run: |
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i \
+            PATH="$PATH" PYTHONPATH="$PWD/src" "$PWD/.venv/bin/python" tests/test_local_provider_composition_1500.py
