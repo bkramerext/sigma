@@ -5837,7 +5837,10 @@ def _compose_local_provider_registration(application: FastAPI) -> None:
         raise RuntimeError(f"Registered local provider setup requires attention: {names}")
 
     def registration_factory(directory: Path) -> ProviderRegistration:
-        return ProviderRegistration(directory, bounded_vertex_admission=True)
+        registration = ProviderRegistration(directory, bounded_vertex_admission=True)
+        if not registration.store.explicit_only:
+            raise RuntimeError("Explicit provider selection is not available.")
+        return registration
 
     def funding_factory(
         registration: ProviderRegistration,
