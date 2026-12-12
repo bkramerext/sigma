@@ -44,6 +44,7 @@ class LocalProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
     def test_default_composition_preserves_unconfigured_local_application(self):
         application = FastAPI()
         api._compose_provider_registration(application)
+        api._compose_local_provider_registration(application)
         self.assertFalse(getattr(application.state, "provider_registration_enabled", False))
         self.assertIsNone(getattr(application.state, "provider_registration", None))
         self.assertFalse(

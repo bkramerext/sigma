@@ -121,6 +121,18 @@ def gemini_configuration_issues(
     return tuple(issues)
 
 
+def gemini_configured() -> bool:
+    return any(
+        _value(name)
+        for name in (
+            "GOOGLE_GEMINI_OAUTH_CLIENT_ID",
+            "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET",
+            "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET_FILE",
+            "SIGMA_GEMINI_VAULT_KEY_FILE",
+        )
+    )
+
+
 def configuration_issues() -> tuple[ConfigurationIssue, ...]:
     """Evaluate effective process configuration after loading checkout dotenv."""
     issues: list[ConfigurationIssue] = []
@@ -194,16 +206,6 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
                     name, "Use an owned absolute directory; project root must already exist."
                 )
             )
-    registration = _value("SIGMA_PROVIDER_REGISTRATION_ENABLED")
-    if registration not in {"", "0", "1"}:
-        issues.append(ConfigurationIssue("SIGMA_PROVIDER_REGISTRATION_ENABLED", "Use 0 or 1."))
-    if registration == "1" and (not auth or not local or _enabled("SIGMA_MOCK_AUTH")):
-        issues.append(
-            ConfigurationIssue(
-                "SIGMA_PROVIDER_REGISTRATION_ENABLED",
-                "Local registration requires real local SIGMA Google sign-in, not mock or hosted mode.",
-            )
-        )
     if auth:
         origin = _value("SIGMA_CLOUD_PUBLIC_ORIGIN")
         try:
@@ -261,7 +263,7 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
             "GOOGLE_OIDC_CLIENT_SECRET_FILE",
         )
     )
-    oidc_required = (auth and not local) or oidc_configured or registration == "1"
+    oidc_required = (auth and not local) or oidc_configured or gemini_configured()
     if oidc_required and not _GOOGLE_CLIENT.fullmatch(_value("GOOGLE_OIDC_CLIENT_ID")):
         issues.append(
             ConfigurationIssue(
@@ -273,7 +275,7 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
     if secret is not None:
         issues.append(secret)
     contact = _value("SIGMA_CLOUD_ADMIN_CONTACT_EMAIL")
-    if ((auth and not local) or oidc_configured or contact or registration == "1") and (
+    if ((auth and not local) or oidc_configured or contact or gemini_configured()) and (
         not re.fullmatch(r"[^\s@]+@[^\s@]+", contact)
     ):
         issues.append(
@@ -282,16 +284,7 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
                 "Set the designated administrator's email address.",
             )
         )
-    gemini_configured = any(
-        _value(name)
-        for name in (
-            "GOOGLE_GEMINI_OAUTH_CLIENT_ID",
-            "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET",
-            "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET_FILE",
-            "SIGMA_GEMINI_VAULT_KEY_FILE",
-        )
-    )
-    if gemini_configured or registration == "1":
+    if gemini_configured():
         issues.extend(
             gemini_configuration_issues(
                 identity_client_id=_value("GOOGLE_OIDC_CLIENT_ID"),
@@ -299,13 +292,6 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
                 local=local or not auth,
             )
         )
-        if not oidc_required:
-            issues.append(
-                ConfigurationIssue(
-                    "GOOGLE_OIDC_CLIENT_ID",
-                    "Gemini requires separate, verified SIGMA Google sign-in.",
-                )
-            )
     for name in (
         "SIGMA_CLOUD_USER_MAX_CONCURRENT",
         "SIGMA_CLOUD_GLOBAL_MAX_CONCURRENT",
@@ -413,5 +399,15 @@ def validate_setup(root: Path = ROOT) -> bool:
             print(f"  {issue.variable}: {issue.remedy}")
         print("Set these in the launching environment or checkout .env, then retry ./sigma setup.")
         return False
+    if (
+        _enabled("SIGMA_CLOUD_AUTH_ENABLED")
+        and _enabled("SIGMA_CLOUD_AUTH_LOCAL")
+        and _value("GOOGLE_OIDC_CLIENT_ID")
+        and not gemini_configured()
+    ):
+        print(
+            "SIGMA setup: the new provider connector requires administrator Gemini OAuth "
+            "configuration; see docs/GEMINI_OAUTH.md. Existing connections remain available."
+        )
     print("SIGMA setup: local configuration checks passed; provider access has not been tested.")
     return True

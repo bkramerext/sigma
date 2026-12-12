@@ -13,6 +13,7 @@ from uuid import uuid4
 import httpx
 import httpx2
 import test_gemini_connection as google_fixture
+from fastapi import FastAPI
 
 from sigma import api, chat, cloud_auth, cloud_research, cloud_workspaces, login_sessions
 from sigma import gemini_connection as gemini
@@ -59,7 +60,6 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
             "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL": "admin@example.invalid",
             "SIGMA_LOCAL_AUTO_ADMIN": "0",
             "SIGMA_MOCK_AUTH": "0",
-            "SIGMA_PROVIDER_REGISTRATION_ENABLED": "1",
             "GOOGLE_OIDC_CLIENT_ID": "111-login.apps.googleusercontent.com",
             "GOOGLE_OIDC_CLIENT_SECRET": "fixture-login-secret",
             "GOOGLE_GEMINI_OAUTH_CLIENT_ID": fixture.config.client_id,
@@ -128,7 +128,7 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
 
             return await dispatch_vertex(binding, **kwargs, transport=httpx2.MockTransport(handler))
 
-        # Exercise the ordinary local opt-in without overriding the general
+        # Exercise ordinary local startup without an activation setting or the general
         # release gate. Only synthetic upstream transports are substituted.
         with (
             patch.dict(os.environ, environment, clear=True),
@@ -146,6 +146,11 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
                 login_sessions.issue(db, raw, owner, email, cloud_auth._now(), persistent=True)
             # This file runs in a fresh test process; exercise the actual app.
             self.assertFalse(api._PROVIDER_RELEASE_READY)
+            # Old disabled value must not suppress the ordinary configured connector.
+            with patch.dict(os.environ, {"SIGMA_PROVIDER_REGISTRATION_ENABLED": "0"}):
+                migrated = FastAPI()
+                api._compose_local_provider_registration(migrated)
+                self.assertTrue(migrated.state.local_provider_connector)
             api._compose_local_provider_registration(api.app)
             self.assertTrue(api.app.state.local_provider_connector)
             registration = api.app.state.provider_registration

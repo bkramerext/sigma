@@ -1,6 +1,6 @@
 # Local Gemini composition and smoke acceptance (#1500)
 
-**Status:** local connector opt-in candidate, pending exact CI and review.
+**Status:** automatic local connector candidate, pending exact CI and review.
 General release remains closed. Operator authorization is required for live
 OAuth, paid inference, IAM/billing changes or hosted publication. No live
 smoke is certified.
@@ -32,16 +32,18 @@ smoke is certified.
   an OAuth success alone do not authorize generation. Missing policy or
   unsupported model/effort is a stop condition.
 
-## Local connector opt-in
+## Ordinary local connector
 
 The candidate uses the existing `sigma.server:create_app` launch path, local
 Google identity, the separate Gemini OAuth client and private vault key,
 and the server's ordinary funding policy bound to the same registration
 object used by the routes. General source release readiness remains false.
-After exact candidate CI and review, set `SIGMA_PROVIDER_REGISTRATION_ENABLED=1`
-for the local connector only. The ordinary launcher must validate the real
-identity and configuration, mount both trusted budgets and explicit registration,
-and reject hosted/mock/auto-admin/browser-lab/simulated-sponsor launches.
+The normal configured local launcher validates real identity and administrator
+Gemini configuration and mounts both trusted budgets and explicit registration.
+Hosted/mock/auto-admin/browser-lab/simulated-sponsor launches retain their
+existing experience. The former activation variable is ignored for ordinary
+local startup, including old values of 0 or 1; remove it from old configuration
+at your convenience. No user activation step is required.
 
 Use the existing local `.env` or shell configuration:
 
@@ -61,9 +63,11 @@ open the connector; do not authorize a live grant or dispatch until the
 operator checkpoint permits it. The supported registered execution routes
 retain their entitlement, budget and payer checks; Personal subscription,
 sponsored plan and hosted worker execution remain unavailable in this mode.
-There is no fallback to an API key. To return to the original legacy UI and
-execution, stop and restart with `SIGMA_PROVIDER_REGISTRATION_ENABLED=0`;
-no saved credentials or project data should be deleted.
+There is no fallback to an API key. Existing installations lacking all Gemini
+administrator configuration keep the legacy experience; setup explains the
+missing administrator prerequisites. Partial configuration fails validation.
+Rollback uses the previous known-good application revision, not a user activation
+switch; no saved credentials or project data should be deleted.
 The setup accessor reports prerequisite names, not secret values or proof
 of Google entitlement. Use the approved local setup instructions to obtain
 and configure these inputs; do not copy credentials from another user.
