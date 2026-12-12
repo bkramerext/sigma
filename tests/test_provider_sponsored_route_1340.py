@@ -32,6 +32,7 @@ from sigma import (
     research_role_ingress,
     research_role_scheduler,
     research_sessions,
+    strategy_inference_ingress,
 )
 from sigma.context_optimization import OptimizationConfig
 from sigma.inference_adapter import (
@@ -254,7 +255,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
 
         with (
-            patch.object(proposals, "dispatch_openai", side_effect=adapter),
+            patch.object(strategy_inference_ingress, "dispatch_proposal_openai", side_effect=adapter),
             patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
         ):
             action, reservation = proposals.begin_admitted_inference(
