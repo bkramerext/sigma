@@ -10,7 +10,10 @@ from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager, nullcontext
 from typing import Any, cast
 
+import httpx
+import httpx2
 from fastapi import HTTPException, Request
+from pydantic_ai.exceptions import ModelHTTPError, ModelTimeoutError
 
 from sigma import chat
 from sigma.projects import ProjectError
@@ -135,16 +138,27 @@ async def execute(
         return reserved
     try:
         route = await registration.workspace_route(browser, reserved, budget)
-        result = await chat.respond_workspace(
-            route,
-            operation.operation_id,
-            speaker=speaker,
-            messages=messages,
-            research_objective=research_objective,
-            repeated_text=repeated_text,
-            supervisor_latched=supervisor_latched,
-            instructions_override=instructions_override,
-        )
+        try:
+            result = await chat.respond_workspace(
+                route,
+                operation.operation_id,
+                speaker=speaker,
+                messages=messages,
+                research_objective=research_objective,
+                repeated_text=repeated_text,
+                supervisor_latched=supervisor_latched,
+                instructions_override=instructions_override,
+            )
+        except (
+            ModelHTTPError,
+            ModelTimeoutError,
+            httpx.TransportError,
+            httpx2.TransportError,
+            TimeoutError,
+        ):
+            # The native adapter settles in its finally block. Never expose
+            # provider exception bodies, retry, or switch funding here.
+            raise ProjectError("Workspace provider response did not complete.") from None
         if before_publish is not None:
             await before_publish()
         return complete_workspace(

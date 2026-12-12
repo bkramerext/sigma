@@ -181,18 +181,17 @@ def replay_workspace(
 ) -> dict[str, Any] | None:
     if verified_workspace(browser).workspace_id != operation.workspace_id:
         raise ProjectError("Workspace operation authority changed.")
-    with role_fence(browser):
-        with cloud_research._transaction() as db:
-            _schema(db)
-            previous = db.execute(
-                "SELECT * FROM admitted_workspace_operations_v1 WHERE workspace_id=? AND operation_id=?",
-                (operation.workspace_id, operation.operation_id),
-            ).fetchone()
-            if previous is None:
-                return None
-            return _replay(
-                db, previous, _marker(operation, browser, selected), operation, browser.owner
-            )
+    with role_fence(browser), cloud_research._transaction() as db:
+        _schema(db)
+        previous = db.execute(
+            "SELECT * FROM admitted_workspace_operations_v1 WHERE workspace_id=? AND operation_id=?",
+            (operation.workspace_id, operation.operation_id),
+        ).fetchone()
+        if previous is None:
+            return None
+        return _replay(
+            db, previous, _marker(operation, browser, selected), operation, browser.owner
+        )
 
 
 def _cap(budget):
@@ -540,26 +539,25 @@ def complete_workspace(
         or browser.owner != job.owner
     ):
         raise ProjectError("Workspace operation owner changed.")
-    with job.resource_fence(), role_fence(browser):
-        with cloud_research._transaction() as db:
-            saved = _pending(db, job)
-            _settlement(db, saved, job.operation, job.owner, observation)
-            result = publish()
-            encoded = _encode(result)
-            if len(encoded.encode()) > MAX_RESULT_BYTES:
-                raise ProjectError("Workspace result exceeds its storage bound.")
-            updated = db.execute(
-                "UPDATE admitted_workspace_operations_v1 SET result=?,result_sha=? "
-                "WHERE workspace_id=? AND operation_id=? AND result IS NULL",
-                (
-                    encoded,
-                    semantic_digest(result),
-                    job.operation.workspace_id,
-                    job.operation.operation_id,
-                ),
-            )
-            if updated.rowcount != 1:
-                raise ProjectError("Workspace operation publication changed.")
+    with job.resource_fence(), role_fence(browser), cloud_research._transaction() as db:
+        saved = _pending(db, job)
+        _settlement(db, saved, job.operation, job.owner, observation)
+        result = publish()
+        encoded = _encode(result)
+        if len(encoded.encode()) > MAX_RESULT_BYTES:
+            raise ProjectError("Workspace result exceeds its storage bound.")
+        updated = db.execute(
+            "UPDATE admitted_workspace_operations_v1 SET result=?,result_sha=? "
+            "WHERE workspace_id=? AND operation_id=? AND result IS NULL",
+            (
+                encoded,
+                semantic_digest(result),
+                job.operation.workspace_id,
+                job.operation.operation_id,
+            ),
+        )
+        if updated.rowcount != 1:
+            raise ProjectError("Workspace operation publication changed.")
     return result
 
 

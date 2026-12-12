@@ -85,7 +85,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
             budget = ExecutionBudget(
                 1,
                 2_000_000,
-                Decimal("10.0000001"),
+                Decimal("10.0000000001"),
                 "all_provider",
                 Limits(30, 500000, 1000000, 4000),
             )
@@ -481,7 +481,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                             self.assertGreater(row["charged_units"], 0)
                             joined = db.execute(
                                 "SELECT j.job_kind,j.project_id,j.workspace_id,a.call_limit,"
-                                "a.result,a.result_sha,c.status,c.amount_usd "
+                                "a.result,a.result_sha,c.status,c.amount_usd,a.cost_limit_units "
                                 "FROM admitted_workspace_operations_v1 a "
                                 "JOIN jobs j ON j.session_id=a.job_id "
                                 "JOIN calls c ON c.session_id=a.job_id "
@@ -491,6 +491,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(
                                 tuple(joined)[:4], ("workspace", scope, workspace.workspace_id, 1)
                             )
+                            self.assertEqual(joined["cost_limit_units"], 10_000_000_000)
                             self.assertIsNotNone(joined["result"])
                             self.assertTrue(joined["result_sha"])
                             self.assertEqual(joined["status"], "usage_estimated")
@@ -627,8 +628,13 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         "available": True,
                         "models": [{"id": "gpt-6.1-sol", "efforts": ["high"]}],
                     }
+                    with patch.object(api, "_PROVIDER_RELEASE_READY", False):
+                        denied = await client.get("/api/chat/config")
+                        self.assertEqual(denied.status_code, 503)
                     with (
                         patch.object(api, "_PROVIDER_RELEASE_READY", False),
+                        patch.object(application.state, "provider_registration", None),
+                        patch.object(application.state, "provider_registration_enabled", False),
                         patch.object(chat, "configuration", return_value=legacy_config),
                         patch.object(
                             chat, "respond", return_value="Legacy fixture reply"
