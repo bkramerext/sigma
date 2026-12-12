@@ -31,6 +31,7 @@ from sigma import (
     research_role_ingress,
     research_sessions,
 )
+from sigma.cloud_auth import current_principal as real_current_principal
 from sigma.context_optimization import OptimizationConfig, wire_context
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex, dispatch_vertex_raw
@@ -269,7 +270,7 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
 
         task = None
         with (
-            patch.object(cloud_auth, "current_principal", fixture.real_principal),
+            patch.object(cloud_auth, "current_principal", real_current_principal),
             patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
             patch.object(api, "_PROVIDER_RELEASE_READY", True),
             patch.object(registration, "research_resolver", side_effect=resolver),
@@ -681,7 +682,7 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         original_ledger = ledger_snapshot()
                         original_verified = provider_router._verified
 
-                        def verified(request: Request):
+                        def verify_recipient_request(request: Request):
                             # Diagnose the actual session fence without exposing cookie material
                             # or replacing authentication with an asserted identity.
                             raw = cloud_auth._raw_session(request, cloud_auth.config())
@@ -695,6 +696,15 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                     "generation": bool(
                                         cloud_auth.verified_provider_session_generation(raw)
                                     ),
+                                    "request_principal": (
+                                        request.state.cloud_principal.subject == recipient_subject
+                                    ),
+                                    "context_principal": (
+                                        cloud_auth._CURRENT_PRINCIPAL.get() == recipient_principal
+                                    ),
+                                    "real_accessor": (
+                                        cloud_auth.current_principal is real_current_principal
+                                    ),
                                     "current": current == recipient_principal,
                                     "role": (
                                         cloud_auth.account_role(resolved) == "member"
@@ -705,7 +715,15 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 },
                                 dict.fromkeys(
                                     (
-                                        "cookie", "resolved", "generation", "current", "role", "workspace"
+                                        "cookie",
+                                        "resolved",
+                                        "generation",
+                                        "request_principal",
+                                        "context_principal",
+                                        "real_accessor",
+                                        "current",
+                                        "role",
+                                        "workspace",
                                     ),
                                     True,
                                 ),
@@ -722,10 +740,14 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 cloud_workspaces,
                                 "workspace_for_subject",
                                 side_effect=lambda subject: (
-                                    recipient_workspace if subject == recipient_subject else workspace
+                                    recipient_workspace
+                                    if subject == recipient_subject
+                                    else workspace
                                 ),
                             ),
-                            patch.object(provider_router, "_verified", side_effect=verified),
+                            patch.object(
+                                provider_router, "_verified", side_effect=verify_recipient_request
+                            ),
                         ):
                             async with httpx.AsyncClient(
                                 transport=httpx.ASGITransport(app=application),

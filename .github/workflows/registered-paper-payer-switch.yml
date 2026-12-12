@@ -1,0 +1,78 @@
+name: Registered same-paper payer switch acceptance
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - 'src/sigma/api.py'
+      - 'src/sigma/papers.py'
+      - 'src/sigma/paper_inference.py'
+      - 'src/sigma/paper_scores.py'
+      - 'src/sigma/paper_eli5.py'
+      - 'src/sigma/project_reports.py'
+      - 'src/sigma/provider_registration.py'
+      - 'src/sigma/provider_auxiliary_jobs.py'
+      - 'tests/test_registered_paper_http_acceptance_1341.py'
+      - 'src/sigma/provider_inventory.py'
+      - 'src/sigma/provider_release_policy.py'
+      - 'src/sigma/provider_routing.py'
+      - 'src/sigma/gemini_connection.py'
+      - 'src/sigma/provider_resolver.py'
+      - 'src/sigma/provider_vertex_preflight.py'
+      - 'src/sigma/provider_vertex_evidence.py'
+      - 'src/sigma/provider_lifecycle.py'
+      - 'src/sigma/inference_vertex.py'
+      - 'tests/test_registered_gemini_paper_http_1341.py'
+      - 'tests/test_registered_paper_payer_switch_1341.py'
+      - 'src/sigma/paper_editorial_revision.py'
+      - 'src/sigma/paper_manuscript_revision.py'
+      - '.github/workflows/registered-paper-payer-switch.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  registered-payer-switch:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Build pinned compiler and install dependencies
+        run: |
+          docker build --platform linux/arm64 --target tectonic -t sigma-tectonic-arm64:ci .
+          container=$(docker create sigma-tectonic-arm64:ci)
+          docker cp "$container:/usr/local/bin/tectonic" /tmp/sigma-tectonic
+          docker rm "$container"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fontconfig fonts-noto-core fonts-lato
+          uv sync --locked
+      - name: Prime compiler cache with public synthetic TeX only
+        run: |
+          export SIGMA_TECTONIC=/tmp/sigma-tectonic
+          export SIGMA_STATE_DIR="$RUNNER_TEMP/registered-payer-switch-pdf"
+          uv run --locked --no-sync python - <<'PY'
+          import asyncio
+          import sys
+          from pathlib import Path
+          from sigma import papers
+          from sigma.paper_restyle import compile_style
+          sys.path.insert(0, "tests")
+          from papers_part1 import draft
+          canonical = Path("tests/fixtures/report-style-smoke.tex").read_text()
+          # Warm the production renderer preamble too (url/xurl, etc.), not
+          # just the narrower publication-style smoke document.
+          generated = papers._tex(draft(), [], "0" * 64, math_style=True, investigation_type="mathematical", include_research_details=False)
+          async def main():
+              for style in ("academic", "report"):
+                  await compile_style(canonical, style)
+                  await compile_style(generated, style)
+          asyncio.run(main())
+          PY
+      - name: Signed-in paper payer switch and editorial publication offline
+        run: |
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" SIGMA_TECTONIC=/tmp/sigma-tectonic SIGMA_STATE_DIR="$RUNNER_TEMP/registered-payer-switch-pdf" "$PWD/.venv/bin/python" tests/test_registered_paper_payer_switch_1341.py

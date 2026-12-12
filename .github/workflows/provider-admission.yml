@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'src/sigma/provider_admission.py'
+      - 'src/sigma/provider_auxiliary_jobs.py'
+      - 'src/sigma/provider_settlement_proof.py'
       - 'src/sigma/provider_router.py'
       - 'src/sigma/provider_lifecycle.py'
       - 'src/sigma/provider_inventory.py'
