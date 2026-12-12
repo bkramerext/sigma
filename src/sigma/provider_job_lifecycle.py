@@ -508,11 +508,15 @@ def recover_registered_orphan_job(
         or workspace.verified_subject != browser.owner
     ):
         raise projects.ProjectError("Registered recovery requires the creator's project fence.")
-    reservation = transaction[1].execute(
-        "SELECT creator_hash,runner_hash,status,artifact_id FROM shared_run_reservations "
-        "WHERE path=? AND kind='session' AND run_id=?",
-        (path, run_id),
-    ).fetchone()
+    reservation = (
+        transaction[1]
+        .execute(
+            "SELECT creator_hash,runner_hash,status,artifact_id FROM shared_run_reservations "
+            "WHERE path=? AND kind='session' AND run_id=?",
+            (path, run_id),
+        )
+        .fetchone()
+    )
     if (
         reservation is None
         or reservation["creator_hash"] != workspace.subject_hash
@@ -536,10 +540,13 @@ def recover_registered_orphan_job(
             ):
                 return None
             _admission_schema(db)
-            if db.execute(
-                "SELECT 1 FROM provider_job_caps_v1 WHERE workspace_id=? AND job_id=?",
-                (workspace.workspace_id, run_id),
-            ).fetchone() is None:
+            if (
+                db.execute(
+                    "SELECT 1 FROM provider_job_caps_v1 WHERE workspace_id=? AND job_id=?",
+                    (workspace.workspace_id, run_id),
+                ).fetchone()
+                is None
+            ):
                 raise projects.ProjectError("Registered recovery has no original funded cap.")
             # The old epoch is not adopted. An absent receipt retains its
             # full liability, even if a crash occurs before checkpoint publication.
@@ -578,10 +585,13 @@ def recover_registered_orphan_job(
                     (run_id, workspace.workspace_id),
                 )
             }
-            if curation & unknown and db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' "
-                "AND name='admitted_research_auxiliary_intents_v1'"
-            ).fetchone():
+            if (
+                curation & unknown
+                and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='admitted_research_auxiliary_intents_v1'"
+                ).fetchone()
+            ):
                 proven_curation = {
                     row["attempt_id"]
                     for row in db.execute(

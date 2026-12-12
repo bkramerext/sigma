@@ -597,9 +597,11 @@ def _recover_registered_checkpoint_locked(
     from sigma.provider_job_lifecycle import recover_registered_orphan_job
     from sigma.research_admitted_curation import recover_registered_curation
 
-    if (
-        record.get("inference_admission_version") != ingress.VERSION
-        or record.get("status") not in ("queued", "running", "paused", "stopped")
+    if record.get("inference_admission_version") != ingress.VERSION or record.get("status") not in (
+        "queued",
+        "running",
+        "paused",
+        "stopped",
     ):
         return
     task = rs._tasks.get(record["id"])
@@ -688,10 +690,9 @@ async def recover_admitted_orphans(
     path = inspect_project(path).path
     records = [rs._read(path, session_id)] if session_id is not None else rs._all(path)
     for candidate in records:
-        if (
-            candidate.get("inference_admission_version") != ingress.VERSION
-            or candidate.get("status") not in ("queued", "running")
-        ):
+        if candidate.get("inference_admission_version") != ingress.VERSION or candidate.get(
+            "status"
+        ) not in ("queued", "running"):
             continue
         run_id = candidate["id"]
         try:

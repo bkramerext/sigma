@@ -22,6 +22,7 @@ on:
       - 'tests/test_registered_curation_http_1338.py'
       - 'tests/test_registered_reference_compiler_1338.py'
       - 'tests/test_registered_reference_compiler_http_1338.py'
+      - 'tests/test_registered_vertex_compiler_resume_1338.py'
       - 'src/sigma/inference_adapter.py'
       - 'src/sigma/inference_vertex.py'
       - 'tests/test_agentic_inference_1338.py'
@@ -53,6 +54,8 @@ jobs:
         run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_registered_reference_compiler_1338.py
       - name: Offline signed-in compiler to roles and Resume denial
         run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_registered_reference_compiler_http_1338.py
+      - name: Offline Vertex compiler and switched-provider Resume
+        run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_registered_vertex_compiler_resume_1338.py
       - name: Offline registered curation headroom and settlement fixture
         run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_registered_curation_1338.py
       - name: Offline signed-in registered curation to roles and Resume

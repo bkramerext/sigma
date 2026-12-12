@@ -1074,9 +1074,7 @@ if __name__ == "__main__":
             "test_registered_adaptive_peer_reopening_switch_and_resume"
         )
         asyncio.run(
-            worker._exercise_adaptive_recovery(
-                sys.argv[2], process_ready_path=Path(sys.argv[3])
-            )
+            worker._exercise_adaptive_recovery(sys.argv[2], process_ready_path=Path(sys.argv[3]))
         )
     else:
         unittest.main()

@@ -5294,6 +5294,20 @@ def _role_request_payload(
         },
     }
     if semantic_only:
+        # Registered preparation measures the semantic envelope, not a historical
+        # provider's request. Actual native request bytes and output capacity are
+        # checked again by the newly admitted route before its physical claim.
+        semantic_bytes = len(_serialized_role_request(semantic))
+        if (
+            enforce_limit
+            and semantic_bytes > _agent_wire_guard_bytes(record)
+            and "current_peer_access" in context
+        ):
+            raise ResearchContextLimitError(
+                f"Serialized research semantic envelope requires {semantic_bytes:,} UTF-8 bytes "
+                f"(including instructions and schema); limit {_agent_wire_guard_bytes(record):,}. "
+                "No provider call was made; saved research is preserved."
+            )
         return semantic
     payload: dict[str, Any] = {
         "model": record["model"],
@@ -13321,14 +13335,22 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
     _refresh_context_manifest_bytes(context)
     access = context.get("current_peer_access")
     if isinstance(access, dict) and access.get("role") in {"investigator", "skeptic"}:
-        # Compact against the actual outer JSON envelope, not just the inner
-        # context size. All evidence permissions are rebuilt before the next
-        # measurement. The full peer output is not a routine compaction target.
+        # Compact against the complete envelope, not just the inner context.
+        # Registered roles have no historical provider wire: measure their
+        # canonical semantic envelope and let admission enforce actual wire size.
+        # Legacy and bounded experiments retain their exact existing measurement.
+        # All evidence permissions are rebuilt before the next measurement.
+        semantic_only = (
+            record.get("inference_admission_version") == 1
+            and rq_bounded_admission.KEY not in record
+        )
         role = "skeptic" if access["role"] == "investigator" else "investigator"
         limit = _agent_wire_guard_bytes(record)
         for _ in range(4):
             size = _json_bytes(context)
-            payload = _role_request_payload(record, role, context, enforce_limit=False)
+            payload = _role_request_payload(
+                record, role, context, enforce_limit=False, semantic_only=semantic_only
+            )
             wire_size = len(_serialized_role_request(payload))
             excess = max(0, wire_size - limit, size - _agent_dispatch_guard_bytes(record))
             if not excess:
@@ -13341,7 +13363,7 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
             finalize_access_manifest(context)
             _refresh_context_manifest_bytes(context)
         # Fail safely in preflight if protected mandatory content cannot fit.
-        _role_request_payload(record, role, context)
+        _role_request_payload(record, role, context, semantic_only=semantic_only)
 
 
 def _refresh_context_manifest_bytes(context: dict[str, Any]) -> None:
