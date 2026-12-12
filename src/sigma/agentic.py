@@ -12,23 +12,12 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
-import httpx2
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError, UnexpectedModelBehavior
-from pydantic_ai.messages import ModelRequest, SystemPromptPart, UserPromptPart
 
 from sigma import cloud_research, cloud_workspaces, research_sessions
 from sigma.agentic_evidence import now as evidence_now
 from sigma.agentic_evidence import save as save_evidence
-from sigma.inference_adapter import (
-    AttemptAuthority,
-    InferenceBinding,
-    InferenceObservation,
-    Limits,
-    dispatch_openai,
-    prepare_openai,
-)
-from sigma.inference_vertex import VertexCapability, dispatch_vertex
+from sigma.inference_adapter import InferenceBinding, Limits
 from sigma.openai_connection import auth_context, cloud_credential
 from sigma.plan_stream import completed, failure
 from sigma.projects import (
@@ -46,6 +35,14 @@ from sigma.proposals import (
     _receipt,
     configuration,
     context_for,
+)
+
+from sigma.strategy_inference_ingress import (
+    AdmittedAgenticRoute as AdmittedAgenticRoute,
+)
+from sigma.strategy_inference_ingress import (
+    _openai_role_result,
+    infer_agentic_step,
 )
 
 MAX_CALLS = 30
@@ -287,21 +284,6 @@ def _history_citations(candidate: Candidate, project_data: dict[str, Any]) -> st
 
 
 @dataclass(frozen=True)
-class AdmittedAgenticRoute:
-    """Trusted per-attempt route from server admission, never a browser DTO.
-
-    This is a detached B2 seam. The existing run remains on its legacy route
-    until B4 can supply a real authority and per-attempt provenance.
-    """
-
-    binding: InferenceBinding
-    authority: AttemptAuthority
-    capability: VertexCapability | None = None
-    personal_worker: bool = False
-    limits: Limits | None = None
-
-
-@dataclass(frozen=True)
 class AgenticAttempt:
     path: str
     project_id: str
@@ -340,31 +322,13 @@ def _validate_role_result(result: Candidate | Review) -> Candidate | Review:
     return result
 
 
-def _openai_role_result(
-    raw: dict[str, Any], schema_type: type[Candidate | Review]
-) -> Candidate | Review:
-    contents = [
-        part
-        for item in raw.get("output", [])
-        if item.get("type") == "message"
-        for part in item.get("content", [])
-    ]
-    if any(part.get("type") == "refusal" for part in contents):
-        raise ProjectError("Provider declined a research step; no strategy was saved.")
-    texts = [part["text"] for part in contents if part.get("type") == "output_text"]
-    if len(texts) != 1:
-        raise ValueError("Invalid provider output")
-    return schema_type.model_validate_json(texts[0])
-
-
 async def _invoke_admitted(
     role: Literal["explore", "challenge", "revise"],
     data: dict[str, Any],
     view: ProjectView,
     route: AdmittedAgenticRoute,
 ) -> Candidate | Review:
-    binding = route.binding
-    if binding.project != view.project.id or inspect_project(view.path).project != view.project:
+    if route.binding.project != view.project.id or inspect_project(view.path).project != view.project:
         raise ProjectError("Project changed during generation. Reopen it and start a fresh run.")
     schema_type: type[Candidate | Review] = Review if role == "challenge" else Candidate
     context = _bounded_context(data)
@@ -378,90 +342,16 @@ async def _invoke_admitted(
         min(MAX_RESPONSE, ceiling.max_response_bytes),
         min(MAX_OUTPUT_TOKENS, ceiling.output_tokens),
     )
-    observations: list[InferenceObservation] = []
+    result, _observation = await infer_agentic_step(
+        route,
+        instructions=instructions,
+        context=context,
+        schema_type=schema_type,
+        schema_name=f"strategy_{role}",
+        limits=limits,
+    )
     try:
-        if binding.family == "vertex":
-            if route.capability is None or route.personal_worker:
-                raise ProjectError("Vertex strategy inference capability is unavailable.")
-            result = await dispatch_vertex(
-                binding,
-                capability=route.capability,
-                messages=[
-                    ModelRequest(parts=[SystemPromptPart(instructions), UserPromptPart(context)])
-                ],
-                schema=schema_type,
-                limits=limits,
-                authority=route.authority,
-                on_observation=observations.append,
-            )
-        else:
-            if route.capability is not None:
-                raise ProjectError("Unexpected Vertex strategy inference capability.")
-            payload: dict[str, Any] = {
-                "model": binding.model,
-                "store": False,
-                "max_output_tokens": limits.output_tokens,
-                "reasoning": {"effort": binding.effort},
-                "instructions": instructions,
-                "input": context,
-                "text": {
-                    "format": {
-                        "type": "json_schema",
-                        "name": f"strategy_{role}",
-                        "strict": True,
-                        "schema": schema_type.model_json_schema(),
-                    }
-                },
-            }
-            if binding.kind == "chatgpt":
-                # B1 currently admits uncapped streaming only via the audited
-                # Personal worker. Never silently switch to another transport.
-                if not route.personal_worker:
-                    raise ProjectError("Direct ChatGPT strategy inference is not admitted.")
-                del payload["max_output_tokens"]
-                payload["stream"] = True
-                payload["input"] = [{"role": "user", "content": context}]
-            prepared = prepare_openai(
-                binding, payload, limits, personal_worker=route.personal_worker
-            )
-            raw = await dispatch_openai(
-                prepared,
-                limits=limits,
-                authority=route.authority,
-                on_observation=observations.append,
-            )
-            result = _openai_role_result(raw, schema_type)
-        if (
-            len(observations) != 1
-            or observations[0].binding != binding
-            or observations[0].receipt.state != "terminal"
-        ):
-            raise ProjectError("Strategy step has no matching terminal receipt.")
         return _validate_role_result(result)
-    except ProjectError:
-        raise
-    except (TimeoutError, httpx.TimeoutException, httpx2.TimeoutException):
-        raise ProjectError("A research step timed out. No strategy was saved.") from None
-    except ModelConnectionError as exc:
-        # Pydantic AI wraps the SDK's httpx2 transport failures. Do not expose
-        # provider exception text, and never retry against another connection.
-        if isinstance(exc.__cause__, (TimeoutError, httpx2.TimeoutException)):
-            raise ProjectError("A research step timed out. No strategy was saved.") from None
-        raise ProjectError(
-            "Could not reach the selected provider. No strategy was saved."
-        ) from None
-    except ModelHTTPError:
-        raise ProjectError(
-            "The selected provider rejected the request. No strategy was saved."
-        ) from None
-    except (httpx.HTTPError, httpx2.HTTPError):
-        raise ProjectError(
-            "Could not reach the selected provider. No strategy was saved."
-        ) from None
-    except UnexpectedModelBehavior:
-        raise ProjectError(
-            "Provider returned malformed research output; no strategy was saved."
-        ) from None
     except (ValueError, KeyError, TypeError, AttributeError, ValidationError) as exc:
         raise ProjectError(
             "Provider returned malformed research output; no strategy was saved."

@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import httpx2
 
-from sigma import agentic, agentic_evidence, proposals
+from sigma import agentic, agentic_evidence, proposals, strategy_inference_ingress
 from sigma.inference_adapter import (
     CredentialLease,
     IncompleteInference,
@@ -136,7 +136,7 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
                 patch.object(
                     agentic, "configuration", side_effect=AssertionError("Legacy configuration")
                 ),
-                patch.object(agentic, "dispatch_openai", side_effect=adapter),
+                patch.object(strategy_inference_ingress, "dispatch_agentic_openai", side_effect=adapter),
             ):
                 events = [
                     event
@@ -406,8 +406,8 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 agentic, "auth_context", side_effect=ProjectError("Old provider disconnected")
             ) as legacy,
-            patch.object(agentic, "dispatch_openai", side_effect=openai_route),
-            patch.object(agentic, "dispatch_vertex", side_effect=vertex_route),
+            patch.object(strategy_inference_ingress, "dispatch_agentic_openai", side_effect=openai_route),
+            patch.object(strategy_inference_ingress, "dispatch_vertex", side_effect=vertex_route),
         ):
             result = await agentic._invoke(
                 "explore",
@@ -510,8 +510,8 @@ class AgenticRoutes(unittest.IsolatedAsyncioTestCase):
                     )
 
                 with (
-                    patch.object(agentic, "dispatch_vertex", side_effect=negative_route),
-                    patch.object(agentic, "dispatch_openai", new_callable=AsyncMock) as fallback,
+                    patch.object(strategy_inference_ingress, "dispatch_vertex", side_effect=negative_route),
+                    patch.object(strategy_inference_ingress, "dispatch_agentic_openai", new_callable=AsyncMock) as fallback,
                     patch.object(
                         agentic,
                         "auth_context",

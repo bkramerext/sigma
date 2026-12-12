@@ -18,6 +18,7 @@ import test_registered_gemini_paper_http_1341 as gemini_fixture
 from fastapi import FastAPI
 
 from sigma import (
+    strategy_inference_ingress,
     agentic,
     api,
     cloud_auth,
@@ -235,7 +236,7 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
             return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
 
         with (
-            patch.object(proposals, "dispatch_openai", side_effect=adapter),
+            patch.object(strategy_inference_ingress, "dispatch_proposal_openai", side_effect=adapter),
             patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
             patch.object(
                 api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy API")
@@ -428,7 +429,7 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
         url = "/api/projects/proposals/agentic"
         runs_url = f"{url}/runs"
         with (
-            patch.object(agentic, "dispatch_openai", side_effect=adapter),
+            patch.object(strategy_inference_ingress, "dispatch_agentic_openai", side_effect=adapter),
             patch.object(agentic, "auth_context", side_effect=AssertionError("Legacy auth")),
             patch.object(
                 agentic, "configuration", side_effect=AssertionError("Legacy configuration")
@@ -593,7 +594,7 @@ class RegisteredProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
             messages.append(message)
 
         with (
-            patch.object(agentic, "dispatch_openai", side_effect=adapter),
+            patch.object(strategy_inference_ingress, "dispatch_agentic_openai", side_effect=adapter),
             patch.object(agentic, "auth_context", side_effect=AssertionError("Legacy auth")),
             patch.object(
                 api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy API")
@@ -770,10 +771,10 @@ class RegisteredVertexProposalHTTPTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(api, "_PROVIDER_RELEASE_READY", True),
                 patch.object(cloud_auth, "current_principal", fixture.real_principal),
                 patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
-                patch.object(proposals, "dispatch_vertex_raw", side_effect=proposal_adapter),
-                patch.object(agentic, "dispatch_vertex", side_effect=agentic_adapter),
-                patch.object(proposals, "dispatch_openai", side_effect=AssertionError("Fallback")),
-                patch.object(agentic, "dispatch_openai", side_effect=AssertionError("Fallback")),
+                patch.object(strategy_inference_ingress, "dispatch_vertex_raw", side_effect=proposal_adapter),
+                patch.object(strategy_inference_ingress, "dispatch_vertex", side_effect=agentic_adapter),
+                patch.object(strategy_inference_ingress, "dispatch_proposal_openai", side_effect=AssertionError("Fallback")),
+                patch.object(strategy_inference_ingress, "dispatch_agentic_openai", side_effect=AssertionError("Fallback")),
                 patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
                 patch.object(agentic, "auth_context", side_effect=AssertionError("Legacy auth")),
                 patch.object(
@@ -928,7 +929,7 @@ class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
         workspace_patch.start()
         self.addCleanup(workspace_patch.stop)
         for target, name in (
-            (agentic, "dispatch_openai"),
+            (strategy_inference_ingress, "dispatch_agentic_openai"),
             (agentic, "auth_context"),
             (api, "require_cloud_inference_binding"),
         ):
@@ -980,7 +981,7 @@ class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_wrong_binding_expired_entitlement_and_immutable_call_cap(self):
         with patch.object(
-            agentic, "dispatch_vertex", side_effect=AssertionError("Admission must fail")
+            strategy_inference_ingress, "dispatch_vertex", side_effect=AssertionError("Admission must fail")
         ):
             async with self.client() as client:
                 wrong = await client.post(
@@ -1019,7 +1020,7 @@ class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
 
         self.application.state.registered_execution_budget_policy = delayed_policy
         with patch.object(
-            agentic, "dispatch_vertex", side_effect=AssertionError("Selection changed")
+            strategy_inference_ingress, "dispatch_vertex", side_effect=AssertionError("Selection changed")
         ):
             async with self.client() as client:
                 task = asyncio.create_task(client.post(self.url, json=self.payload))
@@ -1097,7 +1098,7 @@ class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
 
             return await dispatch_vertex(binding, **kwargs, transport=httpx2.MockTransport(handler))
 
-        with patch.object(agentic, "dispatch_vertex", side_effect=adapter):
+        with patch.object(strategy_inference_ingress, "dispatch_vertex", side_effect=adapter):
             async with self.client() as client:
                 failed = self.terminal(await client.post(self.url, json=self.payload))
                 run_id = failed["run_id"]
@@ -1180,7 +1181,7 @@ class RegisteredVertexAgenticFailureTests(unittest.IsolatedAsyncioTestCase):
         async def send(message):
             messages.append(message)
 
-        with patch.object(agentic, "dispatch_vertex", side_effect=adapter):
+        with patch.object(strategy_inference_ingress, "dispatch_vertex", side_effect=adapter):
             task = asyncio.create_task(self.application(scope, receive, send))
             try:
                 await asyncio.wait_for(entered.wait(), timeout=5)

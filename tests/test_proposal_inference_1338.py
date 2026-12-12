@@ -15,7 +15,7 @@ from uuid import uuid4
 import httpx
 import httpx2
 
-from sigma import proposals
+from sigma import proposals, strategy_inference_ingress
 from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits, dispatch_openai
 from sigma.inference_vertex import VertexCapability, dispatch_vertex_raw
 from sigma.projects import ProjectError, create_strategy, initialize_project, inspect_project
@@ -210,7 +210,7 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
                 )
 
             with (
-                patch.object(proposals, "dispatch_openai", side_effect=adapter),
+                patch.object(strategy_inference_ingress, "dispatch_proposal_openai", side_effect=adapter),
                 patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
             ):
                 accepted = await proposals.run_admitted_strategy_inference(
@@ -314,7 +314,7 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     exited.set()
 
-            with patch.object(proposals, "dispatch_openai", new_callable=AsyncMock) as dispatch:
+            with patch.object(strategy_inference_ingress, "dispatch_proposal_openai", new_callable=AsyncMock) as dispatch:
                 task = asyncio.create_task(
                     proposals.run_admitted_strategy_inference(
                         path, view.project.id, request_id, lifecycle
@@ -397,7 +397,7 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
                 )
 
             with (
-                patch.object(proposals, "dispatch_openai", side_effect=adapter),
+                patch.object(strategy_inference_ingress, "dispatch_proposal_openai", side_effect=adapter),
                 patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
                 patch.object(
                     proposals, "configuration", side_effect=AssertionError("Legacy discovery")
@@ -476,7 +476,7 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
                 )
 
             with (
-                patch.object(proposals, "dispatch_vertex_raw", side_effect=vertex_adapter),
+                patch.object(strategy_inference_ingress, "dispatch_vertex_raw", side_effect=vertex_adapter),
                 patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
             ):
                 result = await proposals.generate_proposal(
@@ -598,7 +598,7 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
                 )
 
             with (
-                patch.object(proposals, "dispatch_vertex_raw", side_effect=adapter),
+                patch.object(strategy_inference_ingress, "dispatch_vertex_raw", side_effect=adapter),
                 patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
             ):
                 result = await proposals.generate_proposal(
@@ -692,7 +692,7 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
                 )
 
             with (
-                patch.object(proposals, "dispatch_openai", side_effect=adapter),
+                patch.object(strategy_inference_ingress, "dispatch_proposal_openai", side_effect=adapter),
                 patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
                 self.assertRaisesRegex(ProjectError, "reservation changed or was cancelled"),
             ):
@@ -779,7 +779,7 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
                 )
 
             with (
-                patch.object(proposals, "dispatch_openai", side_effect=adapter),
+                patch.object(strategy_inference_ingress, "dispatch_proposal_openai", side_effect=adapter),
                 patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
             ):
                 result = await proposals.generate_proposal(
@@ -904,7 +904,7 @@ class AdmittedProposalTests(unittest.IsolatedAsyncioTestCase):
             cancelled = await proposals.cancel_inference(path, view.project.id, request_id)
             self.assertEqual(cancelled["status"], "cancelled")
             with (
-                patch.object(proposals, "dispatch_openai", new_callable=AsyncMock) as dispatch,
+                patch.object(strategy_inference_ingress, "dispatch_proposal_openai", new_callable=AsyncMock) as dispatch,
                 patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
             ):
                 with self.assertRaisesRegex(ProjectError, "reservation changed or was cancelled"):
