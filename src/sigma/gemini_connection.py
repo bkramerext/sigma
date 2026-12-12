@@ -15,6 +15,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import stat
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -223,12 +224,17 @@ class GeminiService:
         if self._settings is None:
             raise _fail("storage_unavailable", "Provider selection recovery is unavailable.")
         store = self._settings()
-        receipt = store.staged_status(
-            self._owner_subject,
-            prepared["epoch"],
-            prepared["operation_id"],
-            prepared["binding"],
-        )
+        try:
+            receipt = store.staged_status(
+                self._owner_subject,
+                prepared["epoch"],
+                prepared["operation_id"],
+                prepared["binding"],
+            )
+        except ValueError:
+            # A competing request can consume an operation ID before the
+            # prepared CAS. No matching receipt means this grant did not commit.
+            receipt = {"status": "rejected"}
         if receipt["status"] == "applied":
             key = prepared["connection_id"]
             if receipt.get("connection_id") != key:
@@ -1133,6 +1139,30 @@ class GeminiService:
             )
 
 
+def local_selection_store(auth_root: Path) -> ProviderSettings:
+    """Open the existing private registration store for recovery, never create it."""
+    directory = auth_root / "provider-registration"
+    path = directory / "provider-settings.sqlite3"
+    try:
+        root = directory.lstat()
+        if not stat.S_ISDIR(root.st_mode) or root.st_uid != os.getuid() or root.st_mode & 0o077:
+            raise ValueError
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o077
+            ):
+                raise ValueError
+        finally:
+            os.close(fd)
+        return ProviderSettings(path, explicit_only=True)
+    except (OSError, ValueError, sqlite3.Error):
+        raise _fail("storage_unavailable", "Provider selection storage is unavailable.") from None
+
+
 @asynccontextmanager
 async def current_service(browser_binding: str | None = None) -> AsyncIterator[GeminiService]:
     """Production boundary: verified member/admin, no browser-selected owner.
@@ -1192,6 +1222,10 @@ async def service_for_verified_principal(
         raise _fail("storage_unavailable", "Gemini credential storage is unavailable.") from None
     config = OAuthConfig(client_id, client_secret, cfg.origin + "/api/ai/auth/callback/gemini")
     vault = Vault(root, Path(key_name))
+    auth_root = cfg.database.parent
+
+    def settings() -> ProviderSettings:
+        return local_selection_store(auth_root)
 
     def revalidate() -> bool:
         if cloud_auth.account_role(principal) not in {"member", "admin"}:
@@ -1204,5 +1238,11 @@ async def service_for_verified_principal(
         raise _fail("session_invalid", "The SIGMA session is no longer authorized.")
     async with httpx.AsyncClient(timeout=10, trust_env=False, follow_redirects=False) as client:
         yield GeminiService(
-            principal.subject, principal.email, config, vault, client, revalidate=revalidate
+            principal.subject,
+            principal.email,
+            config,
+            vault,
+            client,
+            revalidate=revalidate,
+            settings=settings if cfg.local else None,
         )

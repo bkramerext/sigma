@@ -7,7 +7,7 @@ import os
 import tempfile
 import time
 import unittest
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -267,11 +267,26 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.service._revalidate = lambda: True
         pending = await self.pending()
         operation = str(uuid4())
-        args = {
-            "operation_id": operation,
-            "expected_revision": initial.revision,
-            "commit_fence": nullcontext,
-        }
+        @contextmanager
+        def denied_fence():
+            with nullcontext():
+                if operation:
+                    raise g._fail("access_denied", "Synthetic policy denial.")
+                yield
+
+        with self.assertRaises(g.GeminiConnectionError) as denied:
+            await self.service.confirm_selected(
+                pending,
+                self.browser,
+                "first-project",
+                "global",
+                operation_id=operation,
+                expected_revision=initial.revision,
+                commit_fence=denied_fence,
+            )
+        self.assertEqual(denied.exception.code, "access_denied")
+        self.assertEqual(self.service.connections(), [])
+        self.assertEqual(store.initialize("sigma-owner-a"), initial)
         original_write = self.service._write
 
         def fail_after_commit(stored):
@@ -284,7 +299,13 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertRaises(g.GeminiConnectionError),
         ):
             await self.service.confirm_selected(
-                pending, self.browser, "first-project", "global", **args
+                pending,
+                self.browser,
+                "first-project",
+                "global",
+                operation_id=operation,
+                expected_revision=initial.revision,
+                commit_fence=nullcontext,
             )
         # SQLite CAS is the one commit point; raw vault is still prepared.
         raw = self.vault.read(self.service._owner)
@@ -309,12 +330,28 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fresh.connections()[0]["connection_id"], identifier)
         calls = list(self.calls)
         self.assertEqual(
-            await fresh.confirm_selected(pending, self.browser, "first-project", "global", **args),
+            await fresh.confirm_selected(
+                pending,
+                self.browser,
+                "first-project",
+                "global",
+                operation_id=operation,
+                expected_revision=initial.revision,
+                commit_fence=nullcontext,
+            ),
             receipt,
         )
         self.assertEqual(self.calls, calls)
         with self.assertRaises(g.GeminiConnectionError) as conflict:
-            await fresh.confirm_selected(pending, self.browser, "other-project", "global", **args)
+            await fresh.confirm_selected(
+                pending,
+                self.browser,
+                "other-project",
+                "global",
+                operation_id=operation,
+                expected_revision=initial.revision,
+                commit_fence=nullcontext,
+            )
         self.assertEqual(conflict.exception.code, "operation_conflict")
         # A stale revision must not replace the existing same-account grant.
         original = await fresh.access(identifier)
