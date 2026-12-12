@@ -16,6 +16,10 @@ on:
       - 'tests/test_research_role_scheduler.py'
       - 'tests/test_research_role_ingress.py'
       - 'src/sigma/research_admitted_compiler.py'
+      - 'src/sigma/research_admitted_curation.py'
+      - 'src/sigma/research_curation_requests.py'
+      - 'tests/test_registered_curation_1338.py'
+      - 'tests/test_registered_curation_http_1338.py'
       - 'tests/test_registered_reference_compiler_1338.py'
       - 'tests/test_registered_reference_compiler_http_1338.py'
       - 'src/sigma/inference_adapter.py'
@@ -49,6 +53,10 @@ jobs:
         run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_registered_reference_compiler_1338.py
       - name: Offline signed-in compiler to roles and Resume denial
         run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_registered_reference_compiler_http_1338.py
+      - name: Offline registered curation headroom and settlement fixture
+        run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_registered_curation_1338.py
+      - name: Offline signed-in registered curation to roles and Resume
+        run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_registered_curation_http_1338.py
       - name: Offline admitted chat fixture
         run: sudo unshare --net -- runuser -u "$(id -un)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" "$PWD/.venv/bin/python" tests/test_chat_inference_1338.py
       - name: Lint and format
