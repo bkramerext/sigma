@@ -7357,19 +7357,19 @@ function Header({ goHome, homeHref = '/', close, projectTitle, projectType, proj
     {!close && <span className="local">● Local workspace</span>}
     {close && ((projectView && onProjectUpdated) || sessionPage) ? <>
 
-      <MockAuthSelector/><div className="identity-pill-stack project-identity-pill-stack sigma-header-account-column"><GoogleIdentityPill/>{showConnectionStatus && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}</div>
+      <MockAuthSelector/><div className="identity-pill-stack project-identity-pill-stack sigma-header-account-column"><GoogleIdentityPill/>{(showConnectionStatus || cloud?.provider_ui_version === 2) && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}</div>
     </> : chatPage
       ? <>
           <MockAuthSelector/>
           <div className="brainstorm-header-pill-stack identity-pill-stack project-identity-pill-stack sigma-header-account-column">
             <GoogleIdentityPill inviteInHeader/>
-            {showConnectionStatus && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}
+            {(showConnectionStatus || cloud?.provider_ui_version === 2) && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}
           </div>
           <div className="brainstorm-header-model-column sigma-header-model-column">
             <ConnectedModelPill enabled={showConnectionStatus}/>
           </div>
         </>
-      : showConnectionStatus && <ConnectionStatus cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>} 
+      : (showConnectionStatus || cloud?.provider_ui_version === 2) && <ConnectionStatus cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>} 
     {close && (projectView || sessionPage) && <div className="sigma-header-model-column">
       <div className="sigma-header-secondary-row">
         {cloud?.user?.role === 'admin' && <a href="#administrator-settings" className="administrator-settings-link" aria-label="Administrator settings" onClick={event => { event.preventDefault(); cloud.openAccessManagement(); }}>Admin Settings</a>}
@@ -9418,7 +9418,7 @@ function Home({ initialPath, onOpen, getCachedView, onNavigateActivity, cacheSco
             </div>
             <div className="identity-pill-stack project-identity-pill-stack sigma-header-account-column">
               <GoogleIdentityPill inviteInHeader/>
-              {showConnectionStatus && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}
+              {(showConnectionStatus || cloud?.provider_ui_version === 2) && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}
             </div>
           </div>
           <HomeInvitationAction/>

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useSyncExternalStore } from 'react';
 import './request-toast.css';
 import { RequestToastStore } from './request-toast-store.js';
-import { providerInterruptionCopy } from './provider-usage-guidance';
+import { normalizedProviderLimitMessage, providerInterruptionCopy } from './provider-usage-guidance';
 
 const toastStore = new RequestToastStore();
 const warningStore = new RequestToastStore({ preserveOverflow: true });
@@ -85,13 +85,8 @@ export function installRequestErrorToasts() {
       // Read-only stale resources are reported by their owner, not globally.
       if (isApi && !response.ok && !expectedSignedOutCheck && !handledLocally && !handledReadError) {
         const body = await response.clone().json().catch(() => null);
-        const limit = body?.provider_limit ?? body?.detail?.provider_limit;
-        if (limit && ['chatgpt', 'chatgpt_sponsored', 'gemini'].includes(limit.provider)
-          && typeof limit.message === 'string' && limit.message.length <= 500
-          && ['provider', 'shared'].includes(limit.scope)
-          && ['sponsored_allowance', 'operation_cap', 'user_token_cap', 'provider_rate_limit'].includes(limit.code)) {
-          reportRequestFailure(limit.message + (limit.scope === 'provider' ? ' Choose another provider using the provider pill.' : ''));
-        } else reportRequestFailure(await responseError(response));
+        const limit = normalizedProviderLimitMessage(body?.provider_limit ?? body?.detail?.provider_limit ?? body?.detail);
+        reportRequestFailure(limit ?? await responseError(response));
       }
       return response;
     } catch (error) {

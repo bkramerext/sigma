@@ -17,12 +17,13 @@ from uuid import uuid4
 import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from jwt.algorithms import RSAAlgorithm
 
-from sigma import cloud_auth, gemini_router
+from sigma import api, cloud_auth, gemini_router, login_sessions
 from sigma import gemini_connection as g
 from sigma.personal_vault import Vault
+from sigma.provider_registration import ProviderRegistration
 from sigma.provider_settings import ProviderSettings
 
 
@@ -1011,6 +1012,116 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(self.service.operation(operation_id, self.browser)["status"], "applied")
         self.assertEqual(len(self.service.connections()), 1)
+
+    async def test_real_local_commit_route_uses_mounted_store_and_issued_session(self):
+        origin = "http://127.0.0.1:8026"
+        auth_root = Path(self.tmp.name) / "auth"
+        subject = "sigma-transaction-owner"
+        email = "primary@example.invalid"
+        raw = uuid4().hex
+        self.config = g.OAuthConfig(
+            "222-gemini.apps.googleusercontent.com",
+            "fixture-secret",
+            origin + "/api/ai/auth/callback/gemini",
+        )
+        env = {
+            "SIGMA_CLOUD_AUTH_ENABLED": "1",
+            "SIGMA_CLOUD_AUTH_LOCAL": "1",
+            "SIGMA_CLOUD_AUTH_HOME": str(auth_root),
+            "SIGMA_CLOUD_PUBLIC_ORIGIN": origin,
+            "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL": "admin@example.invalid",
+            "SIGMA_LOCAL_AUTO_ADMIN": "0",
+            "SIGMA_MOCK_AUTH": "0",
+            "GOOGLE_OIDC_CLIENT_ID": "111-login.apps.googleusercontent.com",
+            "GOOGLE_OIDC_CLIENT_SECRET": "fixture-login-secret",
+            "GOOGLE_GEMINI_OAUTH_CLIENT_ID": self.config.client_id,
+            "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET": self.config.client_secret,
+            "SIGMA_GEMINI_VAULT_KEY_FILE": str(self.vault.key_file),
+        }
+        real_client = httpx.AsyncClient
+        with patch.dict(os.environ, env, clear=True):
+            cfg = cloud_auth.config()
+            self.assertIsNone(cfg.error)
+            with cloud_auth._db(cfg) as db:
+                db.execute(
+                    "INSERT INTO grants(kind,value,role,active,updated_at) "
+                    "VALUES ('email',?,'member',1,?)",
+                    (email, cloud_auth._now()),
+                )
+                login_sessions.issue(db, raw, subject, email, cloud_auth._now(), persistent=True)
+            directory = auth_root / "provider-registration"
+            directory.mkdir(mode=0o700)
+            path = directory / "provider-settings.sqlite3"
+            path.touch(mode=0o600)
+            registration = ProviderRegistration(directory)
+            registration.store = ProviderSettings(path, explicit_only=True)
+            initial = registration.store.initialize(subject)
+            app = FastAPI(dependencies=[Depends(api.cloud_workspace_scope)])
+            app.middleware("http")(cloud_auth.middleware)
+            app.state.provider_registration = registration
+            app.state.provider_registration_enabled = True
+            app.include_router(gemini_router.router)
+            app.include_router(registration.router())
+            async with real_client(
+                transport=httpx.ASGITransport(app=app),
+                base_url=origin,
+                headers={"Origin": origin},
+            ) as browser:
+                with patch.object(
+                    g.httpx,
+                    "AsyncClient",
+                    side_effect=lambda **_: real_client(transport=httpx.MockTransport(self.google)),
+                ):
+                    prefix = "/api/ai/gemini"
+                    denied = await browser.post(prefix + "/commit-selection", json={})
+                    self.assertEqual(denied.status_code, 401)
+                    browser.cookies.set(cloud_auth._session_cookie_name(cfg, None), raw)
+                    start = await browser.post(prefix + "/start")
+                    self.assertEqual(start.status_code, 200, start.text)
+                    state = start.json()["attempt_id"]
+                    self.nonce = parse_qs(urlsplit(start.json()["authorization_url"]).query)[
+                        "nonce"
+                    ][0]
+                    callback = await browser.get(
+                        "/api/ai/auth/callback/gemini",
+                        params={"state": state, "code": "fixture-code"},
+                    )
+                    self.assertEqual(callback.status_code, 200, callback.text)
+                    status = await browser.post(prefix + "/status", json={"attempt_id": state})
+                    payload = {
+                        "operation_id": str(uuid4()),
+                        "pending_id": status.json()["pending_id"],
+                        "project_id": "first-project",
+                        "location": "global",
+                        "expected_revision": initial.revision,
+                    }
+                    self.assertEqual(registration.store.initialize(subject), initial)
+                    committed = await browser.post(prefix + "/commit-selection", json=payload)
+                    self.assertEqual(committed.status_code, 200, committed.text)
+                    self.assertEqual(committed.headers["cache-control"], "no-store")
+                    receipt = committed.json()
+                    identifier = receipt["connection_id"]
+                    self.assertEqual(registration.store.initialize(subject).requested, identifier)
+                    recovered = await browser.get(
+                        "/api/ai/providers/operations/" + payload["operation_id"]
+                    )
+                    self.assertEqual(recovered.json(), receipt)
+                    before = list(self.calls)
+                    replay = await browser.post(prefix + "/commit-selection", json=payload)
+                    self.assertEqual(replay.json(), receipt)
+                    self.assertEqual(self.calls, before)
+                    connections = await browser.get(prefix + "/connections")
+                    self.assertEqual(
+                        connections.json()["connections"][0]["connection_id"], identifier
+                    )
+                    self.assertNotIn("fixture-access", connections.text)
+                    legacy = await browser.post(
+                        prefix + "/confirm",
+                        json={
+                            key: value for key, value in payload.items() if key != "expected_revision"
+                        },
+                    )
+                    self.assertEqual(legacy.status_code, 409)
 
     async def test_real_router_and_cloud_middleware_window_csrf_and_callback(self):
         origin = "https://sigma.example"

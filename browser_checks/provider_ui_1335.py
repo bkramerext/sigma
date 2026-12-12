@@ -45,6 +45,7 @@ state = {
     "selection_uncertain": False,
     "explicit_selection": False,
     "model_selection_enabled": True,
+    "signed_out": False,
 }
 calls = []
 preferences = {}
@@ -334,8 +335,12 @@ with sync_playwright() as playwright:
         response = route.fetch(url=route.request.url.replace(BASE_URL, FIXTURE_URL))
         result = response.json()
         if state["capability"]:
-            result["provider_ui_version"] = 1
-        result["provider_session_generation"] = state["session_generation"]
+            result["provider_ui_version"] = 2 if state["explicit_selection"] else 1
+        if state["signed_out"]:
+            result.update(enabled=True, ready=True, authenticated=False, user=None, account=None)
+            result.pop("provider_session_generation", None)
+        else:
+            result["provider_session_generation"] = state["session_generation"]
         route.fulfill(response=response, json=result)
 
     page.route("**/api/cloud-auth/status", cloud_status)
@@ -657,6 +662,22 @@ with sync_playwright() as playwright:
     )
     assert 0 <= geometry["gap"] <= 20 and geometry["sameRow"], geometry
     assert geometry["width"] < geometry["dialog"] * 0.8, geometry
+    dialog.get_by_role("button", name="Close model provider").click()
+    expect(dialog).to_have_count(0)
+    # Version 2 exposes only a noncredential capability while signed out.
+    state["signed_out"] = True
+    page.evaluate("sessionStorage.setItem('sigma.guestWelcomeDismissed', 'true')")
+    before = count("providers")
+    page.reload()
+    signed_out_pill = page.get_by_role("combobox", name="Model provider", exact=True)
+    expect(signed_out_pill).to_be_visible()
+    signed_out_pill.click()
+    expect(dialog).to_be_visible()
+    expect(checkbox).to_be_checked()
+    expect(checkbox).to_be_disabled()
+    expect(provider).to_be_disabled()
+    expect(action).to_be_disabled()
+    assert count("providers") == before
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     assert not errors, errors
