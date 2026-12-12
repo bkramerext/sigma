@@ -12,6 +12,12 @@ same-origin endpoints for status. No credential is returned to the UI.
 
 ## Configuration prerequisites (not deployed)
 
+Run `./sigma setup` for local configuration diagnostics. These checks do not
+contact Google or establish actual model access. Optional Gemini configuration
+may be omitted entirely for a non-Gemini installation; if supplied, complete
+all administrator prerequisites. Shell values take precedence over checkout
+.env (including explicitly empty values).
+
 * Create a **separate Google Cloud OAuth application project**, not merely
   another client within the existing SIGMA sign-in project. Google token
   revocation can remove all grants for an OAuth application project.

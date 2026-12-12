@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from sigma.local_config import load_local_config
+from sigma.setup_configuration import validate_setup
 
 with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
     root = Path(temporary)
@@ -58,3 +59,27 @@ with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
 print(
     "PASS checkout dotenv syntax, missing file, environment precedence, no evaluation/expansion, atomic rejection and safe errors"
 )
+
+# Setup diagnostics use the same dotenv precedence and never print secrets.
+
+with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+    root = Path(temporary)
+    output = StringIO()
+    with redirect_stdout(output):
+        assert validate_setup(root)
+    assert "provider access has not been tested" in output.getvalue()
+    (root / ".env").write_text(
+        "GOOGLE_GEMINI_OAUTH_CLIENT_ID=bad-client\n"
+        "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET=synthetic-sentinel\n"
+        "SIGMA_GEMINI_VAULT_KEY_FILE=relative-key\n"
+        "SIGMA_CLOUD_USER_TOKEN_BUDGET=0\n"
+        "SIGMA_CLOUD_GLOBAL_SPEND_CEILING_USD=NaN\n",
+        encoding="utf-8",
+    )
+    output = StringIO()
+    with redirect_stdout(output):
+        assert not validate_setup(root)
+    for name in ("GOOGLE_GEMINI_OAUTH_CLIENT_ID", "SIGMA_GEMINI_VAULT_KEY_FILE",
+                 "SIGMA_CLOUD_USER_TOKEN_BUDGET", "SIGMA_CLOUD_GLOBAL_SPEND_CEILING_USD"):
+        assert name in output.getvalue()
+    assert "synthetic-sentinel" not in output.getvalue()
