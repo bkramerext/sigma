@@ -26,7 +26,12 @@ from sigma.openai_connection import AuthContext, models, sponsored_auth_context
 from sigma.provider_catalog_cache import CatalogCache, CatalogRows
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole, role_fence
 from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
-from sigma.provider_router import ProviderSnapshot, SnapshotFence, VerifiedSession
+from sigma.provider_router import (
+    ProviderSnapshot,
+    SelectedTransportMode,
+    SnapshotFence,
+    VerifiedSession,
+)
 from sigma.provider_routing import (
     CatalogScope,
     ConnectionOption,
@@ -577,7 +582,11 @@ def make_snapshot_fence(
         if selected is not None and selected.scope is not None:
             catalog = await discover_catalog(browser, selected, cache)
 
-        def snapshot(live: FencedRole, current: DiscoveredConnection | None) -> ProviderSnapshot:
+        def snapshot(
+            live: FencedRole,
+            current: DiscoveredConnection | None,
+            transport_mode: SelectedTransportMode | None = None,
+        ) -> ProviderSnapshot:
             if _live_policy(live) != (eligible, forced):
                 raise ValueError("Provider eligibility changed.")
             if selected is not None and (current is None or current.scope != selected.scope):
@@ -690,6 +699,7 @@ def make_snapshot_fence(
                 legacy,
                 current.scope if current is not None else None,
                 verified_catalog,
+                transport_mode if current is not None and current.scope is not None else None,
             )
 
         if selected is None:
@@ -714,7 +724,7 @@ def make_snapshot_fence(
                         None,
                     )
                     with role_fence(browser) as live:
-                        yield snapshot(live, current)
+                        yield snapshot(live, current, "gemini")
             return
         if (
             selected.option.kind == "chatgpt_sponsored"
@@ -727,7 +737,7 @@ def make_snapshot_fence(
             async with credential_fence(browser, "chatgpt_sponsored") as fresh:
                 scope = context_scope(browser, "chatgpt_sponsored", fresh)
                 with role_fence(browser) as live:
-                    yield snapshot(live, DiscoveredConnection(selected.option, scope))
+                    yield snapshot(live, DiscoveredConnection(selected.option, scope), "api_key")
             return
         if selected.option.kind == "chatgpt" and personal_supported(selected.scope):
             from sigma.provider_openai_authority import context_scope, credential_fence
@@ -735,7 +745,7 @@ def make_snapshot_fence(
             async with credential_fence(browser, "chatgpt") as fresh:
                 scope = context_scope(browser, "chatgpt", fresh)
                 with role_fence(browser) as live:
-                    yield snapshot(live, DiscoveredConnection(selected.option, scope))
+                    yield snapshot(live, DiscoveredConnection(selected.option, scope), "chatgpt")
             return
         # Unsupported plan/worker choices cannot be applied or dispatched.
         with role_fence(browser) as live:
