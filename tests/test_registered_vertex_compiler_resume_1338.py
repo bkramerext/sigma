@@ -453,6 +453,8 @@ class RegisteredVertexCompilerResume(unittest.IsolatedAsyncioTestCase):
                         observation = stage["attempts"][0]["inference_observation"]
                         self.assertEqual(observation["wire_sha256"], sends[0][2])
                         self.assertEqual(observation["attempt_id"], sends[0][0])
+                        self.assertEqual(observation["funding"], "google_project")
+                        self.assertEqual(observation["connection_id"], vertex)
                     finally:
                         cloud_auth._CURRENT_PRINCIPAL.reset(token)
                     self.assertEqual(

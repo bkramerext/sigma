@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -15,7 +16,7 @@ import httpx2
 from pydantic import BaseModel
 
 from sigma import paper_inference, papers
-from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits
+from sigma.inference_adapter import CredentialLease, InferenceBinding, Limits, UsageObservation
 from sigma.inference_vertex import VertexCapability
 from sigma.projects import ProjectError
 
@@ -57,7 +58,44 @@ CAPABILITY = VertexCapability(
 )
 
 
+def observed_attempt(authority):
+    binding, receipt, _claim = authority.finish.await_args.args
+    return paper_inference.PaperAttempt.from_binding(binding, receipt.usage).metadata()
+
+
 class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
+    def test_historical_attempt_metadata_is_strict_and_backward_compatible(self):
+        from sigma.project_copy import _rewrite
+
+        legacy = {
+            "provider": "openai",
+            "model": OPENAI.model,
+            "effort": OPENAI.effort,
+            "attempt_id": OPENAI.attempt_id,
+        }
+        self.assertTrue(paper_inference.valid_attempt_metadata(legacy))
+        self.assertEqual(
+            paper_inference.PaperAttempt(
+                "openai", OPENAI.model, OPENAI.effort, OPENAI.attempt_id
+            ).metadata(),
+            legacy,
+        )
+        modern = paper_inference.PaperAttempt.from_binding(
+            VERTEX, UsageObservation(10, 5, None, 2)
+        ).metadata()
+        self.assertTrue(paper_inference.valid_attempt_metadata(modern))
+        self.assertFalse(paper_inference.valid_attempt_metadata({**modern, "funding": "sponsored"}))
+        self.assertFalse(paper_inference.valid_attempt_metadata({**modern, "token": "secret"}))
+        self.assertFalse(
+            paper_inference.valid_attempt_metadata(
+                {**modern, "usage": {**modern["usage"], "cached_input_tokens": 11}}
+            )
+        )
+        self.assertEqual(
+            _rewrite(modern, {VERTEX.connection_id: "replacement", VERTEX.attempt_id: "new-id"}),
+            modern,
+        )
+
     async def test_real_structured_entrypoint_switches_provider(self):
         old = AsyncMock()
         new = AsyncMock()
@@ -150,7 +188,9 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(model, OPENAI.model)
             historical = dict(review_usage["accepted_attempt"])
-            usage = dict(review_usage, estimated_cost_usd=9, cached_input_tokens=88, tag="keep")
+            usage: dict[str, Any] = dict(
+                review_usage, estimated_cost_usd=9, cached_input_tokens=88, tag="keep"
+            )
             section, model = await papers._provider_structured(
                 {"accepted_review": review.model_dump()},
                 {},
@@ -163,10 +203,11 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(section.model_dump(), {"result": "section accepted"})
         self.assertEqual(model, VERTEX.model)
-        self.assertEqual(historical, paper_inference.PaperAttempt.from_binding(OPENAI).metadata())
-        self.assertEqual(
-            usage["accepted_attempt"], paper_inference.PaperAttempt.from_binding(VERTEX).metadata()
-        )
+        self.assertEqual(historical, observed_attempt(old))
+        self.assertEqual(usage["accepted_attempt"], observed_attempt(new))
+        self.assertEqual(historical["funding"], "sponsored")
+        self.assertEqual(usage["accepted_attempt"]["funding"], "google_project")
+        self.assertEqual(usage["accepted_attempt"]["usage"]["output_tokens"], 40)
         self.assertEqual(review_usage["accepted_attempt"], historical)
         self.assertEqual(usage["output_tokens"], 40)
         self.assertEqual(usage["usage_status"], "measured")
@@ -237,9 +278,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                     {
                         "usage_status": status,
                         "tag": "keep",
-                        "accepted_attempt": paper_inference.PaperAttempt.from_binding(
-                            OPENAI
-                        ).metadata(),
+                        "accepted_attempt": observed_attempt(authority),
                     },
                 )
 
@@ -264,7 +303,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         route = paper_inference.PaperRoute(OPENAI, AsyncMock())
         attempt = paper_inference.PaperAttempt.from_binding(OPENAI)
         dispatch = AsyncMock(return_value=paper_inference.PaperResult(draft, {}, attempt))
-        captured: dict[str, str] = {}
+        captured: dict[str, object] = {}
         with (
             paper_inference.use_route(AsyncMock(return_value=route)),
             paper_inference.capture_attempt(captured),
@@ -643,7 +682,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(record["score"], "Automatic scoring did not persist")
             self.assertEqual(
                 record["score"]["provider_attempt"],
-                paper_inference.PaperAttempt.from_binding(score_binding).metadata(),
+                observed_attempt(score_authority),
             )
             score_authority.before_dispatch.assert_awaited_once()
             completed_ids = [
@@ -711,7 +750,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rescored, reused)
             self.assertEqual(
                 rescored["provider_attempt"],
-                paper_inference.PaperAttempt.from_binding(manual_binding).metadata(),
+                observed_attempt(manual_authority),
             )
             saved_score_attempt = paper_scores._read_attempt(path, result["paper_id"])
             assert saved_score_attempt is not None
@@ -828,7 +867,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             explanation_record = papers._read_one(path, result["paper_id"])["eli5"]
             self.assertEqual(
                 explanation_record["provider_attempt"],
-                paper_inference.PaperAttempt.from_binding(explain_binding).metadata(),
+                observed_attempt(explain_authority),
             )
             self.assertEqual(explanation_record["source_sha256"], record["pdf_sha256"])
             self.assertNotIn(explain_binding.attempt_id, ids)
@@ -884,7 +923,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 project=project_id,
                 attempt_id=f"long-{len(attempts) + 1}",
             )
-            attempts.append(paper_inference.PaperAttempt.from_binding(binding).metadata())
+            attempts.append(binding.attempt_id)
             authority = AsyncMock()
             authorities.append(authority)
             if is_plan:
@@ -968,10 +1007,10 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             generated, calls, _ = await generate()
         self.assertEqual(calls, 3)
         self.assertEqual(len(attempts), 3)
-        self.assertEqual(state["plan_attempt"], attempts[0])
+        self.assertEqual(state["plan_attempt"], observed_attempt(authorities[0]))
         self.assertEqual(
             {a["attempt_id"] for a in state["section_attempts"].values()},
-            {a["attempt_id"] for a in attempts[1:]},
+            set(attempts[1:]),
         )
         self.assertEqual({a["provider"] for a in state["section_attempts"].values()}, {"vertex"})
         for authority in authorities:
@@ -1023,8 +1062,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             calls.append(stage)
             authority = AsyncMock()
             authorities.append(authority)
-            receipt = paper_inference.PaperAttempt.from_binding(binding)
-            receipts[binding.attempt_id] = receipt.metadata()
+            receipts[binding.attempt_id] = authority
             if binding.family == "vertex":
                 authority.resolve.return_value = CredentialLease(
                     binding, {"access_token": "fixture-legacy-reduction-secret"}
@@ -1161,9 +1199,13 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertEqual(count, len(calls))
-        self.assertEqual(list(state["evidence_attempts"].values()), [receipts["legacy-1"]])
-        self.assertEqual(list(state["reduction_attempts"].values()), [receipts["legacy-2"]])
-        self.assertEqual(state["plan_attempt"], receipts["legacy-3"])
+        self.assertEqual(
+            list(state["evidence_attempts"].values()), [observed_attempt(receipts["legacy-1"])]
+        )
+        self.assertEqual(
+            list(state["reduction_attempts"].values()), [observed_attempt(receipts["legacy-2"])]
+        )
+        self.assertEqual(state["plan_attempt"], observed_attempt(receipts["legacy-3"]))
         self.assertEqual(len(state["section_attempts"]), len(plan.sections))
         self.assertEqual(
             {a["attempt_id"] for a in state["section_attempts"].values()},
@@ -1268,9 +1310,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 calls.append(stage)
                 authority = AsyncMock()
                 authorities.append(authority)
-                receipts[binding.attempt_id] = paper_inference.PaperAttempt.from_binding(
-                    binding
-                ).metadata()
+                receipts[binding.attempt_id] = authority
                 if binding.family == "vertex":
                     authority.resolve.return_value = CredentialLease(
                         binding, {"access_token": "fixture-native-editorial-secret"}
@@ -1370,7 +1410,7 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual({a["provider"] for a in attempts}, {"openai", "vertex"})
                 self.assertEqual(len({a["attempt_id"] for a in attempts}), 2)
                 for attempt in attempts:
-                    self.assertEqual(attempt, receipts[attempt["attempt_id"]])
+                    self.assertEqual(attempt, observed_attempt(receipts[attempt["attempt_id"]]))
                 return attempts
 
             async def interrupt_after_editorial(event):

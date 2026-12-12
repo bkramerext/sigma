@@ -26,6 +26,7 @@ from sigma.inference_adapter import (
     CredentialLease,
     InferenceBinding,
     Limits,
+    UsageObservation,
     WireAdmission,
     dispatch_openai,
     prepare_openai,
@@ -392,13 +393,31 @@ class PaperAttempt:
     model: str
     effort: str
     attempt_id: str
+    funding: str | None = None
+    connection_id: str | None = None
+    usage: UsageObservation | None = None
 
     @classmethod
-    def from_binding(cls, binding: InferenceBinding) -> PaperAttempt:
-        return cls(binding.family, binding.model, binding.effort, binding.attempt_id)
+    def from_binding(
+        cls, binding: InferenceBinding, usage: UsageObservation | None = None
+    ) -> PaperAttempt:
+        return cls(
+            binding.family,
+            binding.model,
+            binding.effort,
+            binding.attempt_id,
+            binding.funding,
+            binding.connection_id,
+            usage,
+        )
 
-    def metadata(self) -> dict[str, str]:
-        return asdict(self)
+    def metadata(self) -> dict[str, Any]:
+        # Preserve the legacy shape when historical attribution was never recorded.
+        result = asdict(self)
+        if self.funding is None and self.connection_id is None and self.usage is None:
+            for key in ("funding", "connection_id", "usage"):
+                result.pop(key)
+        return result
 
 
 @dataclass(frozen=True)
@@ -408,13 +427,13 @@ class PaperResult:
     attempt: PaperAttempt | None = None
 
 
-_accepted_attempt: ContextVar[dict[str, str] | None] = ContextVar(
+_accepted_attempt: ContextVar[dict[str, Any] | None] = ContextVar(
     "sigma_paper_accepted_attempt", default=None
 )
 
 
 @contextmanager
-def capture_attempt(sink: dict[str, str]) -> Iterator[None]:
+def capture_attempt(sink: dict[str, Any]) -> Iterator[None]:
     """Capture one accepted short-draft result, not an admission or retry."""
     sink.clear()
     token = _accepted_attempt.set(sink)
@@ -433,11 +452,48 @@ def record_accepted_attempt(attempt: PaperAttempt | None) -> None:
 
 
 def valid_attempt_metadata(value: Any) -> bool:
-    return (
-        isinstance(value, dict)
-        and set(value) == {"provider", "model", "effort", "attempt_id"}
-        and all(isinstance(item, str) and 0 < len(item) <= 256 for item in value.values())
-        and value["provider"] in {"openai", "vertex"}
+    """Validate descriptive history, never a routing or funding authorization."""
+    legacy = {"provider", "model", "effort", "attempt_id"}
+    if (
+        not isinstance(value, dict)
+        or set(value) not in (legacy, legacy | {"funding", "connection_id", "usage"})
+        or not all(isinstance(value[key], str) and 0 < len(value[key]) <= 256 for key in legacy)
+        or value["provider"] not in {"openai", "vertex"}
+    ):
+        return False
+    if set(value) == legacy:
+        return True
+    funding = value["funding"]
+    allowed = {"personal", "sponsored", "api_key"}
+    if value["provider"] == "vertex":
+        allowed = {"google_project"}
+    if (
+        not isinstance(funding, str)
+        or funding not in allowed
+        or not isinstance(value["connection_id"], str)
+        or not 0 < len(value["connection_id"]) <= 256
+    ):
+        return False
+    usage = value["usage"]
+    if usage is None:
+        return True
+    counts = {"input_tokens", "output_tokens", "cached_input_tokens", "reasoning_output_tokens"}
+    if (
+        not isinstance(usage, dict)
+        or set(usage) != counts | {"invalid"}
+        or type(usage["invalid"]) is not bool
+        or any(
+            usage[key] is not None and (type(usage[key]) is not int or usage[key] < 0)
+            for key in counts
+        )
+    ):
+        return False
+    return all(
+        usage[child] is None or (usage[parent] is not None and usage[child] <= usage[parent])
+        for child, parent in (
+            ("cached_input_tokens", "input_tokens"),
+            ("reasoning_output_tokens", "output_tokens"),
+        )
     )
 
 
@@ -602,7 +658,9 @@ async def dispatch(
                 )
         # B4 owns provider-specific tariff/accounting. Do not estimate a
         # Vertex charge using historical OpenAI prices, or invent zero usage.
-    return PaperResult(result, usage, PaperAttempt.from_binding(binding))
+    return PaperResult(
+        result, usage, PaperAttempt.from_binding(binding, receipt.usage if receipt else None)
+    )
 
 
 def replace_usage(sink: dict[str, Any], observation: Mapping[str, Any]) -> None:

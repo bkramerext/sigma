@@ -16732,7 +16732,7 @@ def _one_shot_historical_model(work: Mapping[str, Any], default: str) -> str:
 
 
 async def _capture_one_shot_provider(
-    accepted_attempt: dict[str, str],
+    accepted_attempt: dict[str, Any],
     context: dict[str, Any],
     binding: Mapping[str, Any],
     config: dict[str, Any],
@@ -16744,7 +16744,7 @@ async def _capture_one_shot_provider(
         return await _provider(context, binding, config, project_id, path, include_diagrams)
 
 
-def _save_one_shot_attempt(work: dict[str, Any], accepted_attempt: dict[str, str]) -> None:
+def _save_one_shot_attempt(work: dict[str, Any], accepted_attempt: dict[str, Any]) -> None:
     if accepted_attempt:
         work["one_shot_attempt"] = dict(accepted_attempt)
 
@@ -18019,7 +18019,7 @@ async def _generate_impl(
                 await report("writing", None, None)
                 draft: PaperDraft | None = None
                 model = config["model"]
-                accepted_attempt: dict[str, str] = {}
+                accepted_attempt: dict[str, Any] = {}
                 for attempt_number in range(1, 4):
                     if attempt_number > 1:
                         # An in-flight request may have consumed allowance;

@@ -408,6 +408,10 @@ class RegisteredCurationHTTP(unittest.IsolatedAsyncioTestCase):
                         attempt = attempts[0]
                         expected = "settled" if scenario == "settled" else "registered_unknown"
                         self.assertEqual(attempt["attempt_status"], expected)
+                        if scenario == "settled":
+                            observation = attempt["inference_observation"]
+                            self.assertEqual(observation["funding"], "sponsored")
+                            self.assertEqual(observation["connection_id"], sponsored)
                         self.assertEqual(
                             claims[-1],
                             (
