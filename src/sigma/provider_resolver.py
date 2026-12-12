@@ -45,6 +45,13 @@ from sigma.provider_router import (
 )
 from sigma.provider_settings import ProviderSettings, SavedSelection
 from sigma.provider_vertex_preflight import EntitlementSource, PreparedVertexEvidence
+from sigma.provider_workspace_operations import (
+    WorkspaceJob,
+    is_workspace_scope,
+    verified_workspace,
+    workspace_fence,
+    workspace_scope_key,
+)
 
 if TYPE_CHECKING:
     from sigma.provider_auxiliary_jobs import AuxiliaryJob
@@ -63,6 +70,7 @@ class AttemptRequest:
     cost_scope: Literal["all_provider", "metered"]
     execution: ExecutionIdentity | None = None
     attempt_id: str | None = None
+    workspace_job: WorkspaceJob | None = None
 
 
 @dataclass(frozen=True)
@@ -162,8 +170,15 @@ class RouteResolver:
     async def selection(self, project_id: str, project_path: str) -> SelectedProvider:
         # Read-only preflight, same verified project identity; no attempt ID.
         view = projects.inspect_project(project_path)
-        if view.project.id != project_id:
+        if view.project.id != project_id or is_workspace_scope(project_id):
             raise projects.ProjectError("Project identity changed.")
+        return await self._selection_for_scope(project_id)
+
+    async def workspace_selection(self) -> SelectedProvider:
+        workspace = verified_workspace(self.browser)
+        return await self._selection_for_scope(workspace_scope_key(workspace.workspace_id))
+
+    async def _selection_for_scope(self, project_id: str) -> SelectedProvider:
         try:
             selected = await read_selection(
                 self.store,
@@ -183,7 +198,8 @@ class RouteResolver:
             ):
                 raise projects.ProjectError("Saved provider selection changed.")
         if selected.kind == "chatgpt" and (
-            self.personal_source is None
+            is_workspace_scope(project_id)
+            or self.personal_source is None
             or not self.personal_source.verifies_scope(
                 selected.scope, project_id, selected.model, selected.effort
             )
@@ -205,10 +221,22 @@ class RouteResolver:
         auxiliary_job: AuxiliaryJob | None = None,
         research_auxiliary: ResearchAuxiliaryIntent | None = None,
     ) -> AdmittedRoute:
-        if request.execution is None:
+        workspace_job = request.workspace_job
+        if workspace_job is not None:
+            op = workspace_job.operation
+            if (
+                request.execution is not None or auxiliary_job is not None
+                or research_auxiliary is not None or require_intent is not None
+                or (request.project_id, request.project_path, request.job_id, request.operation_id, request.attempt_id)
+                != (op.scope_key, op.scope_key, workspace_job.job_id, op.operation_id, workspace_job.attempt_id)
+                or (request.call_limit, request.token_limit, request.cost_scope, request.cost_limit) != workspace_job.budget
+                or workspace_job.owner != self.browser.owner
+            ):
+                raise projects.ProjectError("Workspace route identity changed.")
+        elif request.execution is None or is_workspace_scope(request.project_id):
             raise projects.ProjectError("Verified project execution identity is required.")
         if research_auxiliary is not None and (
-            request.execution.kind != "session"
+            request.execution is None or request.execution.kind != "session"
             or require_intent is None
             or auxiliary_job is not None
             or (
@@ -229,7 +257,10 @@ class RouteResolver:
             )
         ):
             raise projects.ProjectError("Research auxiliary route identity changed.")
-        selection = await self.selection(request.project_id, request.project_path)
+        selection = (
+            await self.workspace_selection() if workspace_job is not None
+            else await self.selection(request.project_id, request.project_path)
+        )
         binding = binding_for(self.browser, selection, request)
         saved = self.store.initialize(self.browser.owner)
         if saved.revision != selection.selection_revision:
@@ -245,11 +276,11 @@ class RouteResolver:
             personal_competition = compete
 
         execution = request.execution
-        if execution.kind == "session" and (
+        if execution is not None and execution.kind == "session" and (
             execution.run_id != request.operation_id or execution.run_id != request.job_id
         ):
             raise projects.ProjectError("Research operation and job identity changed.")
-        if execution.kind in (
+        if execution is not None and execution.kind in (
             "proposal",
             "score",
             "eli5",
@@ -260,7 +291,7 @@ class RouteResolver:
         ) and (auxiliary_job is None or require_intent is None):
             raise projects.ProjectError("Operation requires registered auxiliary authority.")
         if auxiliary_job is not None and (
-            execution.kind != auxiliary_job.kind
+            execution is None or execution.kind != auxiliary_job.kind
             or execution.run_id != auxiliary_job.operation_id
             or request.operation_id != auxiliary_job.operation_id
             or request.job_id != auxiliary_job.job_id
@@ -270,10 +301,18 @@ class RouteResolver:
             raise projects.ProjectError("Auxiliary operation and job identity changed.")
         # Capture the canonical project locator before the provider/role fence.
         # Revalidate it under the actual project lock at intent time.
-        locator = execution_locator(self.browser, request.project_path)
+        locator = (
+            workspace_job.operation.scope_key if workspace_job is not None
+            else execution_locator(self.browser, request.project_path)
+        )
 
         @contextmanager
         def project_fence():
+            if workspace_job is not None:
+                with workspace_fence(self.browser, workspace_job):
+                    yield
+                return
+            assert execution is not None
             with project_admission_fence(
                 self.browser, request.project_id, request.project_path, execution, locator
             ):
@@ -295,9 +334,13 @@ class RouteResolver:
             return replace(
                 result,
                 project_relpath=locator,
-                job_kind="research" if execution.kind == "session" else "auxiliary",
+                job_kind=(
+                    "workspace" if workspace_job is not None else
+                    "research" if execution is not None and execution.kind == "session" else "auxiliary"
+                ),
                 auxiliary_job=auxiliary_job,
                 research_auxiliary=research_auxiliary,
+                workspace_job=workspace_job,
             )
 
         def policy(wire: WireAdmission, principal: cloud_auth.Principal) -> AdmissionPolicy:
