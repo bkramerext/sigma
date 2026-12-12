@@ -254,7 +254,9 @@ class VertexPricingTests(unittest.TestCase):
                 "retry_after_seconds": 17,
             },
         )
-        self.assertNotIn("retry_after_seconds", ProviderRateLimitError("gemini", None).availability())
+        self.assertNotIn(
+            "retry_after_seconds", ProviderRateLimitError("gemini", None).availability()
+        )
 
     def test_dynamic_native_bounds_match_model_and_effort(self):
         for model, effort, rate in (
