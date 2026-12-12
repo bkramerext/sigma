@@ -8,6 +8,7 @@ import unittest
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -26,6 +27,7 @@ from sigma import (
     paper_scores,
     papers,
     project_collaboration,
+    project_transfer,
 )
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.projects import ProjectError
@@ -473,6 +475,46 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     }
                     self.assertEqual(sends.count("sigma_research_paper"), 1)
                     self.assertEqual(len(read_as_owner(papers.list_papers, path)), 1)
+                    provenance = [
+                        saved["generation"]["one_shot_attempt"],
+                        saved["score"]["provider_attempt"],
+                        saved["eli5"]["provider_attempt"],
+                        *saved["generation"].get("proofreading_completed_attempts", {}).values(),
+                    ]
+                    if published["score"] is not None:
+                        provenance.append(published["score"]["provider_attempt"])
+                    if real_pdf:
+                        bundle = read_as_owner(project_transfer.export_project, path)
+                        payload = json.loads(bundle)
+                        decoded = project_transfer.decode_bundle(payload)
+                        for raw in decoded.values():
+                            self.assertNotIn(b"fixture-access", raw)
+                            self.assertNotIn(b"fixture-provider-key-123456789", raw)
+                        recipient = Path(path).with_name("paper-provenance-recipient.sigma")
+                        project_transfer.import_project(payload, recipient)
+                        copied = project_transfer.decode_bundle(
+                            json.loads(project_transfer.export_project(recipient))
+                        )
+                        records = [
+                            json.loads(raw)
+                            for name, raw in copied.items()
+                            if name.endswith(".json")
+                            and name.startswith("artifacts/generated_papers/")
+                            and isinstance(json.loads(raw), dict)
+                            and json.loads(raw).get("paper_id") == paper_id
+                            and "generation" in json.loads(raw)
+                        ]
+                        self.assertEqual(len(records), 1)
+                        for field in ("one_shot_attempt", "proofreading_completed_attempts"):
+                            self.assertEqual(
+                                records[0]["generation"].get(field),
+                                saved["generation"].get(field),
+                            )
+                        for field in ("score", "eli5"):
+                            self.assertEqual(
+                                records[0][field]["provider_attempt"],
+                                saved[field]["provider_attempt"],
+                            )
 
             with cloud_research._transaction() as db:
                 rows = db.execute(
@@ -493,6 +535,32 @@ class RegisteredPaperHTTPAcceptance(unittest.IsolatedAsyncioTestCase):
                     {r[0]: r[3] for r in rows if r[0] in {"score", "eli5"}}, expected_attempts
                 )
                 self.assert_provider_rows(rows, fixture, db)
+                for attempt in provenance:
+                    binding_json, incoming, outgoing, cached, reasoning, invalid = db.execute(
+                        "SELECT b.binding_json,r.input_tokens,r.output_tokens,"
+                        "r.cached_input_tokens,r.reasoning_output_tokens,r.invalid "
+                        "FROM provider_attempts_v1 p "
+                        "JOIN provider_binding_evidence_v1 b ON b.attempt_id=p.attempt_id "
+                        "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
+                        "AND r.digest=p.receipt_digest WHERE p.attempt_id=?",
+                        (attempt["attempt_id"],),
+                    ).fetchone()
+                    binding = json.loads(binding_json)
+                    self.assertEqual(attempt["funding"], binding["funding"])
+                    self.assertEqual(attempt["connection_id"], binding["connection_id"])
+                    self.assertEqual(attempt["effort"], binding["effort"])
+                    self.assertEqual(attempt["provider"], binding["family"])
+                    self.assertEqual(attempt["model"], binding["model"])
+                    self.assertEqual(
+                        attempt["usage"],
+                        {
+                            "input_tokens": incoming,
+                            "output_tokens": outgoing,
+                            "cached_input_tokens": cached,
+                            "reasoning_output_tokens": reasoning,
+                            "invalid": bool(invalid),
+                        },
+                    )
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], len(rows))
         finally:
             try:

@@ -70,7 +70,16 @@ def _rewrite(value: Any, substitutions: dict[str, str]) -> Any:
             updated_key = _rewrite(key, substitutions)
             if updated_key in result:
                 raise ProjectError("Copied project contains colliding evidence references.")
-            result[updated_key] = _rewrite(item, substitutions)
+            # Historical physical-attempt identifiers are not project references.
+            if (
+                key in {"attempt_id", "connection_id"}
+                and isinstance(item, str)
+                and {"provider", "model", "attempt_id"} <= value.keys()
+                and ("claim_id" in value or "effort" in value)
+            ):
+                result[updated_key] = item
+            else:
+                result[updated_key] = _rewrite(item, substitutions)
         return result
     return value
 

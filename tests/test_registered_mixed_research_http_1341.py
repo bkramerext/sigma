@@ -5,8 +5,9 @@ import hashlib
 import json
 import unittest
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import asdict, replace
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -22,6 +23,7 @@ from sigma import (
     cloud_auth,
     cloud_research,
     cloud_workspaces,
+    project_transfer,
     projects,
     research_role_ingress,
     research_sessions,
@@ -30,7 +32,7 @@ from sigma.context_optimization import OptimizationConfig, wire_context
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex, dispatch_vertex_raw
 from sigma.provider_accounting import maximum_liability
-from sigma.provider_admission import _read_tariff, _units
+from sigma.provider_admission import _read_tariff, _units, historical_binding
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_registration import ExecutionBudget
 from sigma.provider_settlement_proof import read_research_settlement
@@ -549,6 +551,12 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                 else:
                                     self.assertEqual(proof["status"], "applied")
                                     self.assertLess(len(actual.encode()), len(canonical.encode()))
+                        final = rs._read(path, run_id)
+                        observations = {
+                            item["inference_observation"]["attempt_id"]: item["inference_observation"]
+                            for item in final["steps"] + final.get("supervisor_reviews", [])
+                            if "inference_observation" in item
+                        }
                         for row in after:
                             proof = read_research_settlement(
                                 path=path,
@@ -571,9 +579,48 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                                     row["conflict"],
                                 )
                                 self.assertEqual(proof.funding, row["funding"])
+                                binding = historical_binding(row["attempt_id"])
+                                assert binding is not None
+                                observation = observations[row["attempt_id"]]
+                                self.assertEqual(observation["funding"], binding.funding)
+                                self.assertEqual(observation["connection_id"], binding.connection_id)
+                                self.assertEqual(observation["reasoning_effort"], binding.effort)
+                                self.assertEqual(observation["usage"], asdict(proof.usage))
                                 self.assertEqual(proof.charged_units, row["charged_units"])
                                 self.assertEqual(proof.usage.input_tokens, row["observed_input"])
                                 self.assertEqual(proof.usage.output_tokens, row["observed_output"])
+                        if not unknown_vertex:
+                            payload = json.loads(project_transfer.export_project(path))
+                            decoded = project_transfer.decode_bundle(payload)
+                            for raw in decoded.values():
+                                self.assertNotIn(b"fixture-access", raw)
+                                self.assertNotIn(b"fixture-provider-key-123456789", raw)
+                            recipient = Path(path).with_name("provenance-recipient.sigma")
+                            project_transfer.import_project(payload, recipient)
+                            copied = project_transfer.decode_bundle(
+                                json.loads(project_transfer.export_project(recipient))
+                            )
+                            imported = [
+                                json.loads(raw)
+                                for name, raw in copied.items()
+                                if name.startswith("research-sessions/")
+                                and name.endswith(".json")
+                                and isinstance(json.loads(raw), dict)
+                                and json.loads(raw).get("source_session_id") == run_id
+                            ]
+                            self.assertEqual(len(imported), 1)
+                            self.assertNotEqual(imported[0]["id"], run_id)
+                            copied_steps = imported[0]["steps"] + imported[0].get(
+                                "supervisor_reviews", []
+                            )
+                            imported_observations = {
+                                item["inference_observation"]["attempt_id"]: item[
+                                    "inference_observation"
+                                ]
+                                for item in copied_steps
+                                if "inference_observation" in item
+                            }
+                            self.assertEqual(imported_observations, observations)
                     finally:
                         cloud_auth._CURRENT_PRINCIPAL.reset(token)
                     self.assertLessEqual(
