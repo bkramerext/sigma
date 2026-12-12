@@ -169,8 +169,9 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status.status_code, 200, status.text)
             self.assertEqual(status.json()["status"], "account_selection")
             self.assertEqual(status.json()["pending_id"], attempt_id)
-            self.assertIsNotNone(attempt.timer)
-            self.assertFalse(attempt.timer.cancelled())
+            timer = attempt.timer
+            assert timer is not None
+            self.assertFalse(timer.cancelled())
             return attempt_id
 
         server = Mock()
