@@ -806,6 +806,28 @@ class GeminiService:
             stored = self._read()
             return [self._public(stored, key) for key in sorted(stored["connections"])]
 
+    async def verify_pending_project(
+        self, pending_id: str, browser_binding: str, project_id: str, location: str
+    ) -> dict[str, str]:
+        """Check the staged grant without confirming a connection or selecting a provider."""
+        if (
+            not isinstance(project_id, str)
+            or not _PROJECT.fullmatch(project_id)
+            or not isinstance(location, str)
+            or len(location) > 64
+            or not _LOCATION.fullmatch(location)
+        ):
+            raise _fail("selection_invalid", "Enter a valid Google Cloud project ID and location.")
+        browser = self._browser(browser_binding)
+        with self._locked():
+            stored = self._read()
+            pending = self._pending(stored, pending_id, browser)
+            token = await self._access_token(stored, pending["account"])
+            validation = await self._validate_project(token, project_id)
+            self._check_live()
+            self._pending(stored, pending_id, browser)
+            return validation
+
     async def confirm(
         self,
         pending_id: str,

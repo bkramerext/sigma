@@ -26,10 +26,13 @@ class Pending(BaseModel):
     pending_id: str = Field(min_length=20, max_length=128)
 
 
-class Selection(Pending):
-    operation_id: str = Field(pattern="^" + gemini._OPERATION_ID.pattern.removesuffix(r"\Z") + "$")
+class ProjectVerification(Pending):
     project_id: str = Field(max_length=30)
     location: str = Field(max_length=64)
+
+
+class Selection(ProjectVerification):
+    operation_id: str = Field(pattern="^" + gemini._OPERATION_ID.pattern.removesuffix(r"\Z") + "$")
 
 
 class Connection(BaseModel):
@@ -156,6 +159,16 @@ async def status(request: Request, body: Attempt):
 async def projects(request: Request, body: Pending):
     async with _service(request) as service:
         return await service.projects(body.pending_id, _browser(request))
+
+
+@router.post(_PREFIX + "/verify")
+async def verify(request: Request, response: Response, body: ProjectVerification):
+    response.headers["Cache-Control"] = "no-store"
+    async with _service(request) as service:
+        validation = await service.verify_pending_project(
+            body.pending_id, _browser(request), body.project_id, body.location
+        )
+    return {"project_id": body.project_id, "location": body.location, "validation": validation}
 
 
 @router.post(_PREFIX + "/confirm")
