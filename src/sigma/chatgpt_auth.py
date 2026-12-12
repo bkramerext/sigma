@@ -541,7 +541,13 @@ async def callback(
                     )
                     if existing and existing[1]["subject"] != record["subject"]:
                         raise ValueError()
-                    if attempt.status != "connecting":
+                    if attempt.status != "connecting" or (
+                        attempt.staged_generation is not None
+                        and time.monotonic() >= attempt.expires
+                    ):
+                        if attempt.staged_generation is not None:
+                            finish(attempt, "cancelled", "Sign-in expired or was cancelled.")
+                            return
                         raise ValueError()
                     identifier = attempt.account_id or (
                         existing[0] if existing else secrets.token_urlsafe(18)
@@ -560,6 +566,9 @@ async def callback(
                         state["active"], state["mode"] = identifier, "chatgpt"
                 permitted = PLAN_SCOPES.issubset(record["scopes"])
                 if attempt.staged_generation is not None:
+                    if attempt.status != "connecting" or time.monotonic() >= attempt.expires:
+                        finish(attempt, "cancelled", "Sign-in expired or was cancelled.")
+                        return
                     finish(
                         attempt,
                         "account_selection" if permitted else "plan_not_permitted",
