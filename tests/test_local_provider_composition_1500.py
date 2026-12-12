@@ -1,0 +1,320 @@
+"""Local composition prerequisites, exercised without provider I/O."""
+
+import logging
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from functools import partial
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import httpx
+from fastapi import Depends, FastAPI, Request
+
+from sigma import api, cloud_auth, cloud_workspaces, login_sessions
+from sigma.provider_registration import ProviderRegistration
+from sigma.server import _BuildAccessFormatter
+
+
+class LocalProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        environment = patch.dict(
+            os.environ,
+            {
+                "SIGMA_CLOUD_AUTH_ENABLED": "1",
+                "SIGMA_CLOUD_AUTH_LOCAL": "1",
+                "SIGMA_CLOUD_AUTH_HOME": str(self.root / "auth"),
+                "SIGMA_CLOUD_PUBLIC_ORIGIN": "http://127.0.0.1:5173",
+                "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL": "admin@example.invalid",
+                "SIGMA_MOCK_AUTH": "0",
+            },
+            clear=True,
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def test_default_composition_preserves_unconfigured_local_application(self):
+        application = FastAPI()
+        api._compose_provider_registration(application)
+        self.assertFalse(getattr(application.state, "provider_registration_enabled", False))
+        self.assertIsNone(getattr(application.state, "provider_registration", None))
+        self.assertFalse(
+            any(getattr(route, "path", None) == "/api/ai/providers" for route in application.routes)
+        )
+        self.assertFalse((self.root / "auth" / "provider-registration").exists())
+
+    def test_explicit_invalid_activation_does_not_mount(self):
+        application = FastAPI()
+        with (
+            patch.dict(os.environ, {"SIGMA_PROVIDER_REGISTRATION_ENABLED": "invalid"}),
+            self.assertRaises(RuntimeError),
+        ):
+            api._compose_provider_registration(application)
+        self.assertFalse(getattr(application.state, "provider_registration_enabled", False))
+        self.assertFalse(
+            any(getattr(route, "path", None) == "/api/ai/providers" for route in application.routes)
+        )
+
+    def test_local_mount_requires_all_trusted_prerequisites(self):
+        application = FastAPI()
+        budget = AsyncMock()
+        with (
+            patch.dict(os.environ, {"SIGMA_PROVIDER_REGISTRATION_ENABLED": "1"}),
+            patch.object(api, "_PROVIDER_RELEASE_READY", True),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "setup is not ready"):
+                api._compose_provider_registration(application)
+            with self.assertRaisesRegex(RuntimeError, "funding composition is unavailable"):
+                api._compose_provider_registration(
+                    application,
+                    local_ready=True,
+                    factory=ProviderRegistration,
+                    execution_budget_policy=budget,
+                )
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SIGMA_CLOUD_AUTH_LOCAL": "0",
+                        "SIGMA_CLOUD_PUBLIC_ORIGIN": "https://sigma.example.invalid",
+                    },
+                ),
+                self.assertRaisesRegex(RuntimeError, "setup is not ready"),
+            ):
+                api._compose_provider_registration(
+                    application,
+                    local_ready=True,
+                    factory=ProviderRegistration,
+                    execution_budget_policy=budget,
+                    workspace_budget_policy=budget,
+                )
+        self.assertFalse(getattr(application.state, "provider_registration_enabled", False))
+        self.assertFalse((self.root / "auth" / "provider-registration").exists())
+        budget.assert_not_awaited()
+
+    async def test_actual_application_signed_out_status_does_not_grant_execution(self):
+        origin = "http://127.0.0.1:5173"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api.app),
+            base_url=origin,
+            headers={"Origin": origin},
+        ) as client:
+            status = await client.get("/api/cloud-auth/status")
+            self.assertEqual(status.status_code, 200, status.text)
+            self.assertFalse(status.json()["authenticated"])
+            inventory = await client.get("/api/ai/providers")
+            self.assertEqual(inventory.status_code, 401)
+            turn = await client.post("/api/chat/turn", json={})
+            self.assertEqual(turn.status_code, 401)
+
+    async def test_bounded_composition_uses_verified_local_account_and_workspace(self):
+        # Test-only release override: exercise the real mounting and verified
+        # middleware with issued database sessions, never provider transport.
+        application = FastAPI(dependencies=[Depends(api.cloud_workspace_scope)])
+        application.middleware("http")(cloud_auth.middleware)
+        budget = AsyncMock()
+        origin = "http://127.0.0.1:5173"
+        cfg = cloud_auth.config()
+        subject = "composition-fixture-subject"
+        email = "member@example.invalid"
+        raw = uuid4().hex
+        with cloud_auth._db(cfg) as db:
+            db.execute(
+                "INSERT INTO grants(kind,value,role,active,updated_at) "
+                "VALUES ('email',?,'member',1,?)",
+                (email, cloud_auth._now()),
+            )
+            login_sessions.issue(db, raw, subject, email, cloud_auth._now(), persistent=True)
+
+        @application.get("/api/fixture/authority")
+        def authority(request: Request):
+            context = api._provider_execution_context(request)
+            assert context is not None
+            registration, browser = context
+            workspace = cloud_workspaces.current()
+            assert workspace is not None
+            return {
+                "owner": browser.owner,
+                "workspace": workspace.verified_subject,
+                "bounded": registration._bounded_vertex_admission,
+            }
+
+        with (
+            patch.dict(os.environ, {"SIGMA_PROVIDER_REGISTRATION_ENABLED": "1"}),
+            patch.object(api, "_PROVIDER_RELEASE_READY", True),
+        ):
+            api._compose_provider_registration(
+                application,
+                local_ready=True,
+                factory=partial(ProviderRegistration, bounded_vertex_admission=True),
+                execution_budget_policy=budget,
+                workspace_budget_policy=budget,
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=application),
+                base_url=origin,
+                headers={"Origin": origin},
+            ) as client:
+                denied = await client.get("/api/fixture/authority")
+                self.assertEqual(denied.status_code, 401)
+                client.cookies.set(cloud_auth._session_cookie_name(cfg, None), raw)
+                allowed = await client.get("/api/fixture/authority")
+                self.assertEqual(allowed.status_code, 200, allowed.text)
+                self.assertEqual(
+                    allowed.json(),
+                    {"owner": subject, "workspace": subject, "bounded": True},
+                )
+                client.cookies.clear()
+                denied = await client.get("/api/fixture/authority")
+                self.assertEqual(denied.status_code, 401)
+        budget.assert_not_awaited()
+
+    def test_real_private_store_initializes_and_reopens(self):
+        cfg = cloud_auth.config()
+        self.assertIsNone(cfg.error)
+        self.assertIsNotNone(cfg.database)
+        first = api._prepare_provider_registration()
+        self.assertIsInstance(first, ProviderRegistration)
+        directory = self.root / "auth" / "provider-registration"
+        database = directory / "provider-settings.sqlite3"
+        for path in (directory, database):
+            self.assertEqual(path.stat().st_uid, os.getuid())
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o077, 0)
+        saved = first.store.initialize("composition-fixture-owner")
+        second = api._prepare_provider_registration()
+        self.assertEqual(second.store.initialize("composition-fixture-owner"), saved)
+
+    def test_prepare_refuses_symlinked_settings_store(self):
+        api._prepare_provider_registration()
+        database = self.root / "auth" / "provider-registration" / "provider-settings.sqlite3"
+        outside = self.root / "outside.sqlite3"
+        outside.write_bytes(b"sentinel")
+        database.unlink()
+        database.symlink_to(outside)
+        with self.assertRaises((OSError, RuntimeError)):
+            api._prepare_provider_registration()
+        self.assertEqual(outside.read_bytes(), b"sentinel")
+
+    def test_prepare_requires_verified_account_scoping(self):
+        with (
+            patch.dict(os.environ, {"SIGMA_CLOUD_AUTH_ENABLED": "0"}),
+            self.assertRaises(RuntimeError),
+        ):
+            api._prepare_provider_registration()
+
+
+class CallbackAccessLogTests(unittest.TestCase):
+    def test_callback_query_redacted_even_before_handler(self):
+        formatter = _BuildAccessFormatter(logging.Formatter("%(message)s"), "abcdef0")
+        for path in (
+            "/api/ai/auth/callback/gemini",
+            "/api/ai/auth/callback/gemini/",
+            "/api/cloud-auth/callback",
+            "/api/cloud-auth/callback/",
+        ):
+            for status in (200, 307, 400, 401, 403, 503):
+                target = path + "?code=code-sentinel&state=state-sentinel&error=error-sentinel"
+                record = logging.LogRecord(
+                    "uvicorn.access",
+                    logging.INFO,
+                    __file__,
+                    1,
+                    '%s - "%s %s HTTP/%s" %d',
+                    ("127.0.0.1:1234", "GET", target, "1.1", status),
+                    None,
+                )
+                output = formatter.format(record)
+                self.assertIn(path, output)
+                self.assertIn("abcdef0", output)
+                self.assertNotIn("sentinel", output)
+                self.assertIn(str(status), output)
+
+
+class CallbackLauncherTests(unittest.TestCase):
+    def test_actual_uvicorn_factory_redacts_callback_access_targets(self):
+        # Unix sockets work in CI's network-isolated namespace. The backend
+        # is the normal launcher factory, not a fake callback or ASGI app.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            socket = root / "server.sock"
+            logfile = root / "server.log"
+            env = {
+                **os.environ,
+                "SIGMA_CLOUD_AUTH_ENABLED": "1",
+                "SIGMA_CLOUD_AUTH_LOCAL": "1",
+                "SIGMA_CLOUD_AUTH_HOME": str(root / "auth"),
+                "SIGMA_CLOUD_PUBLIC_ORIGIN": "http://127.0.0.1:5173",
+                "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL": "admin@example.invalid",
+                "SIGMA_PROVIDER_REGISTRATION_ENABLED": "0",
+                "SIGMA_LOCAL_AUTO_ADMIN": "0",
+                "SIGMA_MOCK_AUTH": "0",
+            }
+            with logfile.open("wb") as output:
+                process = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "uvicorn",
+                        "sigma.server:create_app",
+                        "--factory",
+                        "--uds",
+                        str(socket),
+                        "--lifespan",
+                        "off",
+                    ],
+                    env=env,
+                    stdout=output,
+                    stderr=subprocess.STDOUT,
+                )
+                try:
+                    deadline = time.monotonic() + 20
+                    while not socket.exists() and process.poll() is None:
+                        if time.monotonic() >= deadline:
+                            break
+                        time.sleep(0.05)
+                    self.assertTrue(socket.exists(), "Local backend did not start.")
+                    with httpx.Client(
+                        transport=httpx.HTTPTransport(uds=str(socket)),
+                        base_url="http://127.0.0.1:5173",
+                        timeout=5,
+                    ) as client:
+                        for path in (
+                            "/api/ai/auth/callback/gemini",
+                            "/api/ai/auth/callback/gemini/",
+                            "/api/cloud-auth/callback",
+                            "/api/cloud-auth/callback/",
+                        ):
+                            response = client.get(
+                                path,
+                                params={
+                                    "code": "code-sentinel",
+                                    "state": "state-sentinel",
+                                    "error": "error-sentinel",
+                                },
+                            )
+                            self.assertIn(response.status_code, (200, 307, 400, 401, 403, 503))
+                finally:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
+            logs = logfile.read_text()
+            self.assertIn("GET /api/ai/auth/callback/gemini", logs)
+            self.assertIn("GET /api/cloud-auth/callback", logs)
+            self.assertNotIn("code-sentinel", logs)
+            self.assertNotIn("state-sentinel", logs)
+            self.assertNotIn("error-sentinel", logs)
+
+
+if __name__ == "__main__":
+    unittest.main()
