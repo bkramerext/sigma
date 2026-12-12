@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import tempfile
 import unittest
 from copy import deepcopy
 from dataclasses import asdict, replace
@@ -23,6 +24,7 @@ from sigma import (
     cloud_auth,
     cloud_research,
     cloud_workspaces,
+    login_sessions,
     project_transfer,
     projects,
     research_role_ingress,
@@ -43,7 +45,7 @@ from sigma.research_iteration import AcceptedRole, PairObservation, Scope
 
 class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
     async def test_registered_switch_and_resume(self):
-        await self._exercise_mixed_recovery(unknown_vertex=False)
+        await self._exercise_mixed_recovery(unknown_vertex=False, recipient_acceptance=True)
 
     async def test_registered_switch_and_resume_retains_unknown_vertex_liability(self):
         await self._exercise_mixed_recovery(unknown_vertex=True)
@@ -59,7 +61,9 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 unknown_vertex=False, optimization=OptimizationConfig.for_new_session()
             )
 
-    async def _exercise_mixed_recovery(self, *, unknown_vertex, optimization=None):
+    async def _exercise_mixed_recovery(
+        self, *, unknown_vertex, optimization=None, recipient_acceptance=False
+    ):
         optimization = optimization if optimization is not None else OptimizationConfig()
         fixture = make_gemini_fixture()
         await fixture.asyncSetUp()
@@ -92,9 +96,15 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
             6, 20000000, Decimal(100), "all_provider", Limits(30, 500000, 1000000, 4000)
         )
 
+        recipient_authority = None
+
         async def policy(browser, candidate_project, candidate_path, operation, operation_id):
-            self.assertEqual(browser, fixture.browser)
-            self.assertEqual((candidate_project, candidate_path), (project_id, path))
+            if browser == fixture.browser:
+                self.assertEqual((candidate_project, candidate_path), (project_id, path))
+            else:
+                self.assertEqual(
+                    (browser.owner, candidate_project, candidate_path), recipient_authority
+                )
             self.assertIn(operation, ("start", "resume"))
             self.assertTrue(operation_id)
             return budget
@@ -627,6 +637,221 @@ class MixedResearchHTTP(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(imported_observations, observations)
                     finally:
                         cloud_auth._CURRENT_PRINCIPAL.reset(token)
+                    if recipient_acceptance:
+                        bundle = await client.get("/api/projects/export", params={"path": path})
+                        self.assertEqual(bundle.status_code, 200, bundle.text)
+                        recipient_subject = "verified-portability-recipient"
+                        recipient_email = "recipient@example.invalid"
+                        recipient_cookie = uuid4().hex
+                        recipient_dir = tempfile.TemporaryDirectory()
+                        self.addCleanup(recipient_dir.cleanup)
+                        recipient_workspace = cloud_workspaces.Workspace(
+                            "recipient-workspace",
+                            "recipient-hash",
+                            Path(recipient_dir.name),
+                            recipient_email,
+                            recipient_subject,
+                        )
+                        with cloud_auth._db(cloud_auth.config()) as db:
+                            db.execute(
+                                "INSERT INTO grants(kind,value,role,active,updated_at) "
+                                "VALUES ('email',?,'member',1,?)",
+                                (recipient_email, cloud_auth._now()),
+                            )
+                            login_sessions.issue(
+                                db,
+                                recipient_cookie,
+                                recipient_subject,
+                                recipient_email,
+                                cloud_auth._now(),
+                                persistent=True,
+                            )
+                        recipient_principal = cloud_auth.resolve_session(recipient_cookie)
+                        assert recipient_principal is not None
+                        recipient_connection = opaque_connection_id(
+                            recipient_subject,
+                            "chatgpt_sponsored",
+                            "cloud_service_api_key:recipient-hash",
+                        )
+                        original_sends = list(sends)
+                        original_ledger = ledger_snapshot()
+                        with patch.object(
+                            cloud_workspaces, "workspace_for_subject",
+                            side_effect=lambda subject: (
+                                recipient_workspace if subject == recipient_subject else workspace
+                            ),
+                        ):
+                            async with httpx.AsyncClient(
+                                transport=httpx.ASGITransport(app=application),
+                                base_url="http://localhost:9999",
+                                cookies={"sigma_session": recipient_cookie},
+                                headers={"Origin": "http://localhost:9999"},
+                            ) as other:
+                                denied = await other.get(
+                                    "/api/projects/export", params={"path": path}
+                                )
+                                self.assertGreaterEqual(denied.status_code, 400)
+                                response = await other.post(
+                                    "/api/projects/import", json={"bundle": bundle.json()}
+                                )
+                                self.assertEqual(response.status_code, 201, response.text)
+                                recipient_path = response.json()["path"]
+                                recipient_id = response.json()["project"]["id"]
+                                self.assertNotEqual(recipient_id, project_id)
+                                opened = await other.post(
+                                    "/api/projects/open", json={"path": recipient_path}
+                                )
+                                self.assertEqual(opened.status_code, 200, opened.text)
+                                recipient_authority = (
+                                    recipient_subject,
+                                    recipient_id,
+                                    recipient_path,
+                                )
+                                inventory = await other.get("/api/ai/providers")
+                                self.assertEqual(inventory.status_code, 200, inventory.text)
+                                self.assertNotIn(vertex, inventory.text)
+                                self.assertNotIn(sponsored, inventory.text)
+                                await select(other, recipient_connection, "gpt-6.1-sol")
+                                exported = await other.get(
+                                    "/api/projects/export", params={"path": recipient_path}
+                                )
+                                self.assertEqual(exported.status_code, 200, exported.text)
+                                copied = project_transfer.decode_bundle(exported.json())
+                                imported_name, imported = next(
+                                    (name, json.loads(raw))
+                                    for name, raw in copied.items()
+                                    if name.startswith("research-sessions/")
+                                    and name.endswith(".json")
+                                    and isinstance(json.loads(raw), dict)
+                                    and json.loads(raw).get("source_session_id") == run_id
+                                )
+                                self.assertNotEqual(imported["id"], run_id)
+                                self.assertEqual(imported["project_id"], recipient_id)
+                                imported_observations = {
+                                    item["inference_observation"]["attempt_id"]: item[
+                                        "inference_observation"
+                                    ]
+                                    for item in imported["steps"] + imported.get(
+                                        "supervisor_reviews", []
+                                    )
+                                    if "inference_observation" in item
+                                }
+                                self.assertEqual(imported_observations, observations)
+                                for raw in copied.values():
+                                    self.assertNotIn(b"fixture-access", raw)
+                                    self.assertNotIn(b"fixture-provider-key-123456789", raw)
+                                    self.assertNotIn(b"previous_response_id", raw)
+                                with cloud_research._transaction() as db:
+                                    self.assertEqual(
+                                        db.execute(
+                                            "SELECT COUNT(*) FROM calls WHERE workspace_id=?",
+                                            (recipient_workspace.workspace_id,),
+                                        ).fetchone()[0],
+                                        0,
+                                    )
+                                token = cloud_auth._CURRENT_PRINCIPAL.set(recipient_principal)
+                                workspace_token = cloud_workspaces.bind_workspace(
+                                    recipient_workspace
+                                )
+                                try:
+                                    for attempt in observations:
+                                        self.assertIsNone(historical_binding(attempt))
+                                finally:
+                                    cloud_workspaces.reset(workspace_token)
+                                    cloud_auth._CURRENT_PRINCIPAL.reset(token)
+                                # A new recipient job consumes imported scientific findings;
+                                # it never adopts the sender's physical job or budget.
+                                response = await other.post(
+                                    f"{url}/start",
+                                    json={
+                                        "path": recipient_path,
+                                        "strategy_id": strategy.id,
+                                        "expected_project_id": recipient_id,
+                                        "expected_binding": recipient_connection,
+                                        "idempotency_key": str(uuid4()),
+                                        "session_settings": {
+                                            "turn_limit": 2,
+                                            "supervisor_mode": "none",
+                                        },
+                                    },
+                                )
+                                self.assertEqual(response.status_code, 200, response.text)
+                                recipient_run = response.json()["id"]
+                                self.assertNotEqual(recipient_run, run_id)
+                                recipient_task = rs._tasks[recipient_run]
+                                try:
+                                    await asyncio.wait_for(recipient_task, timeout=30)
+                                finally:
+                                    if not recipient_task.done():
+                                        recipient_task.cancel()
+                                        await asyncio.gather(
+                                            recipient_task, return_exceptions=True
+                                        )
+                                exported = await other.get(
+                                    "/api/projects/export", params={"path": recipient_path}
+                                )
+                                self.assertEqual(exported.status_code, 200, exported.text)
+                                continued = project_transfer.decode_bundle(exported.json())
+                                self.assertEqual(
+                                    json.loads(continued[imported_name]), imported
+                                )
+                                new_record = json.loads(
+                                    continued[f"research-sessions/{recipient_run}.json"]
+                                )
+                                self.assertEqual(new_record["status"], "ended")
+                                prior_ids = {a["id"] for a in imported["artifacts"]}
+                                first_step = new_record["steps"][0]
+                                self.assertTrue(
+                                    prior_ids & set(first_step["prior_session_artifact_ids"])
+                                )
+                                self.assertTrue(
+                                    any(
+                                        artifact["claim_or_question"]
+                                        in role_inputs[first_step["id"]][0]
+                                        for artifact in imported["artifacts"]
+                                    )
+                                )
+                                new_sends = sends[len(original_sends) :]
+                                self.assertEqual(sends[: len(original_sends)], original_sends)
+                                self.assertEqual(len(new_sends), 6)
+                                for step in new_record["steps"] + new_record.get(
+                                    "supervisor_reviews", []
+                                ):
+                                    observation = step["inference_observation"]
+                                    self.assertEqual(observation["funding"], "sponsored")
+                                    self.assertEqual(
+                                        observation["connection_id"], recipient_connection
+                                    )
+                                self.assertTrue(
+                                    all(funding == "sponsored" for _, funding, _ in new_sends)
+                                )
+                                self.assertFalse(
+                                    {a for a, _, _ in new_sends} & set(observations)
+                                )
+                                with cloud_research._transaction() as db:
+                                    recipient_rows = db.execute(
+                                        "SELECT p.attempt_id,p.funding,p.state,p.workspace_id,"
+                                        "p.job_id,c.amount_usd FROM provider_attempts_v1 p "
+                                        "JOIN calls c ON c.call_id=p.attempt_id "
+                                        "WHERE p.workspace_id=? ORDER BY p.rowid",
+                                        (recipient_workspace.workspace_id,),
+                                    ).fetchall()
+                                self.assertEqual(
+                                    [row[0] for row in recipient_rows],
+                                    [attempt for attempt, _, _ in new_sends],
+                                )
+                                for row in recipient_rows:
+                                    self.assertEqual(
+                                        tuple(row)[1:5],
+                                        (
+                                            "sponsored",
+                                            "settled",
+                                            recipient_workspace.workspace_id,
+                                            recipient_run,
+                                        ),
+                                    )
+                                    self.assertGreater(row[5], 0)
+                                self.assertEqual(ledger_snapshot(), original_ledger)
                     self.assertLessEqual(
                         sum(row["token_reservation"] for row in after),
                         original_budget.token_limit,
