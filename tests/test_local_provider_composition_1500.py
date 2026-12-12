@@ -8,13 +8,15 @@ import sys
 import tempfile
 import time
 import unittest
+from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import httpx
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Request
 
-from sigma import api, cloud_auth
+from sigma import api, cloud_auth, cloud_workspaces, login_sessions
 from sigma.provider_registration import ProviderRegistration
 from sigma.server import _BuildAccessFormatter
 
@@ -112,6 +114,68 @@ class LocalProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(inventory.status_code, 401)
             turn = await client.post("/api/chat/turn", json={})
             self.assertEqual(turn.status_code, 401)
+
+    async def test_bounded_composition_uses_verified_local_account_and_workspace(self):
+        # Test-only release override: exercise the real mounting and verified
+        # middleware with issued database sessions, never provider transport.
+        application = FastAPI(dependencies=[Depends(api.cloud_workspace_scope)])
+        application.middleware("http")(cloud_auth.middleware)
+        budget = AsyncMock()
+        origin = "http://127.0.0.1:5173"
+        cfg = cloud_auth.config()
+        subject = "composition-fixture-subject"
+        email = "member@example.invalid"
+        raw = uuid4().hex
+        with cloud_auth._db(cfg) as db:
+            db.execute(
+                "INSERT INTO grants(kind,value,role,active,updated_at) "
+                "VALUES ('email',?,'member',1,?)",
+                (email, cloud_auth._now()),
+            )
+            login_sessions.issue(db, raw, subject, email, cloud_auth._now(), persistent=True)
+
+        @application.get("/api/fixture/authority")
+        def authority(request: Request):
+            context = api._provider_execution_context(request)
+            assert context is not None
+            registration, browser = context
+            workspace = cloud_workspaces.current()
+            assert workspace is not None
+            return {
+                "owner": browser.owner,
+                "workspace": workspace.verified_subject,
+                "bounded": registration._bounded_vertex_admission,
+            }
+
+        with (
+            patch.dict(os.environ, {"SIGMA_PROVIDER_REGISTRATION_ENABLED": "1"}),
+            patch.object(api, "_PROVIDER_RELEASE_READY", True),
+        ):
+            api._compose_provider_registration(
+                application,
+                local_ready=True,
+                factory=partial(ProviderRegistration, bounded_vertex_admission=True),
+                execution_budget_policy=budget,
+                workspace_budget_policy=budget,
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=application),
+                base_url=origin,
+                headers={"Origin": origin},
+            ) as client:
+                denied = await client.get("/api/fixture/authority")
+                self.assertEqual(denied.status_code, 401)
+                client.cookies.set(cloud_auth._session_cookie_name(cfg, None), raw)
+                allowed = await client.get("/api/fixture/authority")
+                self.assertEqual(allowed.status_code, 200, allowed.text)
+                self.assertEqual(
+                    allowed.json(),
+                    {"owner": subject, "workspace": subject, "bounded": True},
+                )
+                client.cookies.clear()
+                denied = await client.get("/api/fixture/authority")
+                self.assertEqual(denied.status_code, 401)
+        budget.assert_not_awaited()
 
     def test_real_private_store_initializes_and_reopens(self):
         cfg = cloud_auth.config()

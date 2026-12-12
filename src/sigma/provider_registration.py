@@ -80,9 +80,15 @@ class ProviderRegistration:
         state_directory: Path,
         *,
         vertex_source: EntitlementSource | None = None,
+        bounded_vertex_admission: bool = False,
         vertex_scope_verifier: VertexScopeVerifier | None = None,
         personal_source: VerifiedPersonalBoundSource | None = None,
     ) -> None:
+        if bounded_vertex_admission and (
+            vertex_source is not None or vertex_scope_verifier is not None
+        ):
+            raise ValueError("Ambiguous Vertex admission mode.")
+        self._bounded_vertex_admission = bounded_vertex_admission
         self.store = ProviderSettings(state_directory / "provider-settings.sqlite3")
         self.cache = CatalogCache()
         self._personal_source = personal_source
@@ -99,12 +105,17 @@ class ProviderRegistration:
         return self.snapshot_fence(browser)
 
     def snapshot_fence(self, browser: BrowserAuthority) -> SnapshotFence:
-        if self._vertex_scope_verifier is None and self._personal_source is None:
+        if (
+            not self._bounded_vertex_admission
+            and self._vertex_scope_verifier is None
+            and self._personal_source is None
+        ):
             return make_snapshot_fence(browser, self.cache)
         return make_snapshot_fence(
             browser,
             self.cache,
             vertex_scope_verifier=self._vertex_scope_verifier,
+            bounded_vertex_admission=self._bounded_vertex_admission,
             personal_source=self._personal_source,
         )
 
@@ -120,7 +131,9 @@ class ProviderRegistration:
 
     def _capability(self, route: AdmittedRoute) -> VertexCapability | None:
         binding = route.binding
-        if binding.kind == "gemini" and self._vertex_source is not None:
+        if binding.kind == "gemini" and (
+            self._bounded_vertex_admission or self._vertex_source is not None
+        ):
             return reviewed_vertex_capability(binding)
         if binding.kind == "chatgpt_sponsored" and binding.effective_openai_mode() == "api_key":
             return None
@@ -143,6 +156,7 @@ class ProviderRegistration:
             self.snapshot_fence(browser),
             lambda request, wire, principal: reviewed_policy(browser, request, wire, principal),
             vertex_source=self._vertex_source,
+            bounded_vertex_admission=self._bounded_vertex_admission,
             vertex_scope_verifier=self._vertex_scope_verifier,
             personal_source=self._personal_source,
         )
@@ -220,8 +234,8 @@ class ProviderRegistration:
             auxiliary_lifecycle=auxiliary_lifecycle,
             auxiliary_upper_bound=research_headroom_upper_bound(
                 budget.limits,
-                vertex_enabled=self._vertex_source is not None
-                and self._vertex_scope_verifier is not None,
+                vertex_enabled=self._bounded_vertex_admission
+                or (self._vertex_source is not None and self._vertex_scope_verifier is not None),
             ),
         )
 

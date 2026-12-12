@@ -186,6 +186,7 @@ class ModelEvidence:
     advertised: bool
     access_verified: bool
     health: Health
+    admission_eligible: bool = False
 
 
 def model_availability(
@@ -213,7 +214,7 @@ def model_availability(
         return "temporarily_throttled"
     if evidence.health == "unavailable":
         return "unavailable"
-    if evidence.access_verified:
+    if evidence.access_verified or (evidence.admission_eligible and evidence.advertised):
         return "available"
     return "advertised" if evidence.advertised else "unavailable"
 
@@ -277,6 +278,9 @@ def catalog_dto(
                 capability, evidence, scope=scope, require_streaming=require_streaming
             ),
         }
+        if evidence.admission_eligible:
+            row["admission_eligible"] = True
+            row["generation_verified"] = evidence.access_verified
         if capability.relative_cost in ("$", "$$", "$$$"):
             row["relative_cost"] = capability.relative_cost
         rows.append(row)

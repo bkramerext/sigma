@@ -127,8 +127,12 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                     workspace_budget_policy=workspace_budget,
                 )
                 self.assertIs(application.state.provider_registration, registration)
-                self.assertIs(application.state.registered_execution_budget_policy, execution_budget)
-                self.assertIs(application.state.registered_workspace_budget_policy, workspace_budget)
+                self.assertIs(
+                    application.state.registered_execution_budget_policy, execution_budget
+                )
+                self.assertIs(
+                    application.state.registered_workspace_budget_policy, workspace_budget
+                )
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=application), base_url="http://test"
                 ) as client:

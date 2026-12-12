@@ -1,8 +1,9 @@
 """Private preflight-to-reservation handoff for a single Vertex attempt.
 
-No default entitlement source exists. A reviewed server-owned source must
-supply independently verified generation access; neither countTokens nor
-a catalog or OAuth grant may serve as that source.
+Legacy independently verified generation evidence remains supported. A
+separate bounded-first-call path admits the ordinary operation after a fresh
+live grant check, without claiming prior generation success. Catalog metadata
+alone never establishes permission or bypasses the claim fence.
 """
 
 from __future__ import annotations
@@ -35,15 +36,20 @@ def _verify_lease(wire: WireAdmission, lease: CredentialLease, now: int) -> int:
 @dataclass(frozen=True)
 class PreparedVertexEvidence:
     wire: WireAdmission = field(repr=False)
-    entitlement: VertexEntitlement
+    entitlement: VertexEntitlement | None
     lease_expires_at: int
+    live_grant_checked: bool = False
 
     def bounds(self, wire: WireAdmission, *, now: int) -> ReviewedBounds:
         """Pure check for the lock-held policy, before reserve_intent."""
         if wire != self.wire or now >= self.lease_expires_at:
             raise ValueError("Vertex preflight changed or expired.")
         # CountObservation is deliberately not accepted. Reserve full capacity.
-        return evidenced_vertex_bounds(wire, self.entitlement, now=now)
+        if self.entitlement is not None and not self.live_grant_checked:
+            return evidenced_vertex_bounds(wire, self.entitlement, now=now)
+        if self.entitlement is None and self.live_grant_checked:
+            return reviewed_vertex_bounds(wire)
+        raise ValueError("Invalid Vertex admission evidence kind.")
 
 
 async def prepare_vertex_evidence(
@@ -64,5 +70,20 @@ async def prepare_vertex_evidence(
     if not isinstance(entitlement, VertexEntitlement):
         raise TypeError("Invalid Vertex entitlement source result.")
     prepared = PreparedVertexEvidence(wire, entitlement, expires)
+    prepared.bounds(wire, now=now)
+    return prepared
+
+
+def prepare_vertex_grant(
+    wire: WireAdmission, lease: CredentialLease, *, now: int
+) -> PreparedVertexEvidence:
+    """Called only after the concrete authority's live IAM/project check.
+
+    This is admission to a bounded first call, not successful generation
+    evidence. The credential, role, selection, scope and cap must still be
+    re-fenced through durable reservation.
+    """
+    expires = _verify_lease(wire, lease, now)
+    prepared = PreparedVertexEvidence(wire, None, expires, live_grant_checked=True)
     prepared.bounds(wire, now=now)
     return prepared
