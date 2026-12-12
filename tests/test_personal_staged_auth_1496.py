@@ -16,6 +16,7 @@ import test_provider_sponsored_route_1340 as sponsored_fixture
 from sigma import ai_store, chatgpt_auth, cloud_auth, cloud_workspaces, login_sessions
 from sigma import cloud_personal, personal_staged_auth
 from sigma.provider_inventory import opaque_connection_id
+from sigma.provider_openai_authority import credential_fence
 from sigma.personal_staged_router import router
 from sigma.projects import ProjectError
 from sigma.provider_settings import ProviderSettings
@@ -116,7 +117,7 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                 response = await client.request(method, url, data=data)
                 return response.status_code, response.json()
 
-        async def complete(client):
+        async def complete(client, *, expire_during_exchange=False):
             start = await client.post("/api/ai/personal/stage/start", json={})
             self.assertEqual(start.status_code, 200, start.text)
             attempt_id = start.json()["attempt_id"]
@@ -139,6 +140,20 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
             reader.feed_eof()
             writer = Mock()
             writer.drain = AsyncMock()
+            async def expire_after_validation(*args, **kwargs):
+                record = await original_validate(*args, **kwargs)
+                attempt.expires = 0
+                return record
+
+            original_validate = chatgpt_auth.validate_tokens
+            if expire_during_exchange:
+                with patch.object(
+                    chatgpt_auth, "validate_tokens", side_effect=expire_after_validation
+                ):
+                    await asyncio.create_task(chatgpt_auth.callback(attempt, reader, writer))
+                self.assertEqual(attempt.status, "cancelled")
+                self.assertIsNone(attempt.staged_record)
+                return attempt_id
             await asyncio.create_task(chatgpt_auth.callback(attempt, reader, writer))
             status = await client.post(
                 "/api/ai/personal/stage/status", json={"attempt_id": attempt_id}
@@ -180,6 +195,8 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                         }
                     credential_path = ai_store.directory() / "credentials.json"
                     before = credential_path.read_bytes()
+                    await complete(client, expire_during_exchange=True)
+                    self.assertEqual(credential_path.read_bytes(), before)
                     pending = await complete(client)
                     self.assertEqual(credential_path.read_bytes(), before)
                     cancelled = await client.post(
@@ -256,6 +273,12 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(applied["status"], "applied")
                     # Actual direct local provider context must recover first,
                     # then discover precisely the committed connection identity.
+                    async with credential_fence(fixture.browser, "chatgpt") as context:
+                        self.assertEqual(context["status"], "connected")
+                        self.assertEqual(
+                            opaque_connection_id(fixture.owner, "chatgpt", context["identity"]),
+                            applied["connection_id"],
+                        )
                     context = await cloud_personal.auth_context(workspace.subject_hash)
                     self.assertEqual(context["status"], "connected")
                     self.assertEqual(
