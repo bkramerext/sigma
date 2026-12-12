@@ -15,7 +15,7 @@ import httpx2
 from fastapi import HTTPException, Request
 from pydantic_ai.exceptions import ModelHTTPError, ModelTimeoutError
 
-from sigma import chat
+from sigma import chat, cloud_research
 from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
@@ -126,7 +126,11 @@ async def execute(
     trusted = cast(
         "Callable[[BrowserAuthority, WorkspaceOperation], Awaitable[ExecutionBudget]]", policy
     )
-    budget = await trusted(browser, operation)
+    try:
+        budget = await trusted(browser, operation)
+    except cloud_research.CloudResearchUnavailable as exc:
+        # Preserve the typed cause for the shared API error projection.
+        raise ProjectError(str(exc)) from exc
     if not isinstance(budget, ExecutionBudget):
         raise HTTPException(503, "Registered workspace funding is unavailable.")
     if await registration.workspace_selection(browser) != selected:
@@ -149,6 +153,8 @@ async def execute(
                 supervisor_latched=supervisor_latched,
                 instructions_override=instructions_override,
             )
+        except cloud_research.CloudResearchUnavailable as exc:
+            raise ProjectError(str(exc)) from exc
         except (
             ModelHTTPError,
             ModelTimeoutError,

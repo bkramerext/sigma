@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import os
 import unittest
 from dataclasses import replace
 from decimal import Decimal
@@ -25,22 +26,31 @@ from sigma import (
     lean_explorer,
     login_sessions,
 )
+from sigma.cloud_auth import current_principal as real_current_principal
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex
+from sigma.provider_admission import ProviderLimitError
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_release_policy import (
+    OrdinaryExecutionBudgetPolicy,
     SignedVertexObservation,
     VerifiedVertexGrantSource,
     VertexGrantObservation,
 )
-from sigma.provider_workspace_operations import workspace_scope_key
+from sigma.provider_workspace_operations import WorkspaceOperation, workspace_scope_key
 
 
 class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
     async def test_native_workspace_turn_supervisor_and_lean_replay(self):
+        await self._exercise_workspace(ordinary=False)
+
+    async def test_ordinary_workspace_bounded_first_call(self):
+        await self._exercise_workspace(ordinary=True)
+
+    async def _exercise_workspace(self, *, ordinary: bool):
         fixture = make_gemini_fixture()
-        original_principal = cloud_auth.current_principal
+        fixture.bounded_first_call = ordinary
         try:
             await fixture.asyncSetUp()
             workspace = cloud_workspaces.current()
@@ -78,9 +88,14 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
 
             source = source_for(grant)
             project_source = source_for(replace(grant, project=fixture.view.project.id))
-            registration = ProviderRegistration(
-                fixture.root, vertex_source=source, vertex_scope_verifier=source.verifies_scope
+            registration = (
+                fixture.registration
+                if ordinary
+                else ProviderRegistration(
+                    fixture.root, vertex_source=source, vertex_scope_verifier=source.verifies_scope
+                )
             )
+            ordinary_policy = OrdinaryExecutionBudgetPolicy(registration)
             with cloud_research._transaction() as db:
                 db.execute("DELETE FROM jobs WHERE session_id=?", (fixture.run_id,))
             budget = ExecutionBudget(
@@ -131,6 +146,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
             application.state.provider_registration_enabled = True
             calls = []
             policies = []
+            budgets = {}
 
             async def policy(browser, operation):
                 self.assertEqual(browser, fixture.browser)
@@ -138,7 +154,9 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(operation.scope_key, scope)
                 self.assertEqual(len(operation.input_sha256), 64)
                 policies.append((operation.kind, operation.operation_id))
-                return budget
+                result = await ordinary_policy.workspace(browser, operation) if ordinary else budget
+                budgets[operation.operation_id] = result
+                return result
 
             application.state.registered_workspace_budget_policy = policy
             assessment = {
@@ -210,6 +228,26 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
 
                 kwargs["transport"] = httpx.MockTransport(handler)
                 return await dispatch_openai(prepared, **kwargs)
+
+            stale_once = False
+            original_respond = chat.respond_workspace
+
+            async def race_selection(*args, **kwargs):
+                nonlocal stale_once
+                if stale_once:
+                    stale_once = False
+                    saved = registration.store.initialize(fixture.owner)
+                    result = registration.store.mutate(
+                        fixture.owner,
+                        fixture.browser.generation,
+                        str(uuid4()),
+                        action="select",
+                        expected_revision=saved.revision,
+                        connection_id=None,
+                        verified_connections={},
+                    )
+                    self.assertEqual(result["status"], "applied")
+                return await original_respond(*args, **kwargs)
 
             lean_bytes = b"theorem workspace_fixture : True := by\n  trivial\n"
             lean_sha = hashlib.sha256(lean_bytes).hexdigest()
@@ -292,7 +330,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch.object(api, "_PROVIDER_RELEASE_READY", True),
-                patch.object(cloud_auth, "current_principal", original_principal),
+                patch.object(cloud_auth, "current_principal", real_current_principal),
                 patch.object(
                     cloud_workspaces,
                     "workspace_for_subject",
@@ -300,6 +338,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         workspace if subject == fixture.owner else foreign_workspace
                     ),
                 ),
+                patch.object(chat, "respond_workspace", side_effect=race_selection),
                 patch.object(chat, "dispatch_openai", side_effect=adapter),
                 patch.object(chat, "dispatch_vertex", side_effect=vertex_adapter),
                 patch.object(
@@ -326,6 +365,10 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     client.cookies.set("sigma_session", fixture.raw)
                     inventory = await client.get(prefix)
                     self.assertEqual(inventory.status_code, 200, inventory.text)
+                    if ordinary:
+                        no_choice = await client.get("/api/chat/config")
+                        self.assertFalse(no_choice.json()["available"])
+                        self.assertEqual(calls, [])
                     selected = await client.post(
                         prefix + "/select",
                         json={
@@ -442,17 +485,63 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         "include_guide": False,
                         "include_announcement": False,
                     }
-                    with patch.object(
-                        registration,
-                        "_vertex_scope_verifier",
-                        side_effect=project_source.verifies_scope,
-                    ):
+                    if ordinary:
+                        # Literal IAM denial on the fresh non-generation grant check.
+                        fixture.iam_http_denied = True
+                        try:
+                            rejected = await client.post("/api/explorelean/analyze", json=analysis)
+                            if rejected.status_code == 200:
+                                self.assertEqual(events(rejected)[-1]["type"], "error")
+                            else:
+                                self.assertIn(rejected.status_code, (400, 409, 503))
+                            self.assertEqual(len(calls), 2)
+                        finally:
+                            fixture.iam_http_denied = False
+                        analysis["operation_id"] = str(uuid4())
+                        stale_once = True
                         rejected = await client.post("/api/explorelean/analyze", json=analysis)
                         if rejected.status_code == 200:
                             self.assertEqual(events(rejected)[-1]["type"], "error")
                         else:
                             self.assertIn(rejected.status_code, (400, 409, 503))
-                    self.assertEqual(len(calls), 2)
+                        self.assertFalse(stale_once)
+                        self.assertEqual(len(calls), 2)
+                        with cloud_research._transaction() as db:
+                            self.assertIsNone(
+                                db.execute(
+                                    "SELECT 1 FROM provider_attempts_v1 WHERE operation_id=?",
+                                    (analysis["operation_id"],),
+                                ).fetchone()
+                            )
+                        # Recommit using the same real signed-in HTTP application.
+                        # Do not nest the fixture helper's separate ASGI middleware
+                        # and workspace patches inside this two-user scenario.
+                        inventory = await client.get(prefix)
+                        self.assertEqual(inventory.status_code, 200, inventory.text)
+                        chosen = await client.post(
+                            prefix + "/select",
+                            json={
+                                "operation_id": str(uuid4()),
+                                "expected_revision": inventory.json()["revision"],
+                                "connection_id": vertex,
+                            },
+                        )
+                        self.assertEqual(chosen.status_code, 200, chosen.text)
+                        self.assertEqual(chosen.json()["status"], "applied")
+                        config = await client.get("/api/chat/config")
+                        self.assertEqual(config.json()["binding"], vertex)
+                    else:
+                        with patch.object(
+                            registration,
+                            "_vertex_scope_verifier",
+                            side_effect=project_source.verifies_scope,
+                        ):
+                            rejected = await client.post("/api/explorelean/analyze", json=analysis)
+                            if rejected.status_code == 200:
+                                self.assertEqual(events(rejected)[-1]["type"], "error")
+                            else:
+                                self.assertIn(rejected.status_code, (400, 409, 503))
+                        self.assertEqual(len(calls), 2)
                     analysis["operation_id"] = str(uuid4())
                     result = events(await client.post("/api/explorelean/analyze", json=analysis))[
                         -1
@@ -492,7 +581,12 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(
                                 tuple(joined)[:4], ("workspace", scope, workspace.workspace_id, 1)
                             )
-                            self.assertEqual(joined["cost_limit_units"], 10_000_000_000)
+                            original_budget = budgets[operation]
+                            assert original_budget.cost_limit is not None
+                            self.assertEqual(
+                                joined["cost_limit_units"],
+                                cloud_research._ceiling_units(original_budget.cost_limit),
+                            )
                             self.assertIsNotNone(joined["result"])
                             self.assertTrue(joined["result_sha"])
                             self.assertEqual(joined["status"], "usage_estimated")
@@ -520,6 +614,11 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         "chatgpt_sponsored",
                         f"cloud_service_api_key:{foreign_workspace.subject_hash}",
                     )
+                    self.assertEqual(cloud_auth.resolve_session(foreign_raw), principal)
+                    self.assertIsNotNone(
+                        cloud_auth.verified_provider_session_generation(foreign_raw)
+                    )
+                    self.assertIs(cloud_auth.current_principal, real_current_principal)
                     async with httpx.AsyncClient(
                         transport=httpx.ASGITransport(app=application),
                         base_url="http://localhost:9999",
@@ -625,6 +724,74 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         self.assertGreater(row["held_units"], 0)
                     saved = await client.get(f"/api/explorelean/dossiers/{dossier_id}")
                     self.assertEqual(len(saved.json()["entries"]), 1)
+                    if ordinary:
+                        # Seed a separate synthetic legacy sponsored charge, not
+                        # a change to any accepted operation's immutable evidence.
+                        prior_job = uuid4().hex
+                        now = cloud_research._now()
+                        with cloud_research._transaction() as db:
+                            db.execute(
+                                "INSERT INTO jobs(session_id,workspace_id,project_id,idempotency_key,"
+                                "status,created_at,updated_at) VALUES(?,?,?,?,'terminal',?,?)",
+                                (prior_job, workspace.workspace_id, scope, prior_job, now, now),
+                            )
+                            db.execute(
+                                "INSERT INTO calls(call_id,session_id,workspace_id,amount_usd,"
+                                "status,token_reservation,created_at,updated_at) "
+                                "VALUES(?,?,?,?, 'usage_estimated',0,?,?)",
+                                (uuid4().hex, prior_job, workspace.workspace_id, 5, now, now),
+                            )
+                        op = WorkspaceOperation(
+                            workspace.workspace_id,
+                            "chat_turn",
+                            str(uuid4()),
+                            turn["conversation_id"],
+                            "a" * 64,
+                        )
+                        with patch.object(
+                            cloud_auth, "current_principal", return_value=fixture.principal
+                        ):
+                            # Google funding does not consume sponsored dollars.
+                            self.assertEqual(
+                                (await ordinary_policy.workspace(fixture.browser, op)).call_limit, 1
+                            )
+                            with patch.dict(os.environ, {"SIGMA_CLOUD_USER_TOKEN_BUDGET": "1"}):
+                                with self.assertRaises(ProviderLimitError) as common_limit:
+                                    await ordinary_policy.workspace(fixture.browser, op)
+                                self.assertEqual(
+                                    common_limit.exception.availability()["scope"], "shared"
+                                )
+                        inventory = await client.get(prefix)
+                        chosen = await client.post(
+                            prefix + "/select",
+                            json={
+                                "operation_id": str(uuid4()),
+                                "expected_revision": inventory.json()["revision"],
+                                "connection_id": sponsor,
+                            },
+                        )
+                        self.assertEqual(chosen.json()["status"], "applied")
+                        with patch.object(
+                            cloud_auth, "current_principal", return_value=fixture.principal
+                        ):
+                            with self.assertRaises(ProviderLimitError) as exhausted:
+                                await ordinary_policy.workspace(fixture.browser, op)
+                            self.assertEqual(
+                                exhausted.exception.availability()["code"], "sponsored_allowance"
+                            )
+                            self.assertEqual(
+                                exhausted.exception.availability()["scope"], "provider"
+                            )
+                        denied = await client.post(
+                            "/api/chat/turn", json={**turn, "operation_id": str(uuid4())}
+                        )
+                        if denied.status_code == 200:
+                            self.assertEqual(events(denied)[-1]["type"], "error")
+                        else:
+                            self.assertIn(denied.status_code, (400, 409, 503))
+                        self.assertEqual(calls, before)
+                        unchanged = await client.get(prefix)
+                        self.assertEqual(unchanged.json()["requested_connection_id"], sponsor)
                     legacy_config = {
                         "available": True,
                         "models": [{"id": "gpt-6.1-sol", "efforts": ["high"]}],
