@@ -242,6 +242,14 @@ def make_gemini_fixture():
                     self.assertEqual(
                         model["availability"], "available" if self.verified_source else "advertised"
                     )
+                    self.assertNotIn(
+                        "unreviewed-model", [row["id"] for row in catalog.json()["models"]]
+                    )
+                    if not self.bounded_first_call:
+                        self.assertEqual([effort["id"] for effort in model["efforts"]], ["high"])
+                    else:
+                        self.assertFalse(model["generation_verified"])
+                        self.assertTrue(model["admission_eligible"])
                     selected = await client.put(
                         f"{prefix}/{self.connection}/preferences",
                         json={

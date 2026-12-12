@@ -85,3 +85,20 @@ export function friendlyProviderError(message: string, sponsored = sponsoredConn
   const copy = providerInterruptionCopy(message, sponsored);
   return copy ? `${copy.description} ${copy.next}` : message;
 }
+
+/** Only exact server-normalized limits justify manual provider switching. */
+export function normalizedProviderLimitMessage(value: unknown): string | null {
+  if (!value || typeof value !== 'object') return null;
+  const limit = value as Record<string, unknown>;
+  if (!['chatgpt', 'chatgpt_sponsored', 'gemini'].includes(String(limit.provider))) return null;
+  if (limit.scope === 'shared') {
+    if (limit.code === 'operation_cap') return 'The operation has reached its configured execution cap. Review its limits before resuming.';
+    if (limit.code === 'user_token_cap') return 'Your configured shared token cap has been reached. Choosing another provider will not change this cap.';
+    return null;
+  }
+  if (limit.scope !== 'provider') return null;
+  const name = limit.provider === 'gemini' ? 'Gemini' : limit.provider === 'chatgpt' ? 'ChatGPT' : 'ChatGPT Sponsored';
+  if (limit.code === 'sponsored_allowance' && limit.provider === 'chatgpt_sponsored') return 'The SIGMA-sponsored allocation has been exhausted. Choose another provider using the provider pill.';
+  if (limit.code === 'provider_rate_limit') return name + ' rejected a request because of a confirmed rate limit. Choose another provider using the provider pill.';
+  return null;
+}

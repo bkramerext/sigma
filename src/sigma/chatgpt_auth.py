@@ -183,6 +183,9 @@ class Attempt:
     verifier: str = field(default_factory=lambda: secrets.token_urlsafe(48))
     account_id: str | None = None
     sponsor: bool = False
+    staged_generation: str | None = None
+    staged_baseline: str | None = None
+    staged_record: dict | None = field(default=None, repr=False)
     hosted: bool = False
     store_directory: Path | None = None
     owner_subject: str | None = None
@@ -212,12 +215,13 @@ def _attempt_store_directory(sponsor: bool) -> Path:
     return sponsor_directory() if sponsor else directory()
 
 
-def _owned_attempt(identifier: str) -> Attempt:
+def _owned_attempt(identifier: str, *, staged_generation: str | None = None) -> Attempt:
     attempt = _attempts.get(identifier)
     if attempt is None:
         raise ProjectError("Sign-in attempt expired or belongs to another user.")
     if (
-        attempt.owner_subject != _owner_subject()
+        attempt.staged_generation != staged_generation
+        or attempt.owner_subject != _owner_subject()
         or attempt.store_directory is None
         or attempt.store_directory.resolve() != _attempt_store_directory(attempt.sponsor).resolve()
     ):
@@ -226,9 +230,10 @@ def _owned_attempt(identifier: str) -> Attempt:
 
 
 def _cancel_attempt(attempt: Attempt) -> None:
-    if attempt.status != "connecting":
+    if attempt.status not in {"connecting", "account_selection"}:
         return
-    if attempt.task:
+    attempt.staged_record = None
+    if attempt.task and not attempt.task.done():
         attempt.task.cancel()
     finish(
         attempt,
@@ -239,12 +244,14 @@ def _cancel_attempt(attempt: Attempt) -> None:
 
 def finish(attempt: Attempt, status: str, message: str) -> None:
     attempt.status, attempt.message = status, message
+    if status != "account_selection":
+        attempt.staged_record = None
     if attempt.sponsor:
         record("sponsor_oauth", status)
     _urls.pop(attempt.id, None)
     if attempt.server:
         attempt.server.close()
-    if attempt.timer:
+    if attempt.timer and status != "account_selection":
         attempt.timer.cancel()
     # Erase transient proof secrets after the exchange/cancellation.
     attempt.verifier = attempt.nonce = attempt.state = ""
@@ -256,11 +263,16 @@ async def begin(
     retry_attempt_id: str | None = None,
     *,
     sponsor: bool = False,
+    staged_generation: str | None = None,
 ) -> dict:
+    if staged_generation is not None and (
+        sponsor or account_id is not None or retry_attempt_id is not None
+    ):
+        raise ProjectError("Staged Personal authorization requires a new grant.")
     for key, attempt in list(_attempts.items()):
         if time.monotonic() > attempt.expires + 60:
             _attempts.pop(key)
-    if sum(a.status == "connecting" for a in _attempts.values()) >= 4:
+    if sum(a.status in {"connecting", "account_selection"} for a in _attempts.values()) >= 4:
         raise ProjectError(
             "A sign-in is already pending. Complete or cancel it before another attempt."
         )
@@ -271,6 +283,7 @@ async def begin(
         attempt = Attempt(
             account_id=account_id,
             sponsor=sponsor,
+            staged_generation=staged_generation,
             hosted=cloud_workspaces.enabled(),
             store_directory=_attempt_store_directory(sponsor),
             owner_subject=_owner_subject(),
@@ -303,6 +316,10 @@ async def begin(
             if previous:
                 attempt.client_id = previous["client_id"]
             host = state["ext_agent_host_id"]
+            if staged_generation is not None:
+                from sigma.personal_staged_auth import state_digest
+
+                attempt.staged_baseline = state_digest(state)
         attempt.server = await asyncio.start_server(
             lambda reader, writer: callback(attempt, reader, writer), "127.0.0.1", 0, limit=8192
         )
@@ -376,7 +393,7 @@ _urls: dict[str, str] = {}
 
 def attempt_status(identifier: str) -> dict:
     attempt = _owned_attempt(identifier)
-    if attempt.status == "connecting" and time.monotonic() > attempt.expires:
+    if attempt.status in {"connecting", "account_selection"} and time.monotonic() > attempt.expires:
         _cancel_attempt(attempt)
     return {
         "id": attempt.id,
@@ -386,14 +403,14 @@ def attempt_status(identifier: str) -> dict:
     }
 
 
-def cancel(identifier: str) -> None:
-    attempt = _owned_attempt(identifier)
+def cancel(identifier: str, *, staged_generation: str | None = None) -> None:
+    attempt = _owned_attempt(identifier, staged_generation=staged_generation)
     _cancel_attempt(attempt)
     _urls.pop(identifier, None)
 
 
-def authorization_url(identifier: str) -> str:
-    attempt = _owned_attempt(identifier)
+def authorization_url(identifier: str, *, staged_generation: str | None = None) -> str:
+    attempt = _owned_attempt(identifier, staged_generation=staged_generation)
     if attempt.status != "connecting" or attempt.consumed:
         raise ProjectError("Sign-in attempt is no longer active. Retry sign-in.")
     url = _urls.pop(identifier, None)
@@ -471,6 +488,14 @@ async def callback(
                     previous = (
                         state["accounts"].get(attempt.account_id) if attempt.account_id else None
                     )
+                    if attempt.staged_generation is not None:
+                        from sigma.personal_staged_auth import state_digest
+
+                        if attempt.staged_baseline != state_digest(state) or any(
+                            account["client_id"] == client_id
+                            for account in state["accounts"].values()
+                        ):
+                            raise ValueError("Staged authorization requires an independent grant")
                     result, raw = await http(
                         "POST",
                         EXPECTED_ENDPOINTS["token_endpoint"],
@@ -516,15 +541,42 @@ async def callback(
                     )
                     if existing and existing[1]["subject"] != record["subject"]:
                         raise ValueError()
-                    if attempt.status != "connecting":
+                    if attempt.status != "connecting" or (
+                        attempt.staged_generation is not None
+                        and time.monotonic() >= attempt.expires
+                    ):
+                        if attempt.staged_generation is not None:
+                            finish(attempt, "cancelled", "Sign-in expired or was cancelled.")
+                            return
                         raise ValueError()
                     identifier = attempt.account_id or (
                         existing[0] if existing else secrets.token_urlsafe(18)
                     )
-                    state["accounts"][identifier] = record
-                    state["active"], state["mode"] = identifier, "chatgpt"
+                    if attempt.staged_generation is not None:
+                        if any(
+                            record["refresh_token"] == account.get("refresh_token")
+                            or record["access_token"] == account.get("access_token")
+                            for account in state["accounts"].values()
+                        ):
+                            raise ValueError("Staged authorization returned an existing grant")
+                        if record["plan_authorized"]:
+                            attempt.staged_record = record
+                    else:
+                        state["accounts"][identifier] = record
+                        state["active"], state["mode"] = identifier, "chatgpt"
                 permitted = PLAN_SCOPES.issubset(record["scopes"])
-                if (
+                if attempt.staged_generation is not None:
+                    if attempt.status != "connecting" or time.monotonic() >= attempt.expires:
+                        finish(attempt, "cancelled", "Sign-in expired or was cancelled.")
+                        return
+                    finish(
+                        attempt,
+                        "account_selection" if permitted else "plan_not_permitted",
+                        "ChatGPT account authorized for selection."
+                        if permitted
+                        else "ChatGPT plan permission was not granted.",
+                    )
+                elif (
                     permitted
                     and not attempt.sponsor
                     and not attempt.hosted
@@ -533,13 +585,14 @@ async def callback(
                     from sigma import cloud_auth
 
                     cloud_auth.record_personal_authorization(attempt.owner_subject)
-                finish(
-                    attempt,
-                    "connected" if permitted else "plan_not_permitted",
-                    "ChatGPT connected. Return to SIGMA."
-                    if permitted
-                    else "Signed in; ChatGPT plan permission was not granted. Enable plan use or choose another billing mode.",
-                )
+                if attempt.staged_generation is None:
+                    finish(
+                        attempt,
+                        "connected" if permitted else "plan_not_permitted",
+                        "ChatGPT connected. Return to SIGMA."
+                        if permitted
+                        else "Signed in; ChatGPT plan permission was not granted. Enable plan use or choose another billing mode.",
+                    )
     except asyncio.CancelledError:
         if accepted:
             finish(attempt, "cancelled", "Sign-in cancelled; no new account was activated.")

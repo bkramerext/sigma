@@ -27,7 +27,12 @@ function validConnection(value: unknown): value is Connection {
 }
 function inventoryValue(value: unknown): Inventory {
   if (!record(value) || value.provider_ui_version !== 1) throw new ProviderRequestError();
-  if (typeof value.revision !== 'string' || !['auto', 'explicit'].includes(String(value.mode))
+  if (typeof value.revision !== 'string' || !['auto', 'explicit', 'browse'].includes(String(value.mode))
+    || (value.explicit_selection !== undefined && value.explicit_selection !== true)
+    || (value.personal_staging_available !== undefined && typeof value.personal_staging_available !== 'boolean')
+    || (value.model_selection_enabled !== undefined && typeof value.model_selection_enabled !== 'boolean')
+    || (value.mode === 'browse' && (value.model_selection_enabled !== false || value.effective_connection_id !== null))
+    || (value.explicit_selection === true && value.mode === 'auto')
     || !(value.requested_connection_id === null || typeof value.requested_connection_id === 'string')
     || !(value.effective_connection_id === null || typeof value.effective_connection_id === 'string')
     || !Array.isArray(value.connections) || !value.connections.every(validConnection)
@@ -123,9 +128,55 @@ function createOperationJournal(epoch: string) {
 function createProviderTransport(journal: ReturnType<typeof createOperationJournal>): ProviderUiTransport {
 return {
   inventory,
-  async select(connectionId, revision, signal) {
-    await journal.execute('providers', 'providers/select', { connection_id: connectionId, expected_revision: revision }, signal);
-    return inventory(signal);
+  async select(connectionId, revision, signal, enabled = true) {
+    await journal.execute('providers', 'providers/select', {
+      connection_id: connectionId, expected_revision: revision, ...(enabled ? {} : { model_selection_enabled: false }),
+    }, signal);
+    try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
+  },
+  async beginPersonal() {
+    const value = await post('personal/stage/start', {});
+    if (!record(value) || typeof value.attempt_id !== 'string' || typeof value.authorization_url !== 'string') throw new ProviderRequestError();
+    return { attempt_id: value.attempt_id, authorization_url: value.authorization_url };
+  },
+  async waitPersonal(attemptId, signal, onPending) {
+    for (let i = 0; i < 360; i += 1) {
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      const value = await post('personal/stage/status', { attempt_id: attemptId }, signal);
+      if (!record(value)) throw new ProviderRequestError();
+      if (value.status === 'authorizing') { await wait(signal); continue; }
+      if (value.status !== 'account_selection' || typeof value.pending_id !== 'string' || typeof value.account_label !== 'string') throw new ProviderRequestError();
+      onPending(value.pending_id);
+      return { pending_id: value.pending_id, account_label: value.account_label };
+    }
+    throw new ProviderRequestError();
+  },
+  async cancelPersonal(id, kind) {
+    const result = await post('personal/stage/cancel', kind === 'pending' ? { pending_id: id } : { attempt_id: id });
+    if (!record(result) || result.cancelled !== true) throw new ProviderRequestError();
+  },
+  async commitPersonal(pendingId, revision, signal) {
+    const receipt = await journal.execute('providers', 'personal/stage/commit-selection', {
+      pending_id: pendingId, expected_revision: revision,
+    }, signal);
+    if (!receipt.connection_id) throw new GeminiConfirmationUncertain();
+    try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
+  },
+  async verifyGemini(pendingId, projectId, signal) {
+    const result = await post('gemini/verify', { pending_id: pendingId, project_id: projectId, location: 'global' }, signal);
+    if (!record(result) || result.project_id !== projectId || result.location !== 'global'
+      || !record(result.validation) || result.validation.iam !== 'verified'
+      || result.validation.inference !== 'unverified'
+      || !['enabled', 'unknown'].includes(String(result.validation.vertex_api))
+      || !['enabled', 'unknown'].includes(String(result.validation.billing))) throw new ProviderRequestError();
+    return true;
+  },
+  async commitGemini(pendingId, projectId, revision, signal) {
+    const receipt = await journal.execute('providers', 'gemini/commit-selection', {
+      pending_id: pendingId, project_id: projectId, location: 'global', expected_revision: revision,
+    }, signal);
+    if (!receipt.connection_id) throw new GeminiConfirmationUncertain();
+    try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
   },
   // Do not abort the start response: if the user closes before it arrives,
   // its opaque attempt ID is needed to cancel the server-side authorization.
@@ -183,7 +234,7 @@ return {
   },
 };
 }
-type State = { inventory: Inventory | null; stale: boolean; legacy: boolean; busy: boolean; uncertain: boolean; transport: ProviderUiTransport;
+type State = { inventory: Inventory | null; stale: boolean; legacy: boolean; signedOut: boolean; busy: boolean; uncertain: boolean; transport: ProviderUiTransport;
   refresh: () => Promise<void>; mutate: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void> };
 const ProviderContext = createContext<State | null>(null);
 export function useProviderUI() { return useContext(ProviderContext); }
@@ -194,10 +245,11 @@ export function ProviderUiProvider({ enabled, capability, sessionGeneration, chi
   // A successful cloud-auth status response from a pre-provider server has
   // no capability marker. Do not probe unknown routes on that installation.
   // Once advertised, every inventory failure is ambiguous, not legacy.
-  const supported = enabled && capability === 1 && !!sessionGeneration;
+  const supported = enabled && (capability === 1 || capability === 2) && !!sessionGeneration;
+  const signedOut = capability === 2 && !enabled;
   const journal = useMemo(() => createOperationJournal(sessionGeneration ?? 'unavailable'), [sessionGeneration]);
   const transport = useMemo(() => createProviderTransport(journal), [journal]);
-  const legacy = !enabled || capability === undefined;
+  const legacy = capability !== 2 && (!enabled || capability === undefined);
   const [current, setCurrent] = useState<Inventory | null>(null);
   const [stale, setStale] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -257,5 +309,5 @@ export function ProviderUiProvider({ enabled, capability, sessionGeneration, chi
       mutation.current.abort(); mutation.current = null;
     }
   }, [supported]);
-  return <ProviderContext.Provider value={{ inventory: supported ? current : null, stale: !legacy && (!supported || stale), legacy, busy, uncertain, transport, refresh, mutate }}>{children}</ProviderContext.Provider>;
+  return <ProviderContext.Provider value={{ inventory: supported ? current : null, stale: !legacy && (!supported || stale), legacy, signedOut, busy, uncertain, transport, refresh, mutate }}>{children}</ProviderContext.Provider>;
 }

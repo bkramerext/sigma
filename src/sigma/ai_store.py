@@ -222,6 +222,10 @@ async def transaction_at(path: Path):
                     await asyncio.sleep(0.05)
         state_path = path / "credentials.json"
         value = read(state_path)
+        if "prepared_personal_selection" in value:
+            from sigma.personal_staged_auth import recover_selection
+
+            recover_selection(state_path, value)
         # Persist a newly allocated host ID even before first authorization.
         sealed = _shared_vault(state_path)
         first_write = (

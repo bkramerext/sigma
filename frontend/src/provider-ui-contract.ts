@@ -5,16 +5,19 @@ export type Connection = {
   availability: 'available' | 'unavailable' | 'temporarily_throttled';
 };
 export type Inventory = {
-  provider_ui_version?: 1; revision: string; mode: 'auto' | 'explicit';
+  provider_ui_version?: 1; revision: string; mode: 'auto' | 'explicit' | 'browse';
+  explicit_selection?: true; model_selection_enabled?: boolean; personal_staging_available?: boolean;
   requested_connection_id: string | null; effective_connection_id: string | null;
   unavailable_reason?: string; connections: Connection[];
 };
+export const explicitProviderKinds = ['chatgpt', 'chatgpt_sponsored', 'gemini'] as const;
 export const providerKinds = ['chatgpt', 'chatgpt_sponsored', 'gemini', 'claude'] as const;
 export const providerLabels = { chatgpt: 'ChatGPT', chatgpt_sponsored: 'ChatGPT Sponsored', gemini: 'Gemini', claude: 'Claude' } as const;
 export function effectiveConnection(inventory: Inventory): Connection | undefined {
   // The server is the only authority for effective selection. Do not resolve
   // auto precedence here, and never turn unavailable explicit into auto.
-  if (inventory.mode === 'explicit' && inventory.requested_connection_id !== inventory.effective_connection_id) return undefined;
+  if (inventory.mode === 'browse' || inventory.model_selection_enabled === false) return undefined;
+  if ((inventory.mode === 'explicit' || inventory.explicit_selection) && inventory.requested_connection_id !== inventory.effective_connection_id) return undefined;
   return inventory.connections.find(c => c.connection_id === inventory.effective_connection_id && c.availability === 'available');
 }
 export type ProjectDiscovery = {

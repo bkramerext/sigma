@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -51,6 +52,9 @@ class VerifiedSession:
     generation: str
 
 
+SelectedTransportMode = Literal["chatgpt", "api_key", "gemini"]
+
+
 @dataclass(frozen=True)
 class ProviderSnapshot:
     """Only the server-side resolver may construct this snapshot.
@@ -68,6 +72,7 @@ class ProviderSnapshot:
     legacy_explicit_kind: Kind | None
     scope: CatalogScope | None = None
     models: CatalogRows = ()
+    transport_mode: SelectedTransportMode | None = None
 
 
 SnapshotFence = Callable[
@@ -196,6 +201,7 @@ class SelectedProvider:
     scope: CatalogScope
     selection_revision: str = "0"
     preference_revision: str = "0"
+    transport_mode: SelectedTransportMode | None = None
 
 
 async def read_selection(
@@ -253,6 +259,7 @@ async def read_selection(
                     snapshot.scope,
                     inventory["revision"],
                     preference.revision,
+                    snapshot.transport_mode,
                 )
         raise ValueError("Saved model preference is unavailable.")
 
@@ -279,7 +286,12 @@ def make_provider_router(
         session = _verified(request)
         async with for_request(request, session)(session, None) as snapshot:
             _check(session, snapshot)
-            return _inventory(store, session, snapshot)
+            result = _inventory(store, session, snapshot)
+            if store.explicit_only:
+                result["personal_staging_available"] = (
+                    getattr(request.app.state, "personal_staging_available", False) is True
+                )
+            return result
 
     @router.get(_PREFIX + "/operations/{operation_id}")
     async def operation(request: Request, response: Response, operation_id: str):

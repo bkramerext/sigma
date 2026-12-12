@@ -150,11 +150,7 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
                 raise ValueError
             existing = candidate if candidate.exists() else candidate.parent
             info = existing.lstat()
-            if (
-                not stat.S_ISDIR(info.st_mode)
-                or info.st_uid != os.getuid()
-                or info.st_mode & 0o077
-            ):
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise ValueError
             for name, expected in (
                 ("SIGMA_CLOUD_AUTH_HOME", resolved),
@@ -396,7 +392,9 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
                 os.close(fd)
         except (OSError, ValueError):
             issues.append(
-                ConfigurationIssue(name, "Use an absolute readable nonempty regular credential file.")
+                ConfigurationIssue(
+                    name, "Use an absolute readable nonempty regular credential file."
+                )
             )
     return tuple(issues)
 

@@ -374,6 +374,98 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         await fresh.cancel(pending, self.browser)
         self.assertEqual(fresh.connections()[0]["connection_id"], identifier)
 
+    async def test_reauthorized_same_connection_recovery_fences_old_grant(self):
+        store = ProviderSettings(Path(self.tmp.name) / "provider.sqlite3", explicit_only=True)
+        initial = store.initialize("sigma-owner-a")
+        self.service._settings = lambda: store
+        self.service._revalidate = lambda: True
+        first = await self.service.confirm_selected(
+            await self.pending(),
+            self.browser,
+            "first-project",
+            "global",
+            operation_id=str(uuid4()),
+            expected_revision=initial.revision,
+            commit_fence=nullcontext,
+        )
+        identifier = first["connection_id"]
+        original = await self.service.access(identifier)
+        with self.service.dispatch_fence(original):
+            pass
+        pending = await self.pending()
+        operation = str(uuid4())
+        original_write = self.service._write
+
+        def fail_after_commit(stored):
+            if "prepared_selection" not in stored and stored["connections"]:
+                raise g.VaultError("synthetic crash before promotion")
+            original_write(stored)
+
+        with (
+            patch.object(self.service, "_write", side_effect=fail_after_commit),
+            self.assertRaises(g.GeminiConnectionError),
+        ):
+            await self.service.confirm_selected(
+                pending,
+                self.browser,
+                "first-project",
+                "global",
+                operation_id=operation,
+                expected_revision=first["revision"],
+                commit_fence=nullcontext,
+            )
+        raw = self.vault.read(self.service._owner)
+        assert raw is not None
+        self.assertEqual(raw["prepared_selection"]["connection_id"], identifier)
+        fresh = g.GeminiService(
+            "sigma-owner-a",
+            "primary@example.invalid",
+            self.config,
+            self.vault,
+            self.client,
+            revalidate=lambda: True,
+            settings=lambda: store,
+        )
+        with (
+            self.assertRaises(g.GeminiConnectionError) as blocked,
+            fresh.dispatch_fence(original),
+        ):
+            self.fail("Old generation was admitted after committed reauthorization")
+        self.assertEqual(blocked.exception.code, "binding_changed")
+        current = await fresh.access(identifier)
+        self.assertNotEqual(current.credential_generation, original.credential_generation)
+        with fresh.dispatch_fence(current):
+            pass
+        epoch = cloud_auth._provider_session_generation(self.browser)
+        receipt = store.operation_status("sigma-owner-a", epoch, operation)
+        self.assertEqual(receipt["connection_id"], identifier)
+        browse = store.mutate(
+            "sigma-owner-a",
+            epoch,
+            str(uuid4()),
+            action="select",
+            expected_revision=receipt["revision"],
+            connection_id=None,
+            verified_connections={},
+            model_selection_enabled=False,
+        )
+        self.assertEqual(browse["status"], "applied")
+        calls = list(self.calls)
+        self.assertEqual(
+            await fresh.confirm_selected(
+                pending,
+                self.browser,
+                "first-project",
+                "global",
+                operation_id=operation,
+                expected_revision=first["revision"],
+                commit_fence=nullcontext,
+            ),
+            receipt,
+        )
+        self.assertEqual(self.calls, calls)
+        self.assertFalse(store.initialize("sigma-owner-a").model_selection_enabled)
+
     async def test_recovery_refuses_replaced_settings_database(self):
         path = Path(self.tmp.name) / "provider-recovery.sqlite3"
         store = ProviderSettings(path, explicit_only=True)

@@ -5852,6 +5852,7 @@ def _compose_local_provider_registration(application: FastAPI) -> None:
         or not cfg.client_id
         or not cfg.client_secret
         or not cfg.admin_contact_email
+        or personal_browser.enabled()
         or os.environ.get("SIGMA_MOCK_AUTH") == "1"
         or os.environ.get("SIGMA_LOCAL_AUTO_ADMIN", "").lower() in ("1", "true", "yes")
     ):
@@ -5886,6 +5887,9 @@ def _compose_local_provider_registration(application: FastAPI) -> None:
         factory=registration_factory,
         policy_factory=funding_factory,
     )
+    from sigma.personal_staged_router import router as personal_staged_router
+
+    application.include_router(personal_staged_router)
     # Public UX capability only; never a session or an execution grant.
     application.state.provider_ui_version = 2
 

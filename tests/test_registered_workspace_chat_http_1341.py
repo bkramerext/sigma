@@ -245,6 +245,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         expected_revision=saved.revision,
                         connection_id=None,
                         verified_connections={},
+                        model_selection_enabled=False,
                     )
                     self.assertEqual(result["status"], "applied")
                 return await original_respond(*args, **kwargs)
@@ -373,6 +374,19 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     inventory = await client.get(prefix)
                     self.assertEqual(inventory.status_code, 200, inventory.text)
                     if ordinary:
+                        self.assertTrue(registration.store.explicit_only)
+                        self.assertTrue(inventory.json()["explicit_selection"])
+                        self.assertIsNone(inventory.json()["effective_connection_id"])
+                        no_auto = await client.post(
+                            prefix + "/select",
+                            json={
+                                "operation_id": str(uuid4()),
+                                "expected_revision": inventory.json()["revision"],
+                                "connection_id": None,
+                            },
+                        )
+                        self.assertEqual(no_auto.json()["status"], "rejected")
+                        self.assertEqual(no_auto.json()["error_code"], "invalid_selection")
                         no_choice = await client.get("/api/chat/config")
                         self.assertFalse(no_choice.json()["available"])
                         self.assertEqual(calls, [])
@@ -403,6 +417,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(config.status_code, 200, config.text)
                     self.assertTrue(config.json()["available"])
                     self.assertEqual(config.json()["binding"], sponsor)
+                    self.assertEqual(config.json()["mode"], "api_key")
                     opened = await client.post("/api/chat/session")
                     self.assertEqual(opened.status_code, 200, opened.text)
                     common = {
@@ -463,6 +478,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     vertex_config = await client.get("/api/chat/config")
                     self.assertEqual(vertex_config.status_code, 200, vertex_config.text)
                     self.assertEqual(vertex_config.json()["binding"], vertex)
+                    self.assertEqual(vertex_config.json()["mode"], "gemini")
                     self.assertTrue(vertex_config.json()["registered"])
                     stale = await client.post(
                         "/api/chat/turn", json={**turn, "operation_id": str(uuid4())}
@@ -622,7 +638,9 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         f"cloud_service_api_key:{foreign_workspace.subject_hash}",
                     )
                     self.assertEqual(cloud_auth.resolve_session(foreign_raw), principal)
-                    self.assertIsNotNone(cloud_auth.verified_provider_session_generation(foreign_raw))
+                    self.assertIsNotNone(
+                        cloud_auth.verified_provider_session_generation(foreign_raw)
+                    )
                     self.assertIs(cloud_auth.current_principal, real_current_principal)
                     async with httpx.AsyncClient(
                         transport=httpx.ASGITransport(app=application),
@@ -820,6 +838,8 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(calls, before)
                         unchanged = await client.get(prefix)
                         self.assertEqual(unchanged.json()["requested_connection_id"], sponsor)
+                        self.assertEqual(unchanged.json()["effective_connection_id"], sponsor)
+                        self.assertTrue(unchanged.json()["explicit_selection"])
                     legacy_config = {
                         "available": True,
                         "models": [{"id": "gpt-6.1-sol", "efforts": ["high"]}],

@@ -48,7 +48,9 @@ def _flash(version: str, efforts: tuple[str, ...], output_rate: str) -> VertexMo
     )
 
 
-def _four(name: str, input_rate: str, output_rate: str, cache_rate: str, *, xhigh: bool) -> VertexModel:
+def _four(
+    name: str, input_rate: str, output_rate: str, cache_rate: str, *, xhigh: bool
+) -> VertexModel:
     model = f"gemini-4-{name}"
     return VertexModel(
         model,

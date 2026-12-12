@@ -89,7 +89,9 @@ class ProviderRegistration:
         ):
             raise ValueError("Ambiguous Vertex admission mode.")
         self._bounded_vertex_admission = bounded_vertex_admission
-        self.store = ProviderSettings(state_directory / "provider-settings.sqlite3")
+        self.store = ProviderSettings(
+            state_directory / "provider-settings.sqlite3", explicit_only=bounded_vertex_admission
+        )
         self.cache = CatalogCache()
         self._personal_source = personal_source
         self._vertex_source = vertex_source

@@ -44,7 +44,7 @@ import './text-views.css';
 import './papers-pane.css';
 import './action-icons.css';
 import { AIProvider, ConnectionStatus, ManageUsage, PlanWelcome, beginProviderRequest, watchResearchProviderActivity, useAI } from './ai-connection';
-import { installRequestErrorToasts, reportRequestFailure, reportScientificExhaustion, RequestErrorToasts } from './request-toast';
+import { installRequestErrorToasts, reportProviderLimit, reportRequestFailure, reportScientificExhaustion, RequestErrorToasts } from './request-toast';
 import { ScientificExhaustionObserver, scientificExhaustionHistory } from './scientific-exhaustion';
 import { invitationWelcomePhrases } from './invitation-welcome-phrases';
 import AboutProvenanceVision, { AboutResearchArchitecture } from './about-provenance';
@@ -5420,7 +5420,8 @@ function PapersPane({ publicationStyleDefault, collaborationRevision, artifactAu
           if (event.type === 'error') {
             if (Number.isInteger(event.provider_calls_attempted) && event.provider_calls_attempted >= 0)
               providerCallsAttempted = event.provider_calls_attempted;
-            throw new Error(event.error ?? 'Paper generation failed.');
+            const limit = reportProviderLimit(event.provider_limit);
+            throw new Error(limit ?? event.error ?? 'Paper generation failed.');
           }
           if (actionEpoch !== paperActionEpoch.current || hasPaperStopIntent(runId)) continue;
           if (event.type === 'complete') {
@@ -7357,19 +7358,19 @@ function Header({ goHome, homeHref = '/', close, projectTitle, projectType, proj
     {!close && <span className="local">● Local workspace</span>}
     {close && ((projectView && onProjectUpdated) || sessionPage) ? <>
 
-      <MockAuthSelector/><div className="identity-pill-stack project-identity-pill-stack sigma-header-account-column"><GoogleIdentityPill/>{showConnectionStatus && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}</div>
+      <MockAuthSelector/><div className="identity-pill-stack project-identity-pill-stack sigma-header-account-column"><GoogleIdentityPill/>{(showConnectionStatus || cloud?.provider_ui_version === 2) && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}</div>
     </> : chatPage
       ? <>
           <MockAuthSelector/>
           <div className="brainstorm-header-pill-stack identity-pill-stack project-identity-pill-stack sigma-header-account-column">
             <GoogleIdentityPill inviteInHeader/>
-            {showConnectionStatus && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}
+            {(showConnectionStatus || cloud?.provider_ui_version === 2) && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}
           </div>
           <div className="brainstorm-header-model-column sigma-header-model-column">
             <ConnectedModelPill enabled={showConnectionStatus}/>
           </div>
         </>
-      : showConnectionStatus && <ConnectionStatus cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>} 
+      : (showConnectionStatus || cloud?.provider_ui_version === 2) && <ConnectionStatus cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>} 
     {close && (projectView || sessionPage) && <div className="sigma-header-model-column">
       <div className="sigma-header-secondary-row">
         {cloud?.user?.role === 'admin' && <a href="#administrator-settings" className="administrator-settings-link" aria-label="Administrator settings" onClick={event => { event.preventDefault(); cloud.openAccessManagement(); }}>Admin Settings</a>}
@@ -9418,7 +9419,7 @@ function Home({ initialPath, onOpen, getCachedView, onNavigateActivity, cacheSco
             </div>
             <div className="identity-pill-stack project-identity-pill-stack sigma-header-account-column">
               <GoogleIdentityPill inviteInHeader/>
-              {showConnectionStatus && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}
+              {(showConnectionStatus || cloud?.provider_ui_version === 2) && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}
             </div>
           </div>
           <HomeInvitationAction/>
@@ -9638,7 +9639,7 @@ function ProcessControlsView({ controls, disabled, guest = false, onGuestPlay, p
 }
 
 type ProposalResult = { draft: { title: string; summary: string; approach: string; first_tests: string; assumptions: string; failure_modes: string }; provenance: { provider: string; model: string; reasoning_effort?: string | null }; receipt: string };
-type AgenticEvent = { type: string; sequence: number; run_id: string; kind?: 'explore' | 'challenge' | 'revise' | null; attempt?: number | null; summary?: string | null; outcome?: 'revise' | 'retry' | 'present' | 'stop' | null; max_calls?: number | null; draft?: ProposalResult['draft'] | null; provenance?: ProposalResult['provenance'] | null; receipt?: string | null; assessment?: 'distinct' | 'overlapping' | 'unconvincing' | null; objections?: string[] | null; missing_obligations?: string | null; mechanism_comparison?: string | null };
+type AgenticEvent = { type: string; sequence: number; run_id: string; provider_limit?: unknown; kind?: 'explore' | 'challenge' | 'revise' | null; attempt?: number | null; summary?: string | null; outcome?: 'revise' | 'retry' | 'present' | 'stop' | null; max_calls?: number | null; draft?: ProposalResult['draft'] | null; provenance?: ProposalResult['provenance'] | null; receipt?: string | null; assessment?: 'distinct' | 'overlapping' | 'unconvincing' | null; objections?: string[] | null; missing_obligations?: string | null; mechanism_comparison?: string | null };
 const activityLabels = { explore: 'Exploring a candidate', challenge: 'Independent challenge', revise: 'Targeted revision' } as const;
 async function readAgenticStream(response: Response, onEvent: (event: AgenticEvent) => void): Promise<AgenticEvent> {
   if (!response.ok) { let detail = `HTTP ${response.status}`; try { const body = await response.json(); detail = body.error ?? body.detail ?? detail; } catch {} throw new Error(String(detail)); }
@@ -9666,6 +9667,12 @@ async function readAgenticStream(response: Response, onEvent: (event: AgenticEve
         const fields = ['title', 'summary', 'approach', 'first_tests', 'assumptions', 'failure_modes'];
         if (!event.draft || typeof event.receipt !== 'string' || !event.receipt || !event.provenance || typeof event.provenance.provider !== 'string' || typeof event.provenance.model !== 'string' || fields.some(key => typeof event.draft?.[key as keyof ProposalResult['draft']] !== 'string')) throw new Error('The completed stream did not include a complete draft and receipt. You can retry; no proposal was added.');
       }
+      if (event.type === 'run.failed' || event.type === 'run.stopped') {
+        const limit = reportProviderLimit(event.provider_limit);
+        if (limit) event = { ...event, summary: limit };
+      }
+      // Preserve the normalized summary on the returned terminal event so
+      // the caller's error handler deduplicates against the same toast.
       if (['run.completed', 'run.stopped', 'run.failed'].includes(event.type)) terminal = event;
       onEvent(event);
     }
@@ -11718,7 +11725,9 @@ function CloudAuthGate() {
         seenProviderCapability.current = true;
         try { window.sessionStorage.setItem('sigma.provider-ui-seen', '1'); } catch { /* in-memory fence remains */ }
       }
-      setProviderCapability(current.ready && current.provider_ui_version === 1 && typeof current.provider_session_generation === 'string' && current.provider_session_generation.length > 0 ? 1 : seenProviderCapability.current || !current.ready ? -1 : undefined);
+      setProviderCapability(current.ready && current.provider_ui_version === 2 ? 2
+        : current.ready && current.provider_ui_version === 1 && typeof current.provider_session_generation === 'string' && current.provider_session_generation.length > 0 ? 1
+          : seenProviderCapability.current || !current.ready ? -1 : undefined);
       setStatus(current); setFailure(current.ready ? '' : 'Google sign-in is not configured correctly.');
     } catch {
       if (generation !== authRefreshGeneration.current) return;

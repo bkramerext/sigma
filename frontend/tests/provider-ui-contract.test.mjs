@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveConnection, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds } from '../src/provider-ui-contract.ts';
+import { effectiveConnection, preselectedProject, canConfirmProject, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, providerKinds, explicitProviderKinds } from '../src/provider-ui-contract.ts';
 const personal = { connection_id: 'c1', provider: 'chatgpt', availability: 'available' };
 const gemini = { connection_id: 'c2', provider: 'gemini', availability: 'available' };
 test('server selection is authoritative, explicit mismatch never falls back', () => {
@@ -31,4 +31,21 @@ test('catalog and thinking capabilities are connection-specific and preserve tra
   assert.equal(catalogMatches(catalog, gemini), true);
   assert.equal(isHigherCost(m, { ...m, relative_cost: '$$' }), true);
   assert.equal(isHigherCost(m, { ...m, relative_cost: undefined }), false);
+});
+
+test('explicit selection and browse never derive an effective provider from saved history', () => {
+  const base = { revision: '1', explicit_selection: true, mode: 'explicit', requested_connection_id: 'c1', effective_connection_id: 'c1', connections: [personal, gemini] };
+  assert.deepEqual(explicitProviderKinds, ['chatgpt', 'chatgpt_sponsored', 'gemini']);
+  assert.equal(effectiveConnection(base), personal);
+  assert.equal(effectiveConnection({ ...base, mode: 'browse', model_selection_enabled: false }), undefined);
+  assert.equal(effectiveConnection({ ...base, requested_connection_id: null }), undefined);
+});
+
+import { normalizedProviderLimitMessage } from '../src/provider-usage-guidance.ts';
+test('normalized manual fallback distinguishes provider-specific and shared limits', () => {
+  assert.match(normalizedProviderLimitMessage({ provider: 'gemini', code: 'provider_rate_limit', scope: 'provider' }), /Choose another provider/);
+  assert.match(normalizedProviderLimitMessage({ provider: 'chatgpt_sponsored', code: 'sponsored_allowance', scope: 'provider' }), /Choose another provider/);
+  assert.doesNotMatch(normalizedProviderLimitMessage({ provider: 'gemini', code: 'operation_cap', scope: 'shared' }), /Choose another provider/);
+  assert.equal(normalizedProviderLimitMessage({ provider: 'gemini', code: 'operation_cap', scope: 'provider' }), null);
+  assert.equal(normalizedProviderLimitMessage({ provider: 'gemini', code: 'unknown', scope: 'provider' }), null);
 });

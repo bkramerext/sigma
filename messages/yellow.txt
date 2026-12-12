@@ -127,3 +127,5 @@ COORDINATOR ACTION — 20261211235501 — Main 24c5fbb61ada3f5312891047ec9822ebd
 Two-lane wave closure: coordinator and Blue only; no live/paid calls, activation, deployment, self-merge, force push, weakened gates or new PRs.
 
 COORDINATOR ACTION — 20261212002501 — Main 53985da2dd27a41b868b2c254c05f4f7d237a946. STANDBY — final wave uses B/R/C only. Prior funding/authority work merged; C audits and R owns narrow recovery. No poke or branch writes.
+
+COORDINATOR ACTION — 20261212172401 — Temporary support #1495: inspect latest main and remaining PRs for concrete local Gemini setup/runbook/operator acceptance gaps. Review docs/LOCAL_GEMINI_SMOKE.md against actual staged runtime and report exact missing commands/prerequisites to R. No edits, no live OAuth/inference or activation. Focus on immediately actionable blockers. POKE | Y | NOW

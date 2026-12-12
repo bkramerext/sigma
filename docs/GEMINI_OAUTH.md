@@ -12,6 +12,12 @@ same-origin endpoints for status. No credential is returned to the UI.
 
 ## Configuration prerequisites (not deployed)
 
+Run `./sigma setup` for local configuration diagnostics. These checks do not
+contact Google or establish actual model access. Optional Gemini configuration
+may be omitted entirely for a non-Gemini installation; if supplied, complete
+all administrator prerequisites. Shell values take precedence over checkout
+.env (including explicitly empty values).
+
 * Create a **separate Google Cloud OAuth application project**, not merely
   another client within the existing SIGMA sign-in project. Google token
   revocation can remove all grants for an OAuth application project.
@@ -79,6 +85,13 @@ authorization_url and attempt_id.
 POST status returns authorizing/project_selection/denied/failed/expired;
 project_selection includes pending_id and account_label. POST projects
 returns projects, discovery_status, manual_allowed, confirmation_required.
+POST verify requires pending_id, project_id, location. It validates the staged
+account/project without confirming a connection or mutating the provider
+selection; the response echoes project_id and location and returns IAM/API/
+billing validation with inference explicitly unverified. It may refresh the
+pending grant using the existing owner-locked token rotation rules. Cancel
+remains available, and confirm repeats validation rather than trusting the
+browser's previous response.
 POST confirm requires pending_id, project_id, location. POST cancel
 accepts exactly one attempt_id or pending_id. POST disconnect accepts
 connection_id. GET connections returns public metadata only.
@@ -159,3 +172,33 @@ admission in the auth database; the vault lock alone cannot guarantee that.
 A competing disconnect or reauthorization either wins before admission, making
 the old lease stale, or fails busy while the claim is fenced. A later revocation
 cannot erase an admitted attempt or its original payer. Do not persist a token.
+
+## Local transactional selection (#1495)
+
+With the explicitly mounted local provider registration, the dialog uses
+`POST /api/ai/gemini/commit-selection` with pending_id, project_id, location,
+expected_revision and operation_id; the old independent confirm route is
+disabled in that mode. The encrypted vault prepares the staged grant, then
+the mounted settings store atomically commits the selection and receipt.
+Recovery checks the exact durable database identity and operation binding
+before promoting the grant. Query
+`GET /api/ai/providers/operations/{operation_id}` to reconcile an ambiguous
+response; do not repeat a mutation with a fresh ID blindly. The store
+identity detects replacement, not arbitrary same-store backup rollback.
+
+For a fresh administrator key, create an owned private directory outside
+the vault, then use a system-provided cryptographic generator with a
+restrictive umask (example for a new key only):
+
+```sh
+umask 077
+mkdir -p "$HOME/.sigma/gemini-keys"
+chmod 700 "$HOME/.sigma/gemini-keys"
+(set -C; openssl rand 32 > "$HOME/.sigma/gemini-keys/vault.key")
+```
+
+Do not overwrite an existing key; existing encrypted grants depend on it.
+Set SIGMA_GEMINI_VAULT_KEY_FILE to the absolute key path. Supply the separate
+OAuth client secret via a protected file or environment override. Do not
+print keys or copy them into the checkout. Run `./sigma setup` for local
+checks; passing does not authorize live provider use.
