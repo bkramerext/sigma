@@ -133,6 +133,34 @@ return {
     }, signal);
     try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
   },
+  async beginPersonal() {
+    const value = await post('personal/stage/start', {});
+    if (!record(value) || typeof value.attempt_id !== 'string' || typeof value.authorization_url !== 'string') throw new ProviderRequestError();
+    return { attempt_id: value.attempt_id, authorization_url: value.authorization_url };
+  },
+  async waitPersonal(attemptId, signal, onPending) {
+    for (let i = 0; i < 360; i += 1) {
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      const value = await post('personal/stage/status', { attempt_id: attemptId }, signal);
+      if (!record(value)) throw new ProviderRequestError();
+      if (value.status === 'authorizing') { await wait(signal); continue; }
+      if (value.status !== 'account_selection' || typeof value.pending_id !== 'string' || typeof value.account_label !== 'string') throw new ProviderRequestError();
+      onPending(value.pending_id);
+      return { pending_id: value.pending_id, account_label: value.account_label };
+    }
+    throw new ProviderRequestError();
+  },
+  async cancelPersonal(id, kind) {
+    const result = await post('personal/stage/cancel', kind === 'pending' ? { pending_id: id } : { attempt_id: id });
+    if (!record(result) || result.cancelled !== true) throw new ProviderRequestError();
+  },
+  async commitPersonal(pendingId, revision, signal) {
+    const receipt = await journal.execute('providers', 'personal/stage/commit-selection', {
+      pending_id: pendingId, expected_revision: revision,
+    }, signal);
+    if (!receipt.connection_id) throw new GeminiConfirmationUncertain();
+    try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
+  },
   async verifyGemini(pendingId, projectId, signal) {
     const result = await post('gemini/verify', { pending_id: pendingId, project_id: projectId, location: 'global' }, signal);
     if (!record(result) || result.project_id !== projectId || result.location !== 'global'

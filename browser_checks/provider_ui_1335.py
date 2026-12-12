@@ -225,6 +225,46 @@ def provider_api(route):
             {"pending_id": f"pending-{state['attempt']}"},
         )
         result = {"cancelled": True, "remote_revoked": False}
+    elif path == "personal/stage/start":
+        state["attempt"] += 1
+        attempt = f"personal-attempt-{state['attempt']}"
+        result = {
+            "attempt_id": attempt,
+            "authorization_url": f"/api/ai/personal/stage/open/{attempt}",
+        }
+    elif path == "personal/stage/status":
+        assert body["attempt_id"] == f"personal-attempt-{state['attempt']}"
+        result = {
+            "status": "account_selection",
+            "pending_id": f"personal-pending-{state['attempt']}",
+            "account_label": "staged-chatgpt@example.invalid",
+        }
+    elif path == "personal/stage/cancel":
+        assert body == {"pending_id": f"personal-pending-{state['attempt']}"}
+        result = {"cancelled": True}
+    elif path == "personal/stage/commit-selection":
+        assert body["pending_id"] == f"personal-pending-{state['attempt']}"
+        assert body["expected_revision"] == str(state["revision"])
+        operation_id = body["operation_id"]
+        assert operation_id not in receipts
+        connection = {
+            **personal,
+            "account_label": "staged-chatgpt@example.invalid",
+        }
+        state["connections"] = [
+            connection if c["provider"] == "chatgpt" else c for c in state["connections"]
+        ]
+        state.update(
+            selected=connection["connection_id"], mode="explicit", model_selection_enabled=True
+        )
+        state["revision"] += 1
+        result = {
+            "operation_id": operation_id,
+            "status": "applied",
+            "connection_id": connection["connection_id"],
+            "revision": str(state["revision"]),
+        }
+        receipts[operation_id] = result
     elif path == "gemini/verify":
         assert state["explicit_selection"]
         assert body["pending_id"] == f"pending-{state['attempt']}"
@@ -346,6 +386,7 @@ with sync_playwright() as playwright:
     page.route("**/api/cloud-auth/status", cloud_status)
     page.route(re.compile(r"/api/ai/providers(?:/.*)?$"), provider_api)
     page.route("**/api/ai/gemini/**", provider_api)
+    page.route("**/api/ai/personal/stage/**", provider_api)
     page.route("**/api/projects/research-presence?*", lambda route: route.fulfill(status=204))
     page.goto(BASE_URL)
     pill = page.get_by_role("combobox", name="Provider · ChatGPT", exact=True)
@@ -664,6 +705,29 @@ with sync_playwright() as playwright:
     assert geometry["width"] < geometry["dialog"] * 0.8, geometry
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
+    # Personal account authorization must not commit during exploration.
+    gemini_pill.click()
+    provider.click()
+    options.get_by_role("option", name="ChatGPT", exact=True).click()
+    dialog.get_by_role("button", name="Change account", exact=True).click()
+    expect(dialog.get_by_text("staged-chatgpt@example.invalid")).to_be_visible()
+    assert state["selected"] == "gemini-fixture"
+    assert count("personal/stage/commit-selection") == 0
+    dialog.get_by_role("button", name="Close model provider").click()
+    expect(dialog).to_have_count(0)
+    assert count("personal/stage/cancel") == 1
+    assert state["selected"] == "gemini-fixture"
+    gemini_pill.click()
+    provider.click()
+    options.get_by_role("option", name="ChatGPT", exact=True).click()
+    dialog.get_by_role("button", name="Change account", exact=True).click()
+    expect(dialog.get_by_text("staged-chatgpt@example.invalid")).to_be_visible()
+    before = count("providers/select")
+    action.click()
+    expect(dialog).to_have_count(0)
+    expect(pill).to_be_visible()
+    assert count("personal/stage/commit-selection") == 1
+    assert count("providers/select") == before
     # Version 2 exposes only a noncredential capability while signed out.
     state["signed_out"] = True
     page.evaluate("sessionStorage.setItem('sigma.guestWelcomeDismissed', 'true')")

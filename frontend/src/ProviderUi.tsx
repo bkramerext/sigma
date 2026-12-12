@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import SigmaSelect from './SigmaSelect';
 import DialogDismissButton from './DialogDismissButton';
+import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable } from './provider-ui-transport';
 import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model } from './provider-ui-contract';
@@ -11,6 +12,10 @@ import './provider-ui.css';
 export type ProviderUiTransport = {
   inventory: (signal: AbortSignal) => Promise<Inventory>;
   select: (connectionId: string | null, revision: string, signal: AbortSignal, enabled?: boolean) => Promise<Inventory>;
+  beginPersonal?: (signal: AbortSignal) => Promise<{ attempt_id: string; authorization_url: string }>;
+  waitPersonal?: (attemptId: string, signal: AbortSignal, onPending: (id: string) => void) => Promise<{ pending_id: string; account_label: string }>;
+  cancelPersonal?: (id: string, kind: 'attempt' | 'pending') => Promise<void>;
+  commitPersonal?: (pendingId: string, revision: string, signal: AbortSignal) => Promise<Inventory>;
   verifyGemini?: (pendingId: string, projectId: string, signal: AbortSignal) => Promise<boolean>;
   commitGemini?: (pendingId: string, projectId: string, revision: string, signal: AbortSignal) => Promise<Inventory>;
   beginGemini: (signal: AbortSignal) => Promise<{ attempt_id: string; authorization_url: string }>;
@@ -172,6 +177,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const [enabled, setEnabled] = useState(!signedIn || inventory.model_selection_enabled !== false);
   const [kind, setKind] = useState<ProviderKind>(initial?.provider ?? 'chatgpt');
   const [discovery, setDiscovery] = useState<ProjectDiscovery | null>(null);
+  const [personal, setPersonal] = useState<{ pending_id: string; account_label: string } | null>(null);
   const [manual, setManual] = useState(false);
   const [project, setProject] = useState('');
   const [verified, setVerified] = useState('');
@@ -182,7 +188,14 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const [error, setError] = useState('');
   const [handoff, setHandoff] = useState('');
   const [changing, setChanging] = useState(false);
-  const attempt = useRef<{ id: string; kind: 'attempt' | 'pending' } | null>(null);
+  type StagedAttempt = { id: string; kind: 'attempt' | 'pending'; provider: 'gemini' | 'chatgpt' };
+  const attempt = useRef<StagedAttempt | null>(null);
+  const personalSupported = !!transport.beginPersonal && !!transport.waitPersonal && !!transport.cancelPersonal && !!transport.commitPersonal;
+  function cancelAttempt(pending: StagedAttempt) {
+    return pending.provider === 'chatgpt' && transport.cancelPersonal
+      ? transport.cancelPersonal(pending.id, pending.kind)
+      : transport.cancelGemini(pending.id, pending.kind);
+  }
   const flow = useRef<AbortController | null>(null);
   const verification = useRef<AbortController | null>(null);
   const chooser = useRef<Window | null>(null);
@@ -192,13 +205,14 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const existing = initial?.provider === kind ? initial : inventory.connections.find(c => c.provider === kind && c.availability === 'available');
   const ready = signedIn && inventory.revision === currentInventory.revision && !busy && !authorizing && !checking && !unresolved && (!enabled
     || (kind === 'gemini' && changing ? !!discovery && verified === project && !!project && !!transport.commitGemini
-      : existing?.availability === 'available'));
+      : kind === 'chatgpt' && changing ? !!personal && personalSupported
+        : existing?.availability === 'available'));
   function closeChooser() { try { chooser.current?.close(); } catch { /* external tab */ } chooser.current = null; }
   async function discard() {
     flow.current?.abort(); verification.current?.abort(); closeChooser();
     const pending = attempt.current;
     if (pending) {
-      await transport.cancelGemini(pending.id, pending.kind);
+      await cancelAttempt(pending);
       if (attempt.current === pending) attempt.current = null;
     }
   }
@@ -216,7 +230,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     return () => {
       flow.current?.abort(); verification.current?.abort(); closeChooser();
       const pending = attempt.current;
-      if (pending && !committing.current && !completed.current) void transport.cancelGemini(pending.id, pending.kind).catch(() => undefined);
+      if (pending && !committing.current && !completed.current) void cancelAttempt(pending).catch(() => undefined);
       element?.close();
     };
   }, [transport]);
@@ -225,39 +239,60 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     cancelling.current = true; setBusy(true);
     try {
       await discard();
-      setKind(next); setEnabled(active); setDiscovery(null); setChanging(false);
+      setKind(next); setEnabled(active); setDiscovery(null); setPersonal(null); setChanging(false);
       setManual(false); setProject(''); setVerified(''); setChecking(false);
       setAuthorizing(false); setHandoff(''); setError('');
     } catch { setError('Could not discard the staged account. Retry.'); }
     finally { cancelling.current = false; setBusy(false); }
   }
-  async function beginGemini() {
+  async function beginAccount() {
+    const isPersonal = kind === 'chatgpt';
+    if (isPersonal && !personalSupported) return;
     if (committing.current || cancelling.current || authorizing || busy) return;
     flow.current?.abort(); verification.current?.abort(); closeChooser();
     try { chooser.current = window.open('about:blank', '_blank'); if (chooser.current) chooser.current.opener = null; }
     catch { chooser.current = null; }
     const controller = new AbortController(); flow.current = controller;
-    setChanging(true); setAuthorizing(true); setDiscovery(null); setProject(''); setVerified(''); setChecking(false); setError(''); setHandoff('');
+    setChanging(true); setAuthorizing(true); setDiscovery(null); setPersonal(null); setProject(''); setVerified(''); setChecking(false); setError(''); setHandoff('');
     try {
       const previous = attempt.current;
-      if (previous) { await transport.cancelGemini(previous.id, previous.kind); if (attempt.current === previous) attempt.current = null; }
+      if (previous) { await cancelAttempt(previous); if (attempt.current === previous) attempt.current = null; }
       if (controller.signal.aborted) return;
-      const result = await transport.beginGemini(controller.signal);
-      if (controller.signal.aborted) { await transport.cancelGemini(result.attempt_id); return; }
-      attempt.current = { id: result.attempt_id, kind: 'attempt' };
-      const url = safeChooserUrl(result.authorization_url);
-      if (!url) throw new Error('Unsafe Google authorization URL');
+      const provider = isPersonal ? 'chatgpt' : 'gemini';
+      const result = isPersonal ? await transport.beginPersonal!(controller.signal) : await transport.beginGemini(controller.signal);
+      const started: StagedAttempt = { id: result.attempt_id, kind: 'attempt', provider };
+      if (controller.signal.aborted) { await cancelAttempt(started); return; }
+      attempt.current = started;
+      let url: string | null = null;
+      if (isPersonal) {
+        const candidate = new URL(result.authorization_url, window.location.origin);
+        if (candidate.origin === window.location.origin && !candidate.username && !candidate.password && !candidate.search && !candidate.hash
+          && (candidate.pathname === '/api/ai/auth/open/' + encodeURIComponent(result.attempt_id)
+            || candidate.pathname === '/api/ai/personal/stage/open/' + encodeURIComponent(result.attempt_id))) {
+          url = windowAuthUrl(candidate.pathname);
+        }
+      } else url = safeChooserUrl(result.authorization_url);
+      if (!url) throw new Error('Unsafe authorization URL');
       setHandoff(url);
       if (chooser.current && !chooser.current.closed) chooser.current.location.replace(url);
-      const next = await transport.waitGemini(result.attempt_id, controller.signal, id => {
-        if (!controller.signal.aborted) attempt.current = { id, kind: 'pending' };
-      });
-      if (controller.signal.aborted) return;
-      attempt.current = { id: next.pending_id, kind: 'pending' };
-      setDiscovery(next); setManual(next.projects.length === 0);
-      setProject(preselectedProject(next)); closeChooser(); setHandoff('');
+      const onPending = (id: string) => {
+        if (!controller.signal.aborted) attempt.current = { id, kind: 'pending', provider };
+      };
+      if (isPersonal) {
+        const next = await transport.waitPersonal!(result.attempt_id, controller.signal, onPending);
+        if (controller.signal.aborted) return;
+        attempt.current = { id: next.pending_id, kind: 'pending', provider };
+        setPersonal(next);
+      } else {
+        const next = await transport.waitGemini(result.attempt_id, controller.signal, onPending);
+        if (controller.signal.aborted) return;
+        attempt.current = { id: next.pending_id, kind: 'pending', provider };
+        setDiscovery(next); setManual(next.projects.length === 0);
+        setProject(preselectedProject(next));
+      }
+      closeChooser(); setHandoff('');
     } catch {
-      if (!controller.signal.aborted) { closeChooser(); setHandoff(''); setError('Google account authorization or project discovery failed. Retry.'); }
+      if (!controller.signal.aborted) { closeChooser(); setHandoff(''); setError(isPersonal ? 'ChatGPT account authorization failed. Retry.' : 'Google account authorization or project discovery failed. Retry.'); }
     } finally { if (!controller.signal.aborted) setAuthorizing(false); }
   }
   useEffect(() => {
@@ -287,13 +322,16 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
         if (kind === 'gemini' && changing && discovery && transport.commitGemini) {
           return transport.commitGemini(discovery.pending_id, project, inventory.revision, signal);
         }
+        if (kind === 'chatgpt' && changing && personal && transport.commitPersonal) {
+          return transport.commitPersonal(personal.pending_id, inventory.revision, signal);
+        }
         if (!existing) throw new Error('No verified connection');
         return transport.select(existing.connection_id, inventory.revision, signal, true);
       });
       completed.current = true; attempt.current = null; onClose();
     } catch (cause) {
       if (isDefinitiveProviderRejection(cause)) {
-        setVerified(''); setError('Selection was rejected. Close and reopen to refresh the saved settings.');
+        setVerified(''); setPersonal(null); setError('Selection was rejected. Close and reopen to refresh the saved settings.');
       }
       else {
         completed.current = true;
@@ -320,13 +358,18 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
         disabled={!signedIn || !enabled || locked} onChange={value => void resetDraft(value as ProviderKind, enabled)}/></div>
       {!signedIn && <p>Sign in to SIGMA to select a provider.</p>}
       {signedIn && enabled && kind === 'chatgpt_sponsored' && <p>SIGMA-sponsored inference. {sponsorAllowance ?? 'Allowance unavailable'}.{existing?.availability !== 'available' && ' Not currently available.'}</p>}
-      {signedIn && enabled && kind === 'chatgpt' && <div className="model-provider-inline"><span>ChatGPT account</span>
-        <span>{existing?.account_label ?? (existing ? 'Connected' : 'Not connected')}</span>
-        <button className="text-view-link" type="button" disabled title="Transactional ChatGPT account authorization is not available yet">{existing ? 'Change account' : 'Connect'}</button></div>}
+      {signedIn && enabled && kind === 'chatgpt' && <>
+        <div className="model-provider-inline"><span>ChatGPT account</span>
+          <span>{personal?.account_label ?? (!changing ? existing?.account_label ?? (existing ? 'Connected' : 'Not connected') : '')}</span>
+          <button className="text-view-link" type="button" disabled={!personalSupported || locked || authorizing} onClick={() => void beginAccount()}>{personal || existing ? 'Change account' : 'Connect'}</button>
+        </div>
+        {authorizing && <p role="status">Waiting for ChatGPT account authorization…</p>}
+        {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open ChatGPT account chooser</a>}
+      </>}
       {signedIn && enabled && kind === 'gemini' && <>
         <div className="model-provider-inline"><span>Google account</span>
           <span>{discovery?.account_label ?? (!changing && existing ? existing.account_label ?? 'Connected' : '')}</span>
-          <button className="text-view-link" type="button" disabled={!signedIn || locked || authorizing} onClick={() => void beginGemini()}>{discovery || existing ? 'Change account' : 'Connect'}</button>
+          <button className="text-view-link" type="button" disabled={!signedIn || locked || authorizing} onClick={() => void beginAccount()}>{discovery || existing ? 'Change account' : 'Connect'}</button>
         </div>
         {authorizing && <p role="status">Waiting for Google account authorization…</p>}
         {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open Google account chooser</a>}
