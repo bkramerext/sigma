@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import os
 import unittest
 from dataclasses import replace
 from decimal import Decimal
@@ -27,6 +28,7 @@ from sigma import (
 )
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex
+from sigma.provider_admission import ProviderLimitError
 from sigma.provider_inventory import opaque_connection_id
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_release_policy import OrdinaryExecutionBudgetPolicy
@@ -35,7 +37,7 @@ from sigma.provider_release_policy import (
     VerifiedVertexGrantSource,
     VertexGrantObservation,
 )
-from sigma.provider_workspace_operations import workspace_scope_key
+from sigma.provider_workspace_operations import WorkspaceOperation, workspace_scope_key
 
 
 class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
@@ -701,6 +703,68 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         self.assertGreater(row["held_units"], 0)
                     saved = await client.get(f"/api/explorelean/dossiers/{dossier_id}")
                     self.assertEqual(len(saved.json()["entries"]), 1)
+                    if ordinary:
+                        # Seed a separate synthetic legacy sponsored charge, not
+                        # a change to any accepted operation's immutable evidence.
+                        prior_job = uuid4().hex
+                        now = cloud_research._now()
+                        with cloud_research._transaction() as db:
+                            db.execute(
+                                "INSERT INTO jobs(session_id,workspace_id,project_id,idempotency_key,"
+                                "status,created_at,updated_at) VALUES(?,?,?,?,'terminal',?,?)",
+                                (prior_job, workspace.workspace_id, scope, prior_job, now, now),
+                            )
+                            db.execute(
+                                "INSERT INTO calls(call_id,session_id,workspace_id,amount_usd,"
+                                "status,token_reservation,created_at,updated_at) "
+                                "VALUES(?,?,?,?, 'usage_estimated',0,?,?)",
+                                (uuid4().hex, prior_job, workspace.workspace_id, 5, now, now),
+                            )
+                        op = WorkspaceOperation(
+                            workspace.workspace_id,
+                            "chat_turn",
+                            str(uuid4()),
+                            turn["conversation_id"],
+                            "a" * 64,
+                        )
+                        with patch.object(
+                            cloud_auth, "current_principal", return_value=fixture.principal
+                        ):
+                            # Google funding does not consume sponsored dollars.
+                            self.assertEqual(
+                                (await ordinary_policy.workspace(fixture.browser, op)).call_limit, 1
+                            )
+                            with patch.dict(os.environ, {"SIGMA_CLOUD_USER_TOKEN_BUDGET": "1"}):
+                                with self.assertRaises(ProviderLimitError) as common_limit:
+                                    await ordinary_policy.workspace(fixture.browser, op)
+                                self.assertEqual(common_limit.exception.availability()["scope"], "shared")
+                        inventory = await client.get(prefix)
+                        chosen = await client.post(
+                            prefix + "/select",
+                            json={
+                                "operation_id": str(uuid4()),
+                                "expected_revision": inventory.json()["revision"],
+                                "connection_id": sponsor,
+                            },
+                        )
+                        self.assertEqual(chosen.json()["status"], "applied")
+                        with patch.object(
+                            cloud_auth, "current_principal", return_value=fixture.principal
+                        ):
+                            with self.assertRaises(ProviderLimitError) as exhausted:
+                                await ordinary_policy.workspace(fixture.browser, op)
+                            self.assertEqual(exhausted.exception.availability()["code"], "sponsored_allowance")
+                            self.assertEqual(exhausted.exception.availability()["scope"], "provider")
+                        denied = await client.post(
+                            "/api/chat/turn", json={**turn, "operation_id": str(uuid4())}
+                        )
+                        if denied.status_code == 200:
+                            self.assertEqual(events(denied)[-1]["type"], "error")
+                        else:
+                            self.assertIn(denied.status_code, (400, 409, 503))
+                        self.assertEqual(calls, before)
+                        unchanged = await client.get(prefix)
+                        self.assertEqual(unchanged.json()["requested_connection_id"], sponsor)
                     legacy_config = {
                         "available": True,
                         "models": [{"id": "gpt-6.1-sol", "efforts": ["high"]}],

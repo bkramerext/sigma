@@ -42,7 +42,9 @@ def _limits(operation: str) -> Limits:
     # them stable across resume; domains apply their own narrower output,
     # request and deadline limits. Paper calls use the existing 12k ceiling.
     if operation == "workspace":
-        return Limits(chat.TIMEOUT_SECONDS, 4_000_000, chat.MAX_RESPONSE_BYTES, chat.MAX_OUTPUT_TOKENS)
+        return Limits(
+            chat.TIMEOUT_SECONDS, 4_000_000, chat.MAX_RESPONSE_BYTES, chat.MAX_OUTPUT_TOKENS
+        )
     if operation == "research":
         return Limits(600, 4_000_000, research_sessions.MAX_RESEARCH_RESPONSE_BYTES, 20_000)
     return Limits(600, 4_000_000, papers.MAX_CHATGPT_STREAM_BYTES, 20_000)
