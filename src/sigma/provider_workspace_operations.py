@@ -211,8 +211,8 @@ def start_workspace(
     ):
         raise ProjectError("Workspace one-call funding budget unavailable.")
     marker = _marker(operation, browser, selected)
-    key = semantic_digest((operation.scope_key, operation.operation_id))
-    job = WorkspaceJob(operation, browser.owner, uuid4().hex, uuid4().hex, marker, key, values, resource_fence)
+    key = 'workspace:' + semantic_digest((operation.scope_key, operation.operation_id))
+    job = WorkspaceJob(operation, browser.owner, 'workspace:' + uuid4().hex, uuid4().hex, marker, key, values, resource_fence)
     funding = "google_project" if selected.kind == "gemini" else "sponsored"
     with role_fence(browser) as live:
         locked_job_quota(live, browser.owner, funding)
@@ -317,7 +317,7 @@ def _settlement(db, saved, operation: WorkspaceOperation, owner: str, observatio
         or (job["workspace_id"], job["project_id"], job["project_relpath"], job["job_kind"],
             job["session_slot"], job["idempotency_key"]) !=
             (operation.workspace_id, operation.scope_key, operation.scope_key, "workspace", 0,
-             semantic_digest((operation.scope_key, operation.operation_id)))
+             'workspace:' + semantic_digest((operation.scope_key, operation.operation_id)))
         or cap is None or tuple(cap) != (saved["call_limit"], saved["token_limit"], saved["cost_scope"], saved["cost_limit_units"])
         or len(rows) != 1
     ):
