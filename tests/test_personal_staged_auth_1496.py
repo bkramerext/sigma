@@ -9,16 +9,23 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import httpx
+import test_provider_sponsored_route_1340 as sponsored_fixture
 from fastapi import FastAPI
 from siwc_fixture import Fixture
-import test_provider_sponsored_route_1340 as sponsored_fixture
 
-from sigma import ai_store, chatgpt_auth, cloud_auth, cloud_workspaces, login_sessions
-from sigma import cloud_personal, personal_staged_auth
-from sigma.provider_inventory import opaque_connection_id
-from sigma.provider_openai_authority import credential_fence
+from sigma import (
+    ai_store,
+    chatgpt_auth,
+    cloud_auth,
+    cloud_personal,
+    cloud_workspaces,
+    login_sessions,
+    personal_staged_auth,
+)
 from sigma.personal_staged_router import router
 from sigma.projects import ProjectError
+from sigma.provider_inventory import opaque_connection_id
+from sigma.provider_openai_authority import credential_fence
 from sigma.provider_settings import ProviderSettings
 
 
@@ -140,6 +147,7 @@ class PersonalStagedHTTP(unittest.IsolatedAsyncioTestCase):
             reader.feed_eof()
             writer = Mock()
             writer.drain = AsyncMock()
+
             async def expire_after_validation(*args, **kwargs):
                 record = await original_validate(*args, **kwargs)
                 attempt.expires = 0

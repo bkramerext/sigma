@@ -9667,11 +9667,13 @@ async function readAgenticStream(response: Response, onEvent: (event: AgenticEve
         const fields = ['title', 'summary', 'approach', 'first_tests', 'assumptions', 'failure_modes'];
         if (!event.draft || typeof event.receipt !== 'string' || !event.receipt || !event.provenance || typeof event.provenance.provider !== 'string' || typeof event.provenance.model !== 'string' || fields.some(key => typeof event.draft?.[key as keyof ProposalResult['draft']] !== 'string')) throw new Error('The completed stream did not include a complete draft and receipt. You can retry; no proposal was added.');
       }
-      if (['run.completed', 'run.stopped', 'run.failed'].includes(event.type)) terminal = event;
       if (event.type === 'run.failed' || event.type === 'run.stopped') {
         const limit = reportProviderLimit(event.provider_limit);
         if (limit) event = { ...event, summary: limit };
       }
+      // Preserve the normalized summary on the returned terminal event so
+      // the caller's error handler deduplicates against the same toast.
+      if (['run.completed', 'run.stopped', 'run.failed'].includes(event.type)) terminal = event;
       onEvent(event);
     }
   };
