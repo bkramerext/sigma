@@ -258,7 +258,7 @@ class ProviderRateLimitError(ProjectError):
     def availability(self) -> dict[str, str | float]:
         result: dict[str, str | float] = {
             "provider": self.provider,
-            "code": "rate_limited",
+            "code": "provider_rate_limit",
             "scope": "provider",
             "message": str(self),
         }

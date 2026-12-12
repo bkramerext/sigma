@@ -622,7 +622,9 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                         f"cloud_service_api_key:{foreign_workspace.subject_hash}",
                     )
                     self.assertEqual(cloud_auth.resolve_session(foreign_raw), principal)
-                    self.assertIsNotNone(cloud_auth.verified_provider_session_generation(foreign_raw))
+                    self.assertIsNotNone(
+                        cloud_auth.verified_provider_session_generation(foreign_raw)
+                    )
                     self.assertIs(cloud_auth.current_principal, real_current_principal)
                     async with httpx.AsyncClient(
                         transport=httpx.ASGITransport(app=application),

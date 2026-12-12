@@ -11,7 +11,7 @@ from unittest.mock import Mock
 import httpx
 
 from sigma.gemini_connection import GeminiAccess, GeminiService, OAuthConfig
-from sigma.inference_adapter import InferenceBinding, WireAdmission
+from sigma.inference_adapter import InferenceBinding, ProviderRateLimitError, WireAdmission
 from sigma.personal_vault import Vault
 from sigma.provider_accounting import Tariff, maximum_liability, usage_cost
 from sigma.provider_catalog_cache import CatalogCache
@@ -241,6 +241,20 @@ class VertexPricingTests(unittest.TestCase):
         capability = reviewed_vertex_capability(VERTEX_BINDING)
         self.assertEqual(capability.thinking_level, "HIGH")
         self.assertTrue(capability.supports_stream)
+
+    def test_actual_rate_limit_projection(self):
+        limited = ProviderRateLimitError("gemini", 17)
+        self.assertEqual(
+            limited.availability(),
+            {
+                "provider": "gemini",
+                "code": "provider_rate_limit",
+                "scope": "provider",
+                "message": str(limited),
+                "retry_after_seconds": 17,
+            },
+        )
+        self.assertNotIn("retry_after_seconds", ProviderRateLimitError("gemini", None).availability())
 
     def test_dynamic_native_bounds_match_model_and_effort(self):
         for model, effort, rate in (

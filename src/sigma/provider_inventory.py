@@ -609,7 +609,19 @@ def make_snapshot_fence(
                 options.append(
                     row.option if supported else replace(row.option, health="unavailable")
                 )
+            # Legacy signed proof is specifically 3.5 Flash/high. Dynamic
+            # reviewed metadata cannot widen that authority.
             verified_catalog = catalog
+            if (
+                current is not None
+                and current.option.kind == "gemini"
+                and not bounded_vertex_admission
+            ):
+                verified_catalog = tuple(
+                    (capability, evidence)
+                    for capability, evidence in catalog
+                    if capability.model_id == _VERTEX_MODEL
+                )
             if (
                 current is not None
                 and current.option.kind == "gemini"
@@ -621,7 +633,7 @@ def make_snapshot_fence(
                     (capability, replace(evidence, access_verified=True))
                     if capability.model_id == _VERTEX_MODEL and evidence.scope == current.scope
                     else (capability, evidence)
-                    for capability, evidence in catalog
+                    for capability, evidence in verified_catalog
                 )
             if (
                 bounded_vertex_admission

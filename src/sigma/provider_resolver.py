@@ -217,7 +217,9 @@ class RouteResolver:
             selected.kind == "gemini"
             and not self.bounded_vertex_admission
             and (
-                self.vertex_source is None
+                selected.model != "gemini-3.5-flash"
+                or selected.effort != "high"
+                or self.vertex_source is None
                 or self.vertex_scope_verifier is None
                 or not self.vertex_scope_verifier(selected.scope, project_id)
             )
