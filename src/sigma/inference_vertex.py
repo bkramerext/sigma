@@ -85,7 +85,7 @@ class VertexCapability:
             or (not structured and not self.supports_text)
         ):
             raise ProjectError("Unsupported Vertex model or thinking selection.")
-        if self.thinking_level not in {"MINIMAL", "LOW", "MEDIUM", "HIGH"}:
+        if self.thinking_level not in {"MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"}:
             raise ProjectError("Unsupported Vertex thinking level.")
         return ThinkingLevel(self.thinking_level)
 

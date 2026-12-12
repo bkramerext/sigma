@@ -36,13 +36,12 @@ from sigma.provider_routing import (
     ReviewedCapability,
     resolve_selection,
 )
-
 from sigma.provider_vertex_models import VERTEX_MODELS
 
 # Exact initial offline adapter fixture and public model documentation. This
 # catalog revision is compatibility evidence, not account access or approval
 # to dispatch. Other models/efforts/locations require independent review.
-_VERTEX_REVISION = "vertex-3.5-flash-global-high-2026-12-10"
+_VERTEX_REVISION = "vertex-global-reviewed-text-2026-12-12"
 _VERTEX_MODEL = "gemini-3.5-flash"
 _VERTEX_CAPABILITY = ReviewedCapability(
     _VERTEX_MODEL, "Gemini 3.5 Flash", (("high", "High"),), True, True
@@ -310,15 +309,18 @@ async def _vertex_catalog_rows(
                 raise ValueError("Invalid Vertex catalog pagination.")
             if not cursor:
                 rows = _vertex_evidence(
-                    scope, _VERTEX_MODEL in advertised,
+                    scope,
+                    _VERTEX_MODEL in advertised,
                     "available" if _VERTEX_MODEL in advertised else "unavailable",
                 )
                 return rows + tuple(
                     (
                         ReviewedCapability(
-                            model.model, model.label,
+                            model.model,
+                            model.label,
                             tuple((effort, effort.capitalize()) for effort in model.efforts),
-                            True, True,
+                            True,
+                            True,
                         ),
                         ModelEvidence(scope, model.model, True, False, "available"),
                     )
