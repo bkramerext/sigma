@@ -48,7 +48,9 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
             registration = fixture.registration
             vertex = fixture.connection
             sponsor = opaque_connection_id(
-                fixture.owner, "chatgpt_sponsored", f"cloud_service_api_key:{workspace.subject_hash}"
+                fixture.owner,
+                "chatgpt_sponsored",
+                f"cloud_service_api_key:{workspace.subject_hash}",
             )
             verifier = registration._vertex_scope_verifier
             assert verifier is not None
@@ -98,11 +100,12 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
                             "r.cached_input_tokens,r.reasoning_output_tokens,r.invalid,"
                             "c.amount_usd,c.maximum_liability_usd,c.status AS call_status "
                             "FROM provider_attempts_v1 p "
+                            "JOIN admitted_auxiliary_jobs_v1 a ON a.job_id=p.job_id "
                             "JOIN provider_binding_evidence_v1 b ON b.attempt_id=p.attempt_id "
                             "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
                             "AND r.digest=p.receipt_digest "
                             "JOIN calls c ON c.call_id=p.attempt_id AND c.session_id=p.job_id "
-                            "WHERE p.project_id=? ORDER BY p.rowid",
+                            "WHERE a.project_id=? ORDER BY p.rowid",
                             (project_id,),
                         )
                     }
@@ -110,7 +113,9 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
             def assert_cap(job):
                 with cloud_research._transaction() as db:
                     expected = (
-                        budget.cost_scope, _units(budget.cost_limit), budget.call_limit,
+                        budget.cost_scope,
+                        _units(budget.cost_limit),
+                        budget.call_limit,
                         budget.token_limit,
                     )
                     for table in ("admitted_auxiliary_budget_v1", "provider_job_caps_v1"):
@@ -128,9 +133,7 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(binding.project, project_id)
                 self.assertEqual(binding.owner, fixture.owner)
                 self.assertEqual(binding.family, "vertex" if phase == 1 else "openai")
-                self.assertEqual(
-                    binding.connection_id, vertex if phase == 1 else sponsor
-                )
+                self.assertEqual(binding.connection_id, vertex if phase == 1 else sponsor)
                 wire = hashlib.sha256(request.content).hexdigest()
                 with cloud_research._transaction() as db:
                     row = db.execute(
@@ -155,8 +158,11 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
                     fidelity=True,
                     material_losses=[],
                     quality=manuscript.Quality(
-                        comprehension="same", progression="same", economy="better",
-                        naturalness="better", persuasive_force="same",
+                        comprehension="same",
+                        progression="same",
+                        economy="better",
+                        naturalness="better",
+                        persuasive_force="same",
                     ),
                     categories=[
                         manuscript.Category(
@@ -214,7 +220,8 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
                                 }
                             ],
                             "usage": {
-                                "input_tokens": 100, "output_tokens": 50,
+                                "input_tokens": 100,
+                                "output_tokens": 50,
                                 "input_tokens_details": {"cached_tokens": 0},
                                 "output_tokens_details": {"reasoning_tokens": 0},
                             },
@@ -257,8 +264,10 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
                             }
                         ],
                         "usageMetadata": {
-                            "promptTokenCount": 100, "candidatesTokenCount": 50,
-                            "thoughtsTokenCount": 0, "cachedContentTokenCount": 0,
+                            "promptTokenCount": 100,
+                            "candidatesTokenCount": 50,
+                            "thoughtsTokenCount": 0,
+                            "cachedContentTokenCount": 0,
                             "totalTokenCount": 150,
                         },
                     }
@@ -297,7 +306,9 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
             app = FastAPI()
             app.exception_handlers.update(api.app.exception_handlers)
             app.router.routes.extend(api.app.router.routes)
-            app.include_router(registration.router(), dependencies=[Depends(api.cloud_workspace_scope)])
+            app.include_router(
+                registration.router(), dependencies=[Depends(api.cloud_workspace_scope)]
+            )
             app.state.provider_registration = registration
             app.state.provider_registration_enabled = True
             app.state.registered_execution_budget_policy = policy
@@ -316,8 +327,11 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
                 patch.object(cloud_auth, "current_principal", fixture.real_principal),
                 patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
                 patch.object(
-                    registration, "_vertex_scope_verifier",
-                    side_effect=lambda *args, **kwargs: vertex_available and verifier(*args, **kwargs),
+                    registration,
+                    "_vertex_scope_verifier",
+                    side_effect=lambda *args, **kwargs: (
+                        vertex_available and verifier(*args, **kwargs)
+                    ),
                 ),
                 patch.object(
                     api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy API")
@@ -328,12 +342,14 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
                 patch.object(paper_inference, "dispatch_openai", side_effect=openai_adapter),
                 patch.object(paper_inference, "dispatch_vertex", side_effect=vertex_adapter),
                 patch.object(
-                    papers.paper_writing_sources, "select",
+                    papers.paper_writing_sources,
+                    "select",
                     new=AsyncMock(return_value=([], "unavailable")),
                 ),
             ):
                 async with httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=app), base_url="http://localhost:9999",
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://localhost:9999",
                     cookies={"sigma_session": fixture.raw},
                     headers={"Origin": "http://localhost:9999"},
                 ) as client:
@@ -360,7 +376,8 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
                             json={
                                 "operation_id": str(uuid4()),
                                 "expected_revision": catalog.json()["revision"],
-                                "model_id": model, "thinking_id": "high",
+                                "model_id": model,
+                                "thinking_id": "high",
                             },
                         )
                         self.assertEqual(selected.status_code, 200, selected.text)
@@ -368,15 +385,18 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
 
                     def payload(connection):
                         return {
-                            "path": path, "expected_project_id": project_id,
+                            "path": path,
+                            "expected_project_id": project_id,
                             "expected_binding": connection,
                         }
 
                     def generation(connection):
                         return {
-                            **payload(connection), "run_id": run_id,
+                            **payload(connection),
+                            "run_id": run_id,
                             "expected_snapshot_sha256": snapshot,
-                            "automatically_score_paper": True, "editorial_attention": "local",
+                            "automatically_score_paper": True,
+                            "editorial_attention": "local",
                         }
 
                     async def stop(connection):
@@ -419,9 +439,9 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
                         os.environ["SIGMA_CLOUD_OPENAI_API_KEY"] = key
                     middle = ledger()
                     assert_history(first, middle)
-                    self.assertEqual([call[1] for call in calls[1:]], [
-                        "ManuscriptEdits", "ManuscriptReview"
-                    ])
+                    self.assertEqual(
+                        [call[1] for call in calls[1:]], ["ManuscriptEdits", "ManuscriptReview"]
+                    )
                     self.assertEqual({row["job_id"] for row in middle.values()}, {job})
                     assert_cap(job)
                     revised = saved_work()
@@ -438,11 +458,15 @@ class RegisteredPaperPayerSwitch(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(response[-1]["type"], "complete", response[-1])
                     paper_id = response[-1]["result"]["paper_id"]
                     published = owner_read(papers.get_paper, path, paper_id)
-                    self.assertEqual(published["draft"]["sections"][0]["heading"], "Evidence reviewed")
+                    self.assertEqual(
+                        published["draft"]["sections"][0]["heading"], "Evidence reviewed"
+                    )
                     self.assertEqual(published["draft"]["sections"][0]["paragraphs"], [body])
                     self.assertEqual(published["draft"]["claims"], author.model_dump()["claims"])
                     self.assertEqual(published["generation"]["one_shot_attempt"], original_attempt)
-                    self.assertEqual(published["generation"]["editorial_completed_attempts"], accepted)
+                    self.assertEqual(
+                        published["generation"]["editorial_completed_attempts"], accepted
+                    )
                     self.assertIsNotNone(published["score"])
                     pdf = owner_read(papers.get_pdf, path, paper_id)
                     self.assertTrue(pdf.startswith(b"%PDF-"))
