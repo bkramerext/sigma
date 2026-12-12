@@ -744,7 +744,10 @@ async def prepare_admitted_resume(
             from sigma.provider_job_lifecycle import FundedResearchJobs
 
             if isinstance(lifecycle, FundedResearchJobs) and record["status"] in {
-                "running", "queued", "paused", "stopped"
+                "running",
+                "queued",
+                "paused",
+                "stopped",
             }:
                 lifecycle.validate_resume_budget(path, record)
                 _recover_registered_checkpoint_locked(path, record, lifecycle.browser)
