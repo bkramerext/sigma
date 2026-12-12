@@ -18,7 +18,7 @@ import secrets
 import stat
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,6 +30,7 @@ import jwt
 from sigma import cloud_auth
 from sigma.config_secrets import SecretConfigurationError, secret_value
 from sigma.personal_vault import Vault, VaultError
+from sigma.provider_settings import ProviderSettings
 
 _AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 _TOKEN = "https://oauth2.googleapis.com/token"
@@ -137,7 +138,10 @@ class GeminiService:
         vault: Vault,
         client: httpx.AsyncClient,
         revalidate: Callable[[], bool] | None = None,
+        settings: Callable[[], ProviderSettings] | None = None,
     ) -> None:
+        self._owner_subject = owner_subject
+        self._settings = settings
         self._owner = _digest("sigma-gemini-owner-v1:" + _subject(owner_subject))[:32]
         self._primary = _email(primary_email)
         self._config = config
@@ -204,6 +208,37 @@ class GeminiService:
             for key in ("flow", "pending", "attempt"):
                 state.pop(key, None)
             state["browser_epoch_version"] = 2
+        return self._recover_selection(state)
+
+    def _recover_selection(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Resolve an encrypted prepared grant using the single SQLite commit receipt.
+
+        All vault readers hold the owner lock. An unknown/rejected receipt
+        leaves the old grant and pending authorization intact; an applied
+        receipt publishes the exact prepared grant before it can be used.
+        """
+        prepared = state.get("prepared_selection")
+        if prepared is None:
+            return state
+        if self._settings is None:
+            raise _fail("storage_unavailable", "Provider selection recovery is unavailable.")
+        store = self._settings()
+        receipt = store.staged_status(
+            self._owner_subject,
+            prepared["epoch"],
+            prepared["operation_id"],
+            prepared["binding"],
+        )
+        if receipt["status"] == "applied":
+            key = prepared["connection_id"]
+            if receipt.get("connection_id") != key:
+                raise _fail("storage_unavailable", "Provider selection recovery is inconsistent.")
+            account = prepared["account"]
+            state["accounts"][account["subject"]] = account
+            state["connections"][key] = prepared["connection"]
+            state.pop("pending", None)
+        state.pop("prepared_selection")
+        self._write(state)
         return state
 
     def _write(self, state: dict[str, Any]) -> None:
@@ -907,6 +942,105 @@ class GeminiService:
             return self._operation_finish(
                 stored, operation_id, browser, fingerprint, connection_id=key
             )
+
+    async def confirm_selected(
+        self,
+        pending_id: str,
+        browser_binding: str,
+        project_id: str,
+        location: str,
+        *,
+        operation_id: str,
+        expected_revision: str,
+        commit_fence: Callable[[], AbstractContextManager[None]],
+    ) -> dict[str, Any]:
+        """Commit staged credentials and explicit selection via a recoverable prepare.
+
+        The server supplies the role/policy fence; acquire it after the owner
+        vault lock, then commit selection and receipt together in SQLite.
+        No network await occurs within the role or settings transaction.
+        """
+        if self._settings is None or self._revalidate is None:
+            raise _fail("not_configured", "Transactional Gemini selection is unavailable.")
+        if (
+            not _OPERATION_ID.fullmatch(operation_id)
+            or not _opaque(pending_id)
+            or not _PROJECT.fullmatch(project_id)
+            or len(location) > 64
+            or not _LOCATION.fullmatch(location)
+        ):
+            raise _fail("selection_invalid", "Enter a valid Google Cloud project ID and location.")
+        browser = self._browser(browser_binding)
+        epoch = cloud_auth._provider_session_generation(browser_binding)
+        binding = _digest(
+            json.dumps([pending_id, project_id, location, expected_revision], separators=(",", ":"))
+        )
+        with self._locked():
+            self._check_live()
+            stored = self._read()
+            store = self._settings()
+            if not store.explicit_only:
+                raise _fail("not_configured", "Explicit provider selection is unavailable.")
+            try:
+                prior = store.staged_status(self._owner_subject, epoch, operation_id, binding)
+            except ValueError:
+                raise _fail(
+                    "operation_conflict", "Gemini operation identifier cannot be reused."
+                ) from None
+            if prior["status"] != "unknown":
+                return prior
+            pending = self._pending(stored, pending_id, browser)
+            account = pending["account"]
+            token = await self._access_token(stored, account)
+            self._check_live()
+            self._pending(stored, pending_id, browser)
+            validation = await self._validate_project(token, project_id)
+            self._check_live()
+            self._pending(stored, pending_id, browser)
+            key = next(
+                (
+                    identifier
+                    for identifier, item in stored["connections"].items()
+                    if (item["subject"], item["project_id"], item["location"])
+                    == (account["subject"], project_id, location)
+                ),
+                None,
+            )
+            if key is None and len(stored["connections"]) >= _MAX_CONNECTIONS:
+                raise _fail("connection_limit", "Disconnect an unused Gemini connection first.")
+            key = key or secrets.token_urlsafe(32)
+            # Durable prepare contains no visible account or connection change.
+            # The prior grant remains in place even for same-subject reauth.
+            stored["prepared_selection"] = {
+                "epoch": epoch,
+                "operation_id": operation_id,
+                "binding": binding,
+                "connection_id": key,
+                "account": account,
+                "connection": {
+                    "subject": account["subject"],
+                    "project_id": project_id,
+                    "location": location,
+                    "validation": validation,
+                },
+            }
+            self._write(stored)
+            with commit_fence():
+                # No auth revalidation here: the supplied fence holds the
+                # already-verified session transaction through the CAS.
+                self._pending(stored, pending_id, browser)
+                receipt = store.mutate(
+                    self._owner_subject,
+                    epoch,
+                    operation_id,
+                    action="select",
+                    expected_revision=expected_revision,
+                    connection_id=key,
+                    verified_connections={key: "gemini"},
+                    staged_binding=binding,
+                )
+            self._recover_selection(stored)
+            return receipt
 
     async def cancel(self, pending_id: str, browser_binding: str) -> dict[str, bool]:
         browser = self._browser(browser_binding)

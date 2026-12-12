@@ -7,6 +7,7 @@ import os
 import tempfile
 import time
 import unittest
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -22,6 +23,7 @@ from jwt.algorithms import RSAAlgorithm
 from sigma import cloud_auth, gemini_router
 from sigma import gemini_connection as g
 from sigma.personal_vault import Vault
+from sigma.provider_settings import ProviderSettings
 
 
 class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
@@ -257,6 +259,81 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
 
         await check(False)
         await check(True)
+
+    async def test_transactional_confirmation_receipt_and_recovery(self):
+        store = ProviderSettings(Path(self.tmp.name) / "provider.sqlite3", explicit_only=True)
+        initial = store.initialize("sigma-owner-a")
+        self.service._settings = lambda: store
+        self.service._revalidate = lambda: True
+        pending = await self.pending()
+        operation = str(uuid4())
+        args = {
+            "operation_id": operation,
+            "expected_revision": initial.revision,
+            "commit_fence": nullcontext,
+        }
+        original_write = self.service._write
+
+        def fail_after_commit(stored):
+            if "prepared_selection" not in stored and stored["connections"]:
+                raise g.VaultError("synthetic failure before final promotion")
+            original_write(stored)
+
+        with (
+            patch.object(self.service, "_write", side_effect=fail_after_commit),
+            self.assertRaises(g.GeminiConnectionError),
+        ):
+            await self.service.confirm_selected(
+                pending, self.browser, "first-project", "global", **args
+            )
+        # SQLite CAS is the one commit point; raw vault is still prepared.
+        raw = self.vault.read(self.service._owner)
+        assert raw is not None
+        self.assertEqual(raw["connections"], {})
+        self.assertIn("prepared_selection", raw)
+        epoch = cloud_auth._provider_session_generation(self.browser)
+        receipt = store.operation_status("sigma-owner-a", epoch, operation)
+        self.assertEqual(receipt["status"], "applied")
+        identifier = receipt["connection_id"]
+        self.assertEqual(store.initialize("sigma-owner-a").requested, identifier)
+        # A fresh service (not the failed request) resolves the durable prepare.
+        fresh = g.GeminiService(
+            "sigma-owner-a",
+            "primary@example.invalid",
+            self.config,
+            self.vault,
+            self.client,
+            revalidate=lambda: True,
+            settings=lambda: store,
+        )
+        self.assertEqual(fresh.connections()[0]["connection_id"], identifier)
+        calls = list(self.calls)
+        self.assertEqual(
+            await fresh.confirm_selected(pending, self.browser, "first-project", "global", **args),
+            receipt,
+        )
+        self.assertEqual(self.calls, calls)
+        with self.assertRaises(g.GeminiConnectionError) as conflict:
+            await fresh.confirm_selected(pending, self.browser, "other-project", "global", **args)
+        self.assertEqual(conflict.exception.code, "operation_conflict")
+        # A stale revision must not replace the existing same-account grant.
+        original = await fresh.access(identifier)
+        pending = await self.pending()
+        rejected = await fresh.confirm_selected(
+            pending,
+            self.browser,
+            "first-project",
+            "global",
+            operation_id=str(uuid4()),
+            expected_revision=initial.revision,
+            commit_fence=nullcontext,
+        )
+        self.assertEqual(rejected["error_code"], "stale_revision")
+        self.assertEqual(
+            (await fresh.access(identifier)).credential_generation, original.credential_generation
+        )
+        await fresh.cancel(pending, self.browser)
+        self.assertEqual(fresh.connections()[0]["connection_id"], identifier)
 
     async def test_staged_same_subject_refresh_cancel_preserves_confirmed_generation(self):
         confirmed = await self.service.confirm(

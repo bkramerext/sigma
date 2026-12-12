@@ -87,3 +87,32 @@ with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
     ):
         assert name in output.getvalue()
     assert "synthetic-sentinel" not in output.getvalue()
+
+# Existing vault and opened key must meet the same ownership/mode rules as runtime.
+with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+    root = Path(temporary)
+    vault_root = root / "auth"
+    vault_root.mkdir(mode=0o700)
+    (vault_root / "gemini-vault").mkdir(mode=0o755)
+    key_file = root / "key"
+    key_file.write_bytes(b"k" * 32)
+    key_file.chmod(0o644)
+    os.environ.update(
+        GOOGLE_GEMINI_OAUTH_CLIENT_ID="222-gemini.apps.googleusercontent.com",
+        GOOGLE_GEMINI_OAUTH_CLIENT_SECRET="synthetic-secret",
+        GOOGLE_OIDC_CLIENT_ID="111-signin.apps.googleusercontent.com",
+        GOOGLE_OIDC_CLIENT_SECRET="synthetic-signin-secret",
+        SIGMA_CLOUD_ADMIN_CONTACT_EMAIL="admin@example.invalid",
+        SIGMA_GEMINI_VAULT_KEY_FILE=str(key_file),
+        SIGMA_CLOUD_AUTH_HOME=str(vault_root),
+    )
+    output = StringIO()
+    with redirect_stdout(output):
+        assert not validate_setup(root)
+    assert "SIGMA_CLOUD_AUTH_HOME" in output.getvalue()
+    assert "SIGMA_GEMINI_VAULT_KEY_FILE" in output.getvalue()
+    assert "synthetic-secret" not in output.getvalue()
+    key_file.chmod(0o600)
+    (vault_root / "gemini-vault").chmod(0o700)
+    with redirect_stdout(StringIO()):
+        assert validate_setup(root)
