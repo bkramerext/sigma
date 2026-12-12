@@ -5851,6 +5851,8 @@ def _compose_local_provider_registration(application: FastAPI) -> None:
         factory=registration_factory,
         policy_factory=funding_factory,
     )
+    # Public UX capability only; never a session or an execution grant.
+    application.state.provider_ui_version = 2
 
 
 app.include_router(cloud_auth.router)
