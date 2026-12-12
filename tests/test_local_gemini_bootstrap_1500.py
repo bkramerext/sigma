@@ -59,7 +59,6 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
             "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL": "admin@example.invalid",
             "SIGMA_LOCAL_AUTO_ADMIN": "0",
             "SIGMA_MOCK_AUTH": "0",
-            "SIGMA_PROVIDER_REGISTRATION_ENABLED": "1",
             "GOOGLE_OIDC_CLIENT_ID": "111-login.apps.googleusercontent.com",
             "GOOGLE_OIDC_CLIENT_SECRET": "fixture-login-secret",
             "GOOGLE_GEMINI_OAUTH_CLIENT_ID": fixture.config.client_id,
@@ -128,7 +127,7 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
 
             return await dispatch_vertex(binding, **kwargs, transport=httpx2.MockTransport(handler))
 
-        # Exercise the ordinary local opt-in without overriding the general
+        # Exercise ordinary local startup without an activation setting or the general
         # release gate. Only synthetic upstream transports are substituted.
         with (
             patch.dict(os.environ, environment, clear=True),

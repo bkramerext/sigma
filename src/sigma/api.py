@@ -337,11 +337,13 @@ def _compose_provider_registration(
     The launcher must supply the reviewed setup and budget contracts. Neither
     an environment flag nor a browser request can install those policies.
     """
-    requested = os.environ.get("SIGMA_PROVIDER_REGISTRATION_ENABLED", "")
-    if requested in ("", "0"):
-        return
-    if requested != "1" or not (_PROVIDER_RELEASE_READY or local_connector):
-        raise RuntimeError("Registered provider release has not been approved.")
+    if not local_connector:
+        # Retain the isolated general-release test seam, not a local user switch.
+        requested = os.environ.get("SIGMA_PROVIDER_REGISTRATION_ENABLED", "")
+        if requested in ("", "0"):
+            return
+        if requested != "1" or not _PROVIDER_RELEASE_READY:
+            raise RuntimeError("Registered provider release has not been approved.")
     if (
         getattr(application.state, "provider_registration_enabled", False)
         or getattr(application.state, "provider_registration", None) is not None
@@ -5850,11 +5852,6 @@ def forget_recent_view(body: ForgetRecentRequest, path: str | None = None):
 
 def _compose_local_provider_registration(application: FastAPI) -> None:
     """Ordinary local bootstrap; configuration is not execution authority."""
-    requested = os.environ.get("SIGMA_PROVIDER_REGISTRATION_ENABLED", "")
-    if requested in ("", "0"):
-        return
-    if requested != "1":
-        raise RuntimeError("Registered provider release has not been approved.")
     cfg = cloud_auth.config()
     if (
         not cfg.local
@@ -5868,12 +5865,16 @@ def _compose_local_provider_registration(application: FastAPI) -> None:
         or os.environ.get("SIGMA_LOCAL_AUTO_ADMIN", "").strip().lower() in ("1", "true", "yes")
         or cloud_auth._local_sponsored_test_mode(cfg)
     ):
-        raise RuntimeError("Registered provider requires configured local Google sign-in.")
+        return
 
     from sigma.provider_registration import ProviderRegistration
     from sigma.provider_release_policy import OrdinaryExecutionBudgetPolicy
-    from sigma.setup_configuration import gemini_configuration_issues
+    from sigma.setup_configuration import gemini_configuration_issues, gemini_configured
 
+    # Existing installations without administrator Gemini prerequisites keep
+    # their legacy connection experience. No user activation flag is read.
+    if not gemini_configured():
+        return
     issues = gemini_configuration_issues(
         identity_client_id=cfg.client_id, auth_root=cfg.database.parent, local=cfg.local
     )

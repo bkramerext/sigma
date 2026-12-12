@@ -117,13 +117,13 @@ with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
     with redirect_stdout(StringIO()):
         assert validate_setup(root)
 
-# Existing optional settings and explicit registration activation are checked together.
+# Existing optional settings are checked together; retired local activation is ignored.
 with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
     root = Path(temporary)
     os.environ.update(
         SIGMA_STORAGE_BACKEND="invalid",
         SIGMA_PROJECTS_ROOT="relative",
-        SIGMA_PROVIDER_REGISTRATION_ENABLED="1",
+        SIGMA_PROVIDER_REGISTRATION_ENABLED="obsolete",
         SIGMA_CLOUD_GLOBAL_SPEND_WINDOW="weekly",
         SIGMA_CLOUD_INFERENCE_PROVIDER="other",
         SIGMA_EMAIL_SMTP_PORT="70000",
@@ -135,9 +135,6 @@ with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
     for name in (
         "SIGMA_STORAGE_BACKEND",
         "SIGMA_PROJECTS_ROOT",
-        "SIGMA_PROVIDER_REGISTRATION_ENABLED",
-        "GOOGLE_OIDC_CLIENT_ID",
-        "GOOGLE_GEMINI_OAUTH_CLIENT_ID",
         "SIGMA_CLOUD_GLOBAL_SPEND_WINDOW",
         "SIGMA_CLOUD_INFERENCE_PROVIDER",
         "SIGMA_EMAIL_SMTP_PORT",
@@ -145,6 +142,7 @@ with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
     ):
         assert name in output.getvalue()
     assert "relative-secret-sentinel" not in output.getvalue()
+    assert "SIGMA_PROVIDER_REGISTRATION_ENABLED" not in output.getvalue()
 
 with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
     root = Path(temporary)
