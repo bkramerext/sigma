@@ -18,7 +18,16 @@ class _BuildAccessFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         if isinstance(record.args, tuple) and len(record.args) == 5:
             labeled = copy(record)
-            labeled.args = (f"{record.args[0]} {self.sha}", *record.args[1:])
+            client, method, target, version, status = record.args
+            # Redact even early denials before a callback handler runs. Uvicorn
+            # logs the request target supplied by the protocol implementation.
+            if isinstance(target, str):
+                path = target.split("?", 1)[0]
+                if path.rstrip("/") == "/api/cloud-auth/callback" or path.startswith(
+                    "/api/ai/auth/callback/"
+                ):
+                    target = path
+            labeled.args = (f"{client} {self.sha}", method, target, version, status)
             return self.original.format(labeled)
         return self.original.format(record)
 
