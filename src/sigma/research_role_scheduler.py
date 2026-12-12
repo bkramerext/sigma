@@ -10,12 +10,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import uuid4
 
 from sigma import chat, session_supervisor
@@ -34,6 +35,10 @@ from sigma.inference_adapter import (
 from sigma.projects import ProjectError, inspect_project, project_write_lock
 from sigma.research_iteration import CONTRACT_VERSION, LEGACY_VERSION, Scope
 from sigma.research_iteration_checkpoints import dispatch_checkpoint
+
+if TYPE_CHECKING:
+    from sigma.provider_lifecycle import BrowserAuthority
+
 
 TERMINAL = {"paused", "stopped", "ended", "completed", "failed"}
 
@@ -213,6 +218,8 @@ def _unreconciled_supervisor(record: dict[str, Any]) -> bool:
 def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
     # Unsupported auxiliary/provider paths must not silently spend using a
     # historical connection. Preserve frozen policies; fail before any I/O.
+    if record.get("admitted_orphan_recovery_blocked"):
+        raise ProjectError("Research restart requires explicit attempt reconciliation.")
     settings = record.get("session_settings") or {}
     compiler = record.get("reference_compilation") or {}
     attention = record.get("obligation_attention") or {}
@@ -582,6 +589,128 @@ def finish_funded_execution(path: str, session_id: str) -> None:
         execution.lifecycle.finish(path, record)
 
 
+def _recover_registered_checkpoint_locked(
+    path: str, record: dict[str, Any], browser: BrowserAuthority
+) -> None:
+    """Caller holds manager, exclusive idle worker and project writer fences."""
+    from sigma import project_collaboration
+    from sigma.provider_job_lifecycle import recover_registered_orphan_job
+    from sigma.research_admitted_curation import recover_registered_curation
+
+    if record.get("inference_admission_version") != ingress.VERSION or record.get("status") not in (
+        "queued",
+        "running",
+        "paused",
+        "stopped",
+    ):
+        return
+    task = rs._tasks.get(record["id"])
+    if task is not None and not task.done():
+        return
+    result = recover_registered_orphan_job(browser, path, record)
+    if result is None:
+        return
+    blocked = result
+    changed = False
+    stamp = rs._now()
+    for step in record.get("steps", []):
+        if step.get("status") == "running":
+            step.update(
+                status="interrupted",
+                attempt_status="unknown",
+                token_usage_status="unavailable",
+                failure_kind="interrupted",
+                interruption_reason="backend_restart",
+                finished_at=stamp,
+            )
+            rs._record_guidance_interruption(record, step, "interrupted")
+            blocked = changed = True
+    for review in record.get("supervisor_reviews", []):
+        if review.get("status") == "running":
+            review.update(
+                status="interrupted",
+                attempt_status="unknown",
+                token_usage_status="unavailable",
+                finished_at=stamp,
+            )
+            blocked = changed = True
+    compiler = record.get("reference_compilation") or {}
+    if compiler.get("status") == "running":
+        compiler.update(status="interrupted", usage_status="unknown")
+        blocked = changed = True
+    if recover_registered_curation(record):
+        changed = True
+    if blocked and not record.get("admitted_orphan_recovery_blocked"):
+        record["admitted_orphan_recovery_blocked"] = True
+        changed = True
+    if record["status"] in ("queued", "running"):
+        # Death time is unknown. Do not credit the unobserved interval back to
+        # the active-time budget. Explicit Resume retains the original cap.
+        rs.session_observability.invalidate_open_clock(record)
+        record.update(
+            status="paused",
+            stopped_at=stamp,
+            current_step=None,
+            current_steps=[],
+            current_action="Paused after backend restart",
+            updated_at=stamp,
+        )
+        for lane in record["strategy_runs"]:
+            if lane["status"] in ("queued", "running"):
+                lane.update(status="paused", current_action="Paused after backend restart")
+        changed = True
+    if not changed:
+        return
+    record["message"] = (
+        "Backend restarted with unresolved provider work. Its outcome and billing "
+        "remain uncertain; no attempt will be replayed."
+        if blocked
+        else "Backend restarted. Saved research is paused for explicit Resume."
+    )
+    rs._refresh_token_accounting(record)
+    if record.get("strategy_runs"):
+        record["outcome"] = rs._outcome(record)
+        record["strategy_assessments"] = rs._strategy_assessments(record)
+        record["portfolio_decision"] = rs._portfolio_decision(record)
+    rs._event(record, "interrupted", record["message"])
+    rs._save(path, record)
+    project_collaboration.advance_checkpoint_revision(path)
+
+
+async def recover_admitted_orphans(
+    path: str, browser: BrowserAuthority, *, session_id: str | None = None
+) -> None:
+    """On authenticated reconnect, recover only the creator's dead checkpoint.
+
+    Viewing history never starts a worker. A live OS lock, a foreign execution,
+    an occupied project lease or uncertain identity leaves the record alone.
+    """
+    from sigma import project_collaboration
+
+    path = inspect_project(path).path
+    records = [rs._read(path, session_id)] if session_id is not None else rs._all(path)
+    for candidate in records:
+        if candidate.get("inference_admission_version") != ingress.VERSION or candidate.get(
+            "status"
+        ) not in ("queued", "running"):
+            continue
+        run_id = candidate["id"]
+        try:
+            async with rs._session_state_lock(run_id), rs._manager_lock:
+                with (
+                    rs._project_manager_lock(path),
+                    rs._idle_worker_lock(path, run_id),
+                    project_write_lock(path, advance_revision=False),
+                ):
+                    project_collaboration.require_execution_operator(
+                        path, "session", run_id, "Research session"
+                    )
+                    _recover_registered_checkpoint_locked(path, rs._read(path, run_id), browser)
+        except (ProjectError, OSError, sqlite3.Error, rs.cloud_research.CloudResearchUnavailable):
+            # Read-only history remains available to other collaborators.
+            continue
+
+
 async def prepare_admitted_resume(
     path: str,
     session_id: str,
@@ -611,6 +740,18 @@ async def prepare_admitted_resume(
             project_collaboration.require_execution_operator(
                 path, "session", session_id, "Research session"
             )
+            # Reconcile a dead registered worker before interpreting its saved
+            # status. Never mutate on a changed-cap Resume request.
+            from sigma.provider_job_lifecycle import FundedResearchJobs
+
+            if isinstance(lifecycle, FundedResearchJobs) and record["status"] in {
+                "running",
+                "queued",
+                "paused",
+                "stopped",
+            }:
+                lifecycle.validate_resume_budget(path, record)
+                _recover_registered_checkpoint_locked(path, record, lifecycle.browser)
             validate_admitted_configuration(record, path)
             queued = record["status"] == "queued"
             if record["status"] not in {"paused", "stopped", "queued"}:

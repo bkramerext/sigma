@@ -4,9 +4,15 @@ import asyncio
 import hashlib
 import json
 import os
+import subprocess
+import sys
+import time
 import unittest
 from dataclasses import replace
 from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -22,6 +28,9 @@ from sigma import (
     cloud_auth,
     cloud_research,
     cloud_workspaces,
+    gemini_connection,
+    login_sessions,
+    openai_connection,
     projects,
     research_role_ingress,
     research_sessions,
@@ -31,7 +40,7 @@ from sigma.context_optimization.wire_context import decode_context
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex, dispatch_vertex_raw
 from sigma.provider_inventory import opaque_connection_id
-from sigma.provider_registration import ExecutionBudget
+from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.research_admitted_evidence import settled_evidence
 
 
@@ -45,7 +54,383 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
     async def test_adaptive_postclaim_stop_retains_unknown_liability(self):
         await self._exercise_adaptive_recovery("cancel")
 
-    async def _exercise_adaptive_recovery(self, scenario):
+    async def test_real_process_clean_adaptive_resume(self):
+        await self._exercise_process_recovery("process_clean")
+
+    async def test_real_process_unknown_adaptive_attempt_never_replayed(self):
+        await self._exercise_process_recovery("process_unknown")
+
+    async def _exercise_process_recovery(self, scenario):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            ready = root / "worker-ready.json"
+            log_path = root / "worker.log"
+            with log_path.open("wb") as log:
+                child = await asyncio.to_thread(
+                    subprocess.Popen,
+                    [
+                        sys.executable,
+                        str(Path(__file__).resolve()),
+                        "--orphan-worker",
+                        scenario,
+                        str(ready),
+                    ],
+                    env={**os.environ, "TMPDIR": directory},
+                    stdout=log,
+                    stderr=log,
+                )
+            try:
+                deadline = time.monotonic() + 75
+                while not ready.is_file():
+                    if child.poll() is not None or time.monotonic() >= deadline:
+                        self.fail(
+                            "Crash worker did not reach its durable gate:\n" + log_path.read_text()
+                        )
+                    await asyncio.sleep(0.05)
+                info = json.loads(ready.read_text())
+                self.assertNotEqual(info["epoch"], cloud_research._PROCESS_EPOCH)
+                state_root = Path(info["root"])
+                self.assertTrue(state_root.is_relative_to(root))
+                await self._replace_process(child, info, scenario)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                await asyncio.to_thread(child.wait, 10)
+
+    async def _replace_process(self, child, info, scenario):
+        root = Path(info["root"])
+        workspace = cloud_workspaces.Workspace(
+            info["workspace_id"], info["subject_hash"], root, info["email"], info["owner"]
+        )
+        foreign_root = root.parent / "foreign-workspace"
+        foreign_root.mkdir(mode=0o700)
+        foreign_subject = "foreign-signed-in-owner"
+        foreign_email = "foreign@example.invalid"
+        foreign_raw = uuid4().hex
+        foreign = cloud_workspaces.Workspace(
+            "foreign-workspace", "foreign-owner-hash", foreign_root, foreign_email, foreign_subject
+        )
+        rs = research_sessions
+        with patch.dict(os.environ, info["env"], clear=True):
+            cfg = cloud_auth.config()
+            assert cfg.database is not None and not cfg.error
+            principal = cloud_auth.resolve_session(info["raw"])
+            assert principal is not None
+            self.assertEqual(principal.subject, info["owner"])
+            with cloud_auth._db(cfg) as db:
+                db.execute(
+                    "INSERT INTO grants(kind,value,role,active,updated_at) "
+                    "VALUES ('email',?,'member',1,?)",
+                    (foreign_email, cloud_auth._now()),
+                )
+                login_sessions.issue(
+                    db,
+                    foreign_raw,
+                    foreign_subject,
+                    foreign_email,
+                    cloud_auth._now(),
+                    persistent=True,
+                )
+            key = hashlib.sha256(
+                ("api_key" + os.environ["SIGMA_CLOUD_OPENAI_API_KEY"]).encode()
+            ).hexdigest()
+            credential = openai_connection._CredentialState(
+                result={"status": "connected", "checked_at": "fixture", "ttl_seconds": 300},
+                checked_at=time.monotonic(),
+                known={"gpt-6.1-sol"},
+                last_verified_at=time.monotonic(),
+            )
+            # The replacement has no verified Vertex grant source. Even
+            # metadata/OAuth access is isolated; no historical credential is used.
+            module_httpx = SimpleNamespace(**vars(httpx))
+            module_httpx.AsyncClient = lambda **kw: httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda request: httpx.Response(503)), **kw
+            )
+            workspace_token = cloud_workspaces.bind_workspace(workspace)
+            principal_token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+            try:
+                with (
+                    patch.object(cloud_workspaces, "storage_root", return_value=root),
+                    patch.object(
+                        cloud_workspaces,
+                        "workspace_for_subject",
+                        side_effect=lambda subject: (
+                            workspace if subject == info["owner"] else foreign
+                        ),
+                    ),
+                    patch.dict(openai_connection._credential_states, {key: credential}, clear=True),
+                    patch.object(
+                        openai_connection, "_check", side_effect=AssertionError("Network forbidden")
+                    ),
+                    patch.object(gemini_connection, "httpx", module_httpx),
+                    patch.object(api, "_PROVIDER_RELEASE_READY", True),
+                    patch.object(rs, "auth_context", side_effect=AssertionError("Legacy auth")),
+                    patch.object(rs, "configuration", side_effect=AssertionError("Legacy config")),
+                    patch.object(chat, "respond", side_effect=AssertionError("Legacy Supervisor")),
+                    patch.object(
+                        research_role_ingress,
+                        "dispatch_vertex_raw",
+                        side_effect=AssertionError("Historical Vertex replay forbidden"),
+                    ),
+                    patch.object(
+                        chat,
+                        "dispatch_vertex",
+                        side_effect=AssertionError("Historical Vertex replay forbidden"),
+                    ),
+                ):
+                    await self._verify_process_replacement(child, info, scenario, foreign_raw)
+            finally:
+                cloud_auth._CURRENT_PRINCIPAL.reset(principal_token)
+                cloud_workspaces.reset(workspace_token)
+
+    async def _verify_process_replacement(self, child, info, scenario, foreign_raw):
+        rs = research_sessions
+        path, run_id = info["path"], info["run_id"]
+        registration = ProviderRegistration(Path(info["root"]))
+        app = FastAPI()
+        app.exception_handlers.update(api.app.exception_handlers)
+        app.router.routes.extend(api.app.router.routes)
+        app.include_router(registration.router())
+        app.state.provider_registration = registration
+        app.state.provider_registration_enabled = True
+        app.middleware("http")(cloud_auth.middleware)
+        original_budget = ExecutionBudget(
+            18, 20000000, Decimal(100), "all_provider", Limits(30, 500000, 1000000, 4000)
+        )
+        budget = original_budget
+
+        async def policy(browser, project, candidate_path, operation, operation_id):
+            self.assertEqual(browser.owner, info["owner"])
+            self.assertEqual(candidate_path, path)
+            self.assertEqual(operation, "resume")
+            self.assertEqual(operation_id, run_id)
+            self.assertEqual(project, rs._read(path, run_id)["project_id"])
+            return budget
+
+        app.state.registered_execution_budget_policy = policy
+        routes, sends = {}, []
+        original = registration.research_resolver
+
+        def resolver(browser, trusted_budget):
+            resolve = original(browser, trusted_budget)
+
+            async def mapped(identity):
+                route = await resolve(identity)
+                routes[identity.attempt_id] = identity
+                return route
+
+            return mapped
+
+        async def adapter(prepared, **kwargs):
+            binding = prepared.admission.binding
+
+            async def handler(request):
+                identity = routes[binding.attempt_id]
+                self.assertEqual(binding.funding, "sponsored")
+                self.assertEqual(identity.session_id, run_id)
+                self.assertGreaterEqual(identity.cycle, 2)
+                self.assertNotIn("previous_response_id", request.content.decode())
+                self.assertNotIn(binding.attempt_id, sends)
+                sends.append(binding.attempt_id)
+                if identity.role == "supervisor":
+                    result = {
+                        "assessment": "Independent review",
+                        "dimensions": {
+                            "objective_alignment": 6,
+                            "originality": 5,
+                            "substantive_advancement": 5,
+                            "evidence_validation": 4,
+                            "research_health": 7,
+                        },
+                        "action": "continue",
+                        "recipient": None,
+                        "guidance": "",
+                        "breakthrough_candidate": False,
+                        "breakthrough_detail": "",
+                    }
+                else:
+                    result = (
+                        investigation(identity.cycle)
+                        if identity.role == "investigator"
+                        else skeptic(identity.cycle)
+                    )
+                    result["context_requests"] = []
+                    result["next_opportunities"] = []
+                    if identity.role == "skeptic":
+                        result["next_question"] = ""
+                        result["prior_opportunity_outcome"] = None
+                response = (
+                    {
+                        "status": "completed",
+                        "usage": {
+                            "input_tokens": 120,
+                            "output_tokens": 80,
+                            "input_tokens_details": {"cached_tokens": 20},
+                        },
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [{"type": "output_text", "text": json.dumps(result)}],
+                            }
+                        ],
+                    }
+                    if identity.role == "supervisor"
+                    else provider_response(result)
+                )
+                return httpx.Response(200, json={**response, "model": binding.model})
+
+            return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
+
+        def ledger():
+            with cloud_research._connect() as db:
+                job = db.execute(
+                    "SELECT status,process_epoch FROM jobs WHERE session_id=?", (run_id,)
+                ).fetchone()
+                cap = db.execute(
+                    "SELECT cost_scope,cost_limit_units,call_limit,token_limit "
+                    "FROM provider_job_caps_v1 WHERE job_id=?",
+                    (run_id,),
+                ).fetchone()
+                attempts = db.execute(
+                    "SELECT p.attempt_id,p.funding,p.state,p.wire_sha,p.held_units,p.charged_units,"
+                    "c.status,c.amount_usd,c.token_reservation,c.maximum_liability_usd "
+                    "FROM provider_attempts_v1 p JOIN calls c ON c.call_id=p.attempt_id "
+                    "WHERE p.job_id=? ORDER BY p.rowid",
+                    (run_id,),
+                ).fetchall()
+                assert job is not None and cap is not None
+                return tuple(job), tuple(cap), [tuple(row) for row in attempts]
+
+        with (
+            patch.object(registration, "research_resolver", side_effect=resolver),
+            patch.object(research_role_ingress, "dispatch_openai", side_effect=adapter),
+            patch.object(chat, "dispatch_openai", side_effect=adapter),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://localhost:9999",
+                cookies={"sigma_session": info["raw"]},
+                headers={"Origin": "http://localhost:9999"},
+            ) as client:
+                url = "/api/projects/research-sessions/" + run_id
+                control = url + "/control"
+                saved = rs._read(path, run_id)
+                old_job, cap, before = ledger()
+                self.assertEqual(old_job, ("running", info["epoch"]))
+                self.assertEqual(saved["status"], "running")
+                self.assertTrue(any(row[1] == "google_project" for row in before))
+                # A different process with a valid cookie still cannot steal
+                # the live worker's checkpoint or retire its funded reservation.
+                live = await client.get(url, params={"path": path})
+                self.assertEqual(live.status_code, 200, live.text)
+                self.assertEqual(live.json()["status"], "running")
+                cloud_research.reconcile_orphaned_jobs()
+                self.assertEqual(rs._read(path, run_id), saved)
+                self.assertEqual(ledger(), (old_job, cap, before))
+                self.assertIsNone(child.poll())
+                child.kill()
+                self.assertEqual(await asyncio.to_thread(child.wait, 10), -9)
+                # Ledger-only maintenance may precede creator reconnect. It
+                # must not rewrite the checkpoint, and must keep old epoch.
+                cloud_research.reconcile_orphaned_jobs()
+                self.assertEqual(rs._read(path, run_id), saved)
+                retired, retired_cap, retired_rows = ledger()
+                self.assertEqual(retired, ("interrupted", info["epoch"]))
+                self.assertEqual(retired_cap, cap)
+                self.assertEqual(len(retired_rows), len(before))
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://localhost:9999",
+                    cookies={"sigma_session": foreign_raw},
+                    headers={"Origin": "http://localhost:9999"},
+                ) as foreign_client:
+                    forbidden = await foreign_client.get(url, params={"path": path})
+                    self.assertEqual(forbidden.status_code, 404, forbidden.text)
+                    forbidden_resume = await foreign_client.post(
+                        control, json={"path": path, "action": "resume"}
+                    )
+                    self.assertEqual(forbidden_resume.status_code, 404, forbidden_resume.text)
+                self.assertEqual(rs._read(path, run_id), saved)
+                self.assertEqual(ledger(), (retired, cap, retired_rows))
+                response = await client.get(url, params={"path": path})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["status"], "paused")
+                recovered = rs._read(path, run_id)
+                self.assertEqual(recovered["artifacts"], saved["artifacts"])
+                self.assertEqual(ledger(), (retired, cap, retired_rows))
+                again = await client.get(url, params={"path": path})
+                self.assertEqual(again.status_code, 200, again.text)
+                self.assertEqual(rs._read(path, run_id), recovered)
+                # Fresh selection under the replacement's verified browser,
+                # with no historical Vertex grant or continuation.
+                prefix = "/api/ai/providers"
+                inventory = await client.get(prefix)
+                self.assertEqual(inventory.status_code, 200, inventory.text)
+                selected = await client.post(
+                    prefix + "/select",
+                    json={
+                        "operation_id": str(uuid4()),
+                        "expected_revision": inventory.json()["revision"],
+                        "connection_id": info["sponsored"],
+                    },
+                )
+                self.assertEqual(selected.status_code, 200, selected.text)
+                self.assertEqual(selected.json()["status"], "applied")
+                if scenario == "process_unknown":
+                    self.assertTrue(recovered["admitted_orphan_recovery_blocked"])
+                    self.assertEqual(recovered["steps"][-1]["status"], "interrupted")
+                    self.assertEqual(recovered["steps"][-1]["attempt_status"], "unknown")
+                    self.assertEqual(before[-1][2], "intent")
+                    self.assertEqual(retired_rows[-1][2], "unknown")
+                    self.assertEqual(retired_rows[-1][6], "unknown")
+                    self.assertEqual(retired_rows[-1][3:6], before[-1][3:6])
+                    self.assertEqual(retired_rows[-1][7:], before[-1][7:])
+                    denied = await client.post(control, json={"path": path, "action": "resume"})
+                    self.assertIn(denied.status_code, (400, 409, 503), denied.text)
+                    self.assertEqual(rs._read(path, run_id), recovered)
+                    self.assertEqual(ledger(), (retired, cap, retired_rows))
+                    self.assertEqual(sends, [])
+                    return
+                self.assertEqual(retired_rows, before)
+                self.assertEqual(recovered["steps"], saved["steps"])
+                self.assertEqual(recovered["supervisor_reviews"], saved["supervisor_reviews"])
+                budget = replace(original_budget, call_limit=19)
+                denied = await client.post(control, json={"path": path, "action": "resume"})
+                self.assertIn(denied.status_code, (400, 409, 503), denied.text)
+                self.assertEqual(rs._read(path, run_id), recovered)
+                self.assertEqual(ledger(), (retired, cap, retired_rows))
+                budget = original_budget
+                resumed = await client.post(control, json={"path": path, "action": "resume"})
+                self.assertEqual(resumed.status_code, 200, resumed.text)
+                task = rs._tasks[run_id]
+                try:
+                    await asyncio.wait_for(task, timeout=45)
+                finally:
+                    if not task.done():
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+                final = rs._read(path, run_id)
+                self.assertEqual(final["status"], "ended", final.get("message"))
+                self.assertGreater(len(final["artifacts"]), len(saved["artifacts"]))
+                self.assertEqual(final["artifacts"][: len(saved["artifacts"])], saved["artifacts"])
+                self.assertEqual(final["steps"][: len(saved["steps"])], saved["steps"])
+                self.assertEqual(
+                    final["supervisor_reviews"][: len(saved["supervisor_reviews"])],
+                    saved["supervisor_reviews"],
+                )
+                job, final_cap, after = ledger()
+                self.assertEqual(job, ("terminal", cloud_research._PROCESS_EPOCH))
+                self.assertEqual(final_cap, cap)
+                self.assertEqual(after[: len(before)], before)
+                self.assertGreaterEqual(len(sends), 2)
+                self.assertEqual([row[0] for row in after[len(before) :]], sends)
+                self.assertTrue(
+                    all(row[1:3] == ("sponsored", "settled") for row in after[len(before) :])
+                )
+
+    async def _exercise_adaptive_recovery(
+        self, scenario, *, process_ready_path: Path | None = None
+    ):
         fixture = make_gemini_fixture()
         await fixture.asyncSetUp()
         self.addCleanup(fixture.doCleanups)
@@ -119,7 +504,7 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     await proceed.wait()
                 if (
                     identity.strategy_id == first.id
-                    and identity.cycle == 3
+                    and identity.cycle == (2 if scenario == "process_clean" else 3)
                     and identity.role == "investigator"
                     and not resumed
                 ):
@@ -332,7 +717,10 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                 self.assertNotIn("previous_response_id", request.content.decode())
                 value = record(binding, request)
-                if scenario == "cancel" and routes[binding.attempt_id].role == "skeptic":
+                if (
+                    scenario in ("cancel", "process_unknown")
+                    and routes[binding.attempt_id].role == "skeptic"
+                ):
                     claimed.set()
                     await asyncio.Event().wait()
                     raise AssertionError("Cancelled transport completed")
@@ -441,6 +829,49 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                     await select(client, vertex, "gemini-3.5-flash")
                     proceed.set()
                     control = f"{url}/{run_id}/control"
+                    if process_ready_path is not None:
+                        gate = claimed if scenario == "process_unknown" else restart
+                        await asyncio.wait_for(gate.wait(), timeout=30)
+                        principal = cloud_auth.resolve_session(fixture.raw)
+                        assert principal is not None
+                        token = cloud_auth._CURRENT_PRINCIPAL.set(principal)
+                        try:
+                            saved = rs._read(path, run_id)
+                            self.assertEqual(saved["status"], "running")
+                            if scenario == "process_clean":
+                                self.assertEqual(len(saved["artifacts"]), 1)
+                                self.assertTrue(
+                                    all(row["status"] == "completed" for row in saved["steps"])
+                                )
+                            else:
+                                self.assertTrue(
+                                    any(row["status"] == "running" for row in saved["steps"])
+                                )
+                        finally:
+                            cloud_auth._CURRENT_PRINCIPAL.reset(token)
+                        # All credentials and environment values here are the
+                        # isolated synthetic fixture's, not host credentials.
+                        info = {
+                            "env": dict(os.environ),
+                            "workspace_id": workspace.workspace_id,
+                            "subject_hash": workspace.subject_hash,
+                            "root": str(workspace.path),
+                            "owner": fixture.owner,
+                            "email": fixture.email,
+                            "raw": fixture.raw,
+                            "path": path,
+                            "run_id": run_id,
+                            "epoch": cloud_research._PROCESS_EPOCH,
+                            "sponsored": sponsored,
+                            "vertex": vertex,
+                        }
+                        staging = process_ready_path.with_suffix(".tmp")
+                        staging.write_text(json.dumps(info))
+                        os.replace(staging, process_ready_path)
+                        # Parent sends SIGKILL: no graceful shutdown, task
+                        # cancellation, receipt handling or fixture cleanup.
+                        await asyncio.Event().wait()
+                        raise AssertionError("Crash worker unexpectedly released")
                     if scenario != "reopen":
                         if scenario == "cancel":
                             await asyncio.wait_for(claimed.wait(), timeout=15)
@@ -637,4 +1068,12 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 4 and sys.argv[1] == "--orphan-worker":
+        worker = RegisteredAdaptiveResearchHTTP(
+            "test_registered_adaptive_peer_reopening_switch_and_resume"
+        )
+        asyncio.run(
+            worker._exercise_adaptive_recovery(sys.argv[2], process_ready_path=Path(sys.argv[3]))
+        )
+    else:
+        unittest.main()
