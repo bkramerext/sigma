@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'src/sigma/proposals.py'
+      - 'src/sigma/strategy_inference_ingress.py'
       - 'src/sigma/projects.py'
       - 'src/sigma/inference_adapter.py'
       - 'src/sigma/inference_vertex.py'
@@ -42,5 +43,5 @@ jobs:
       - name: Lint and format
         if: always()
         run: |
-          uv run --locked --no-sync ruff check src/sigma/proposals.py src/sigma/projects.py tests/test_proposal_inference_1338.py tests/test_registered_proposal_lifecycle_1338.py
-          uv run --locked --no-sync ruff format --check src/sigma/proposals.py src/sigma/projects.py tests/test_proposal_inference_1338.py tests/test_registered_proposal_lifecycle_1338.py
+          uv run --locked --no-sync ruff check src/sigma/proposals.py src/sigma/strategy_inference_ingress.py src/sigma/projects.py tests/test_proposal_inference_1338.py tests/test_registered_proposal_lifecycle_1338.py
+          uv run --locked --no-sync ruff format --check src/sigma/proposals.py src/sigma/strategy_inference_ingress.py src/sigma/projects.py tests/test_proposal_inference_1338.py tests/test_registered_proposal_lifecycle_1338.py

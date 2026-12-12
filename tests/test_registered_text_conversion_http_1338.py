@@ -48,7 +48,9 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
         owner_token = cloud_workspaces.bind_workspace(workspace)
         self.addCleanup(cloud_workspaces.reset, owner_token)
         fixture.view = projects.initialize_project(
-            owner_root / "conversion.sigma", "Conversion fixture", "Question",
+            owner_root / "conversion.sigma",
+            "Conversion fixture",
+            "Question",
             research_mode="mathematical",
         )
         project_collaboration.register_owner(fixture.view)
@@ -252,7 +254,6 @@ class RegisteredConversionHTTP(unittest.IsolatedAsyncioTestCase):
                 ),
             ),
             patch.object(api, "_PROVIDER_RELEASE_READY", True),
-
             patch.object(
                 text_conversion, "auth_context", side_effect=AssertionError("Legacy auth")
             ),

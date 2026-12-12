@@ -193,6 +193,8 @@ def _observation(event: InferenceObservation) -> dict[str, Any]:
         "claim_id": event.claim_id,
         "provider": event.binding.family,
         "model": event.binding.model,
+        "funding": event.binding.funding,
+        "connection_id": event.binding.connection_id,
         "reasoning_effort": event.binding.effort,
         "wire_sha256": event.request_sha256,
         "request_bytes": event.request_bytes,

@@ -52,6 +52,7 @@ class RegisteredConversion:
         ],
     ]
 
+
 # Formatting follows the user-scoped Model/Thinking preferences.
 # Keep cancellation and the existing provider-completion safeguards.
 FORMAT_MODEL = "gpt-6-luna"
@@ -624,7 +625,8 @@ async def _convert_text(
                 cached = source.get(target_format)
                 cache_origin = (
                     text_conversion_requests.trusted_cache(marker, cached)
-                    if isinstance(cached, dict) and cached.get("current") is True
+                    if isinstance(cached, dict)
+                    and cached.get("current") is True
                     and target_format != source_format
                     else None
                 )
@@ -637,7 +639,11 @@ async def _convert_text(
                         return latest
 
                     return text_conversion_requests.complete(
-                        path, marker, cached_result, verify_source, paid=False,
+                        path,
+                        marker,
+                        cached_result,
+                        verify_source,
+                        paid=False,
                         cache_origin=cache_origin,
                     )
                 observations: list[InferenceObservation] = []
@@ -870,6 +876,7 @@ async def _convert_text(
                 not note.strip() or len(note) > 300 for note in result.warnings
             ):
                 raise ProjectError("Provider returned invalid conversion notes")
+
             def publish(mutate: Callable[[], dict[str, Any]]) -> dict[str, Any]:
                 if registered is not None:
                     assert marker is not None

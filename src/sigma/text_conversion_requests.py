@@ -146,13 +146,17 @@ def _validate_result(marker, result, paid):
         raise ProjectError("Invalid conversion body.")
     if paid:
         provenance = _provenance(marker, result)
-        if not isinstance(provenance, dict) or not valid_conversion_provenance(provenance) or any(
-            provenance.get(key) != expected
-            for key, expected in (
-                ("provider", marker["family"]),
-                ("model", marker["model"]),
-                ("reasoning_effort", marker["effort"]),
-                ("attempt_id", marker["attempt_id"]),
+        if (
+            not isinstance(provenance, dict)
+            or not valid_conversion_provenance(provenance)
+            or any(
+                provenance.get(key) != expected
+                for key, expected in (
+                    ("provider", marker["family"]),
+                    ("model", marker["model"]),
+                    ("reasoning_effort", marker["effort"]),
+                    ("attempt_id", marker["attempt_id"]),
+                )
             )
         ):
             raise ProjectError("Conversion attempt attribution changed.")
@@ -226,7 +230,8 @@ def _settled(db, marker, provenance):
         or binding.model != marker["model"]
         or binding.effort != marker["effort"]
         or digest != row["receipt_digest"]
-        or tuple(row)[24:] != (
+        or tuple(row)[24:]
+        != (
             "usage_estimated",
             usage["input_tokens"] + usage["output_tokens"],
             usage["input_tokens"],
@@ -287,7 +292,10 @@ def _verify_result_proof(db, marker, result, paid, cache_origin):
         _settled(db, marker, _provenance(marker, result))
     elif paid == 0 and marker["target"] == marker["source_format"] and cache_origin is None:
         target = result.get(marker["target"])
-        if not isinstance(target, dict) or hashlib.sha256(target["body"].encode()).hexdigest() != marker["source_digest"]:
+        if (
+            not isinstance(target, dict)
+            or hashlib.sha256(target["body"].encode()).hexdigest() != marker["source_digest"]
+        ):
             raise ProjectError("Authored conversion source changed.")
     elif paid == 0 and marker["target"] != marker["source_format"]:
         _cached_proof(db, marker, result, cache_origin)

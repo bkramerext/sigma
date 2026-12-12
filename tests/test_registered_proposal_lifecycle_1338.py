@@ -25,6 +25,7 @@ from sigma import (
     project_collaboration,
     projects,
     proposals,
+    strategy_inference_ingress,
 )
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex_raw
@@ -133,7 +134,9 @@ class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
             return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
 
         with (
-            patch.object(proposals, "dispatch_openai", side_effect=adapter),
+            patch.object(
+                strategy_inference_ingress, "dispatch_proposal_openai", side_effect=adapter
+            ),
             patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
             patch.object(
                 proposals,
@@ -183,7 +186,9 @@ class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
             return await dispatch_openai(prepared, **kwargs, transport=httpx.MockTransport(handler))
 
         with (
-            patch.object(proposals, "dispatch_openai", side_effect=adapter),
+            patch.object(
+                strategy_inference_ingress, "dispatch_proposal_openai", side_effect=adapter
+            ),
             patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
         ):
             task = asyncio.create_task(
@@ -290,7 +295,9 @@ class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
             )
 
         with (
-            patch.object(proposals, "dispatch_openai", side_effect=adapter),
+            patch.object(
+                strategy_inference_ingress, "dispatch_proposal_openai", side_effect=adapter
+            ),
             patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
         ):
             accepted = await run(lifecycle)
@@ -412,8 +419,14 @@ class RegisteredVertexPreviewHTTPTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(api, "_PROVIDER_RELEASE_READY", True),
                 patch.object(cloud_auth, "current_principal", fixture.real_principal),
                 patch.object(cloud_workspaces, "workspace_for_subject", return_value=workspace),
-                patch.object(proposals, "dispatch_vertex_raw", side_effect=adapter),
-                patch.object(proposals, "dispatch_openai", side_effect=AssertionError("Fallback")),
+                patch.object(
+                    strategy_inference_ingress, "dispatch_vertex_raw", side_effect=adapter
+                ),
+                patch.object(
+                    strategy_inference_ingress,
+                    "dispatch_proposal_openai",
+                    side_effect=AssertionError("Fallback"),
+                ),
                 patch.object(proposals, "auth_context", side_effect=AssertionError("Legacy auth")),
             ):
                 async with httpx.AsyncClient(
