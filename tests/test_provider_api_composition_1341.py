@@ -105,7 +105,9 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as temporary:
             application = FastAPI()
             registration = ProviderRegistration(Path(temporary))
-            cfg = cloud_auth.Config(False, None, None, None, None, None, None)
+            cfg = cloud_auth.Config(True, None, None, None, None, None, None, True)
+            execution_budget = AsyncMock()
+            workspace_budget = AsyncMock()
             with (
                 patch.dict(os.environ, {"SIGMA_PROVIDER_REGISTRATION_ENABLED": "1"}),
                 patch.object(api, "_PROVIDER_RELEASE_READY", True),
@@ -117,14 +119,24 @@ class ProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(cloud_auth, "resolve_session", return_value=None),
                 patch.object(registration.store, "initialize") as initialize,
             ):
-                api._compose_provider_registration(application)
+                api._compose_provider_registration(
+                    application,
+                    local_ready=True,
+                    factory=ProviderRegistration,
+                    execution_budget_policy=execution_budget,
+                    workspace_budget_policy=workspace_budget,
+                )
                 self.assertIs(application.state.provider_registration, registration)
+                self.assertIs(application.state.registered_execution_budget_policy, execution_budget)
+                self.assertIs(application.state.registered_workspace_budget_policy, workspace_budget)
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=application), base_url="http://test"
                 ) as client:
                     response = await client.get("/api/ai/providers")
                     self.assertEqual(response.status_code, 401)
                 initialize.assert_not_called()
+                execution_budget.assert_not_awaited()
+                workspace_budget.assert_not_awaited()
             request = Request({"type": "http", "app": application})
             with self.assertRaises(HTTPException) as denied:
                 api._provider_execution_context(request)

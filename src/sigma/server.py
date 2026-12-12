@@ -23,7 +23,9 @@ class _BuildAccessFormatter(logging.Formatter):
             # logs the request target supplied by the protocol implementation.
             if isinstance(target, str):
                 path = target.split("?", 1)[0]
-                if path == "/api/cloud-auth/callback" or path.startswith("/api/ai/auth/callback/"):
+                if path.rstrip("/") == "/api/cloud-auth/callback" or path.startswith(
+                    "/api/ai/auth/callback/"
+                ):
                     target = path
             labeled.args = (f"{client} {self.sha}", method, target, version, status)
             return self.original.format(labeled)
