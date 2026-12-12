@@ -373,6 +373,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     inventory = await client.get(prefix)
                     self.assertEqual(inventory.status_code, 200, inventory.text)
                     if ordinary:
+                        self.assertTrue(registration.store.explicit_only)
                         no_choice = await client.get("/api/chat/config")
                         self.assertFalse(no_choice.json()["available"])
                         self.assertEqual(calls, [])
@@ -403,6 +404,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(config.status_code, 200, config.text)
                     self.assertTrue(config.json()["available"])
                     self.assertEqual(config.json()["binding"], sponsor)
+                    self.assertEqual(config.json()["mode"], "api_key")
                     opened = await client.post("/api/chat/session")
                     self.assertEqual(opened.status_code, 200, opened.text)
                     common = {
@@ -463,6 +465,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     vertex_config = await client.get("/api/chat/config")
                     self.assertEqual(vertex_config.status_code, 200, vertex_config.text)
                     self.assertEqual(vertex_config.json()["binding"], vertex)
+                    self.assertEqual(vertex_config.json()["mode"], "gemini")
                     self.assertTrue(vertex_config.json()["registered"])
                     stale = await client.post(
                         "/api/chat/turn", json={**turn, "operation_id": str(uuid4())}

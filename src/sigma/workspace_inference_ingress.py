@@ -37,6 +37,8 @@ async def configuration(
 ) -> dict[str, Any]:
     try:
         selected = await registration.workspace_selection(browser)
+        if selected.transport_mode is None:
+            raise ProjectError("Selected provider transport is not verified.")
     except ProjectError as exc:
         return {
             "registered": True,
@@ -53,7 +55,7 @@ async def configuration(
     return {
         "registered": True,
         "available": True,
-        "mode": "gemini" if selected.kind == "gemini" else "api_key",
+        "mode": selected.transport_mode,
         "status": "connected",
         "message": "Selected provider is eligible; execution requires a server funding grant.",
         "binding": selected.connection_id,
