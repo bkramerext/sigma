@@ -4,13 +4,15 @@ import SigmaSelect from './SigmaSelect';
 import DialogDismissButton from './DialogDismissButton';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable } from './provider-ui-transport';
-import { canConfirmProject, preselectedProject, providerKinds, providerLabels, effectiveConnection, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model } from './provider-ui-contract';
+import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model } from './provider-ui-contract';
 import './provider-ui.css';
 
 /** Injection boundary for mock/replay. No OAuth credentials enter this interface. */
 export type ProviderUiTransport = {
   inventory: (signal: AbortSignal) => Promise<Inventory>;
-  select: (connectionId: string | null, revision: string, signal: AbortSignal) => Promise<Inventory>;
+  select: (connectionId: string | null, revision: string, signal: AbortSignal, enabled?: boolean) => Promise<Inventory>;
+  verifyGemini?: (pendingId: string, projectId: string, signal: AbortSignal) => Promise<boolean>;
+  commitGemini?: (pendingId: string, projectId: string, revision: string, signal: AbortSignal) => Promise<Inventory>;
   beginGemini: (signal: AbortSignal) => Promise<{ attempt_id: string; authorization_url: string }>;
   waitGemini: (attemptId: string, signal: AbortSignal, onPending: (id: string) => void) => Promise<ProjectDiscovery>;
   confirmGemini: (pendingId: string, projectId: string, signal: AbortSignal) => Promise<string>;
@@ -156,12 +158,201 @@ export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }:
   </dialog>;
 }
 
+/** Draft-only selection; no active provider mutation until the header action. */
+export function ModelProviderDialog({ inventory, transport, runMutation, onClose, sponsorAllowance, signedIn = true }: {
+  inventory: Inventory; transport: ProviderUiTransport; runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>;
+  onClose: () => void; sponsorAllowance?: string; signedIn?: boolean;
+}) {
+  const heading = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const initial = inventory.connections.find(c => c.connection_id === inventory.requested_connection_id);
+  const [enabled, setEnabled] = useState(!signedIn || inventory.model_selection_enabled !== false);
+  const [kind, setKind] = useState<ProviderKind>(initial?.provider ?? 'chatgpt');
+  const [discovery, setDiscovery] = useState<ProjectDiscovery | null>(null);
+  const [manual, setManual] = useState(false);
+  const [project, setProject] = useState('');
+  const [verified, setVerified] = useState('');
+  const [checking, setChecking] = useState(false);
+  const [authorizing, setAuthorizing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [unresolved, setUnresolved] = useState(false);
+  const [error, setError] = useState('');
+  const [handoff, setHandoff] = useState('');
+  const [changing, setChanging] = useState(false);
+  const attempt = useRef<{ id: string; kind: 'attempt' | 'pending' } | null>(null);
+  const flow = useRef<AbortController | null>(null);
+  const verification = useRef<AbortController | null>(null);
+  const chooser = useRef<Window | null>(null);
+  const committing = useRef(false);
+  const cancelling = useRef(false);
+  const completed = useRef(false);
+  const existing = initial?.provider === kind ? initial : inventory.connections.find(c => c.provider === kind && c.availability === 'available');
+  const ready = signedIn && !busy && !authorizing && !checking && !unresolved && (!enabled
+    || (kind === 'gemini' && changing ? !!discovery && verified === project && !!project && !!transport.commitGemini
+      : existing?.availability === 'available'));
+  function closeChooser() { try { chooser.current?.close(); } catch { /* external tab */ } chooser.current = null; }
+  async function discard() {
+    flow.current?.abort(); verification.current?.abort(); closeChooser();
+    const pending = attempt.current;
+    if (pending) {
+      await transport.cancelGemini(pending.id, pending.kind);
+      if (attempt.current === pending) attempt.current = null;
+    }
+  }
+  async function dismiss() {
+    if (committing.current || cancelling.current) return;
+    if (unresolved) { onClose(); return; }
+    cancelling.current = true; setBusy(true);
+    try { await discard(); onClose(); }
+    catch { setError('Authorization could not be cancelled. Retry closing the dialog.'); }
+    finally { cancelling.current = false; setBusy(false); }
+  }
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => {
+      flow.current?.abort(); verification.current?.abort(); closeChooser();
+      const pending = attempt.current;
+      if (pending && !committing.current && !completed.current) void transport.cancelGemini(pending.id, pending.kind).catch(() => undefined);
+      element?.close();
+    };
+  }, [transport]);
+  async function resetDraft(next: ProviderKind, active: boolean) {
+    if (committing.current || cancelling.current || unresolved) return;
+    cancelling.current = true; setBusy(true);
+    try {
+      await discard();
+      setKind(next); setEnabled(active); setDiscovery(null); setChanging(false);
+      setManual(false); setProject(''); setVerified(''); setChecking(false);
+      setAuthorizing(false); setHandoff(''); setError('');
+    } catch { setError('Could not discard the staged account. Retry.'); }
+    finally { cancelling.current = false; setBusy(false); }
+  }
+  async function beginGemini() {
+    if (committing.current || cancelling.current || authorizing || busy) return;
+    flow.current?.abort(); verification.current?.abort(); closeChooser();
+    try { chooser.current = window.open('about:blank', '_blank'); if (chooser.current) chooser.current.opener = null; }
+    catch { chooser.current = null; }
+    const controller = new AbortController(); flow.current = controller;
+    setChanging(true); setAuthorizing(true); setDiscovery(null); setProject(''); setVerified(''); setChecking(false); setError(''); setHandoff('');
+    try {
+      const previous = attempt.current;
+      if (previous) { await transport.cancelGemini(previous.id, previous.kind); if (attempt.current === previous) attempt.current = null; }
+      if (controller.signal.aborted) return;
+      const result = await transport.beginGemini(controller.signal);
+      if (controller.signal.aborted) { await transport.cancelGemini(result.attempt_id); return; }
+      attempt.current = { id: result.attempt_id, kind: 'attempt' };
+      const url = safeChooserUrl(result.authorization_url);
+      if (!url) throw new Error('Unsafe Google authorization URL');
+      setHandoff(url);
+      if (chooser.current && !chooser.current.closed) chooser.current.location.replace(url);
+      const next = await transport.waitGemini(result.attempt_id, controller.signal, id => {
+        if (!controller.signal.aborted) attempt.current = { id, kind: 'pending' };
+      });
+      if (controller.signal.aborted) return;
+      attempt.current = { id: next.pending_id, kind: 'pending' };
+      setDiscovery(next); setManual(next.projects.length === 0);
+      setProject(preselectedProject(next)); closeChooser(); setHandoff('');
+    } catch {
+      if (!controller.signal.aborted) { closeChooser(); setHandoff(''); setError('Google account authorization or project discovery failed. Retry.'); }
+    } finally { if (!controller.signal.aborted) setAuthorizing(false); }
+  }
+  useEffect(() => {
+    verification.current?.abort();
+    setVerified(''); setChecking(false);
+    if (!enabled || kind !== 'gemini' || !discovery || !canConfirmProject(discovery, project, manual) || !transport.verifyGemini) return;
+    const controller = new AbortController(); verification.current = controller;
+    setChecking(true); setError('');
+    const timer = window.setTimeout(() => {
+      void transport.verifyGemini!(discovery.pending_id, project, controller.signal).then(ok => {
+        if (!controller.signal.aborted) { if (ok) setVerified(project); else setError('Project access could not be verified.'); }
+      }).catch(() => {
+        if (!controller.signal.aborted) setError('Project access could not be verified. Check the project or choose another account.');
+      }).finally(() => { if (!controller.signal.aborted) setChecking(false); });
+    }, 250);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [enabled, kind, discovery, project, manual, transport]);
+  function updateProject(value: string) {
+    verification.current?.abort(); setVerified(''); setChecking(false); setProject(value);
+  }
+  async function commit() {
+    if (!ready || committing.current || cancelling.current) return;
+    committing.current = true; setBusy(true); setError('');
+    try {
+      await runMutation(async signal => {
+        if (!enabled) return transport.select(null, inventory.revision, signal, false);
+        if (kind === 'gemini' && changing && discovery && transport.commitGemini) {
+          return transport.commitGemini(discovery.pending_id, project, inventory.revision, signal);
+        }
+        if (!existing) throw new Error('No verified connection');
+        return transport.select(existing.connection_id, inventory.revision, signal, true);
+      });
+      completed.current = true; attempt.current = null; onClose();
+    } catch (cause) {
+      if (isDefinitiveProviderRejection(cause)) setError('Selection was rejected. Close and reopen to refresh the saved settings.');
+      else {
+        completed.current = true;
+        attempt.current = null;
+        setUnresolved(true);
+        setError(isAppliedReadUnavailable(cause) ? 'Selection saved; its current status could not be read. Close and refresh.' : 'Selection outcome is unresolved. Close and check provider status before retrying.');
+      }
+    } finally { committing.current = false; setBusy(false); }
+  }
+  const locked = busy || unresolved;
+  return <dialog ref={dialog} className="google-account-dialog hosted-personal-chatgpt-dialog model-provider-dialog" aria-labelledby={heading}
+    onCancel={event => { event.preventDefault(); void dismiss(); }}>
+    <div className="privacy-notice-heading model-provider-heading">
+      <div className="model-provider-title"><h2 id={heading}>Model provider</h2>
+        <button className="text-view-link" type="button" disabled={!ready} onClick={() => void commit()}>Use selected provider</button>
+      </div><DialogDismissButton label="Close model provider" onClick={() => void dismiss()}/>
+    </div>
+    <div className="model-provider-fields">
+      <div><label className="model-provider-inline"><input type="checkbox" checked={enabled} disabled={!signedIn || locked}
+        onChange={event => void resetDraft(kind, event.target.checked)}/>Enable model selection</label>
+        <p className="model-provider-caption">When disabled, just browse projects.</p></div>
+      <div className="model-provider-inline"><span>Provider</span><SigmaSelect ariaLabel="Provider" className="sigma-select-compact"
+        value={kind} options={explicitProviderKinds.map(value => ({ value, label: providerLabels[value] }))}
+        disabled={!enabled || locked} onChange={value => void resetDraft(value as ProviderKind, enabled)}/></div>
+      {enabled && kind === 'chatgpt_sponsored' && <p>SIGMA-sponsored inference. {sponsorAllowance ?? 'Allowance unavailable'}.{existing?.availability !== 'available' && ' Not currently available.'}</p>}
+      {enabled && kind === 'chatgpt' && <div className="model-provider-inline"><span>ChatGPT account</span>
+        <span>{existing?.account_label ?? (existing ? 'Connected' : 'Not connected')}</span>
+        <button className="text-view-link" type="button" disabled title="Transactional ChatGPT account authorization is not available yet">{existing ? 'Change account' : 'Connect'}</button></div>}
+      {enabled && kind === 'gemini' && <>
+        <div className="model-provider-inline"><span>Google account</span>
+          <span>{discovery?.account_label ?? (!changing && existing ? existing.account_label ?? 'Connected' : '')}</span>
+          <button className="text-view-link" type="button" disabled={!signedIn || locked || authorizing} onClick={() => void beginGemini()}>{discovery || existing ? 'Change account' : 'Connect'}</button>
+        </div>
+        {authorizing && <p role="status">Waiting for Google account authorization…</p>}
+        {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open Google account chooser</a>}
+        {discovery ? <div className="model-provider-project">
+          <span>Google Cloud project</span>
+          <div className="model-provider-inline">
+            <label><input type="radio" name={heading + '-project'} checked={!manual} disabled={locked || !discovery.projects.length} onChange={() => { setManual(false); updateProject(''); }}/> Select project</label>
+            <SigmaSelect ariaLabel="Google Cloud project" className="sigma-select-compact" value={manual ? '' : project}
+              options={[{ value: '', label: 'Choose a project', disabled: true }, ...discovery.projects.map(p => ({ value: p.project_id, label: p.label + ' (' + p.project_id + ')' }))]}
+              disabled={locked || manual || !discovery.projects.length} onChange={updateProject}/>
+          </div>
+          <div className="model-provider-inline">
+            <label><input type="radio" name={heading + '-project'} checked={manual} disabled={locked || !discovery.manual_allowed} onChange={() => { setManual(true); updateProject(''); }}/> Manually enter</label>
+            <input aria-label="Google Cloud project ID" value={manual ? project : ''} disabled={locked || !manual} onChange={event => updateProject(event.target.value.trim())}/>
+          </div>
+          {discovery.discovery_status !== 'ready' && <p role="status">Project discovery {discovery.projects.length ? 'returned a partial list' : 'returned no accessible projects'}. Enter an authorized project ID manually.</p>}
+          {checking && <p role="status">Verifying project access…</p>}
+          <p>Inference charges apply to the selected project.</p>
+        </div> : !changing && existing && <p>Google Cloud project: {existing.project_id}. Inference charges apply to the selected project.</p>}
+      </>}
+      {error && <p role="alert">{error}</p>}
+    </div>
+  </dialog>;
+}
+
 type Pill = { className?: string; content: ReactNode; tooltip?: string; accessibleLabel: string; triggerRef?: (element: HTMLElement | null) => void };
-export function ProviderSelector({ inventory, transport, runMutation, onLegacyAction, refresh, stale, uncertain, pill, className, disabled = false }: {
+export function ProviderSelector({ inventory, transport, runMutation, onLegacyAction, refresh, stale, uncertain, pill, className, disabled = false, sponsorAllowance }: {
   inventory: Inventory; transport: ProviderUiTransport; runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>;
   onLegacyAction: (kind: 'chatgpt' | 'chatgpt_sponsored', action: 'connect' | 'disconnect') => Promise<void>;
-  refresh: () => Promise<void>; stale: boolean; uncertain: boolean; pill: Pill; className: string; disabled?: boolean;
+  refresh: () => Promise<void>; stale: boolean; uncertain: boolean; pill: Pill; className: string; disabled?: boolean; sponsorAllowance?: string;
 }) {
+  const [providerDialog, setProviderDialog] = useState(false);
   const [gemini, setGemini] = useState(false);
   const [disconnect, setDisconnect] = useState<Connection | null>(null);
   const anchor = useRef<HTMLElement | null>(null);
@@ -229,6 +420,17 @@ export function ProviderSelector({ inventory, transport, runMutation, onLegacyAc
     if (inventory.connections.some(c => c.provider === kind) && !inventory.connections.some(c => c.provider === kind && c.availability === 'available')) options.push({ value: 'connect:' + kind, label: 'Connect ' + providerLabels[kind] });
   }
   if (inventory.mode === 'explicit') options.push({ value: 'automatic', label: 'Use automatic selection' });
+  if (inventory.explicit_selection) return <>
+    <details className={className}><summary role="combobox" aria-label={pill.accessibleLabel}
+      aria-expanded={providerDialog} aria-haspopup="dialog" aria-disabled={disabled || stale}
+      ref={element => { anchor.current = element; pill.triggerRef?.(element); }} className={pill.className}
+      data-tooltip={pill.tooltip} onClick={event => { event.preventDefault(); if (!disabled && !stale) setProviderDialog(true); }}>
+      {pill.content}
+    </summary></details>
+    {providerDialog && <ModelProviderDialog inventory={inventory} transport={transport} runMutation={runMutation}
+      sponsorAllowance={sponsorAllowance} onClose={() => { setProviderDialog(false); requestAnimationFrame(() => anchor.current?.focus()); }}/>}
+    {stale && <button type="button" className="text-view-link" onClick={() => void refresh()}>Check provider status</button>}
+  </>;
   return <>
     <SigmaSelect ariaLabel="Provider" value={selected ? 'connection:' + selected.connection_id : ''} options={options} onChange={choose}
       disabled={disabled || busy || gemini || !!disconnect || stale} pill={{ ...pill, triggerRef: element => { anchor.current = element; pill.triggerRef?.(element); } }} className={className}/>

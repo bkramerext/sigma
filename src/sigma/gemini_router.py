@@ -220,7 +220,9 @@ async def commit_selection(request: Request, response: Response, body: Transacti
                         raise ProjectError("Provider selection is not authorized.")
                     yield
             except ProjectError:
-                raise gemini._fail("access_denied", "Provider selection is not authorized.") from None
+                raise gemini._fail(
+                    "access_denied", "Provider selection is not authorized."
+                ) from None
 
         receipt = await service.confirm_selected(
             body.pending_id,

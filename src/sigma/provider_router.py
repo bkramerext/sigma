@@ -175,6 +175,8 @@ def _inventory(store: ProviderSettings, session: VerifiedSession, snapshot: Prov
         force_sponsored=snapshot.force_sponsored,
     )
     result["model_selection_enabled"] = saved.model_selection_enabled
+    if store.explicit_only:
+        result["explicit_selection"] = True
     if not saved.model_selection_enabled:
         result.update(mode="browse", effective_connection_id=None, unavailable_reason="browse_only")
     elif store.explicit_only and requested is None:

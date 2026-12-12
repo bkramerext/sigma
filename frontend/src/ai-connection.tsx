@@ -1028,7 +1028,7 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
   const actual = inventory ? effectiveConnection(inventory) : undefined;
   const requested = inventory?.connections.find(item => item.connection_id === inventory?.requested_connection_id);
   const displayConnection = actual ?? requested;
-  const providerLabel = displayConnection ? providerLabels[displayConnection.provider] : 'Provider disconnected';
+  const providerLabel = inventory?.mode === 'browse' ? 'Browse projects' : displayConnection ? providerLabels[displayConnection.provider] : 'Provider disconnected';
   const isSponsor = actual?.provider === 'chatgpt_sponsored';
   const isGemini = actual?.provider === 'gemini';
   const providerPillText = providerUI?.stale ? 'Provider status unavailable' : providerLabel;
@@ -1037,7 +1037,7 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
     <span className={`connection-dot connection-${actual && !providerUI?.stale ? 'connected' : 'disconnected'}${actual && !providerUI?.stale && dotActive ? ' connection-active' : ''}`} aria-hidden="true"/>
     {isSponsor && !providerUI?.stale ? <span className="connection-label-stack"><span role="status">ChatGPT Sponsored</span><span className="sponsored-allowance-trigger"><span className="sponsored-allowance-inline">{providerAllowanceText}</span><span className="sponsored-allowance-tooltip" role="tooltip">{sponsorDetails}</span></span></span>
       : isGemini && !providerUI?.stale ? <span className="connection-label-stack"><span role="status">Gemini</span><span className="provider-project-label">{actual?.project_id ?? 'Cloud project'}</span></span>
-      : <span role="status">{providerPillText}{displayConnection && !actual && !providerUI?.stale ? ' · Unavailable' : ''}</span>}
+      : <span role="status">{providerPillText}{displayConnection && !actual && inventory?.mode !== 'browse' && !providerUI?.stale ? ' · Unavailable' : ''}</span>}
   </>;
   async function providerLegacyAction(kind: 'chatgpt' | 'chatgpt_sponsored', action: 'connect' | 'disconnect') {
     if (kind === 'chatgpt_sponsored') {
@@ -1056,7 +1056,7 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
   return <>
   {inventory && providerUI ? <ProviderSelector inventory={inventory} transport={providerUI.transport}
     runMutation={providerUI.mutate} refresh={providerUI.refresh} stale={providerUI.stale} uncertain={providerUI.uncertain} disabled={disabled || providerUI.busy}
-    onLegacyAction={providerLegacyAction} className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}
+    onLegacyAction={providerLegacyAction} sponsorAllowance={providerAllowanceText} className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}
     pill={{ className: isSponsor || isGemini ? 'has-sponsored-allowance' : undefined, content: providerPillContent,
       accessibleLabel: 'Provider · ' + providerPillText + (isSponsor && !providerUI.stale ? '; ' + providerAllowanceText : ''), tooltip: isSponsor ? undefined : 'Choose your inference provider',
       triggerRef: element => { pillTrigger.current = element; } }}/>: providerUI && !providerUI.legacy ? <details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}><summary aria-label="Provider status unavailable" onClick={event => { event.preventDefault(); void providerUI.refresh(); }} data-tooltip="Check provider status again"><span className="connection-dot connection-disconnected" aria-hidden="true"/><span role="status">Provider status unavailable</span></summary></details> : <details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}>

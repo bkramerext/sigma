@@ -267,6 +267,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.service._revalidate = lambda: True
         pending = await self.pending()
         operation = str(uuid4())
+
         @contextmanager
         def denied_fence():
             with nullcontext():
@@ -1114,12 +1115,11 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                     json=verification,
                 )
                 self.assertEqual(forbidden.status_code, 403)
-                hosted = await browser.post(
-                    prefix + "/verify", headers=headers, json=verification
-                )
+                hosted = await browser.post(prefix + "/verify", headers=headers, json=verification)
                 self.assertEqual(hosted.status_code, 403)
                 self.assertEqual(
-                    hosted.json()["error"], "AI provider authorization is unavailable in cloud mode."
+                    hosted.json()["error"],
+                    "AI provider authorization is unavailable in cloud mode.",
                 )
                 # The new staged endpoint is local-only in this campaign. Use the
                 # actual local middleware and window-cookie names, not a bypass.
@@ -1127,7 +1127,7 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
                 local_headers = {"origin": local_cfg.origin, "x-sigma-window": window}
                 async with real_client(
                     transport=httpx.ASGITransport(app=observe),
-                    base_url=local_cfg.origin,
+                    base_url="http://127.0.0.1:8026",
                 ) as local_browser:
                     local_browser.cookies.set(
                         cloud_auth._session_cookie_name(local_cfg, window), selector

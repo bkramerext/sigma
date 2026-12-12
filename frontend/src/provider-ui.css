@@ -8,3 +8,13 @@
 .sigma-select-options [role="option"]:disabled { opacity: .55; cursor: default; }
 .sigma-select-options [role="option"]:disabled:hover { border-color: transparent; }
 .provider-model-position .global-model-pill-current { max-width: min(240px, calc(100vw - 42px)); overflow: hidden; }
+
+.model-provider-dialog .model-provider-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.model-provider-dialog .model-provider-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; }
+.model-provider-dialog .model-provider-fields, .model-provider-dialog .model-provider-project { display: grid; gap: 12px; justify-items: start; }
+.model-provider-dialog .model-provider-fields p { margin: 0; }
+.model-provider-dialog .model-provider-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.model-provider-dialog .model-provider-inline .sigma-select { flex: 0 1 auto; width: fit-content; max-width: 100%; min-width: 0; }
+.model-provider-dialog .model-provider-caption { padding-left: 24px; }
+.model-provider-dialog .model-provider-project label { display: inline-flex; align-items: center; gap: 6px; }
+.model-provider-dialog .text-view-link:disabled { opacity: .5; cursor: default; }

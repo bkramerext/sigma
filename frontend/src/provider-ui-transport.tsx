@@ -27,7 +27,11 @@ function validConnection(value: unknown): value is Connection {
 }
 function inventoryValue(value: unknown): Inventory {
   if (!record(value) || value.provider_ui_version !== 1) throw new ProviderRequestError();
-  if (typeof value.revision !== 'string' || !['auto', 'explicit'].includes(String(value.mode))
+  if (typeof value.revision !== 'string' || !['auto', 'explicit', 'browse'].includes(String(value.mode))
+    || (value.explicit_selection !== undefined && value.explicit_selection !== true)
+    || (value.model_selection_enabled !== undefined && typeof value.model_selection_enabled !== 'boolean')
+    || (value.mode === 'browse' && (value.model_selection_enabled !== false || value.effective_connection_id !== null))
+    || (value.explicit_selection === true && value.mode === 'auto')
     || !(value.requested_connection_id === null || typeof value.requested_connection_id === 'string')
     || !(value.effective_connection_id === null || typeof value.effective_connection_id === 'string')
     || !Array.isArray(value.connections) || !value.connections.every(validConnection)
@@ -123,9 +127,27 @@ function createOperationJournal(epoch: string) {
 function createProviderTransport(journal: ReturnType<typeof createOperationJournal>): ProviderUiTransport {
 return {
   inventory,
-  async select(connectionId, revision, signal) {
-    await journal.execute('providers', 'providers/select', { connection_id: connectionId, expected_revision: revision }, signal);
-    return inventory(signal);
+  async select(connectionId, revision, signal, enabled = true) {
+    await journal.execute('providers', 'providers/select', {
+      connection_id: connectionId, expected_revision: revision, model_selection_enabled: enabled,
+    }, signal);
+    try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
+  },
+  async verifyGemini(pendingId, projectId, signal) {
+    const result = await post('gemini/verify', { pending_id: pendingId, project_id: projectId, location: 'global' }, signal);
+    if (!record(result) || result.project_id !== projectId || result.location !== 'global'
+      || !record(result.validation) || result.validation.iam !== 'verified'
+      || result.validation.inference !== 'unverified'
+      || !['enabled', 'unknown'].includes(String(result.validation.vertex_api))
+      || !['enabled', 'unknown'].includes(String(result.validation.billing))) throw new ProviderRequestError();
+    return true;
+  },
+  async commitGemini(pendingId, projectId, revision, signal) {
+    const receipt = await journal.execute('providers', 'gemini/commit-selection', {
+      pending_id: pendingId, project_id: projectId, location: 'global', expected_revision: revision,
+    }, signal);
+    if (!receipt.connection_id) throw new GeminiConfirmationUncertain();
+    try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
   },
   // Do not abort the start response: if the user closes before it arrives,
   // its opaque attempt ID is needed to cancel the server-side authorization.
