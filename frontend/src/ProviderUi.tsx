@@ -159,12 +159,15 @@ export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }:
 }
 
 /** Draft-only selection; no active provider mutation until the header action. */
-export function ModelProviderDialog({ inventory, transport, runMutation, onClose, sponsorAllowance, signedIn = true }: {
+export function ModelProviderDialog({ inventory: currentInventory, transport, runMutation, onClose, sponsorAllowance, signedIn = true }: {
   inventory: Inventory; transport: ProviderUiTransport; runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>;
   onClose: () => void; sponsorAllowance?: string; signedIn?: boolean;
 }) {
   const heading = useId();
   const dialog = useRef<HTMLDialogElement>(null);
+  // Freeze the revision and committed snapshot at open. A background read
+  // must not authorize an old draft against a newer competing selection.
+  const [inventory] = useState(currentInventory);
   const initial = inventory.connections.find(c => c.connection_id === inventory.requested_connection_id);
   const [enabled, setEnabled] = useState(!signedIn || inventory.model_selection_enabled !== false);
   const [kind, setKind] = useState<ProviderKind>(initial?.provider ?? 'chatgpt');
@@ -187,7 +190,7 @@ export function ModelProviderDialog({ inventory, transport, runMutation, onClose
   const cancelling = useRef(false);
   const completed = useRef(false);
   const existing = initial?.provider === kind ? initial : inventory.connections.find(c => c.provider === kind && c.availability === 'available');
-  const ready = signedIn && !busy && !authorizing && !checking && !unresolved && (!enabled
+  const ready = signedIn && inventory.revision === currentInventory.revision && !busy && !authorizing && !checking && !unresolved && (!enabled
     || (kind === 'gemini' && changing ? !!discovery && verified === project && !!project && !!transport.commitGemini
       : existing?.availability === 'available'));
   function closeChooser() { try { chooser.current?.close(); } catch { /* external tab */ } chooser.current = null; }
@@ -289,7 +292,9 @@ export function ModelProviderDialog({ inventory, transport, runMutation, onClose
       });
       completed.current = true; attempt.current = null; onClose();
     } catch (cause) {
-      if (isDefinitiveProviderRejection(cause)) setError('Selection was rejected. Close and reopen to refresh the saved settings.');
+      if (isDefinitiveProviderRejection(cause)) {
+        setVerified(''); setError('Selection was rejected. Close and reopen to refresh the saved settings.');
+      }
       else {
         completed.current = true;
         attempt.current = null;
@@ -298,7 +303,7 @@ export function ModelProviderDialog({ inventory, transport, runMutation, onClose
       }
     } finally { committing.current = false; setBusy(false); }
   }
-  const locked = busy || unresolved;
+  const locked = busy || unresolved || inventory.revision !== currentInventory.revision;
   return <dialog ref={dialog} className="google-account-dialog hosted-personal-chatgpt-dialog model-provider-dialog" aria-labelledby={heading}
     onCancel={event => { event.preventDefault(); void dismiss(); }}>
     <div className="privacy-notice-heading model-provider-heading">
@@ -341,6 +346,7 @@ export function ModelProviderDialog({ inventory, transport, runMutation, onClose
           <p>Inference charges apply to the selected project.</p>
         </div> : !changing && existing && <p>Google Cloud project: {existing.project_id}. Inference charges apply to the selected project.</p>}
       </>}
+      {inventory.revision !== currentInventory.revision && <p role="alert">Saved provider settings changed. Close and reopen to continue.</p>}
       {error && <p role="alert">{error}</p>}
     </div>
   </dialog>;

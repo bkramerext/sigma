@@ -129,7 +129,7 @@ return {
   inventory,
   async select(connectionId, revision, signal, enabled = true) {
     await journal.execute('providers', 'providers/select', {
-      connection_id: connectionId, expected_revision: revision, model_selection_enabled: enabled,
+      connection_id: connectionId, expected_revision: revision, ...(enabled ? {} : { model_selection_enabled: false }),
     }, signal);
     try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
   },
