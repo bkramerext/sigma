@@ -77,7 +77,14 @@ def project_admission_fence(
     if (
         execution.kind
         not in (
-            "session", "paper", "proposal", "score", "eli5", "preview", "agentic", "research_qa"
+            "session",
+            "paper",
+            "proposal",
+            "score",
+            "eli5",
+            "preview",
+            "agentic",
+            "research_qa",
         )
         or not execution.run_id
         or not expected_locator
@@ -158,7 +165,12 @@ def project_admission_fence(
                 # knowing the run ID; use only the existing task-bound token.
                 if lease is not None and lease["expires_at"] > time.time():
                     if execution.kind in (
-                        "proposal", "score", "eli5", "preview", "agentic", "research_qa"
+                        "proposal",
+                        "score",
+                        "eli5",
+                        "preview",
+                        "agentic",
+                        "research_qa",
                     ):
                         raise projects.ProjectError("Project execution lease is occupied.")
                     if (

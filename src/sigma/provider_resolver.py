@@ -249,9 +249,14 @@ class RouteResolver:
             execution.run_id != request.operation_id or execution.run_id != request.job_id
         ):
             raise projects.ProjectError("Research operation and job identity changed.")
-        if execution.kind in ("proposal", "score", "eli5", "preview", "agentic", "research_qa") and (
-            auxiliary_job is None or require_intent is None
-        ):
+        if execution.kind in (
+            "proposal",
+            "score",
+            "eli5",
+            "preview",
+            "agentic",
+            "research_qa",
+        ) and (auxiliary_job is None or require_intent is None):
             raise projects.ProjectError("Operation requires registered auxiliary authority.")
         if auxiliary_job is not None and (
             execution.kind != auxiliary_job.kind

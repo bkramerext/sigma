@@ -198,7 +198,8 @@ async def qa_lifecycle(
                             usage.output_tokens,
                         )
                         if (
-                            rows != (
+                            rows
+                            != (
                                 browser.owner,
                                 project_id,
                                 locator,
@@ -219,11 +220,14 @@ async def qa_lifecycle(
                         ):
                             raise ProjectError("Registered Q/A settlement unavailable.")
 
-        yield ResearchRoleRoute(
-            route.binding,
-            route.authority,
-            budget.limits,
-            vertex_capability=registration._capability(route),
-        ), verify_settled
+        yield (
+            ResearchRoleRoute(
+                route.binding,
+                route.authority,
+                budget.limits,
+                vertex_capability=registration._capability(route),
+            ),
+            verify_settled,
+        )
     finally:
         finish_auxiliary(job)

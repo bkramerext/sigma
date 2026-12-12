@@ -69,9 +69,7 @@ class RegisteredQAHTTP(unittest.IsolatedAsyncioTestCase):
             payload = json.loads(input_text)
             self.assertEqual(binding.project, project_id)
             records, pending = research_qa._load_archive(path)
-            self.assertFalse(
-                any(row["request_id"] == binding.operation_id for row in records)
-            )
+            self.assertFalse(any(row["request_id"] == binding.operation_id for row in records))
             marker = next(row for row in pending if row["request_id"] == binding.operation_id)
             self.assertEqual(marker["registered_attempt_id"], binding.attempt_id)
             self.assertEqual(marker["registered_connection_id"], binding.connection_id)
@@ -91,9 +89,7 @@ class RegisteredQAHTTP(unittest.IsolatedAsyncioTestCase):
                     "WHERE p.attempt_id=?",
                     (binding.attempt_id,),
                 ).fetchone()
-                self.assertEqual(
-                    tuple(row), ("intent", binding.funding, wire, "research_qa", 1)
-                )
+                self.assertEqual(tuple(row), ("intent", binding.funding, wire, "research_qa", 1))
             sends.append((binding.attempt_id, binding.family, binding.funding, wire))
             return {
                 "answer": "The saved project describes a question.",
@@ -184,9 +180,13 @@ class RegisteredQAHTTP(unittest.IsolatedAsyncioTestCase):
             patch.object(api, "_PROVIDER_RELEASE_READY", True),
             patch.object(research_qa, "auth_context", side_effect=AssertionError("Legacy auth")),
             patch.object(research_qa, "configuration", side_effect=AssertionError("Legacy config")),
-            patch.object(api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy guard")),
+            patch.object(
+                api, "require_cloud_inference_binding", side_effect=AssertionError("Legacy guard")
+            ),
             patch.object(research_auxiliary_ingress, "dispatch_openai", side_effect=openai_adapter),
-            patch.object(research_auxiliary_ingress, "dispatch_vertex_raw", side_effect=vertex_adapter),
+            patch.object(
+                research_auxiliary_ingress, "dispatch_vertex_raw", side_effect=vertex_adapter
+            ),
         ):
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
@@ -287,7 +287,9 @@ class RegisteredQAHTTP(unittest.IsolatedAsyncioTestCase):
                     after,
                     [
                         (*send, state, 0, 1, budget.token_limit, "terminal")
-                        for send, state in zip(sends, ("settled", "settled", "unknown"), strict=True)
+                        for send, state in zip(
+                            sends, ("settled", "settled", "unknown"), strict=True
+                        )
                     ],
                 )
                 replay = await client.post(endpoint, json=third)
