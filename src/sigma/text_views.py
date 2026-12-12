@@ -33,11 +33,13 @@ from sigma.projects import (
 Format = Literal["plain", "markdown"]
 
 
-def _matches_conversion_preferences(version: dict[str, Any]) -> bool:
+def _matches_conversion_preferences(
+    version: dict[str, Any], preferences: dict[str, str] | None = None
+) -> bool:
     """AI-derived content is current only for the selected Model/Thinking."""
     from sigma import global_research_settings
 
-    selected = global_research_settings.load_config()
+    selected = preferences or global_research_settings.load_config()
     provenance = version.get("provenance")
     return (
         isinstance(provenance, dict)
@@ -180,8 +182,20 @@ def _load(path: Path, project: Project) -> dict[str, Any]:
                 if version["kind"] == "ai_derived":
                     if (
                         not isinstance(attribution, dict)
-                        or set(attribution) != {"provider", "model", "reasoning_effort"}
-                        or attribution["provider"] != "openai"
+                        or attribution.get("provider") not in {"openai", "vertex"}
+                        or not {"provider", "model", "reasoning_effort"} <= set(attribution)
+                        or (
+                            set(attribution) != {"provider", "model", "reasoning_effort"}
+                            and (
+                                set(attribution) != {
+                                    "provider", "model", "reasoning_effort", "funding",
+                                    "attempt_id", "claim_id", "wire_sha256", "receipt_state", "usage",
+                                }
+                                or attribution.get("receipt_state") != "terminal"
+                                or not isinstance(attribution.get("usage"), dict)
+                                or not re.fullmatch(r"[0-9a-f]{64}", str(attribution.get("wire_sha256")))
+                            )
+                        )
                         or not isinstance(attribution["model"], str)
                         or not attribution["model"]
                         or not isinstance(attribution["reasoning_effort"], str)
@@ -276,7 +290,10 @@ def sync_source_changes(
         _save(path, before, raw)
 
 
-def inspect_text(value: str | Path, scope: str, strategy_id: str | None = None) -> dict[str, Any]:
+def inspect_text(
+    value: str | Path, scope: str, strategy_id: str | None = None,
+    *, conversion_preferences: dict[str, str] | None = None,
+) -> dict[str, Any]:
     view = inspect_project(value)
     key = (
         "project"
@@ -314,7 +331,7 @@ def inspect_text(value: str | Path, scope: str, strategy_id: str | None = None) 
                     if item["kind"] == "ai_derived"
                     and item["source_digest"] == source_digest
                     and item["source_format"] == source_format
-                    and _matches_conversion_preferences(item)
+                    and _matches_conversion_preferences(item, conversion_preferences)
                 ),
                 None,
             )
@@ -389,13 +406,14 @@ def store_conversion(
     expected_digest: str,
     expected_format: Format,
     body: str,
-    provenance: dict[str, str | None],
+    provenance: dict[str, Any],
     warnings: list[str],
+    *, conversion_preferences: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     view = inspect_project(value)
     path = Path(view.path)
     with _lock(path):
-        current = inspect_text(path, scope, strategy_id)
+        current = inspect_text(path, scope, strategy_id, conversion_preferences=conversion_preferences)
         if (
             current["source_digest"] != expected_digest
             or current["source_format"] != expected_format
@@ -433,4 +451,4 @@ def store_conversion(
             }
         )
         _save(path, latest_project, raw)
-    return inspect_text(path, scope, strategy_id)
+    return inspect_text(path, scope, strategy_id, conversion_preferences=conversion_preferences)
