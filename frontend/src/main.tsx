@@ -9364,7 +9364,14 @@ function Home({ initialPath, onOpen, getCachedView, onNavigateActivity, cacheSco
     window.addEventListener('resize', updateScale);
     background.src = '/sigma-home-background-copper.png';
     if (background.complete) updateScale();
+    let disposed = false;
+    let removeBeam: (() => void) | undefined;
+    void import('./home-beam.js').then(({ mountHomeBeam }) => {
+      if (!disposed && shell.current) removeBeam = mountHomeBeam(shell.current, background);
+    }).catch(error => console.warn('Home artwork animation unavailable', error));
     return () => {
+      disposed = true;
+      removeBeam?.();
       background.removeEventListener('load', updateScale);
       window.removeEventListener('resize', updateScale);
     };
