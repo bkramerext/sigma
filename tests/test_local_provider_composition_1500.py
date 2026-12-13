@@ -16,7 +16,7 @@ from uuid import uuid4
 import httpx
 from fastapi import Depends, FastAPI, Request
 
-from sigma import api, cloud_auth, cloud_workspaces, login_sessions
+from sigma import api, cloud_auth, cloud_workspaces, local_model_selection, login_sessions
 from sigma.provider_registration import ProviderRegistration
 from sigma.server import _BuildAccessFormatter
 from sigma.setup_configuration import local_gemini_prerequisites
@@ -148,6 +148,60 @@ class LocalProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                 denied = await client.get("/api/cloud-research/connection")
                 self.assertEqual(denied.status_code, 403)
                 self.assertEqual(auth.await_count, 1)
+
+    async def test_legacy_master_persists_and_blocks_new_admission(self):
+        origin = "http://127.0.0.1:5173"
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(local_model_selection, "_path", return_value=self.root / "selection.json"),
+            patch.object(
+                api, "connection", new=AsyncMock(return_value={"status": "connected"})
+            ) as verify,
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=api.app),
+                base_url=origin,
+                headers={"Origin": origin},
+            ) as client:
+                endpoint = "/api/ai/local-selection"
+                initial = (await client.get(endpoint)).json()
+                self.assertTrue(initial["enabled"])
+                disabled = await client.post(
+                    endpoint, json={"enabled": False, "expected_revision": initial["revision"]}
+                )
+                self.assertEqual(disabled.status_code, 200, disabled.text)
+                saved = disabled.json()
+                self.assertFalse(saved["enabled"])
+                self.assertEqual((await client.get(endpoint)).json(), saved)
+                verify.assert_not_awaited()
+                for route in (
+                    "/api/chat/turn",
+                    "/api/chat/supervisor",
+                    "/api/projects/research-sessions/start",
+                    "/api/projects/papers",
+                    "/api/projects/research-qa",
+                    "/api/projects/proposals/agentic",
+                    "/api/projects/text/convert",
+                    "/api/explorelean/analyze",
+                ):
+                    blocked = await client.post(route, json={})
+                    self.assertEqual(blocked.status_code, 409, blocked.text)
+                stale = await client.post(
+                    endpoint, json={"enabled": False, "expected_revision": initial["revision"]}
+                )
+                self.assertEqual(stale.status_code, 409)
+                verify.return_value = {"status": "disconnected"}
+                failed = await client.post(
+                    endpoint, json={"enabled": True, "expected_revision": saved["revision"]}
+                )
+                self.assertEqual(failed.status_code, 409)
+                self.assertFalse((await client.get(endpoint)).json()["enabled"])
+                verify.return_value = {"status": "connected"}
+                enabled = await client.post(
+                    endpoint, json={"enabled": True, "expected_revision": saved["revision"]}
+                )
+                self.assertEqual(enabled.status_code, 200, enabled.text)
+                self.assertTrue(enabled.json()["enabled"])
 
     async def test_default_local_connector_capability_without_credentials(self):
         with patch.dict(os.environ, {}, clear=True):

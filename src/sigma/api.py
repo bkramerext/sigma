@@ -46,6 +46,7 @@ from sigma import (
     lean_explorer_dossiers,
     lean_explorer_local,
     lean_explorer_map,
+    local_model_selection,
     memory_guard,
     paper_scores,
     papers,
@@ -315,6 +316,12 @@ async def _require_unchanged_registered_selection(
     current = await _registered_research_selection(registration, browser, project_id, path)
     if current != selected:
         raise ProjectError("AI connection or model changed before admission.")
+
+
+def _legacy_model_admission(request: Request) -> None:
+    if not getattr(request.app.state, "provider_registration_enabled", False):
+        if not local_model_selection.permits_admission():
+            raise HTTPException(409, "Model selection is disabled. Enable it before starting AI work.")
 
 
 def _require_provider_execution_context(request: Request) -> None:
@@ -1245,7 +1252,7 @@ def research_qa_list(path: str):
     }
 
 
-@app.post("/api/projects/research-qa")
+@app.post("/api/projects/research-qa", dependencies=[Depends(_legacy_model_admission)])
 async def research_qa_answer(body: ResearchQARequest, request: Request):
     registered = _provider_execution_context(request)
     kwargs: dict[str, Any] = {}
@@ -1616,7 +1623,7 @@ def paper_rewind_options(
     )
 
 
-@app.post("/api/projects/papers/{paper_id}/rewind")
+@app.post("/api/projects/papers/{paper_id}/rewind", dependencies=[Depends(_legacy_model_admission)])
 async def paper_rewind_view(paper_id: str, body: PaperRewindRequest, request: Request):
     from sigma import paper_rewind
 
@@ -1836,7 +1843,7 @@ def _registered_paper_auxiliary(
     return PaperAuxiliaryAdmission(select, lifecycle)
 
 
-@app.post("/api/projects/papers/{paper_id}/score")
+@app.post("/api/projects/papers/{paper_id}/score", dependencies=[Depends(_legacy_model_admission)])
 async def paper_score_view(paper_id: str, body: PaperScoreRequest, request: Request):
     registered = _provider_execution_context(request)
     if registered is None:
@@ -1866,7 +1873,7 @@ async def paper_score_view(paper_id: str, body: PaperScoreRequest, request: Requ
         raise
 
 
-@app.post("/api/projects/papers/{paper_id}/eli5")
+@app.post("/api/projects/papers/{paper_id}/eli5", dependencies=[Depends(_legacy_model_admission)])
 async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Request):
     from sigma.paper_eli5 import explain
 
@@ -1903,7 +1910,7 @@ async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Reque
     return {"markdown": markdown}
 
 
-@app.post("/api/projects/papers/{paper_id}/markdown-preview")
+@app.post("/api/projects/papers/{paper_id}/markdown-preview", dependencies=[Depends(_legacy_model_admission)])
 async def paper_markdown_preview_view(paper_id: str, body: PaperScoreRequest, request: Request):
     """AI formatting is a non-destructive view of the immutable saved paper."""
     from sigma.paper_preview_markdown import format_paper_preview
@@ -1994,7 +2001,7 @@ def paper_delete_view(paper_id: str, path: str):
     return {"deleted": paper_id}
 
 
-@app.post("/api/projects/papers")
+@app.post("/api/projects/papers", dependencies=[Depends(_legacy_model_admission)])
 async def paper_generate_view(body: PaperGenerateRequest, request: Request):
     from sigma import paper_inference
 
@@ -2724,7 +2731,7 @@ async def _recover_registered_research_view(request: Request, path: str) -> None
 )
 async def research_sessions_view(path: str):
     principal = cloud_auth.current_principal()
-    if not (principal and principal.role == "guest"):
+    if not (principal and principal.role == "guest") and local_model_selection.permits_admission():
         await research_sessions.ensure_queued_workers(path)
     from sigma.research_state import build_current_understanding
 
@@ -2745,7 +2752,7 @@ async def research_sessions_view(path: str):
 )
 async def research_session_view(session_id: str, path: str):
     principal = cloud_auth.current_principal()
-    if not (principal and principal.role == "guest"):
+    if not (principal and principal.role == "guest") and local_model_selection.permits_admission():
         await research_sessions.ensure_queued_workers(path)
     return research_sessions.get_session(path, session_id)
 
@@ -2945,7 +2952,7 @@ def mock_research_start_view(
     return result
 
 
-@app.post("/api/projects/research-sessions/start")
+@app.post("/api/projects/research-sessions/start", dependencies=[Depends(_legacy_model_admission)])
 async def research_start_view(body: ResearchStartRequest, request: Request):
     """Independent Session admission; per-session state already has durable IDs."""
     admission_started = perf_counter()
@@ -3057,6 +3064,8 @@ async def research_session_settings_view(session_id: str, body: SessionSettingsR
 
 @app.post("/api/projects/research-sessions/{session_id}/control")
 async def research_control_view(session_id: str, body: ResearchControlRequest, request: Request):
+    if body.action == "resume":
+        _legacy_model_admission(request)
     control_started = perf_counter()
     await run_in_threadpool(
         project_collaboration.require_execution_operator,
@@ -3793,7 +3802,7 @@ async def _registered_proposal_preview(
         await asyncio.gather(task, connection, return_exceptions=True)
 
 
-@app.post("/api/projects/strategy-suggestions")
+@app.post("/api/projects/strategy-suggestions", dependencies=[Depends(_legacy_model_admission)])
 async def strategy_suggestion_view(body: ProposalRequest, request: Request):
     registered = _provider_execution_context(request)
     if registered is not None:
@@ -3809,7 +3818,7 @@ async def strategy_suggestion_view(body: ProposalRequest, request: Request):
     )
 
 
-@app.post("/api/projects/strategy-inference")
+@app.post("/api/projects/strategy-inference", dependencies=[Depends(_legacy_model_admission)])
 async def strategy_inference_view(body: ProposalRequest, request: Request):
     if not body.expected_binding or not body.expected_mode or not body.expected_project_id:
         raise ProjectError(
@@ -4004,7 +4013,7 @@ async def proposal_config(
     return await configuration(path)
 
 
-@app.post("/api/projects/proposals")
+@app.post("/api/projects/proposals", dependencies=[Depends(_legacy_model_admission)])
 async def proposal_view(body: ProposalRequest, request: Request):
     registered = _provider_execution_context(request)
     if registered is not None:
@@ -4086,7 +4095,7 @@ async def strategy_inference_status(
     return proposals.inference_status(path, expected_project_id, str(request_id))
 
 
-@app.post("/api/projects/proposals/agentic")
+@app.post("/api/projects/proposals/agentic", dependencies=[Depends(_legacy_model_admission)])
 async def agentic_proposal_view(body: ProposalRequest, request: Request):
     from contextlib import asynccontextmanager
 
@@ -4247,7 +4256,7 @@ class TextConversionRequest(OpenRequest):
     expected_project_id: str | None = None
 
 
-@app.post("/api/projects/text/convert")
+@app.post("/api/projects/text/convert", dependencies=[Depends(_legacy_model_admission)])
 async def text_conversion_view(body: TextConversionRequest, request: Request):
     registered = _provider_execution_context(request)
     kwargs: dict[str, Any] = {}
@@ -4538,6 +4547,47 @@ def connection_view_state(state: dict[str, Any], request: Request) -> dict[str, 
         if sponsored_selected:
             state = {key: value for key, value in state.items() if key != "account_label"}
     return state
+
+
+def _require_local_selection(request: Request) -> None:
+    cfg = cloud_auth.config()
+    if (
+        not local_model_selection.applicable()
+        or getattr(request.app.state, "provider_registration_enabled", False)
+    ):
+        raise HTTPException(404, "Legacy local selection is unavailable.")
+    principal = cloud_auth.current_principal()
+    if cfg.enabled and (
+        principal is None or cloud_auth.account_role(principal) not in {"member", "admin"}
+    ):
+        raise HTTPException(403, "Authorized local account required.")
+
+
+class LocalSelectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+    expected_revision: str = Field(min_length=1, max_length=128)
+
+
+@app.get("/api/ai/local-selection", dependencies=[Depends(_require_local_selection)])
+def local_selection_view():
+    return JSONResponse(local_model_selection.current(), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/ai/local-selection", dependencies=[Depends(_require_local_selection)])
+async def local_selection_update(body: LocalSelectionRequest):
+    if body.enabled:
+        # A saved choice is not authorization. Only re-enable the existing
+        # selected transport after the actual connection check.
+        state = await connection(refresh=True)
+        if state.get("status") != "connected":
+            raise HTTPException(409, "Connect the selected AI account before enabling models.")
+    result = await run_in_threadpool(
+        local_model_selection.update, body.enabled, body.expected_revision
+    )
+    if result is None:
+        raise HTTPException(409, "Model selection changed in another window. Refresh and retry.")
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/ai/connection")
@@ -4843,7 +4893,7 @@ async def chat_configuration_view(request: Request):
 CHAT_HEARTBEAT_SECONDS = 15
 
 
-@app.post("/api/chat/turn")
+@app.post("/api/chat/turn", dependencies=[Depends(_legacy_model_admission)])
 async def chat_turn_view(body: ChatTurnRequest, request: Request):
     """Stream one of the two ephemeral chat participants' completed turns."""
     from sigma import workspace_inference_ingress
@@ -4931,7 +4981,7 @@ async def chat_turn_view(body: ChatTurnRequest, request: Request):
     )
 
 
-@app.post("/api/chat/supervisor")
+@app.post("/api/chat/supervisor", dependencies=[Depends(_legacy_model_admission)])
 async def chat_supervisor_view(body: ChatSupervisorRequest, request: Request):
     """Assess a completed pair without contributing subject-matter ideas."""
     from sigma import chat_supervisor, workspace_inference_ingress
@@ -5310,7 +5360,7 @@ def lean_explorer_dossier_markdown(identifier: str):
     )
 
 
-@app.post("/api/explorelean/analyze")
+@app.post("/api/explorelean/analyze", dependencies=[Depends(_legacy_model_admission)])
 async def lean_explorer_analyze(request: Request, body: LeanAnalysisRequest):
     if body.source_mode == "local":
         _require_local_lean_request(request)
