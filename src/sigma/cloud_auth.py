@@ -36,6 +36,7 @@ from starlette.concurrency import run_in_threadpool
 
 from sigma import login_sessions
 from sigma.config_secrets import SecretConfigurationError, secret_value
+from sigma.identity_email import normalize_email
 
 router = APIRouter(prefix="/api/cloud-auth", tags=["cloud-auth"])
 SESSION_COOKIE = "__Host-sigma_session"
@@ -51,7 +52,6 @@ FEEDBACK_RATE_SECONDS = 24 * 60 * 60
 GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
 DISCOVERY_URL = "https://accounts.google.com/.well-known/openid-configuration"
 GOOGLE_OIDC_CACHE_SECONDS = 3600
-_EMAIL = re.compile(r"^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$")
 _DOMAIN = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 _SCHEMA_LOCK = Lock()
 _SCHEMA_READY: set[tuple[str, int, int]] = set()
@@ -227,10 +227,7 @@ def local_sponsored_principal(*, require_selected: bool = True) -> Principal | N
 
 
 def _normalize_email(value: str) -> str:
-    normalized = value.strip().casefold()
-    if len(normalized) > 254 or not _EMAIL.fullmatch(normalized):
-        raise ValueError("Enter a valid email address.")
-    return normalized
+    return normalize_email(value)
 
 
 def _normalize_domain(value: str) -> str:

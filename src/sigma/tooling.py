@@ -87,9 +87,9 @@ def run_tooling(command: str) -> int:
             )
             return 2
     if command == "setup":
-        from sigma.setup_configuration import validate_setup
+        from sigma.setup_configuration import prepare_local_setup
 
-        if not validate_setup(ROOT):
+        if not prepare_local_setup(ROOT):
             return 2
         install_zstd = _zstd_setup_steps()
         if install_zstd is None:

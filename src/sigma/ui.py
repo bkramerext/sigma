@@ -9,19 +9,19 @@ import subprocess
 import sys
 import time
 import webbrowser
-from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
 from uuid import uuid4
 
 from sigma.local_config import load_local_config
+from sigma.local_gemini_config import LOCAL_ORIGIN, local_launch_defaults
 from sigma.local_personal import LocalPersonalRuntime, LocalPersonalUnavailable
 from sigma.projects import ROOT
 from sigma.ui_instance import Instance, stop_registered_instances
 from sigma.ui_orphans import listener_details, recover_orphans
 
 API_URL = "http://127.0.0.1:8000"
-URL = "http://127.0.0.1:5173"
+URL = LOCAL_ORIGIN
 
 
 def check_ports() -> None:
@@ -265,7 +265,7 @@ def run_ui(
                 child_env["SIGMA_LOCAL_HOSTED_NOTICE_PREVIEW"] = "false"
                 child_env["SIGMA_CLOUD_PERSONAL_CHATGPT_NOTICE_ENABLED"] = "false"
                 child_env.setdefault(
-                    "SIGMA_CLOUD_AUTH_HOME", str(Path.home() / ".sigma" / "local-cloud-auth")
+                    "SIGMA_CLOUD_AUTH_HOME", local_launch_defaults()["SIGMA_CLOUD_AUTH_HOME"]
                 )
                 if prod and personal_runtime is None:
                     print(
@@ -291,6 +291,10 @@ def run_ui(
                                         "REFRESH_TOKEN",
                                         "ID_TOKEN",
                                         "GOOGLE_OIDC_CLIENT_SECRET",
+                                        "GOOGLE_OIDC_CLIENT_SECRET_FILE",
+                                        "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET",
+                                        "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET_FILE",
+                                        "SIGMA_GEMINI_VAULT_KEY_FILE",
                                         "SIGMA_CLOUD_AUTH_HOME",
                                         "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL",
                                         "SIGMA_AUTH_POC_RPC_SEED",

@@ -243,9 +243,9 @@ def check_ci_rebalance_inventory() -> None:
     # Preserve the historical test-command inventory and baseline digest.
     setup_validation = (
         '    if command == "setup":\n'
-        "        from sigma.setup_configuration import validate_setup\n"
+        "        from sigma.setup_configuration import prepare_local_setup\n"
         "\n"
-        "        if not validate_setup(ROOT):\n"
+        "        if not prepare_local_setup(ROOT):\n"
         "            return 2\n"
         "        install_zstd = _zstd_setup_steps()\n"
     )
