@@ -1054,7 +1054,7 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
     const success = await signInLocally({ newAccount: true });
     if (success) { await cloudFunding?.selectConnection?.('personal'); await ai.refresh('manual'); }
   }
-  const connectorWaiting = providerUI?.connectorAvailable && (!inventory || providerUI.stale || !inventory.explicit_selection || providerUI.registrationReady !== true);
+  const connectorWaiting = providerUI?.connectorAvailable && (!inventory || !inventory.explicit_selection || providerUI.registrationReady !== true);
   const canManageLegacy = !!connectorWaiting && providerUI?.registrationReady === false && providerUI.legacy && !disabled && !googleRequired;
   const legacyKind = sponsoredPill && sponsoredSelected ? 'chatgpt_sponsored' : 'chatgpt';
   const personalAuthorized = useRef<string | null>(null);
