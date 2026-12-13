@@ -211,3 +211,5 @@ COORDINATOR ACTION — Add test-only two-window stale-disabled regression per C 
 COORDINATOR ACTION — #1521 merged ed519340. Complete stale-window regression overlay now and notify G; actual master endpoint available on main. If already published provide exact SHA. POKE | B | NOW
 
 COORDINATOR ACTION — #1522 exact 80395a59 provider UI still fails. Fix async-controlled checkbox test as G/C requested: click, await actual successful CAS response, eventual checked state and durable readback. Inspect all analogous assertions. Publish test-only successor for G. POKE | B | NOW
+
+COORDINATOR ACTION — #1522 exact e282ff99 browser progressed past checkbox; fails line491 immediately following Gemini→ChatGPT selection (Not connected already visible, Gemini setup text matched). Diagnose async transition vs real defect with G; assert authoritative selected ChatGPT and eventual absence of Gemini diagnostics using Playwright wait, not a relaxed assertion. Audit subsequent asynchronous selection tests for same race; publish one test overlay. POKE | B | NOW
