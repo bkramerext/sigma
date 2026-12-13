@@ -242,3 +242,5 @@ COORDINATOR ACTION — Monitor exact #1521 retry core Part1 (20/21 green, C subs
 COORDINATOR ACTION — NEW #1525 local setup acceptance: operator reports seven missing Gemini prerequisites after setup; see issue. Own provisioning/defaults/diagnostic correction, minimize external env, preserve verified identity and secure vault; no real cloud changes or paid calls. Coordinate with G #1524 (UI only), C independent review. POKE | R | NOW
 
 CORRECTION — actual setup ticket is #1526 (not #1525). Same assignment and scope. POKE | R | NOW
+
+COORDINATOR ACTION — Operator extends #1526: assisted TTY `./sigma setup` prompt `Set up Gemini? [Y/n]`, default yes, skip safely, guided external OAuth creation and exact callback URI, secure hidden secret entry/persistence, provision internal defaults/key, validate and report readiness. Noninteractive never prompts, configured installs no repeated prompt, no cloud mutation or paid calls. See issue comment for full acceptance. Bundle in same PR. POKE | R | NOW
