@@ -168,6 +168,7 @@ export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }:
  * read-only shell never fabricates a connection or offers transactional writes. */
 export type LocalSelection = { enabled: boolean; revision: string };
 export const localSelectionRefresh = 'sigma-local-selection-refresh';
+const providerChoices = (allowGemini: boolean) => [{value: 'none', label: 'None'}, ...explicitProviderKinds.filter(value => allowGemini || value !== 'gemini').map(value => ({value, label: providerLabels[value]}))];
 export function parseLocalSelection(value: unknown): LocalSelection {
   if (!value || typeof value !== 'object' || !('enabled' in value) || typeof value.enabled !== 'boolean'
       || !('revision' in value) || typeof value.revision !== 'string' || !value.revision) throw new Error('Invalid model selection status');
@@ -184,6 +185,9 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
   const dialog = useRef<HTMLDialogElement>(null);
   const [kind, setKind] = useState<ProviderKind>(legacyKind ?? 'chatgpt');
   const [enabled, setEnabled] = useState(initialSelection?.enabled ?? false);
+  const [statusCheck, setStatusCheck] = useState<'idle' | 'checking' | 'unavailable'>('idle');
+  const [readAttempt, setReadAttempt] = useState(0);
+  const [conflicted, setConflicted] = useState(false);
   const [saved, setSaved] = useState<LocalSelection | null>(null);
   const savedRef = useRef<LocalSelection | null>(null);
   const [busy, setBusy] = useState(false);
@@ -206,10 +210,18 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
       .then(async response => {
         if (!response.ok) throw new Error('Model selection status unavailable');
         const next = parseLocalSelection(await response.json());
-        if (!controller.signal.aborted) { savedRef.current = next; setSaved(next); setEnabled(next.enabled); onSelectionChange(next); }
-      }).catch(() => { if (!controller.signal.aborted) { onSelectionChange(null); setError('Model selection status could not be read. Close and reopen to retry.'); } });
+        if (!controller.signal.aborted) { savedRef.current = next; setSaved(next); setKind(legacyKind ?? 'chatgpt'); setEnabled(next.enabled); setStatusCheck('idle'); setError(''); onSelectionChange(next); }
+      }).catch(() => { if (!controller.signal.aborted) { onSelectionChange(null); setStatusCheck('unavailable'); setError('Model selection status could not be read. Check status to retry.'); } });
     return () => controller.abort();
-  }, [localMaster, signedOut, registrationReady]);
+  }, [localMaster, signedOut, registrationReady, readAttempt]);
+  async function checkStatus() {
+    if (statusCheck === 'checking' || active.current) return;
+    setStatusCheck('checking'); setError('');
+    window.dispatchEvent(new Event('sigma-cloud-auth-refresh'));
+    if (localMaster && !conflicted) { setReadAttempt(n => n + 1); return; }
+    try { await refresh(); }
+    finally { if (mounted.current) setStatusCheck('unavailable'); }
+  }
   async function setAdmission(value: boolean) {
     if (!mounted.current) return false;
     if (!localMaster) return false;
@@ -229,7 +241,7 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
     } catch {
       if (mounted.current) onSelectionChange(null);
       window.dispatchEvent(new Event(localSelectionRefresh));
-      savedRef.current = null; setSaved(null);
+      savedRef.current = null; setSaved(null); setConflicted(true);
       setError('Model selection could not be confirmed. Close and reopen to check saved settings.');
       return false;
     }
@@ -239,7 +251,11 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
     else if (!active.current) onClose();
   }
   async function choose(next: ProviderKind, nextEnabled: boolean) {
-    if (!writable || active.current || !mounted.current || (next === 'gemini' && !allowGemini)) return;
+    if (active.current || !mounted.current || conflicted || (next === 'gemini' && !allowGemini)) return;
+    if (!writable) {
+      // Configuration intent only; no authorization or payer write without a fresh server revision.
+      setKind(next); setEnabled(nextEnabled); return;
+    }
     setPendingSponsor(false);
     active.current = true; setBusy(true); setError('');
     try {
@@ -289,14 +305,12 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
       <DialogDismissButton label="Close model provider" disabled={busy && !authorization.current} onClick={close}/>
     </header>
     <div className="settings-body model-provider-fields">
-      <div><label className="model-provider-inline project-preference-checkbox"><input type="checkbox" checked={enabled} disabled={!writable || !localMaster || busy}
-        onChange={event => void choose(kind, event.target.checked)}/>Enable model selection</label>
-        <p className="settings-hint model-provider-caption">When disabled, just browse projects.</p></div>
       <div className="model-provider-inline"><span>Provider</span><SigmaSelect ariaLabel="Provider" className="sigma-select-compact"
-        value={kind} options={explicitProviderKinds.filter(value => allowGemini || value !== 'gemini').map(value => ({ value, label: providerLabels[value] }))}
-        disabled={!writable || !enabled || busy} onChange={value => void choose(value as ProviderKind, true)}/></div>
-      {signedOut && <p className="settings-hint">Sign in to SIGMA to select a provider.</p>}
-      {registrationReady && !signedOut && <p className="settings-hint" role="status">Provider status could not be confirmed. <button className="text-view-link" type="button" onClick={() => { void refresh(); onClose(); }}>Check status</button></p>}
+        value={enabled ? kind : 'none'} options={providerChoices(allowGemini)}
+        disabled={busy || conflicted || statusCheck === 'checking'} onChange={value => void choose(value === 'none' ? kind : value as ProviderKind, value !== 'none')}/></div>
+      {!enabled && <p className="settings-hint model-provider-caption">Browse projects without a model provider.</p>}
+      {signedOut && <p className="settings-hint">Sign in to SIGMA to select a provider. <a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
+      {!writable && !conflicted && <p className="settings-hint" role="status">{statusCheck === 'checking' ? 'Checking provider status…' : statusCheck === 'unavailable' ? signedOut ? 'A verified SIGMA session is still required. Sign in with Google.' : 'Provider status is still unavailable. Retry or check your SIGMA configuration.' : signedOut ? 'Provider configuration requires a verified SIGMA session.' : 'Provider status could not be confirmed.'} <button className="text-view-link" type="button" disabled={statusCheck === 'checking'} onClick={() => void checkStatus()}>Check status</button></p>}
       {!registrationReady && !signedOut && enabled && kind === 'chatgpt' && <>
         <div className="model-provider-inline"><span>ChatGPT account</span><span className="settings-hint">{legacyStatus}</span>
           <button className="text-view-link" type="button" disabled={!legacyConnect || !writable || busy} onClick={() => void connect()}>{personalReady ? 'Change account' : 'Connect'}</button></div>
@@ -308,7 +322,8 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
         <div className="model-provider-inline"><span>Google account</span><span className="settings-hint">Not connected</span><button type="button" className="text-view-link" disabled>Connect</button></div>
         <p className="settings-hint">Gemini {setupMissing.length ? 'requires administrator setup. Run' : 'is not currently available. Run'} <code>./sigma setup</code> for details.</p>
       </>}
-      {enabled && saved?.enabled === false && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
+      {enabled && (!saved || saved.enabled === false) && !signedOut && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
+      {!writable && !conflicted && enabled && <p className="settings-hint">This choice is not saved until provider status is confirmed.</p>}
       {error && <p className="settings-hint" role="alert">{error}</p>}
     </div>
   </dialog>;
@@ -327,7 +342,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
   const mounted = useRef(true);
   const automaticAttempt = useRef('');
   const initial = inventory.connections.find(c => c.connection_id === inventory.requested_connection_id);
-  const [enabled, setEnabled] = useState(signedIn && inventory.model_selection_enabled !== false && inventory.mode !== 'browse');
+  const [enabled, setEnabled] = useState(signedIn && inventory.model_selection_enabled !== false && inventory.mode !== 'browse' && !!initial);
   const [kind, setKind] = useState<ProviderKind>(initial?.provider ?? 'chatgpt');
   const [discovery, setDiscovery] = useState<ProjectDiscovery | null>(null);
   const [personal, setPersonal] = useState<{ pending_id: string; account_label: string } | null>(null);
@@ -544,13 +559,11 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       <div className="model-provider-title"><h2 id={heading}>Model provider</h2></div><DialogDismissButton label="Close model provider" onClick={() => void dismiss()}/>
     </div>
     <div className="settings-body model-provider-fields">
-      <div><label className="model-provider-inline project-preference-checkbox"><input type="checkbox" checked={enabled} disabled={!signedIn || locked}
-        onChange={event => void resetDraft(kind, event.target.checked)}/>Enable model selection</label>
-        <p className="settings-hint model-provider-caption">When disabled, just browse projects.</p></div>
       <div className="model-provider-inline"><span>Provider</span><SigmaSelect ariaLabel="Provider" className="sigma-select-compact"
-        value={kind} options={explicitProviderKinds.filter(value => allowGemini || value !== 'gemini').map(value => ({ value, label: providerLabels[value] }))}
-        disabled={!signedIn || !enabled || locked} onChange={value => void resetDraft(value as ProviderKind, enabled)}/></div>
-      {!signedIn && <p className="settings-hint">Sign in to SIGMA to select a provider.</p>}
+        value={enabled ? kind : 'none'} options={providerChoices(allowGemini)}
+        disabled={signedIn && locked} onChange={value => { const next = value === 'none' ? kind : value as ProviderKind; if (signedIn) void resetDraft(next, value !== 'none'); else { setKind(next); setEnabled(value !== 'none'); } }}/></div>
+      {!enabled && <p className="settings-hint model-provider-caption">Browse projects without a model provider.</p>}
+      {!signedIn && <p className="settings-hint">Sign in to SIGMA to select a provider. <a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
       {signedIn && enabled && kind === 'chatgpt_sponsored' && <p className="settings-hint">SIGMA-sponsored inference. {sponsorAllowance ?? 'Allowance unavailable'}.{existing?.availability !== 'available' && ' Not currently available.'}</p>}
       {signedIn && enabled && kind === 'chatgpt' && <>
         <div className="model-provider-inline"><span>ChatGPT account</span>
@@ -594,12 +607,12 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
 }
 
 type Pill = { className?: string; content: ReactNode; tooltip?: string; accessibleLabel: string; triggerRef?: (element: HTMLElement | null) => void };
-export function ProviderSelector({ inventory, transport, runMutation, onLegacyAction, refresh, stale, uncertain, pill, className, disabled = false, sponsorAllowance, allowGemini = true }: {
+export function ProviderSelector({ inventory, transport, runMutation, onLegacyAction, refresh, stale, uncertain, pill, className, disabled = false, sponsorAllowance, allowGemini = true, openRequested = false, onRequestedClose }: {
   inventory: Inventory; transport: ProviderUiTransport; runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>;
   onLegacyAction: (kind: 'chatgpt' | 'chatgpt_sponsored', action: 'connect' | 'disconnect') => Promise<void>;
-  refresh: () => Promise<void>; stale: boolean; uncertain: boolean; pill: Pill; className: string; disabled?: boolean; sponsorAllowance?: string; allowGemini?: boolean;
+  refresh: () => Promise<void>; stale: boolean; uncertain: boolean; pill: Pill; className: string; disabled?: boolean; sponsorAllowance?: string; allowGemini?: boolean; openRequested?: boolean; onRequestedClose?: () => void;
 }) {
-  const [providerDialog, setProviderDialog] = useState(false);
+  const [providerDialog, setProviderDialog] = useState(openRequested);
   const [gemini, setGemini] = useState(false);
   const [disconnect, setDisconnect] = useState<Connection | null>(null);
   const anchor = useRef<HTMLElement | null>(null);
@@ -675,7 +688,7 @@ export function ProviderSelector({ inventory, transport, runMutation, onLegacyAc
       {pill.content}
     </summary></details>
     {providerDialog && <ModelProviderDialog allowGemini={allowGemini} inventory={inventory} transport={transport} runMutation={runMutation} stale={stale}
-      sponsorAllowance={sponsorAllowance} onClose={() => { setProviderDialog(false); requestAnimationFrame(() => anchor.current?.focus()); }}/>}
+      sponsorAllowance={sponsorAllowance} onClose={() => { setProviderDialog(false); onRequestedClose?.(); requestAnimationFrame(() => anchor.current?.focus()); }}/>}
     {stale && <button type="button" className="text-view-link" onClick={() => void refresh()}>Check provider status</button>}
   </>;
   return <>
