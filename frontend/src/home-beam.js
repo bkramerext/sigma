@@ -1,5 +1,5 @@
 import sloganContours from './home-slogan-edges.json';
-// SIGMA Beam 31. Draw in the original artwork's 1536 x 1024 coordinate system.
+// SIGMA Beam 41. Draw in the original artwork's 1536 x 1024 coordinate system.
 // Immutable bevel samples from the six paths below, spaced at most 1.6 px apart.
 import segments from './home-beam-edges.json';
 export function mountHomeBeam(shell, backdrop) {
@@ -35,6 +35,23 @@ export function mountHomeBeam(shell, backdrop) {
     // Remap just the painted light centers, leaving the source PNG and axes intact.
     const dotScale = .70;
     function positionZeros(img) {
+        // Move the baked-in emblem and wordmark together. Feather only the surrounding field.
+        const logo = document.createElement('canvas');
+        logo.width = 470;
+        logo.height = 400;
+        logo.style.cssText = 'position:absolute;left:550px;top:0;width:470px;height:400px;mix-blend-mode:normal';
+        const ink = logo.getContext('2d');
+        ink.drawImage(img, 530, 0, 470, 400, 0, 0, 470, 400);
+        ink.globalCompositeOperation = 'destination-in';
+        for (const gradient of [ink.createLinearGradient(0, 0, 470, 0), ink.createLinearGradient(0, 0, 0, 400)]) {
+            gradient.addColorStop(0, 'transparent');
+            gradient.addColorStop(.125, 'white');
+            gradient.addColorStop(.875, 'white');
+            gradient.addColorStop(1, 'transparent');
+            ink.fillStyle = gradient;
+            ink.fillRect(0, 0, 470, 400);
+        }
+        chart.append(logo);
         const patch = document.createElement('canvas');
         patch.width = 84;
         patch.height = 320;
@@ -123,7 +140,6 @@ export function mountHomeBeam(shell, backdrop) {
     function resize() {
         scale = Math.max(innerWidth / 1536, innerHeight / 1024);
         offset = (innerWidth - 1536 * scale) * (compact.matches ? .35 : .5);
-        layer.style.opacity = compact.matches ? '.15' : '1';
         shadesLayer.style.transform = 'translateX(' + offset + 'px) scale(' + scale + ')';
         chart.style.transform = shadesLayer.style.transform;
         dpr = Math.min(devicePixelRatio, 2);
@@ -142,7 +158,7 @@ export function mountHomeBeam(shell, backdrop) {
         'M189 273L197 269L207 212L231 259L254 212L264 269L271 273H249L254 269L249 229L227 273L208 229L202 269L209 273Z',
         'M278 273L286 268L311 212L336 269L344 273H319L325 269L318 253H295L290 269L296 273ZM297 250H317L307 225Z'
     ];
-    const edges = segments.map(([x, y, u, v, id]) => ({ x, y, u, v, id }));
+    const edges = segments.map(([x, y, u, v, id]) => ({ x: x + 20, y, u, v, id }));
     // Intersect the projected cone with the individual bevel segments.
     const mask = new Path2D();
     mask.rect(-5000, -5000, 12000, 12000);
@@ -182,38 +198,31 @@ export function mountHomeBeam(shell, backdrop) {
             points.forEach(([x, y], j) => {
                 const [X, Y] = points[(j + 1) % points.length], u = X - x, v = Y - y;
                 if (u * u + v * v > .0001)
-                    sloganEdges.push({ x, y, u, v, id: 6 + index, heat: .25 });
+                    sloganEdges.push({ x: x - 37, y, u, v, id: 6 + index, heat: .25 });
             });
     });
-    // When the tip misses, find the lettering crossed by the illuminated shaft.
-    // Prefer the crossing closest to the tip. Keep pressure travel tied to that distance.
-    function shaftContact(target) {
-        const [x, y] = source, dx = target[0] - x, dy = target[1] - y, L = Math.hypot(dx, dy);
-        if (!L || !p['Beam width'] || Math.max(y, target[1]) < 415 || Math.min(y, target[1]) > 540)
-            return null;
-        const c = dx / L, s = dy / L;
-        let best = -Infinity, distance = 0;
-        for (const a of sloganEdges) {
-            const X = a.x + .5 * a.u - x, Y = a.y + .5 * a.v - y;
-            const along = X * c + Y * s;
-            if (along <= 0 || along >= L)
+    // Test the cursor against the printed strokes, including holes and contour boundaries.
+    const sloganLetters = sloganContours.map((paths, i) => {
+        const segments = sloganEdges.filter(e => e.id === 6 + i);
+        const xs = segments.map(e => e.x), ys = segments.map(e => e.y);
+        return { segments, left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
+    });
+    function sloganAt(X, Y) {
+        for (const { segments, left, right, top, bottom } of sloganLetters) {
+            if (X < left || X > right || Y < top || Y > bottom)
                 continue;
-            const side = Math.abs(Y * c - X * s);
-            const radius = p['Beam width'] * (5 + .161 * p.Spread * .26 * Math.min(along, 980));
-            if (side >= radius * .8)
-                continue;
-            const score = along - 3 * side;
-            if (score > best) {
-                best = score;
-                distance = along;
+            let inside = false;
+            for (const { x, y, u, v } of segments) {
+                const dx = X - x, dy = Y - y, dot = dx * u + dy * v;
+                if (Math.abs(dx * v - dy * u) < 1e-8 && dot >= 0 && dot <= u * u + v * v)
+                    return segments;
+                if ((y > Y) != (y + v > Y) && X < x + dy * u / v)
+                    inside = !inside;
             }
+            if (inside)
+                return segments;
         }
-        if (!distance)
-            return null;
-        const hit = contact([x + c * distance, y + s * distance]);
-        if (hit)
-            hit.fraction = distance / L;
-        return hit;
+        return null;
     }
     let focus = 0;
     function contact([X, Y]) {
@@ -230,9 +239,10 @@ export function mountHomeBeam(shell, backdrop) {
         const small = Y > 382;
         if (small && compact.matches)
             return null;
-        for (const { x, y, u, v, id, heat } of small ? sloganEdges : edges) {
-            if (small && Math.abs(x - X) > 165)
-                continue;
+        const candidates = small ? sloganAt(X, Y) : edges;
+        if (!candidates)
+            return null;
+        for (const { x, y, u, v, id, heat } of candidates) {
             if (!small && (y > Y) != (y + v > Y) && X < x + (Y - y) * u / v)
                 inside = !inside;
             const t = Math.min(1, Math.max(0, ((X - x) * u + (Y - y) * v) / (u * u + v * v)));
@@ -282,7 +292,7 @@ export function mountHomeBeam(shell, backdrop) {
         [312, 214, .85, 1.13], [299, 251, .44, 0], [339, 272, .58, .15]
     ].map(([x, y, size, angle], i) => {
         const shade = document.createElement('div'), r = 4 + size * 6;
-        shade.style.cssText = 'position:absolute;opacity:0;left:' + (588 + x - r) + 'px;top:' + (60 + y - r) + 'px;width:' + 2 * r + 'px;height:' + 2 * r + 'px;background:radial-gradient(#4a1302,transparent 72%)';
+        shade.style.cssText = 'position:absolute;opacity:0;left:' + (608 + x - r) + 'px;top:' + (60 + y - r) + 'px;width:' + 2 * r + 'px;height:' + 2 * r + 'px;background:radial-gradient(#4a1302,transparent 72%)';
         shadesLayer.append(shade);
         return { x, y, size, angle, shade, index: 37 + i };
     });
@@ -298,7 +308,7 @@ export function mountHomeBeam(shell, backdrop) {
                 continue;
             const strength = q * q * gain * size * glintVariation(t, index);
             ctx.save();
-            ctx.translate(588 + x, 60 + y);
+            ctx.translate(608 + x, 60 + y);
             ctx.rotate(angle);
             glow(0, 0, 10 + 11 * size, .84 * strength);
             ctx.scale(1, .135);
@@ -315,7 +325,7 @@ export function mountHomeBeam(shell, backdrop) {
             return;
         for (const faces of glyphs) {
             ctx.save();
-            ctx.translate(588, 60);
+            ctx.translate(608, 60);
             ctx.clip(faces, 'evenodd');
             // Soft reflections drift independently over the existing copper facets.
             for (const [x, y, r, f, phase] of [[158, 29, 65, .87, 1], [173, 94, 47, 1.1, 2], [119, 174, 61, .94, 4], [223, 173, 62, 1.18, 5], [41, 238, 39, 1.21, 2], [90, 237, 38, 1, 1], [148, 246, 48, .88, 4], [232, 244, 44, 1.08, 3], [312, 248, 40, .98, 0]]) {
@@ -337,36 +347,56 @@ export function mountHomeBeam(shell, backdrop) {
         }
     }
     function twinkleAt(i, clock) {
+        if (i < lights.length - extraZeros.length)
+            clock *= 1.25;
         const t = clock * (.82 + .27 * noise(i + 35)) + i * 73.31;
         return .20 + .45 * noise(t * .33) + .15 * noise(t * .53 + 51);
     }
     function luminosity(value) { return .91 + .18 * value; }
+    // Fast rise and slower decay. Each star has its own timing and occasional double flashes.
+    function starEnergy(i, clock, pulse) {
+        const seed = 173 * i + 41;
+        const t = clock * (1.04 + .58 * noise(seed)) + seed;
+        const slot = Math.floor(t), u = t - slot;
+        const a = noise(slot + 5821), b = noise(slot + 7397);
+        const age = u - (.04 + .31 * b);
+        const flash = x => x <= 0 ? 0 : (1 - Math.exp(-x * 32)) * Math.exp(-x * (6 + 4 * b));
+        const burst = (.23 + .99 * a) * (flash(age) + (b > .54 ? .63 * flash(age - .14 - .09 * a) : 0));
+        const flutter = (noise(t * 5.7) - .5) * .43 + (noise(t * 11.3 + 62) - .5) * .19;
+        const fade = Math.min(1, (1 - u) * 7);
+        return Math.min(1, Math.max(.025, .36 + 1.32 * (pulse - .5) + flutter + burst * fade));
+    }
     function emitter(clock) {
+        const starClock = clock * .2;
         let power = 0;
         for (const [i, n] of nodes.entries()) {
             const base = lights[i][2], pulse = twinkleAt(i, clock);
             const intensity = base * luminosity(pulse);
             if (n === source)
                 power = intensity;
-            // Expand the visible range without changing the source power used by the beam.
-            const shimmer = .5 + .5 * Math.tanh(7 * (pulse - .5));
-            shades[i].style.opacity = (isZero(i) ? .28 : .62) * (1 - shimmer);
+            // Keep rapid changes local to the light so the beam retains its own rhythm.
+            const visiblePulse = twinkleAt(i, starClock);
+            const shimmer = starEnergy(i, starClock, visiblePulse), peak = shimmer * shimmer;
+            shades[i].style.opacity = (isZero(i) ? .44 : .79) * (1 - shimmer);
             const size = isZero(i) ? dotScale : 1;
-            glow(...n, (16 + 16 * base) * size, intensity * shimmer * .95);
             ctx.save();
             ctx.translate(...n);
-            ctx.scale(size, .105 * size);
-            glow(0, 0, 23, .84 * base * shimmer ** 2);
+            ctx.scale(size, size);
+            glow(0, 0, (16 + 16 * base) * (.91 + .16 * shimmer), base * luminosity(visiblePulse) * (.08 + .82 * shimmer));
+            glow(0, 0, 4 + 6 * shimmer, (.44 + .56 * base) * peak);
+            ctx.scale(1, .105);
+            glow(0, 0, 17 + 11 * peak, base * peak);
             ctx.scale(.105, 7);
-            glow(0, 0, 13, .56 * base * shimmer ** 2);
+            glow(0, 0, 10 + 7 * peak, .76 * base * peak);
             ctx.restore();
         }
         return power;
     }
     let lastGlyph = -1, burst = 0;
-    // Seed a stationary field in artwork coordinates. Each cell holds three layers of drifting dust.
+    // Seed a vertically repeating field in artwork coordinates. Each cell holds three layers of drifting dust.
     const dust = new Map();
     function cell(i, j) {
+        j = ((j % 48) + 48) % 48;
         const key = i + 256 * j;
         if (dust.has(key))
             return dust.get(key);
@@ -376,7 +406,7 @@ export function mountHomeBeam(shell, backdrop) {
         for (let n = 0; n < 430; n++) {
             const x = (i + rand()) * 48, y = (j + rand()) * 48, d = n % 3;
             const clump = .78 + .23 * Math.sin(.071 * x + .09 * y) + .21 * Math.cos(.19 * x - .04 * y);
-            points.push([x, y, d, rand() * 6.28, rand() ** 3 * clump, rand()]);
+            points.push([x, y - j * 48, d, rand() * 6.28, rand() ** 3 * clump, rand()]);
         }
         dust.set(key, points);
         return points;
@@ -459,132 +489,186 @@ export function mountHomeBeam(shell, backdrop) {
     // Near the axis, pressure displaces grains radially with depth.
     // Ambient motion in artwork coordinates continues independently of pressure.
     function driftX(clock, phase, size, d) {
-        return (8 + 2 * d) * Math.sin(phase + clock * (.39 + .52 * size)) + 3 * Math.sin(phase * 5 + clock * .74);
+        return (4 + d) * Math.sin(phase + clock * (.39 + .52 * size)) + 3 * Math.sin(phase * 5 + clock * .74);
     }
     function driftY(clock, phase, size, d) {
-        return (7 + 2 * d) * Math.cos(phase * 3 + clock * (.45 + .39 * (1 - size))) + 3 * Math.sin(phase + clock * .58);
+        return (5 + 2 * d) * Math.cos(phase * 3 + clock * (.45 + .39 * (1 - size))) + 3 * Math.sin(phase + clock * .58);
     }
     // Fixed, jagged apertures. Project each slit through the illuminated volume.
-    const apertures=nodes.map((_,index)=>{
-     let seed=(index+91)*1031;
-     const pick=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
-     const angle=pick()*Math.PI,cs=Math.cos(angle),sn=Math.sin(angle);
-     const length=.48+.42*pick(),bend=(pick()-.5)*.55;
-     const knots=Array.from({length:11},(_,j)=>{
-      const x=(j-5)*length/5;
-      return [x,bend*x*x+(pick()-.5)*.16,.055+.12*pick()]
-     });
-     const profile=Array.from({length:201},(_,i)=>{
-      const u=i/100-1;
-      let value=.12*Math.exp(-5*u*u);
-      for(const [x,y,width] of knots){
-       value+=Math.exp(-((u-x*.84-y)**2)/(width*width))*(.24+.76*Math.exp(-15*x*x))
-      }
-      return value+1.55*Math.exp(-90*u*u)
-     });
-     return {knots,cs,sn,profile,length}
+    const apertures = nodes.map((_, index) => {
+        let seed = (index + 91) * 1031;
+        const pick = () => ((seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 4294967296);
+        const angle = pick() * Math.PI, cs = Math.cos(angle), sn = Math.sin(angle);
+        const length = .48 + .42 * pick(), bend = (pick() - .5) * .55;
+        const knots = Array.from({ length: 11 }, (_, j) => {
+            const x = (j - 5) * length / 5;
+            return [x, bend * x * x + (pick() - .5) * .16, .055 + .12 * pick()];
+        });
+        const profile = Array.from({ length: 201 }, (_, i) => {
+            const u = i / 100 - 1;
+            let value = .12 * Math.exp(-5 * u * u);
+            for (const [x, y, width] of knots) {
+                value += Math.exp(-((u - x * .84 - y) ** 2) / (width * width)) * (.24 + .76 * Math.exp(-15 * x * x));
+            }
+            return value + 1.55 * Math.exp(-90 * u * u);
+        });
+        return { knots, cs, sn, profile, length };
     });
     let slit;
-    function faceLight(x,y){
-     const a=x*slit.cs+y*slit.sn,b=y*slit.cs-x*slit.sn;
-     const u=Math.min(9.999,Math.max(0,5+a*5/slit.length)),i=Math.floor(u);
-     const m=slit.knots[i],n=slit.knots[i+1];
-     const off=b-m[1]-(n[1]-m[1])*(u-i);
-     return .17+2.1*Math.exp(-off*off/(.04+m[2])/.34-3*a*a)
+    function faceLight(x, y) {
+        const a = x * slit.cs + y * slit.sn, b = y * slit.cs - x * slit.sn;
+        const u = Math.min(9.999, Math.max(0, 5 + a * 5 / slit.length)), i = Math.floor(u);
+        const m = slit.knots[i], n = slit.knots[i + 1];
+        const off = b - m[1] - (n[1] - m[1]) * (u - i);
+        return .17 + 2.1 * Math.exp(-off * off / (.04 + m[2]) / .34 - 3 * a * a);
     }
-    function apertureGlow(k){
-     const {cs,sn,knots}=slit;
-     for(const [x,y,w] of knots)glow(9*(x*cs-y*sn),9*(x*sn+y*cs),2+14*w,k*.41)
+    function apertureGlow(k) {
+        const { cs, sn, knots } = slit;
+        for (const [x, y, w] of knots)
+            glow(9 * (x * cs - y * sn), 9 * (x * sn + y * cs), 2 + 14 * w, k * .41);
     }
-    function axial(x,y,dx,dy,L,w,k,clock){
-     const radius=w*(9+144*p.Spread)*(1-.8*focus),aspect=155/Math.hypot(155,L);
-     const a=Math.atan2(dy,dx),c=Math.cos(a),s=Math.sin(a);
-     ctx.save();ctx.translate(588,60);ctx.clip(mask,'evenodd');ctx.translate(x-588,y-60);
-     for(let i=0;i<28;i++){
-      const z=(i+.5)/28,t=z/(1.72-.72*z),r=4*w+t*radius;
-      ctx.save();ctx.translate(t*dx,t*dy);ctx.rotate(a);ctx.scale(r*aspect,r);
-      const g=ctx.createRadialGradient(0,0,0,0,0,1);
-      g.addColorStop(0,'#ffdf9e');g.addColorStop(.24,'#ff982faa');g.addColorStop(.67,'#ff692344');g.addColorStop(1,'#ff570000');
-      ctx.fillStyle=g;ctx.globalAlpha=Math.min(1,k*.078*(.65+.42*atDistance(t*pathLength)));ctx.fillRect(-1,-1,2,2);ctx.restore()
-     }
-     const R=radius+24;
-     for(let j=Math.floor((Math.min(y,y+dy)-R)/48);j<=Math.floor((Math.max(y,y+dy)+R)/48);j++)
-     for(let i=Math.floor((Math.min(x,x+dx)-R)/48);i<=Math.floor((Math.max(x,x+dx)+R)/48);i++){
-      for(const [px,py,d,phase,light,size] of cell(i,j)){
-       const n=d*3+Math.floor(phase*.477),z=(n+.55)/9,t=z/(1.72-.72*z);
-       const X=px-x+driftX(clock,phase,size,d),Y=py-y+driftY(clock,phase,size,d),r=5*w+t*radius;
-       const q=(((X*c+Y*s-t*L)/aspect)**2+(Y*c-X*s)**2)/(r*r);
-       if(q>=1)continue;
-       const force=atDistance(t*pathLength);
-       const flicker=Math.sin(phase*3+travel*12+X*.08+Y*.13);
-       const power=faceLight((X-dx*t)/r,(Y-dy*t)/r)*k*(.75+light*4.3)*(1-q)**1.45*(.44+force)*(.94+.32*flicker);
-       if(power<.055)continue;
-       const b=(.32+size*.56)*(.78+.39*t);
-       const expansion=(.34+Math.max(0,force-.99)+.04*flicker)*(.06+.13*size);
-       const mx=X+(X-dx*t)*expansion+dx*t*force*.044;
-       const my=Y+(Y-dy*t)*expansion+dy*t*force*.044;
-       ctx.globalAlpha=Math.min(1,power);ctx.fillStyle=light>.42?'#fff2c7':'#ffac54';
-       ctx.fillRect(mx-b/2,my-b/2,b,b)
-      }
-     }
-     glow(0,0,48,k);apertureGlow(k);ctx.restore()
+    function axial(x, y, dx, dy, L, w, k, clock) {
+        const radius = w * (9 + 144 * p.Spread) * (1 - .8 * focus), aspect = 155 / Math.hypot(155, L);
+        const a = Math.atan2(dy, dx), c = Math.cos(a), s = Math.sin(a);
+        ctx.save();
+        ctx.translate(608, 60);
+        ctx.clip(mask, 'evenodd');
+        ctx.translate(x - 608, y - 60);
+        for (let i = 0; i < 28; i++) {
+            const z = (i + .5) / 28, t = z / (1.72 - .72 * z), r = 4 * w + t * radius;
+            ctx.save();
+            ctx.translate(t * dx, t * dy);
+            ctx.rotate(a);
+            ctx.scale(r * aspect, r);
+            const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+            g.addColorStop(0, '#ffdf9e');
+            g.addColorStop(.24, '#ff982faa');
+            g.addColorStop(.67, '#ff692344');
+            g.addColorStop(1, '#ff570000');
+            ctx.fillStyle = g;
+            ctx.globalAlpha = Math.min(1, k * .078 * (.65 + .42 * atDistance(t * pathLength)));
+            ctx.fillRect(-1, -1, 2, 2);
+            ctx.restore();
+        }
+        const R = radius + 24;
+        const fall = clock * 6;
+        for (let j = Math.floor((Math.min(y, y + dy) - R - fall) / 48); j <= Math.floor((Math.max(y, y + dy) + R - fall) / 48); j++)
+            for (let i = Math.floor((Math.min(x, x + dx) - R) / 48); i <= Math.floor((Math.max(x, x + dx) + R) / 48); i++) {
+                for (const [px, py, d, phase, light, size] of cell(i, j)) {
+                    const n = d * 3 + Math.floor(phase * .477), z = (n + .55) / 9, t = z / (1.72 - .72 * z);
+                    const X = px - x + driftX(clock, phase, size, d), Y = py + j * 48 + fall - y + driftY(clock * .5, phase, size, d), r = 5 * w + t * radius;
+                    const q = (((X * c + Y * s - t * L) / aspect) ** 2 + (Y * c - X * s) ** 2) / (r * r);
+                    if (q >= 1)
+                        continue;
+                    const force = atDistance(t * pathLength);
+                    const flicker = Math.sin(phase * 3 + travel * 12 + X * .08 + Y * .13);
+                    const power = faceLight((X - dx * t) / r, (Y - dy * t) / r) * k * (.75 + light * 4.3) * (1 - q) ** 1.45 * (.44 + force) * (.94 + .32 * flicker);
+                    if (power < .055)
+                        continue;
+                    const b = (.32 + size * .56) * (.78 + .39 * t);
+                    const expansion = (.34 + Math.max(0, force - .99) + .04 * flicker) * (.06 + .13 * size);
+                    const mx = X + (X - dx * t) * expansion + dx * t * force * .044;
+                    const my = Y + (Y - dy * t) * expansion + dy * t * force * .044;
+                    ctx.globalAlpha = Math.min(1, power);
+                    ctx.fillStyle = light > .42 ? '#fff2c7' : '#ffac54';
+                    ctx.fillRect(mx - b / 2, my - b / 2, b, b);
+                }
+            }
+        glow(0, 0, 48, k);
+        apertureGlow(k);
+        ctx.restore();
     }
-    function transmit(clock,k,dt){
-     const [x,y]=source,dx=aim[0]-x,dy=aim[1]-y,L=Math.hypot(dx,dy),w=p['Beam width'];
-     slit=apertures[nodes.indexOf(source)];stir(clock,L);if(!w||!k)return;
-     if(L<305){
-      const u=Math.max(0,(L-50)/255),side=L<1?0:1-(1-u*u*(3-2*u))*(1-focus);
-      axial(x,y,dx,dy,L,w,k*(1-side),clock);
-      if(!side)return;
-      k*=side
-     }
-     const c=dx/L,s=dy/L,spread=.161*p.Spread*w*(1-.74*focus),reach=Math.min(L,980),R=5*w+spread*reach;
-     ctx.save();ctx.translate(588,60);ctx.clip(mask,'evenodd');ctx.translate(x-588,y-60);ctx.rotate(Math.atan2(dy,dx));
-     // Overlap soft cross sections so the cone has no visible boundary.
-     const sections=64;
-     for(let i=0;i<sections;i++){
-      const u=(i+.5)/sections,r=4*w+spread*reach*u;
-      ctx.save();ctx.translate(L*u,0);ctx.scale(L/sections*3+r*.43,r*1.15);
-      const haze=ctx.createRadialGradient(0,0,0,0,0,1);
-      for(const [stop,col] of [[0,'#ffcc84'],[.14,'#ff923eae'],[.48,'#f962213a'],[1,'#f2571400']])haze.addColorStop(stop,col);
-      ctx.fillStyle=haze;ctx.globalAlpha=Math.min(1,k*(1.47+.78*focus*u**3)*(.65+.45*atDistance(u*pathLength))/(3+r*.43*sections/L)/(1+u*2.6));
-      ctx.fillRect(-1,-1,2,2);ctx.restore()
-     }
-     for(let j=Math.floor((Math.min(y,aim[1])-R-40)/48);j<=Math.floor((Math.max(y,aim[1])+R+40)/48);j++)
-     for(let i=Math.floor((Math.min(x,aim[0])-R-40)/48);i<=Math.floor((Math.max(x,aim[0])+R+40)/48);i++){
-      const X=i*48+24-x,Y=j*48+24-y,b=X*c+Y*s;
-      if(b< -56||b>L+R+56||Math.abs(Y*c-X*s)>R+56)continue;
-      for(const [px,py,d,phase,light,size] of cell(i,j)){
-       const ax=px-x+driftX(clock,phase,size,d),ay=py-y+driftY(clock,phase,size,d),l=c*ax+s*ay,h=c*ay-s*ax;
-       const r=5*w+Math.min(reach,l*reach/L)*spread;
-       if(l<0||l>L+R||Math.abs(h)>r)continue;
-       const falloff=(h/r)**2+(Math.max(0,l-L)/R)**2;
-       if(falloff>=1)continue;
-       const force=atDistance(Math.min(1,l/L)*pathLength);
-       const flutter=Math.sin(travel*13+phase+l*.064+h*.15);
-       const profile=slit.profile[Math.round(100+100*h/r)];
-       const power=k*(.65+light*4.1)*(1-falloff)**1.6*(.22+profile)*(.45+force)*(.94+.31*flutter)*(1.35-.48*Math.min(1,l/L));
-       if(power<.055)continue;
-       const diameter=(.33+size*.59)*(.88+d*.09)*(.82+.23*l/L);
-       const push=(.25+Math.max(0,force-.99))*(5+size*9)*Math.min(1,l/52);
-       const mx=l+push,my=h+push*(h/r*.39+.13*flutter);
-       if(power>.88){
-        const heat=Math.min(1,(power-.88)*.27);
-        ctx.globalAlpha=heat*.19;ctx.fillStyle='#ff7720';ctx.fillRect(mx-1.45,my-1.45,2.9,2.9);
-        ctx.globalAlpha=heat*.72;ctx.fillStyle='#ffba61';ctx.fillRect(mx-.54,my-.54,1.08,1.08)
-       }
-       ctx.globalAlpha=Math.min(1,power);ctx.fillStyle=light>.51?'#fff1c0':d===1?'#ffbc6e':'#ff903f';
-       ctx.fillRect(mx-diameter/2,my-diameter/2,diameter,diameter)
-      }
-     }
-     glow(0,0,28,k*.8);ctx.restore();ctx.save();ctx.translate(x,y);apertureGlow(k);ctx.restore()
+    function transmit(clock, k, dt) {
+        const [x, y] = source, dx = aim[0] - x, dy = aim[1] - y, L = Math.hypot(dx, dy), w = p['Beam width'];
+        slit = apertures[nodes.indexOf(source)];
+        stir(clock, L);
+        if (!w || !k)
+            return;
+        if (L < 305) {
+            const u = Math.max(0, (L - 50) / 255), side = L < 1 ? 0 : 1 - (1 - u * u * (3 - 2 * u)) * (1 - focus);
+            axial(x, y, dx, dy, L, w, k * (1 - side), clock);
+            if (!side)
+                return;
+            k *= side;
+        }
+        const c = dx / L, s = dy / L, spread = .161 * p.Spread * w * (1 - .74 * focus), reach = Math.min(L, 980), R = 5 * w + spread * reach;
+        ctx.save();
+        ctx.translate(608, 60);
+        ctx.clip(mask, 'evenodd');
+        ctx.translate(x - 608, y - 60);
+        ctx.rotate(Math.atan2(dy, dx));
+        // Overlap soft cross sections so the cone has no visible boundary.
+        const sections = 64;
+        for (let i = 0; i < sections; i++) {
+            const u = (i + .5) / sections, r = 4 * w + spread * reach * u;
+            ctx.save();
+            ctx.translate(L * u, 0);
+            ctx.scale(L / sections * 3 + r * .43, r * 1.15);
+            const haze = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+            for (const [stop, col] of [[0, '#ffcc84'], [.14, '#ff923eae'], [.48, '#f962213a'], [1, '#f2571400']])
+                haze.addColorStop(stop, col);
+            ctx.fillStyle = haze;
+            ctx.globalAlpha = Math.min(1, k * (1.47 + .78 * focus * u ** 3) * (.65 + .45 * atDistance(u * pathLength)) / (3 + r * .43 * sections / L) / (1 + u * 2.6));
+            ctx.fillRect(-1, -1, 2, 2);
+            ctx.restore();
+        }
+        const fall = clock * 6;
+        for (let j = Math.floor((Math.min(y, aim[1]) - R - 40 - fall) / 48); j <= Math.floor((Math.max(y, aim[1]) + R + 40 - fall) / 48); j++)
+            for (let i = Math.floor((Math.min(x, aim[0]) - R - 40) / 48); i <= Math.floor((Math.max(x, aim[0]) + R + 40) / 48); i++) {
+                const X = i * 48 + 24 - x, Y = j * 48 + fall + 24 - y, b = X * c + Y * s;
+                if (b < -56 || b > L + R + 56 || Math.abs(Y * c - X * s) > R + 56)
+                    continue;
+                for (const [px, py, d, phase, light, size] of cell(i, j)) {
+                    const ax = px - x + driftX(clock, phase, size, d), ay = py + j * 48 + fall - y + driftY(clock * .5, phase, size, d), l = c * ax + s * ay, h = c * ay - s * ax;
+                    const r = 5 * w + Math.min(reach, l * reach / L) * spread;
+                    if (l < 0 || l > L + R || Math.abs(h) > r)
+                        continue;
+                    const falloff = (h / r) ** 2 + (Math.max(0, l - L) / R) ** 2;
+                    if (falloff >= 1)
+                        continue;
+                    const force = atDistance(Math.min(1, l / L) * pathLength);
+                    const flutter = Math.sin(travel * 13 + phase + l * .064 + h * .15);
+                    const profile = slit.profile[Math.round(100 + 100 * h / r)];
+                    const power = k * (.65 + light * 4.1) * (1 - falloff) ** 1.6 * (.22 + profile) * (.45 + force) * (.94 + .31 * flutter) * (1.35 - .48 * Math.min(1, l / L));
+                    if (power < .055)
+                        continue;
+                    const diameter = (.33 + size * .59) * (.88 + d * .09) * (.82 + .23 * l / L);
+                    const push = (.25 + Math.max(0, force - .99)) * (5 + size * 9) * Math.min(1, l / 52);
+                    const mx = l + push, my = h + push * (h / r * .39 + .13 * flutter);
+                    if (power > .88) {
+                        const heat = Math.min(1, (power - .88) * .27);
+                        ctx.globalAlpha = heat * .19;
+                        ctx.fillStyle = '#ff7720';
+                        ctx.fillRect(mx - 1.45, my - 1.45, 2.9, 2.9);
+                        ctx.globalAlpha = heat * .72;
+                        ctx.fillStyle = '#ffba61';
+                        ctx.fillRect(mx - .54, my - .54, 1.08, 1.08);
+                    }
+                    ctx.globalAlpha = Math.min(1, power);
+                    ctx.fillStyle = light > .51 ? '#fff1c0' : d === 1 ? '#ffbc6e' : '#ff903f';
+                    ctx.fillRect(mx - diameter / 2, my - diameter / 2, diameter, diameter);
+                }
+            }
+        glow(0, 0, 28, k * .8);
+        ctx.restore();
+        ctx.save();
+        ctx.translate(x, y);
+        apertureGlow(k);
+        ctx.restore();
     }
     function random() { seed = (Math.imul(1664525, seed) + 1013904223) >>> 0; return seed / 4294967296; }
-    function glow(x, y, r, k) {
+    // Assign once at emission, independently of the trajectory random stream.
+    let colorSeed = 5987;
+    function greenSpark() {
+        colorSeed = (Math.imul(1664525, colorSeed) + 1013904223) >>> 0;
+        return colorSeed < .2 * 4294967296;
+    }
+    const flameStops = [[0, '#acffea'], [.07, '#30ffd6'], [.23, '#00f7b7a0'], [.54, '#00cbb031'], [1, '#00baff00']];
+    function glow(x, y, r, k, copper = false) {
         if (k <= 0)
             return;
         let g = ctx.createRadialGradient(x, y, 0, x, y, r);
-        for (let [t, c] of [[0, '#fffde4'], [.07, '#ffbd64'], [.23, '#ff6510a0'], [.54, '#ff430031'], [1, '#ff390000']])
+        for (let [t, c] of copper ? flameStops : [[0, '#fffde4'], [.07, '#ffbd64'], [.23, '#ff6510a0'], [.54, '#ff430031'], [1, '#ff390000']])
             g.addColorStop(t, c);
         ctx.globalAlpha = Math.min(1, k);
         ctx.fillStyle = g;
@@ -652,7 +736,7 @@ export function mountHomeBeam(shell, backdrop) {
                 const velocity = reach * (940 + random() * 1230), amount = Math.floor((14 + random() * 23) * density * p.Scattering + random());
                 for (let n = 0; n < amount; n++) {
                     const angle = axis + (random() - .5) * .48, speed = velocity * (.33 + .67 * random()), life = .09 + .20 * random();
-                    sparks.push({ x: x + u * (random() - .5), y: y + v * (random() - .5), gain, u: speed * Math.cos(angle), v: speed * Math.sin(angle), life, max: life, w: .35 + 1.07 * random(), jet: true });
+                    launchSpark({ green: greenSpark(), x: x + u * (random() - .5), y: y + v * (random() - .5), gain, u: speed * Math.cos(angle), v: speed * Math.sin(angle), life, max: life, w: .35 + 1.07 * random(), jet: true });
                 }
             }
         }
@@ -668,14 +752,34 @@ export function mountHomeBeam(shell, backdrop) {
             const { x, y, normal, reflection } = strike(h);
             let a = random() < .37 ? reflection + (random() - .5) * .95 : random() < .55 ? normal + (random() - .5) * 3.3 : random() * 6.283;
             let speed = reach * (220 + random() ** 1.65 * 1560), life = .09 + random() * .32;
-            sparks.push({ x, y, gain, u: speed * Math.cos(a), v: speed * Math.sin(a), life, max: life, w: .4 + random() * 1.2 });
+            launchSpark({ green: greenSpark(), x, y, gain, u: speed * Math.cos(a), v: speed * Math.sin(a), life, max: life, w: .4 + random() * 1.2 });
         }
     }
+    // Acceleration stays perpendicular to the launch direction, fixed in world space.
+    let bendSeed = 98371;
+    function launchSpark(s) {
+        bendSeed = (Math.imul(bendSeed, 1664525) + 1013904223) >>> 0;
+        const pick = bendSeed / 4294967296;
+        const bend = (pick < .5 ? -1 : 1) * (.14 + .20 * Math.abs(2 * pick - 1));
+        const k = s.jet ? 3.4 / Math.expm1(3.4 * s.max) : 1 / s.max;
+        s.ax = -s.v * bend * k;
+        s.ay = s.u * bend * k + 105;
+        sparks.push(s);
+    }
+    function advanceSpark(s, dt) {
+        // Exact integration of constant acceleration with linear drag for the burst jets.
+        const drag = s.jet ? Math.exp(-3.4 * dt) : 1;
+        const step = s.jet ? (1 - drag) / 3.4 : dt;
+        const offset = s.jet ? (dt - step) / 3.4 : dt * dt * .5;
+        s.x += s.u * step + s.ax * offset;
+        s.y += s.v * step + s.ay * offset;
+        s.u = s.u * drag + s.ax * step;
+        s.v = s.v * drag + s.ay * step;
+        s.life -= dt;
+    }
     let last = 0;
-    let deadline = Infinity;
+    let dragId = null;
     function draw(now) {
-        if (source && now >= deadline)
-            activate(null);
         let dt = Math.min(.035, (now - last) / 1000);
         last = now;
         ctx.clearRect(-offset / scale, 0, innerWidth / scale + 2, innerHeight / scale + 2);
@@ -686,11 +790,10 @@ export function mountHomeBeam(shell, backdrop) {
         const strength = p.Brightness * emitter(clock);
         if (source && aim) {
             travel += dt * p['Flow speed'];
-            const hit = contact(aim) || (!compact.matches && shaftContact(aim));
+            const hit = contact(aim);
             transmit(clock, strength, dt);
-            const travelToHit = pathLength * (hit?.fraction ?? 1);
+            const travelToHit = pathLength;
             if (hit) {
-                deadline = now + 5000;
                 impact(hit, p['Beam width'] ? strength * atDistance(travelToHit) : 0, dt, travel - travelToHit / speed);
             }
             else
@@ -699,30 +802,40 @@ export function mountHomeBeam(shell, backdrop) {
         if (!aim)
             lastGlyph = -1;
         sparks = sparks.filter(s => s.life > 0).slice(-1300);
+        const greens = [];
         for (let s of sparks) {
             let r = s.life / s.max, x = s.x, y = s.y;
-            s.x += s.u * dt;
-            s.y += s.v * dt;
-            s.v += 105 * dt;
-            s.life -= dt;
+            advanceSpark(s, Math.min(dt, s.life));
             if (s.jet) {
-                let drag = Math.exp(-dt * 3.4);
-                s.u *= drag;
-                s.v *= drag;
                 x = s.x - s.u * .009 * r;
                 y = s.y - s.v * .009 * r;
             }
-            if (s.jet && r > .35 && Math.sin(s.life * 125 + s.u * .057) > .72) {
-                const flash = r * 1.10 * s.gain;
-                glow(s.x, s.y, 9 * s.w, flash);
-                line(s.x - 5 * r, s.y, s.x + 5 * r, s.y, .9, '#fff9dc', flash);
+            if (s.green) {
+                greens.push({ s, x, y, r });
+                continue;
             }
-            line(x, y, s.x, s.y, s.w * 2.5, '#ff5100', r * .38 * s.gain);
-            line(x, y, s.x, s.y, s.w, r > .68 ? '#fff2b2' : '#ff9a38', r * s.gain);
-            if (s.w > 1.25)
-                glow(s.x, s.y, 5, .55 * r * s.gain);
+            paintSpark(s, x, y, r, false);
+        }
+        // Draw cool streaks over the warm light so overlapping colors don't add to yellow.
+        if (greens.length) {
+            ctx.save();
+            ctx.globalCompositeOperation = 'source-over';
+            for (const { s, x, y, r } of greens)
+                paintSpark(s, x, y, r, true);
+            ctx.restore();
         }
         frame = requestAnimationFrame(draw);
+    }
+    function paintSpark(s, x, y, r, green) {
+        if (s.jet && r > .35 && Math.sin(s.life * 125 + s.u * .057) > .72) {
+            const flash = r * 1.10 * s.gain;
+            glow(s.x, s.y, 9 * s.w, flash, green);
+            line(s.x - 5 * r, s.y, s.x + 5 * r, s.y, .9, green ? '#adffed' : '#fff9dc', flash);
+        }
+        line(x, y, s.x, s.y, s.w * 2.5, green ? '#00b89e' : '#ff5100', r * .38 * s.gain);
+        line(x, y, s.x, s.y, s.w, green ? (r > .68 ? '#51ffce' : '#00edb9') : (r > .68 ? '#fff2b2' : '#ff9a38'), green ? Math.sqrt(r) * s.gain : r * s.gain);
+        if (s.w > 1.25)
+            glow(s.x, s.y, 5, .55 * r * s.gain, green);
     }
     let frame = 0;
     function wake() {
@@ -731,7 +844,6 @@ export function mountHomeBeam(shell, backdrop) {
     }
     function point(e) { return [(e.clientX - offset) / scale, e.clientY / scale]; }
     function activate(n) {
-        deadline = n ? performance.now() + 5000 : Infinity;
         source = n;
         aim = null;
         travel = 0;
@@ -740,48 +852,61 @@ export function mountHomeBeam(shell, backdrop) {
         burst = 0;
         shell.style.cursor = n ? 'crosshair' : '';
     }
+    function endDrag() {
+        if (dragId === null)
+            return;
+        const id = dragId;
+        dragId = null;
+        activate(null);
+        if (shell.hasPointerCapture(id))
+            shell.releasePointerCapture(id);
+    }
     const interactive = 'button,a,input,select,textarea,summary,dialog,[role="button"],[role="menu"],[role="dialog"],[contenteditable],.home-projects,.home-art-credit';
     function canAim(event) {
         return !document.hidden && !reduced.matches &&
             shell.contains(event.target) && !event.target.closest(interactive) && !document.querySelector('dialog[open]');
     }
-    shell.addEventListener('pointermove', e => {
-        if (!canAim(e)) {
-            aim = null;
-            shell.style.cursor = '';
-            return;
-        }
-        const pt = point(e);
-        if (source && (!aim || pt[0] !== aim[0] || pt[1] !== aim[1]))
-            deadline = performance.now() + 5000;
-        aim = source ? pt : null;
-        shell.style.cursor = snap(pt) ? 'pointer' : source ? 'crosshair' : '';
-    }, { signal });
-    document.addEventListener('pointerdown', e => {
-        if (document.hidden || reduced.matches)
-            return;
-        if (source) {
-            activate(null);
-            return;
-        }
-        if (e.button !== 0 || !canAim(e))
+    shell.addEventListener('pointerdown', e => {
+        if (dragId !== null || e.button !== 0 || !e.isPrimary || !canAim(e))
             return;
         const n = snap(point(e));
-        if (n) {
-            activate(n);
-            aim = point(e);
-        }
-    }, { capture: true, signal });
-    shell.addEventListener('pointerleave', () => { aim = null; shell.style.cursor = ''; }, { signal });
-    document.addEventListener('keydown', e => {
-        if (e.key === 'Escape' && source)
-            activate(null);
+        if (!n)
+            return;
+        shell.setPointerCapture(e.pointerId);
+        dragId = e.pointerId;
+        activate(n);
+        e.preventDefault();
     }, { signal });
+    shell.addEventListener('pointermove', e => {
+        if (dragId === null) {
+            shell.style.cursor = canAim(e) && snap(point(e)) ? 'pointer' : '';
+            return;
+        }
+        if (e.pointerId !== dragId)
+            return;
+        if (!(e.buttons & 1)) {
+            endDrag();
+            return;
+        }
+        aim = point(e);
+    }, { signal });
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        shell.addEventListener(type, e => {
+            if (e.pointerId === dragId)
+                endDrag();
+        }, { signal });
+    }
+    shell.addEventListener('pointerleave', () => {
+        if (dragId === null)
+            shell.style.cursor = '';
+    }, { signal });
+    window.addEventListener('blur', endDrag, { signal });
     function visibility() {
         cancelAnimationFrame(frame);
         frame = 0;
         if (document.hidden || reduced.matches) {
-            activate(null);
+            endDrag();
+            shell.style.cursor = '';
             canvas.hidden = shadesLayer.hidden = true;
         }
         else {
@@ -794,6 +919,7 @@ export function mountHomeBeam(shell, backdrop) {
     reduced.addEventListener('change', visibility, { signal });
     visibility();
     return () => {
+        endDrag();
         controller.abort();
         cancelAnimationFrame(frame);
         shell.style.cursor = '';
