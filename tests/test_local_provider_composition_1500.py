@@ -102,6 +102,49 @@ class LocalProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.root / "auth" / "provider-registration").exists())
         budget.assert_not_awaited()
 
+    async def test_local_sponsor_status_uses_designated_transport_before_selection(self):
+        application = FastAPI()
+        application.add_api_route("/api/cloud-research/connection", api.cloud_sponsored_connection)
+        principal = cloud_auth.Principal(
+            subject="local-sponsor-test", email="admin@example.invalid", role="admin"
+        )
+
+        @application.middleware("http")
+        async def verified_request(request, call_next):
+            request.state.cloud_principal = principal
+            return await call_next(request)
+
+        # Actual endpoint, synthetic transport only; the current payer is Personal.
+        context = {"mode": "chatgpt", "status": "connected", "identity": "cloud_sponsor:test"}
+        with (
+            patch.object(cloud_workspaces, "enabled", return_value=False),
+            patch.object(cloud_auth, "local_sponsored_principal", return_value=principal) as eligible,
+            patch.object(cloud_auth, "account_role", return_value="admin"),
+            patch.object(cloud_auth, "model_access_for_subject", return_value="personal"),
+            patch.object(api, "sponsored_auth_context", new=AsyncMock(return_value=context)) as auth,
+            patch.object(
+                api, "connection", new=AsyncMock(return_value={"status": "connected"})
+            ) as check,
+            patch.dict(os.environ, {"SIGMA_CLOUD_INFERENCE_PROVIDER": "chatgpt"}),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=application),
+                base_url="http://127.0.0.1:5173",
+            ) as client:
+                result = await client.get("/api/cloud-research/connection")
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()["provider"], "chatgpt")
+                self.assertEqual(result.json()["status"], "connected")
+                eligible.assert_called_once_with(require_selected=False)
+                auth.assert_awaited_once_with(
+                    cloud_workspaces.workspace_for_subject(principal.subject).subject_hash
+                )
+                check.assert_awaited_once_with(refresh=True, context=context)
+                eligible.return_value = None
+                denied = await client.get("/api/cloud-research/connection")
+                self.assertEqual(denied.status_code, 403)
+                self.assertEqual(auth.await_count, 1)
+
     async def test_default_local_connector_capability_without_credentials(self):
         with patch.dict(os.environ, {}, clear=True):
             async with httpx.AsyncClient(

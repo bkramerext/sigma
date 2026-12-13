@@ -752,12 +752,25 @@ async def cloud_research_readiness(request: Request):
 @app.get("/api/cloud-research/connection")
 async def cloud_sponsored_connection(request: Request):
     """Check only the server-held sponsored credential's model-catalog access."""
-    if not cloud_workspaces.enabled() or not cloud_auth.sponsored_access_enabled():
+    cfg = cloud_auth.config()
+    if not (cloud_workspaces.enabled() or cfg.local) or not cloud_auth.sponsored_access_enabled():
         raise HTTPException(404, "Sponsored cloud connection is unavailable.")
     principal = getattr(request.state, "cloud_principal", None)
     if not isinstance(principal, cloud_auth.Principal):
         raise HTTPException(401, "Authentication required.")
-    sponsor_context = await sponsored_auth_context()
+    if cfg.local and not cloud_workspaces.enabled():
+        eligible = cloud_auth.local_sponsored_principal(require_selected=False)
+        if (
+            eligible is None
+            or eligible.subject != principal.subject
+            or cloud_auth.account_role(eligible) not in {"member", "admin"}
+            or eligible.subject.startswith("mock:")
+        ):
+            raise HTTPException(403, "Sponsored access is not authorized.")
+        workspace = cloud_workspaces.workspace_for_subject(eligible.subject)
+        sponsor_context = await sponsored_auth_context(workspace.subject_hash)
+    else:
+        sponsor_context = await sponsored_auth_context()
     state = await connection(refresh=True, context=sponsor_context)
     from sigma.cloud_sponsor import inference_provider
 
