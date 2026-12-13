@@ -1,5 +1,5 @@
 import sloganContours from './home-slogan-edges.json';
-// SIGMA Beam 28. Draw in the original artwork's 1536 x 1024 coordinate system.
+// SIGMA Beam 31. Draw in the original artwork's 1536 x 1024 coordinate system.
 // Immutable bevel samples from the six paths below, spaced at most 1.6 px apart.
 import segments from './home-beam-edges.json';
 export function mountHomeBeam(shell, backdrop) {
@@ -464,116 +464,120 @@ export function mountHomeBeam(shell, backdrop) {
     function driftY(clock, phase, size, d) {
         return (7 + 2 * d) * Math.cos(phase * 3 + clock * (.45 + .39 * (1 - size))) + 3 * Math.sin(phase + clock * .58);
     }
-    function axial(x, y, dx, dy, L, w, k, clock) {
-        const radius = w * (9 + 144 * p.Spread) * (1 - .8 * focus), aspect = 155 / Math.hypot(155, L);
-        const a = Math.atan2(dy, dx), c = Math.cos(a), s = Math.sin(a);
-        ctx.save();
-        ctx.translate(588, 60);
-        ctx.clip(mask, 'evenodd');
-        ctx.translate(x - 588, y - 60);
-        for (let i = 0; i < 28; i++) {
-            const z = (i + .5) / 28, t = z / (1.72 - .72 * z), r = 4 * w + t * radius;
-            ctx.save();
-            ctx.translate(t * dx, t * dy);
-            ctx.rotate(a);
-            ctx.scale(r * aspect, r);
-            const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
-            g.addColorStop(0, '#ffdf9e');
-            g.addColorStop(.24, '#ff982faa');
-            g.addColorStop(.67, '#ff692344');
-            g.addColorStop(1, '#ff570000');
-            ctx.fillStyle = g;
-            ctx.globalAlpha = Math.min(1, k * .078 * (.65 + .42 * atDistance(t * pathLength)));
-            ctx.fillRect(-1, -1, 2, 2);
-            ctx.restore();
-        }
-        const R = radius + 24;
-        for (let j = Math.floor((Math.min(y, y + dy) - R) / 48); j <= Math.floor((Math.max(y, y + dy) + R) / 48); j++)
-            for (let i = Math.floor((Math.min(x, x + dx) - R) / 48); i <= Math.floor((Math.max(x, x + dx) + R) / 48); i++) {
-                for (const [px, py, d, phase, light, size] of cell(i, j)) {
-                    const n = d * 3 + Math.floor(phase * .477), z = (n + .55) / 9, t = z / (1.72 - .72 * z);
-                    const X = px - x + driftX(clock, phase, size, d), Y = py - y + driftY(clock, phase, size, d), r = 5 * w + t * radius;
-                    const q = (((X * c + Y * s - t * L) / aspect) ** 2 + (Y * c - X * s) ** 2) / (r * r);
-                    if (q >= 1)
-                        continue;
-                    const force = atDistance(t * pathLength);
-                    const flicker = Math.sin(phase * 3 + travel * 12 + X * .08 + Y * .13);
-                    const power = k * (.75 + light * 4.3) * (1 - q) ** 1.45 * (.44 + force) * (.94 + .32 * flicker);
-                    if (power < .055)
-                        continue;
-                    const b = (.32 + size * .56) * (.78 + .39 * t);
-                    const expansion = (.34 + Math.max(0, force - .99) + .04 * flicker) * (.06 + .13 * size);
-                    const mx = X + (X - dx * t) * expansion + dx * t * force * .044;
-                    const my = Y + (Y - dy * t) * expansion + dy * t * force * .044;
-                    ctx.globalAlpha = Math.min(1, power);
-                    ctx.fillStyle = light > .42 ? '#fff2c7' : '#ffac54';
-                    ctx.fillRect(mx - b / 2, my - b / 2, b, b);
-                }
-            }
-        glow(0, 0, 48, k);
-        ctx.restore();
+    // Fixed, jagged apertures. Project each slit through the illuminated volume.
+    const apertures=nodes.map((_,index)=>{
+     let seed=(index+91)*1031;
+     const pick=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+     const angle=pick()*Math.PI,cs=Math.cos(angle),sn=Math.sin(angle);
+     const length=.48+.42*pick(),bend=(pick()-.5)*.55;
+     const knots=Array.from({length:11},(_,j)=>{
+      const x=(j-5)*length/5;
+      return [x,bend*x*x+(pick()-.5)*.16,.055+.12*pick()]
+     });
+     const profile=Array.from({length:201},(_,i)=>{
+      const u=i/100-1;
+      let value=.12*Math.exp(-5*u*u);
+      for(const [x,y,width] of knots){
+       value+=Math.exp(-((u-x*.84-y)**2)/(width*width))*(.24+.76*Math.exp(-15*x*x))
+      }
+      return value+1.55*Math.exp(-90*u*u)
+     });
+     return {knots,cs,sn,profile,length}
+    });
+    let slit;
+    function faceLight(x,y){
+     const a=x*slit.cs+y*slit.sn,b=y*slit.cs-x*slit.sn;
+     const u=Math.min(9.999,Math.max(0,5+a*5/slit.length)),i=Math.floor(u);
+     const m=slit.knots[i],n=slit.knots[i+1];
+     const off=b-m[1]-(n[1]-m[1])*(u-i);
+     return .17+2.1*Math.exp(-off*off/(.04+m[2])/.34-3*a*a)
     }
-    function transmit(clock, k, dt) {
-        const [x, y] = source, dx = aim[0] - x, dy = aim[1] - y, L = Math.hypot(dx, dy), w = p['Beam width'];
-        stir(clock, L);
-        if (!w || !k)
-            return;
-        if (L < 305) {
-            const u = Math.max(0, (L - 50) / 255), side = L < 1 ? 0 : 1 - (1 - u * u * (3 - 2 * u)) * (1 - focus);
-            axial(x, y, dx, dy, L, w, k * (1 - side), clock);
-            if (!side)
-                return;
-            k *= side;
-        }
-        const c = dx / L, s = dy / L, spread = .161 * p.Spread * w * (1 - .74 * focus), reach = Math.min(L, 980), R = 5 * w + spread * reach;
-        ctx.save();
-        ctx.translate(588, 60);
-        ctx.clip(mask, 'evenodd');
-        ctx.translate(x - 588, y - 60);
-        ctx.rotate(Math.atan2(dy, dx));
-        // Overlap soft cross sections so the cone has no visible boundary.
-        const sections = 64;
-        for (let i = 0; i < sections; i++) {
-            const u = (i + .5) / sections, r = 4 * w + spread * reach * u;
-            ctx.save();
-            ctx.translate(L * u, 0);
-            ctx.scale(L / sections * 3 + r * .43, r * 1.35);
-            const haze = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
-            for (const [stop, col] of [[0, '#ffcc84'], [.14, '#ff923eae'], [.48, '#f962213a'], [1, '#f2571400']])
-                haze.addColorStop(stop, col);
-            ctx.fillStyle = haze;
-            ctx.globalAlpha = Math.min(1, k * (.78 + .95 * focus * u ** 3) * (.65 + .45 * atDistance(u * pathLength)) / (3 + r * .43 * sections / L) / (1 + u * 3.1));
-            ctx.fillRect(-1, -1, 2, 2);
-            ctx.restore();
-        }
-        for (let j = Math.floor((Math.min(y, aim[1]) - R - 40) / 48); j <= Math.floor((Math.max(y, aim[1]) + R + 40) / 48); j++)
-            for (let i = Math.floor((Math.min(x, aim[0]) - R - 40) / 48); i <= Math.floor((Math.max(x, aim[0]) + R + 40) / 48); i++) {
-                const X = i * 48 + 24 - x, Y = j * 48 + 24 - y, b = X * c + Y * s;
-                if (b < -56 || b > L + R + 56 || Math.abs(Y * c - X * s) > R + 56)
-                    continue;
-                for (const [px, py, d, phase, light, size] of cell(i, j)) {
-                    const ax = px - x + driftX(clock, phase, size, d), ay = py - y + driftY(clock, phase, size, d), l = c * ax + s * ay, h = c * ay - s * ax;
-                    const r = 5 * w + Math.min(reach, l * reach / L) * spread;
-                    if (l < 0 || l > L + R || Math.abs(h) > r)
-                        continue;
-                    const falloff = (h / r) ** 2 + (Math.max(0, l - L) / R) ** 2;
-                    if (falloff >= 1)
-                        continue;
-                    const force = atDistance(Math.min(1, l / L) * pathLength);
-                    const flutter = Math.sin(travel * 13 + phase + l * .064 + h * .15);
-                    const power = k * (.65 + light * 4.1) * (1 - falloff) ** 2 * (1 + .74 * Math.exp(-falloff * 39)) * (.45 + force) * (.94 + .31 * flutter) * (1.35 - .48 * Math.min(1, l / L));
-                    if (power < .055)
-                        continue;
-                    const diameter = (.33 + size * .59) * (.88 + d * .09) * (.82 + .23 * l / L);
-                    const push = (.25 + Math.max(0, force - .99)) * (5 + size * 9) * Math.min(1, l / 52);
-                    const mx = l + push, my = h + push * (h / r * .39 + .13 * flutter);
-                    ctx.globalAlpha = Math.min(1, power);
-                    ctx.fillStyle = light > .51 ? '#fff1c0' : d === 1 ? '#ffbc6e' : '#ff903f';
-                    ctx.fillRect(mx - diameter / 2, my - diameter / 2, diameter, diameter);
-                }
-            }
-        glow(0, 0, 28, k * .8);
-        ctx.restore();
+    function apertureGlow(k){
+     const {cs,sn,knots}=slit;
+     for(const [x,y,w] of knots)glow(9*(x*cs-y*sn),9*(x*sn+y*cs),2+14*w,k*.41)
+    }
+    function axial(x,y,dx,dy,L,w,k,clock){
+     const radius=w*(9+144*p.Spread)*(1-.8*focus),aspect=155/Math.hypot(155,L);
+     const a=Math.atan2(dy,dx),c=Math.cos(a),s=Math.sin(a);
+     ctx.save();ctx.translate(588,60);ctx.clip(mask,'evenodd');ctx.translate(x-588,y-60);
+     for(let i=0;i<28;i++){
+      const z=(i+.5)/28,t=z/(1.72-.72*z),r=4*w+t*radius;
+      ctx.save();ctx.translate(t*dx,t*dy);ctx.rotate(a);ctx.scale(r*aspect,r);
+      const g=ctx.createRadialGradient(0,0,0,0,0,1);
+      g.addColorStop(0,'#ffdf9e');g.addColorStop(.24,'#ff982faa');g.addColorStop(.67,'#ff692344');g.addColorStop(1,'#ff570000');
+      ctx.fillStyle=g;ctx.globalAlpha=Math.min(1,k*.078*(.65+.42*atDistance(t*pathLength)));ctx.fillRect(-1,-1,2,2);ctx.restore()
+     }
+     const R=radius+24;
+     for(let j=Math.floor((Math.min(y,y+dy)-R)/48);j<=Math.floor((Math.max(y,y+dy)+R)/48);j++)
+     for(let i=Math.floor((Math.min(x,x+dx)-R)/48);i<=Math.floor((Math.max(x,x+dx)+R)/48);i++){
+      for(const [px,py,d,phase,light,size] of cell(i,j)){
+       const n=d*3+Math.floor(phase*.477),z=(n+.55)/9,t=z/(1.72-.72*z);
+       const X=px-x+driftX(clock,phase,size,d),Y=py-y+driftY(clock,phase,size,d),r=5*w+t*radius;
+       const q=(((X*c+Y*s-t*L)/aspect)**2+(Y*c-X*s)**2)/(r*r);
+       if(q>=1)continue;
+       const force=atDistance(t*pathLength);
+       const flicker=Math.sin(phase*3+travel*12+X*.08+Y*.13);
+       const power=faceLight((X-dx*t)/r,(Y-dy*t)/r)*k*(.75+light*4.3)*(1-q)**1.45*(.44+force)*(.94+.32*flicker);
+       if(power<.055)continue;
+       const b=(.32+size*.56)*(.78+.39*t);
+       const expansion=(.34+Math.max(0,force-.99)+.04*flicker)*(.06+.13*size);
+       const mx=X+(X-dx*t)*expansion+dx*t*force*.044;
+       const my=Y+(Y-dy*t)*expansion+dy*t*force*.044;
+       ctx.globalAlpha=Math.min(1,power);ctx.fillStyle=light>.42?'#fff2c7':'#ffac54';
+       ctx.fillRect(mx-b/2,my-b/2,b,b)
+      }
+     }
+     glow(0,0,48,k);apertureGlow(k);ctx.restore()
+    }
+    function transmit(clock,k,dt){
+     const [x,y]=source,dx=aim[0]-x,dy=aim[1]-y,L=Math.hypot(dx,dy),w=p['Beam width'];
+     slit=apertures[nodes.indexOf(source)];stir(clock,L);if(!w||!k)return;
+     if(L<305){
+      const u=Math.max(0,(L-50)/255),side=L<1?0:1-(1-u*u*(3-2*u))*(1-focus);
+      axial(x,y,dx,dy,L,w,k*(1-side),clock);
+      if(!side)return;
+      k*=side
+     }
+     const c=dx/L,s=dy/L,spread=.161*p.Spread*w*(1-.74*focus),reach=Math.min(L,980),R=5*w+spread*reach;
+     ctx.save();ctx.translate(588,60);ctx.clip(mask,'evenodd');ctx.translate(x-588,y-60);ctx.rotate(Math.atan2(dy,dx));
+     // Overlap soft cross sections so the cone has no visible boundary.
+     const sections=64;
+     for(let i=0;i<sections;i++){
+      const u=(i+.5)/sections,r=4*w+spread*reach*u;
+      ctx.save();ctx.translate(L*u,0);ctx.scale(L/sections*3+r*.43,r*1.15);
+      const haze=ctx.createRadialGradient(0,0,0,0,0,1);
+      for(const [stop,col] of [[0,'#ffcc84'],[.14,'#ff923eae'],[.48,'#f962213a'],[1,'#f2571400']])haze.addColorStop(stop,col);
+      ctx.fillStyle=haze;ctx.globalAlpha=Math.min(1,k*(1.47+.78*focus*u**3)*(.65+.45*atDistance(u*pathLength))/(3+r*.43*sections/L)/(1+u*2.6));
+      ctx.fillRect(-1,-1,2,2);ctx.restore()
+     }
+     for(let j=Math.floor((Math.min(y,aim[1])-R-40)/48);j<=Math.floor((Math.max(y,aim[1])+R+40)/48);j++)
+     for(let i=Math.floor((Math.min(x,aim[0])-R-40)/48);i<=Math.floor((Math.max(x,aim[0])+R+40)/48);i++){
+      const X=i*48+24-x,Y=j*48+24-y,b=X*c+Y*s;
+      if(b< -56||b>L+R+56||Math.abs(Y*c-X*s)>R+56)continue;
+      for(const [px,py,d,phase,light,size] of cell(i,j)){
+       const ax=px-x+driftX(clock,phase,size,d),ay=py-y+driftY(clock,phase,size,d),l=c*ax+s*ay,h=c*ay-s*ax;
+       const r=5*w+Math.min(reach,l*reach/L)*spread;
+       if(l<0||l>L+R||Math.abs(h)>r)continue;
+       const falloff=(h/r)**2+(Math.max(0,l-L)/R)**2;
+       if(falloff>=1)continue;
+       const force=atDistance(Math.min(1,l/L)*pathLength);
+       const flutter=Math.sin(travel*13+phase+l*.064+h*.15);
+       const profile=slit.profile[Math.round(100+100*h/r)];
+       const power=k*(.65+light*4.1)*(1-falloff)**1.6*(.22+profile)*(.45+force)*(.94+.31*flutter)*(1.35-.48*Math.min(1,l/L));
+       if(power<.055)continue;
+       const diameter=(.33+size*.59)*(.88+d*.09)*(.82+.23*l/L);
+       const push=(.25+Math.max(0,force-.99))*(5+size*9)*Math.min(1,l/52);
+       const mx=l+push,my=h+push*(h/r*.39+.13*flutter);
+       if(power>.88){
+        const heat=Math.min(1,(power-.88)*.27);
+        ctx.globalAlpha=heat*.19;ctx.fillStyle='#ff7720';ctx.fillRect(mx-1.45,my-1.45,2.9,2.9);
+        ctx.globalAlpha=heat*.72;ctx.fillStyle='#ffba61';ctx.fillRect(mx-.54,my-.54,1.08,1.08)
+       }
+       ctx.globalAlpha=Math.min(1,power);ctx.fillStyle=light>.51?'#fff1c0':d===1?'#ffbc6e':'#ff903f';
+       ctx.fillRect(mx-diameter/2,my-diameter/2,diameter,diameter)
+      }
+     }
+     glow(0,0,28,k*.8);ctx.restore();ctx.save();ctx.translate(x,y);apertureGlow(k);ctx.restore()
     }
     function random() { seed = (Math.imul(1664525, seed) + 1013904223) >>> 0; return seed / 4294967296; }
     function glow(x, y, r, k) {
