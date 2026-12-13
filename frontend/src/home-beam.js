@@ -1,3 +1,4 @@
+import sloganContours from './home-slogan-edges.json';
 // SIGMA Beam 28. Draw in the original artwork's 1536 x 1024 coordinate system.
 // Immutable bevel samples from the six paths below, spaced at most 1.6 px apart.
 import segments from './home-beam-edges.json';
@@ -174,33 +175,46 @@ export function mountHomeBeam(shell, backdrop) {
         }
         edge.heat = .25 + .75 * width / 15;
     }
-    // Read the exact copper contours once. Transparent gaps do not emit sparks.
+    // Closed subpaths in artwork coordinates, in the same order as the slogan SVG.
     const sloganEdges = [];
-    function traceSlogan(img) {
-        const sample = document.createElement('canvas');
-        sample.width = 1700;
-        sample.height = 160;
-        const g = sample.getContext('2d');
-        g.drawImage(img, 0, -260, 1700, 724 * 1700 / 2171);
-        const rgba = g.getImageData(0, 0, 1700, 160).data;
-        const filled = (x, y) => rgba[(y * 1700 + x) * 4 + 3] > 110;
-        for (let j = 1; j < 159; j += 2)
-            for (let i = 1; i < 1699; i += 2) {
-                if (!filled(i, j))
-                    continue;
-                const vx = Number(filled(i, j + 1)) - Number(filled(i, j - 1));
-                const vy = Number(filled(i - 1, j)) - Number(filled(i + 1, j));
-                if (!vx && !vy)
-                    continue;
-                const length = Math.hypot(vx, vy);
-                sloganEdges.push({ x: 343 + i / 2, y: 430 + j / 2, u: vx / length, v: vy / length, id: j < 100 ? 6 : 7, heat: .115 });
+    sloganContours.forEach((paths, index) => {
+        for (const points of paths)
+            points.forEach(([x, y], j) => {
+                const [X, Y] = points[(j + 1) % points.length], u = X - x, v = Y - y;
+                if (u * u + v * v > .0001)
+                    sloganEdges.push({ x, y, u, v, id: 6 + index, heat: .25 });
+            });
+    });
+    // When the tip misses, find the lettering crossed by the illuminated shaft.
+    // Prefer the crossing closest to the tip. Keep pressure travel tied to that distance.
+    function shaftContact(target) {
+        const [x, y] = source, dx = target[0] - x, dy = target[1] - y, L = Math.hypot(dx, dy);
+        if (!L || !p['Beam width'] || Math.max(y, target[1]) < 415 || Math.min(y, target[1]) > 540)
+            return null;
+        const c = dx / L, s = dy / L;
+        let best = -Infinity, distance = 0;
+        for (const a of sloganEdges) {
+            const X = a.x + .5 * a.u - x, Y = a.y + .5 * a.v - y;
+            const along = X * c + Y * s;
+            if (along <= 0 || along >= L)
+                continue;
+            const side = Math.abs(Y * c - X * s);
+            const radius = p['Beam width'] * (5 + .161 * p.Spread * .26 * Math.min(along, 980));
+            if (side >= radius * .8)
+                continue;
+            const score = along - 3 * side;
+            if (score > best) {
+                best = score;
+                distance = along;
             }
+        }
+        if (!distance)
+            return null;
+        const hit = contact([x + c * distance, y + s * distance]);
+        if (hit)
+            hit.fraction = distance / L;
+        return hit;
     }
-    const slogan = shell.querySelector('.home-slogan');
-    if (slogan?.complete && slogan.naturalWidth)
-        traceSlogan(slogan);
-    else
-        slogan?.addEventListener('load', () => traceSlogan(slogan), { once: true, signal });
     let focus = 0;
     function contact([X, Y]) {
         focus = 0;
@@ -594,8 +608,8 @@ export function mountHomeBeam(shell, backdrop) {
         if (energy <= 0)
             return;
         const fine = h.id >= 6;
-        const density = Math.sqrt(energy * peak) * (fine ? .72 : 1), gain = .79 * density / peak;
-        const reach = fine ? .39 : 1;
+        const density = Math.sqrt(energy * peak) * (fine ? .92 : 1), gain = .79 * density / peak;
+        const reach = fine ? .46 : 1;
         // Distribute the thermal bloom across the actual illuminated bevels.
         let cx = 0, cy = 0;
         for (const a of h.samples) {
@@ -668,11 +682,12 @@ export function mountHomeBeam(shell, backdrop) {
         const strength = p.Brightness * emitter(clock);
         if (source && aim) {
             travel += dt * p['Flow speed'];
-            const hit = contact(aim);
+            const hit = contact(aim) || (!compact.matches && shaftContact(aim));
             transmit(clock, strength, dt);
+            const travelToHit = pathLength * (hit?.fraction ?? 1);
             if (hit) {
                 deadline = now + 5000;
-                impact(hit, p['Beam width'] ? strength * atDistance(pathLength) : 0, dt, travel - pathLength / speed);
+                impact(hit, p['Beam width'] ? strength * atDistance(travelToHit) : 0, dt, travel - travelToHit / speed);
             }
             else
                 lastGlyph = -1;
