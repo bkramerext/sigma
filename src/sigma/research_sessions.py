@@ -7635,7 +7635,7 @@ async def ensure_queued_workers(path: str) -> None:
         cloud_research.reconcile_orphaned_jobs()
     except cloud_research.CloudResearchUnavailable as exc:
         raise ProjectError(str(exc)) from exc
-    from sigma import project_collaboration
+    from sigma import local_model_selection, project_collaboration
 
     async with _manager_lock:
         for record in _all(path):
@@ -7664,6 +7664,11 @@ async def ensure_queued_workers(path: str) -> None:
                 latest = _recover(_read(path, record["id"]))
                 if latest.get("status") != "queued" or "inference_admission_version" in latest:
                     continue
+            # Re-read under the recovery lock immediately before admission.
+            # No await between this check and scheduling; already admitted
+            # workers retain their original execution authority.
+            if not local_model_selection.permits_admission():
+                return
             event = asyncio.Event()
             _control[record["id"]] = event
             _tasks[record["id"]] = asyncio.create_task(_worker(record["id"], path))

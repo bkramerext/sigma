@@ -319,9 +319,10 @@ async def _require_unchanged_registered_selection(
 
 
 def _legacy_model_admission(request: Request) -> None:
-    if not getattr(
-        request.app.state, "provider_registration_enabled", False
-    ) and not local_model_selection.permits_admission():
+    if (
+        not getattr(request.app.state, "provider_registration_enabled", False)
+        and not local_model_selection.permits_admission()
+    ):
         raise HTTPException(409, "Model selection is disabled. Enable it before starting AI work.")
 
 
@@ -2713,8 +2714,14 @@ def set_section_layout_preference(body: SectionLayoutPreference):
 
 
 async def _recover_registered_research_view(request: Request, path: str) -> None:
-    """Authenticated history reads may reconcile a dead worker, never dispatch."""
+    """Reconcile registered history or admit eligible legacy queued recovery."""
     if not getattr(request.app.state, "provider_registration_enabled", False):
+        principal = cloud_auth.current_principal()
+        if (
+            not (principal and principal.role == "guest")
+            and local_model_selection.permits_admission()
+        ):
+            await research_sessions.ensure_queued_workers(path)
         return
     try:
         registered = _provider_execution_context(request)
@@ -2734,9 +2741,6 @@ async def _recover_registered_research_view(request: Request, path: str) -> None
     "/api/projects/research-sessions", dependencies=[Depends(_recover_registered_research_view)]
 )
 async def research_sessions_view(path: str):
-    principal = cloud_auth.current_principal()
-    if not (principal and principal.role == "guest") and local_model_selection.permits_admission():
-        await research_sessions.ensure_queued_workers(path)
     from sigma.research_state import build_current_understanding
 
     sessions = research_sessions.list_sessions(path)
@@ -2755,9 +2759,6 @@ async def research_sessions_view(path: str):
     dependencies=[Depends(_recover_registered_research_view)],
 )
 async def research_session_view(session_id: str, path: str):
-    principal = cloud_auth.current_principal()
-    if not (principal and principal.role == "guest") and local_model_selection.permits_admission():
-        await research_sessions.ensure_queued_workers(path)
     return research_sessions.get_session(path, session_id)
 
 
