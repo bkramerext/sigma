@@ -2070,9 +2070,63 @@ def adopt_window_session(request: Request):
     return adopted
 
 
+def _provider_connector_status(request: Request, cfg: Config) -> dict[str, Any]:
+    """UI availability is independent of registered execution authority."""
+    from sigma import personal_browser
+    from sigma.setup_configuration import gemini_configuration_issues
+
+    available = (
+        (not cfg.enabled or cfg.local)
+        and not _mock_enabled(cfg)
+        and not personal_browser.enabled()
+        and not _local_sponsored_test_mode(cfg)
+    )
+    if not available:
+        return {"provider_connector_available": False, "provider_registration_ready": False}
+    ready = (
+        cfg.local
+        and not cfg.error
+        and getattr(request.app.state, "provider_ui_version", None) == 2
+        and getattr(request.app.state, "provider_registration_enabled", False) is True
+        and callable(getattr(request.app.state, "registered_execution_budget_policy", None))
+        and callable(getattr(request.app.state, "registered_workspace_budget_policy", None))
+    )
+    missing: list[str] = []
+    if not ready:
+        if not cfg.enabled:
+            missing.extend(("SIGMA_CLOUD_AUTH_ENABLED", "SIGMA_CLOUD_AUTH_LOCAL"))
+        if not cfg.client_id:
+            missing.append("GOOGLE_OIDC_CLIENT_ID")
+        if not cfg.client_secret:
+            missing.append("GOOGLE_OIDC_CLIENT_SECRET")
+        if not cfg.admin_contact_email:
+            missing.append("SIGMA_CLOUD_ADMIN_CONTACT_EMAIL")
+        if not cfg.origin:
+            missing.append("SIGMA_CLOUD_PUBLIC_ORIGIN")
+        if cfg.database is None:
+            missing.append("SIGMA_CLOUD_AUTH_HOME")
+        if os.environ.get("SIGMA_LOCAL_AUTO_ADMIN", "").strip().lower() in ("1", "true", "yes"):
+            missing.append("SIGMA_LOCAL_AUTO_ADMIN")
+        missing.extend(
+            issue.variable
+            for issue in gemini_configuration_issues(
+                identity_client_id=cfg.client_id,
+                auth_root=cfg.database.parent if cfg.database is not None else None,
+                local=True,
+            )
+        )
+    return {
+        "provider_connector_available": True,
+        "provider_registration_ready": ready,
+        "provider_connector_setup_missing": list(dict.fromkeys(missing)),
+        **({"provider_ui_version": 2} if ready else {}),
+    }
+
+
 @router.get("/status")
 def status(request: Request, response: Response):
     cfg = config()
+    connector_status = _provider_connector_status(request, cfg)
     _clear_orphaned_proofs(request, response, cfg)
     # --prod previews this notice on localhost without changing any hosted
     # authentication, server origin, provider routing, or spending behavior.
@@ -2115,6 +2169,7 @@ def status(request: Request, response: Response):
         )
     except (sqlite3.Error, OSError, RuntimeError):
         return {
+            **connector_status,
             "enabled": cfg.enabled,
             "ready": False,
             "local_setup_missing": local_setup_missing,
@@ -2171,6 +2226,7 @@ def status(request: Request, response: Response):
                 account = _persist_user_state(cfg, principal)
         except (sqlite3.Error, OSError, RuntimeError):
             return {
+                **connector_status,
                 "enabled": cfg.enabled,
                 "ready": False,
                 "local_setup_missing": local_setup_missing,
@@ -2202,16 +2258,7 @@ def status(request: Request, response: Response):
         "authenticated": principal is not None,
         "user": principal.public() if principal else None,
         "provider_session_generation": provider_epoch,
-        **(
-            {"provider_ui_version": 2}
-            if cfg.local
-            and not cfg.error
-            and getattr(request.app.state, "provider_ui_version", None) == 2
-            and getattr(request.app.state, "provider_registration_enabled", False) is True
-            and callable(getattr(request.app.state, "registered_execution_budget_policy", None))
-            and callable(getattr(request.app.state, "registered_workspace_budget_policy", None))
-            else {}
-        ),
+        **connector_status,
         "account": account,
         "admin_contact_email": cfg.admin_contact_email if cfg.enabled and not cfg.error else None,
         "target": "local" if cfg.local else "hosted" if cfg.enabled else "local",

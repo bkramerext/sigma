@@ -101,6 +101,24 @@ class LocalProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.root / "auth" / "provider-registration").exists())
         budget.assert_not_awaited()
 
+    async def test_default_local_connector_capability_without_credentials(self):
+        with patch.dict(os.environ, {}, clear=True):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=api.app),
+                base_url="http://127.0.0.1:5173",
+            ) as client:
+                result = await client.get("/api/cloud-auth/status")
+                self.assertEqual(result.status_code, 200, result.text)
+                status = result.json()
+                self.assertTrue(status["provider_connector_available"])
+                self.assertFalse(status["provider_registration_ready"])
+                self.assertNotIn("provider_ui_version", status)
+                self.assertIn(
+                    "GOOGLE_GEMINI_OAUTH_CLIENT_ID", status["provider_connector_setup_missing"]
+                )
+                self.assertFalse(status["authenticated"])
+                self.assertEqual((await client.get("/api/ai/providers")).status_code, 404)
+
     async def test_actual_application_signed_out_status_does_not_grant_execution(self):
         origin = "http://127.0.0.1:5173"
         async with httpx.AsyncClient(
@@ -111,6 +129,9 @@ class LocalProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
             status = await client.get("/api/cloud-auth/status")
             self.assertEqual(status.status_code, 200, status.text)
             self.assertFalse(status.json()["authenticated"])
+            self.assertTrue(status.json()["provider_connector_available"])
+            self.assertFalse(status.json()["provider_registration_ready"])
+            self.assertNotIn("provider_ui_version", status.json())
             inventory = await client.get("/api/ai/providers")
             self.assertEqual(inventory.status_code, 401)
             turn = await client.post("/api/chat/turn", json={})

@@ -63,9 +63,10 @@ open the connector; do not authorize a live grant or dispatch until the
 operator checkpoint permits it. The supported registered execution routes
 retain their entitlement, budget and payer checks; Personal subscription,
 sponsored plan and hosted worker execution remain unavailable in this mode.
-There is no fallback to an API key. Existing installations lacking all Gemini
-administrator configuration keep the legacy experience; setup explains the
-missing administrator prerequisites. Partial configuration fails validation.
+There is no fallback to an API key. Existing installations lacking Gemini administrator configuration still open
+the new connector dialog with setup guidance; existing execution remains
+available without registered selection. Partial configuration fails setup
+validation, but a direct launch retains the dialog and existing execution.
 Rollback uses the previous known-good application revision, not a user activation
 switch; no saved credentials or project data should be deleted.
 The setup accessor reports prerequisite names, not secret values or proof
