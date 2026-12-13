@@ -22,7 +22,7 @@ def check_home_beam(page) -> None:
     shell = page.locator(".home-shell")
     layer = shell.locator(".home-atmosphere > div")
     canvas = layer.locator(":scope > canvas")
-    chart = layer.locator(":scope > div").first.locator("canvas")
+    chart = layer.locator(":scope > div").first.locator("canvas[width='84']")
     opener = page.get_by_role("button", name="About SIGMA", exact=True)
     expect(canvas).to_have_count(1)
     expect(chart).to_have_count(1)
@@ -90,7 +90,7 @@ def check_home_beam(page) -> None:
             flush=True,
         )
         expect(shell).to_have_css("cursor", "pointer")
-        page.mouse.click(x, y)
+        page.mouse.down()
         page.mouse.move(aim_x, aim_y)
         expect(shell).to_have_css("cursor", "crosshair")
         # Wait for the real animation, not a substitute renderer.
@@ -106,13 +106,14 @@ def check_home_beam(page) -> None:
             arg=[(x + aim_x) / 2, y],
         )
         page.screenshot(path=f"{SCREENSHOTS}/sigma-home-beam-active-{width}.png")
-        opener.hover()
-        expect(shell).not_to_have_css("cursor", "crosshair")
         page.keyboard.press("Escape")
+        expect(shell).to_have_css("cursor", "crosshair")
+        page.mouse.up()
+        expect(shell).not_to_have_css("cursor", "crosshair")
+        page.mouse.click(x, y)
         page.mouse.move(aim_x, aim_y)
         expect(shell).not_to_have_css("cursor", "crosshair")
 
-        page.mouse.click(x, y)
         opener.click()
         dialog = page.get_by_role("dialog", name="About SIGMA")
         expect(dialog).to_be_visible()
@@ -125,9 +126,10 @@ def check_home_beam(page) -> None:
         expect(canvas).to_have_attribute("hidden", "")
         expect(chart).to_be_visible()
         page.mouse.move(x, y)
-        page.mouse.click(x, y)
+        page.mouse.down()
         page.mouse.move(aim_x, aim_y)
         expect(shell).not_to_have_css("cursor", "crosshair")
+        page.mouse.up()
         page.screenshot(path=f"{SCREENSHOTS}/sigma-home-beam-reduced-{width}.png")
         page.emulate_media(reduced_motion="no-preference")
         expect(canvas).not_to_have_attribute("hidden", "")
@@ -140,7 +142,7 @@ def check_home_beam(page) -> None:
     page.goto(UI + "/")
     expect(canvas).to_have_count(1)
     expect(chart).to_have_count(1)
-    print("PASS Home Beam 31: activation, resize, controls, Escape, reduced motion, navigation.")
+    print("PASS Home Beam 41: drag, release, resize, controls, reduced motion, navigation.")
 
 
 with sync_playwright() as playwright:

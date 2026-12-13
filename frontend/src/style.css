@@ -366,7 +366,8 @@ dd { margin: 0; overflow-wrap: anywhere; font-family: ui-monospace, monospace; }
 .home-page .home-slogan {
   position: fixed;
   top: calc(300px * var(--home-art-scale, 1));
-  left: 50%;
+  /* Center the visible SVG strokes beneath the shifted copper wordmark. */
+  left: calc(50% - 37px * var(--home-art-scale, 1));
   right: auto;
   width: calc(850px * var(--home-art-scale, 1));
   max-width: none;
@@ -451,8 +452,10 @@ dd { margin: 0; overflow-wrap: anywhere; font-family: ui-monospace, monospace; }
 
 @media (max-width: 900px) {
   .home-page .home-slogan { display: none; }
-  .home-page .home-atmosphere {
-    background: linear-gradient(#020711d9, #020711d9), url('/sigma-home-background-copper.png') 35% top / cover no-repeat;
+  /* Dim the composite so the original artwork cannot show through the shifted logo. */
+  .home-page .home-atmosphere::after {
+    content: "";
+    background: #020711d9;
   }
   /* Keep the Projects column anchored to the left pills, not below the
      potentially much taller Google/Sponsored/Admin control stack. */
