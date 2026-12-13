@@ -287,6 +287,8 @@ def make_provider_router(
         async with for_request(request, session)(session, None) as snapshot:
             _check(session, snapshot)
             result = _inventory(store, session, snapshot)
+            if getattr(request.app.state, "provider_registration_enabled", False) is True:
+                result["provider_ui_version"] = 1
             if store.explicit_only:
                 result["personal_staging_available"] = (
                     getattr(request.app.state, "personal_staging_available", False) is True

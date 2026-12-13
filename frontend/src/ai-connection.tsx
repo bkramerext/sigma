@@ -1135,7 +1135,7 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
   return <>
   {connectorWaiting && providerUI ? <><details style={{visibility: localPillReady ? 'visible' : 'hidden'}} className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}><summary role="combobox" aria-label="Model provider" aria-haspopup="dialog" aria-expanded={signedOutProviderDialog}
     ref={pillTrigger} onClick={event => { event.preventDefault(); if (localPillReady) setSignedOutProviderDialog(true); }}><span className={`connection-dot connection-${canManageLegacy && localSelection?.enabled && connected ? 'connected' : 'disconnected'}`} aria-hidden="true"/><span>{canManageLegacy ? localPillLabel : 'No model provider'}</span></summary></details>
-    {signedOutProviderDialog && localPillReady && <ProviderSetupDialog allowGemini={!hosted} key={cloudFunding?.googleAccount ?? 'local'} signedOut={providerUI.signedOut || googleRequired} setupMissing={providerUI.connectorSetupMissing}
+    {signedOutProviderDialog && localPillReady && <ProviderSetupDialog allowGemini={!hosted} geminiTransport={providerUI.transport} key={cloudFunding?.googleAccount ?? 'local'} signedOut={providerUI.signedOut || googleRequired} setupMissing={providerUI.connectorSetupMissing}
       registrationReady={providerUI.registrationReady === true} localMaster={canManageLegacy} initialSelection={localSelection} onSelectionChange={acceptLocalSelection} legacyKind={legacyKind}
       legacyStatus={personalReady ? ai.info?.account_label || 'Connected' : 'Not connected'}
       personalReady={personalReady} sponsoredReady={sponsoredReady} legacyConnect={legacyConnect} legacyConfirm={confirmExistingConnection} handoff={ai.handoff} sponsorAllowance={providerAllowanceText}

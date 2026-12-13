@@ -399,6 +399,11 @@ class GeminiService:
             stored = self._read()
             pending = stored.get("pending")
             if pending and pending["expires_at"] > time.time():
+                if hmac.compare_digest(pending["browser"], browser):
+                    return {
+                        "pending_id": pending["id"],
+                        "account_label": pending["account"]["email"],
+                    }
                 raise _fail(
                     "confirmation_pending", "Confirm or cancel the pending Gemini account first."
                 )
@@ -550,41 +555,51 @@ class GeminiService:
             self._write(stored)
             if error or not code:
                 raise _fail("consent_denied", "Gemini authorization was cancelled or denied.")
-            payload = await self._json(
-                "POST",
-                _TOKEN,
-                data={
-                    "grant_type": "authorization_code",
-                    "client_id": self._config.client_id,
-                    "client_secret": self._config.client_secret,
-                    "redirect_uri": self._config.redirect_uri,
-                    "code": _secret(code),
-                    "code_verifier": flow["verifier"],
-                },
-            )
-            assert payload is not None
-            credentials = self._credentials(payload)
-            claims = await self._verify_id(_secret(payload.get("id_token")), flow["nonce"])
-            subject = claims["sub"]
-            email = await self._userinfo(credentials["access_token"], subject)
-            if email.casefold() != claims["email"].casefold():
-                raise _fail("identity_invalid", "Google account identity could not be verified.")
-            self._check_live()
-            pending_id = secrets.token_urlsafe(32)
-            stored["pending"] = {
-                "id": pending_id,
-                "browser": browser,
-                "expires_at": int(time.time()) + _PENDING_SECONDS,
-                "account": {
-                    "subject": subject,
-                    "email": email,
-                    "generation": secrets.token_urlsafe(32),
-                    **credentials,
-                },
-            }
-            stored["attempt"]["status"] = "project_selection"
-            self._write(stored)
-            return {"pending_id": pending_id, "account_label": email}
+            try:
+                return await self._complete_authorization(stored, flow, browser, code)
+            except GeminiConnectionError as exc:
+                stored["attempt"]["error_code"] = exc.code
+                self._write(stored)
+                raise
+
+    async def _complete_authorization(
+        self, stored: dict[str, Any], flow: dict[str, Any], browser: str, code: str
+    ) -> dict[str, str]:
+        payload = await self._json(
+            "POST",
+            _TOKEN,
+            data={
+                "grant_type": "authorization_code",
+                "client_id": self._config.client_id,
+                "client_secret": self._config.client_secret,
+                "redirect_uri": self._config.redirect_uri,
+                "code": _secret(code),
+                "code_verifier": flow["verifier"],
+            },
+        )
+        assert payload is not None
+        credentials = self._credentials(payload)
+        claims = await self._verify_id(_secret(payload.get("id_token")), flow["nonce"])
+        subject = claims["sub"]
+        email = await self._userinfo(credentials["access_token"], subject)
+        if email.casefold() != claims["email"].casefold():
+            raise _fail("identity_invalid", "Google account identity could not be verified.")
+        self._check_live()
+        pending_id = secrets.token_urlsafe(32)
+        stored["pending"] = {
+            "id": pending_id,
+            "browser": browser,
+            "expires_at": int(time.time()) + _PENDING_SECONDS,
+            "account": {
+                "subject": subject,
+                "email": email,
+                "generation": secrets.token_urlsafe(32),
+                **credentials,
+            },
+        }
+        stored["attempt"]["status"] = "project_selection"
+        self._write(stored)
+        return {"pending_id": pending_id, "account_label": email}
 
     def status(self, browser_binding: str, attempt_id: str) -> dict[str, str]:
         browser = self._browser(browser_binding)
@@ -611,7 +626,10 @@ class GeminiService:
                         "pending_id": pending["id"],
                         "account_label": pending["account"]["email"],
                     }
-                return {"status": record["status"]}
+                result = {"status": record["status"]}
+                if record["status"] == "failed" and record.get("error_code"):
+                    result["error_code"] = record["error_code"]
+                return result
             return {"status": "expired"}
 
     async def cancel_attempt(self, browser_binding: str, attempt_id: str) -> dict[str, bool]:

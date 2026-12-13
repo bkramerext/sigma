@@ -5919,6 +5919,11 @@ def forget_recent_view(body: ForgetRecentRequest, path: str | None = None):
 
 def _compose_local_provider_registration(application: FastAPI) -> None:
     """Ordinary local bootstrap; configuration is not execution authority."""
+    # The registered engine does not yet admit the existing subscription
+    # transports. Keep ordinary ChatGPT execution on its established path.
+    # An explicit local diagnostic opt-in is not production provider parity.
+    if os.environ.get("SIGMA_LOCAL_REGISTERED_EXECUTION", "") != "1":
+        return
     cfg = cloud_auth.config()
     if (
         not cfg.local

@@ -128,6 +128,7 @@ function createOperationJournal(epoch: string) {
 function createProviderTransport(journal: ReturnType<typeof createOperationJournal>): ProviderUiTransport {
 return {
   inventory,
+  reconcile: journal.reconcile,
   async select(connectionId, revision, signal, enabled = true) {
     await journal.execute('providers', 'providers/select', {
       connection_id: connectionId, expected_revision: revision, ...(enabled ? {} : { model_selection_enabled: false }),

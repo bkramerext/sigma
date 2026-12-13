@@ -95,6 +95,9 @@ async def _service(request: Request) -> AsyncIterator[gemini.GeminiService]:
 async def start(request: Request, response: Response):
     async with _service(request) as service:
         result = await service.begin(_browser(request))
+    if "pending_id" in result:
+        response.headers["Cache-Control"] = "no-store"
+        return result
     cfg = cloud_auth.config()
     state = result["state"]
     window = cloud_auth._window_id(request) or "default"

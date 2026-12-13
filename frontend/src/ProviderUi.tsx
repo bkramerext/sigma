@@ -7,10 +7,12 @@ import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable } from './provider-ui-transport';
 import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model } from './provider-ui-contract';
 import './provider-ui.css';
+import GeminiConnectionSetup, { type GeminiConnectionSummary } from './GeminiConnectionSetup';
 
 /** Injection boundary for mock/replay. No OAuth credentials enter this interface. */
 export type ProviderUiTransport = {
   inventory: (signal: AbortSignal) => Promise<Inventory>;
+  reconcile?: (signal: AbortSignal) => Promise<boolean>;
   select: (connectionId: string | null, revision: string, signal: AbortSignal, enabled?: boolean) => Promise<Inventory>;
   beginPersonal?: (signal: AbortSignal) => Promise<{ attempt_id: string; authorization_url: string }>;
   waitPersonal?: (attemptId: string, signal: AbortSignal, onPending: (id: string) => void) => Promise<{ pending_id: string; account_label: string }>;
@@ -181,8 +183,8 @@ function ProviderErrorToast({ message, dismiss }: { message: string; dismiss: ()
     <button className="request-toast-dismiss" type="button" aria-label="Dismiss request error" onClick={dismiss}>×</button>
   </div>;
 }
-export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady, legacyKind, legacyStatus, personalReady, sponsoredReady, legacyConnect, legacyConfirm, localMaster, initialSelection, onSelectionChange, handoff, sponsorAllowance, refresh, onClose, allowGemini = true }: {
-  signedOut: boolean; setupMissing: string[]; registrationReady: boolean;
+export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady, legacyKind, legacyStatus, personalReady, sponsoredReady, legacyConnect, legacyConfirm, localMaster, initialSelection, onSelectionChange, handoff, sponsorAllowance, refresh, onClose, allowGemini = true, geminiTransport }: {
+  signedOut: boolean; setupMissing: string[]; registrationReady: boolean; geminiTransport?: ProviderUiTransport;
   legacyKind?: 'chatgpt' | 'chatgpt_sponsored'; legacyStatus: string; personalReady: boolean; sponsoredReady: boolean;
   legacyConnect?: (signal: AbortSignal, reportError: (message: string) => void) => Promise<boolean>; legacyConfirm: (kind: 'chatgpt' | 'chatgpt_sponsored') => Promise<boolean>; allowGemini?: boolean; localMaster: boolean; initialSelection: LocalSelection | null; onSelectionChange: (next: LocalSelection | null) => void; handoff?: string;
   sponsorAllowance?: string; refresh: () => Promise<void>; onClose: () => void;
@@ -201,6 +203,33 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
   const active = useRef(false);
   const mounted = useRef(true);
   const [pendingSponsor, setPendingSponsor] = useState(false);
+  const [geminiSetupOpen, setGeminiSetupOpen] = useState(false);
+  const [geminiConnections, setGeminiConnections] = useState<GeminiConnectionSummary[]>([]);
+  const [geminiStatus, setGeminiStatus] = useState<'idle' | 'checking' | 'ready' | 'unavailable'>('idle');
+  const [geminiReadRevision, setGeminiReadRevision] = useState(0);
+  const geminiSetupAvailable = !!geminiTransport && allowGemini && !signedOut && !registrationReady && setupMissing.length === 0;
+  useEffect(() => {
+    if (kind !== 'gemini' || !enabled || !geminiSetupAvailable) return;
+    const controller = new AbortController();
+    setGeminiStatus('checking');
+    void fetch('/api/ai/gemini/connections', {
+      credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+      headers: {'X-Sigma-Error-Handled': 'true'},
+    }).then(async response => {
+      if (!response.ok) throw new Error('Gemini status unavailable');
+      const result: unknown = await response.json();
+      if (!result || typeof result !== 'object' || !('connections' in result) || !Array.isArray(result.connections)) throw new Error('Gemini status unavailable');
+      const rows = result.connections.filter((row): row is GeminiConnectionSummary =>
+        !!row && typeof row === 'object' && row.provider === 'gemini' &&
+        typeof row.connection_id === 'string' && typeof row.account_label === 'string' &&
+        typeof row.project_id === 'string' && ['confirmed', 'reauthorize'].includes(row.status));
+      if (rows.length !== result.connections.length) throw new Error('Gemini status unavailable');
+      if (!controller.signal.aborted) { setGeminiConnections(rows); setGeminiStatus('ready'); }
+    }).catch(() => {
+      if (!controller.signal.aborted) { setGeminiConnections([]); setGeminiStatus('unavailable'); }
+    });
+    return () => controller.abort();
+  }, [kind, enabled, geminiSetupAvailable, geminiReadRevision]);
   const authorization = useRef<AbortController | null>(null);
   const writable = !signedOut && !registrationReady && localMaster && !!saved;
   useEffect(() => {
@@ -268,6 +297,11 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
       setKind(next); setEnabled(nextEnabled); return;
     }
     setPendingSponsor(false);
+    // Gemini setup is separate from choosing an execution payer. Merely
+    // viewing or connecting Gemini must not disable a working ChatGPT route.
+    if (nextEnabled && next === 'gemini') {
+      setKind(next); setEnabled(true); setError(''); return;
+    }
     active.current = true; setBusy(true); setError('');
     try {
       if (!nextEnabled) {
@@ -324,7 +358,7 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
         value={enabled ? kind : 'none'} options={providerChoices(allowGemini)}
         disabled={busy || conflicted || statusCheck === 'checking'} onChange={value => void choose(value === 'none' ? kind : value as ProviderKind, value !== 'none')}/>
         {!registrationReady && !signedOut && enabled && kind === 'chatgpt' && <button className="text-view-link" type="button" disabled={!legacyConnect || !writable || busy} onClick={() => void connect()}>{personalReady ? 'Change account' : 'Connect'}</button>}
-        {!registrationReady && !signedOut && enabled && allowGemini && kind === 'gemini' && <button type="button" className="text-view-link" disabled>Connect</button>}
+        {!registrationReady && !signedOut && enabled && allowGemini && kind === 'gemini' && <button type="button" className="text-view-link" disabled={!geminiSetupAvailable || busy || geminiStatus === 'checking'} onClick={() => setGeminiSetupOpen(true)}>{geminiConnections.some(row => row.status === 'confirmed') ? 'Change account' : 'Connect'}</button>}
       </div>
       {!enabled && <p className="settings-hint model-provider-caption">Browse projects without a model provider.</p>}
       {signedOut && <p className="settings-hint">Sign in to SIGMA to select a provider. <a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
@@ -336,11 +370,16 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
       </>}
       {!registrationReady && !signedOut && enabled && kind === 'chatgpt_sponsored' && <p className="settings-hint">SIGMA-sponsored inference. {sponsorAllowance ?? 'Allowance unavailable'}.{!sponsoredReady ? ' Not currently verified.' : ''}</p>}
       {!registrationReady && !signedOut && enabled && allowGemini && kind === 'gemini' && <>
-        <p className="settings-hint">Not connected</p>
-        <p className="settings-hint">Gemini {setupMissing.length ? 'requires administrator setup. Run' : 'is not currently available. Run'} <code>./sigma setup</code> for details.</p>
+        {geminiStatus === 'checking' ? <p className="settings-hint" role="status">Checking Gemini connection…</p>
+          : geminiStatus === 'unavailable' ? <p className="settings-hint">Gemini connection status could not be read. <button type="button" className="text-view-link" onClick={() => setGeminiReadRevision(n => n + 1)}>Check status</button></p>
+          : geminiConnections.length ? geminiConnections.map(row => <p className="settings-hint" key={row.connection_id}>{row.status === 'confirmed' ? row.account_label + ' · ' + row.project_id : row.account_label + ' · Reconnect required'}</p>)
+          : <p className="settings-hint">Not connected</p>}
+        {setupMissing.length > 0 ? <p className="settings-hint">Gemini requires administrator setup. Run <code>./sigma setup</code> for details.</p>
+          : <p className="settings-hint">Google account and project setup only. The current inference provider is unchanged; Gemini execution is not enabled.</p>}
+        {geminiSetupOpen && geminiTransport && <GeminiConnectionSetup transport={geminiTransport} onClose={() => { setGeminiSetupOpen(false); setGeminiReadRevision(n => n + 1); }}/>} 
       </>}
-      {enabled && (!saved || saved.enabled === false) && !signedOut && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
-      {!writable && !conflicted && enabled && <p className="settings-hint">This choice is not saved until provider status is confirmed.</p>}
+      {enabled && kind !== 'gemini' && (!saved || saved.enabled === false) && !signedOut && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
+      {!writable && !conflicted && enabled && kind !== 'gemini' && <p className="settings-hint">This choice is not saved until provider status is confirmed.</p>}
       {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
     </div>
   </dialog>;
