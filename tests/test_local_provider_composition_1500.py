@@ -1,5 +1,6 @@
 """Local composition prerequisites, exercised without provider I/O."""
 
+import asyncio
 import logging
 import os
 import stat
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -16,7 +18,15 @@ from uuid import uuid4
 import httpx
 from fastapi import Depends, FastAPI, Request
 
-from sigma import api, cloud_auth, cloud_workspaces, login_sessions
+from sigma import (
+    api,
+    cloud_auth,
+    cloud_workspaces,
+    local_model_selection,
+    login_sessions,
+    project_collaboration,
+    research_sessions,
+)
 from sigma.provider_registration import ProviderRegistration
 from sigma.server import _BuildAccessFormatter
 from sigma.setup_configuration import local_gemini_prerequisites
@@ -148,6 +158,133 @@ class LocalProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                 denied = await client.get("/api/cloud-research/connection")
                 self.assertEqual(denied.status_code, 403)
                 self.assertEqual(auth.await_count, 1)
+
+    async def test_legacy_master_persists_and_blocks_new_admission(self):
+        origin = "http://127.0.0.1:5173"
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(local_model_selection, "_path", return_value=self.root / "selection.json"),
+            patch.object(
+                api, "connection", new=AsyncMock(return_value={"status": "connected"})
+            ) as verify,
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=api.app),
+                base_url=origin,
+                headers={"Origin": origin},
+            ) as client:
+                endpoint = "/api/ai/local-selection"
+                initial = (await client.get(endpoint)).json()
+                self.assertTrue(initial["enabled"])
+                disabled = await client.post(
+                    endpoint, json={"enabled": False, "expected_revision": initial["revision"]}
+                )
+                self.assertEqual(disabled.status_code, 200, disabled.text)
+                saved = disabled.json()
+                self.assertFalse(saved["enabled"])
+                self.assertEqual((await client.get(endpoint)).json(), saved)
+                verify.assert_not_awaited()
+                for route in (
+                    "/api/chat/turn",
+                    "/api/chat/supervisor",
+                    "/api/projects/research-sessions/start",
+                    "/api/projects/papers",
+                    "/api/projects/research-qa",
+                    "/api/projects/proposals/agentic",
+                    "/api/projects/text/convert",
+                    "/api/explorelean/analyze",
+                ):
+                    blocked = await client.post(route, json={})
+                    self.assertEqual(blocked.status_code, 409, blocked.text)
+                with patch.object(api.chat, "configuration", new=AsyncMock()) as configuration:
+                    blocked = await client.post(
+                        "/api/chat/turn",
+                        json={
+                            "conversation_id": str(uuid4()),
+                            "speaker": "ai_1",
+                            "messages": [{"speaker": "human", "text": "test"}],
+                            "model": "test-model",
+                            "reasoning_effort": "high",
+                        },
+                    )
+                    self.assertEqual(blocked.status_code, 409, blocked.text)
+                    configuration.assert_not_awaited()
+                stale = await client.post(
+                    endpoint, json={"enabled": False, "expected_revision": initial["revision"]}
+                )
+                self.assertEqual(stale.status_code, 409)
+                verify.return_value = {"status": "disconnected"}
+                failed = await client.post(
+                    endpoint, json={"enabled": True, "expected_revision": saved["revision"]}
+                )
+                self.assertEqual(failed.status_code, 409)
+                self.assertFalse((await client.get(endpoint)).json()["enabled"])
+                verify.return_value = {"status": "connected"}
+                enabled = await client.post(
+                    endpoint, json={"enabled": True, "expected_revision": saved["revision"]}
+                )
+                self.assertEqual(enabled.status_code, 200, enabled.text)
+                self.assertTrue(enabled.json()["enabled"])
+
+    async def test_legacy_selection_identity_and_recovery_interleaving(self):
+        first = cloud_auth.Principal("first-subject", "first@example.invalid", "admin")
+        second = cloud_auth.Principal("second-subject", "second@example.invalid", "member")
+        with patch.dict(os.environ, {"SIGMA_PROJECTS_ROOT": str(self.root)}):
+            token = cloud_auth._CURRENT_PRINCIPAL.set(first)
+            try:
+                initial = local_model_selection.current()
+                self.assertTrue(initial["enabled"])
+                lock = asyncio.Lock()
+                await lock.acquire()
+                reached = asyncio.Event()
+                queued = {"id": "queued-test", "status": "queued"}
+                with (
+                    patch.object(
+                        research_sessions.cloud_research, "billing_enabled", return_value=True
+                    ),
+                    patch.object(
+                        research_sessions.cloud_research,
+                        "reconcile_orphaned_jobs",
+                        side_effect=reached.set,
+                    ),
+                    patch.object(research_sessions, "_all", return_value=[queued]),
+                    patch.object(research_sessions, "_manager_lock", lock),
+                    patch.object(
+                        research_sessions, "_project_manager_lock", return_value=nullcontext()
+                    ),
+                    patch.object(research_sessions, "_read", return_value=queued),
+                    patch.object(research_sessions, "_recover", return_value=queued),
+                    patch.object(project_collaboration, "require_execution_operator"),
+                    patch.object(research_sessions, "_worker", new=AsyncMock()) as worker,
+                ):
+                    task = asyncio.create_task(research_sessions.ensure_queued_workers("project"))
+                    await asyncio.wait_for(reached.wait(), timeout=2)
+                    disabled = local_model_selection.update(False, initial["revision"])
+                    self.assertIsNotNone(disabled)
+                    lock.release()
+                    await task
+                    worker.assert_not_called()
+                other_token = cloud_auth._CURRENT_PRINCIPAL.set(second)
+                try:
+                    self.assertTrue(local_model_selection.current()["enabled"])
+                finally:
+                    cloud_auth._CURRENT_PRINCIPAL.reset(other_token)
+                self.assertFalse(local_model_selection.current()["enabled"])
+            finally:
+                cloud_auth._CURRENT_PRINCIPAL.reset(token)
+
+    async def test_registered_history_ignores_legacy_selection(self):
+        application = FastAPI()
+        application.state.provider_registration_enabled = True
+        request = Request({"type": "http", "app": application, "path": "/", "headers": []})
+        with (
+            patch.object(api, "_provider_execution_context", return_value=None),
+            patch.object(local_model_selection, "permits_admission") as legacy,
+            patch.object(research_sessions, "ensure_queued_workers", new=AsyncMock()) as recover,
+        ):
+            await api._recover_registered_research_view(request, "project")
+            legacy.assert_not_called()
+            recover.assert_not_awaited()
 
     async def test_default_local_connector_capability_without_credentials(self):
         with patch.dict(os.environ, {}, clear=True):
