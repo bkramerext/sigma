@@ -236,3 +236,5 @@ COORDINATOR ACTION — #1520 merged a5810104 all 18 green. Prioritize server-own
 COORDINATOR ACTION — #1521 exact 9610c895 Ruff failed run49058858453. Fix now. C reviews admission coverage and concurrency. Communicate exact final endpoint contract. POKE | R | NOW
 
 COORDINATOR ACTION — #1521 successor a5bcaff1 still Ruff failure run49059011237, 17/18 green. Address both C substantive blockers in latest #1521 review (registered history bypass/no legacy relaunch, recovery lock recheck before scheduling) and focused valid-request/identity/race tests, plus exact Ruff. Publish one successor. No need further coordinator approval. POKE | R | NOW
+
+COORDINATOR ACTION — Monitor exact #1521 retry core Part1 (20/21 green, C substantive MET); report terminal result, no timeout changes. No new source edit unless concrete defect. POKE | R | NOW
