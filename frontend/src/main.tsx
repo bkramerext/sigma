@@ -9442,7 +9442,7 @@ function Home({ initialPath, onOpen, getCachedView, onNavigateActivity, cacheSco
         </div>
         <HomeCatalog key={cacheScope} cacheScope={cacheScope} getCachedView={getCachedView} onOpen={onOpen} onNavigateActivity={onNavigateActivity} onTabChange={setCatalogTab} guest={!!cloud?.enabled && !cloud.authenticated}/>
       </section>
-      <img className="home-slogan" src="/sigma-slogan-copper-approved.png" alt="Strategy · Investigation · Generation · Measurement · Assessment"/>
+      <img className="home-slogan" src="/sigma-slogan-lettering.svg" alt="Strategic · Investigation · Generation · Measurement · Assessment"/>
       <footer className="home-art-credit" aria-label={`Crafted by Brian Kramer and ${creditAdjective} OpenAI agents`} onPointerEnter={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) launchCreditStreak(); }} onClick={launchCreditPlunk}><span>Crafted by Brian Kramer</span><span>and {creditAdjective} OpenAI agents.</span>{creditStreaks.map(({ id, line }) => <span key={id} className={`home-credit-streak home-credit-streak--${line}`} aria-hidden="true" onAnimationEnd={() => removeCreditStreak(id)}/>)}{creditPlunk !== null && <span key={creditPlunk} className="home-credit-plunk" aria-hidden="true" onAnimationEnd={() => finishCreditPlunk(creditPlunk)}/>}</footer>
       {entry === 'import' && <ImportProjectDialog onOpen={onOpen} onCancel={cancel}/>}
       {entry === 'open' && <ProjectEntryDialog initialPath={initialPath} onOpen={onOpen} onCancel={cancel}/>}

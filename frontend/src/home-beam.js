@@ -14,7 +14,9 @@ export function mountHomeBeam(shell, backdrop) {
     layer.style.cssText = 'position:absolute;inset:0;pointer-events:none';
     shadesLayer.style.cssText = 'position:absolute;transform-origin:0 0';
     canvas.style.cssText = 'position:absolute;inset:0;width:100vw;height:100vh;mix-blend-mode:screen';
-    layer.append(shadesLayer, canvas);
+    const chart = document.createElement('div');
+    chart.style.cssText = shadesLayer.style.cssText;
+    layer.append(chart, shadesLayer, canvas);
     host.append(layer);
     const p = { 'Beam width': 1.00, 'Brightness': 0.70, 'Scattering': 0.95, 'Scintillation': 1.10, 'Deflection': 0.95, 'Spread': 0.75, 'Flow speed': 0.95, 'Letter shine': 1.10 };
     // Critical line Re(s)=1/2. The artwork has independent horizontal and vertical scales.
@@ -23,6 +25,11 @@ export function mountHomeBeam(shell, backdrop) {
     const lights = [...zeros,
         [1109, 11, 1], [1222, 85, .73], [1081, 169, .51], [1141, 185, .76], [1134, 199, .84], [1143, 237, .74], [1419, 244, 1], [1397, 258, .86],
         [1391, 714, 1], [1256, 760, .73], [1265, 805, 1], [1108, 838, .64], [949, 891, 1], [758, 967, .91], [736, 924, .8], [831, 919, .65], [843, 786, .9], [873, 833, .9], [979, 741, .73], [1002, 722, .52], [554, 884, .46], [828, 766, .54], [670, 920, .4], [768, 818, .49], [775, 953, .59]];
+    // Keep original source IDs stable. The fourth positive zero is above the dotted line.
+    const extraZeros = [25.01085758014569, -25.01085758014569, -30.42487612585951]
+        .map(t => [1195, 467.5 - 5 * t, 1]);
+    lights.push(...extraZeros);
+    const isZero = i => i < 4 || i >= lights.length - extraZeros.length;
     const nodes = lights.map(([x, y]) => [x, y]);
     // Remap just the painted light centers, leaving the source PNG and axes intact.
     const dotScale = .70;
@@ -74,14 +81,27 @@ export function mountHomeBeam(shell, backdrop) {
             }
         }
         g.putImageData(out, 0, 0);
-        shadesLayer.prepend(patch);
+        const halo = document.createElement('canvas');
+        halo.width = halo.height = 32;
+        const brush = halo.getContext('2d');
+        brush.drawImage(img, 1179, 356, 32, 32, 0, 0, 32, 32);
+        const fade = brush.createRadialGradient(16, 16, 6, 16, 16, 16);
+        fade.addColorStop(0, '#fff');
+        fade.addColorStop(1, 'transparent');
+        brush.globalCompositeOperation = 'destination-in';
+        brush.fillStyle = fade;
+        brush.fillRect(0, 0, 32, 32);
+        for (const [, cy] of extraZeros)
+            g.drawImage(halo, 42 - 16 * dotScale, cy - 310 - 16 * dotScale, 32 * dotScale, 32 * dotScale);
+        // Keep the corrected chart visible even with reduced motion.
+        chart.append(patch);
     }
     if (backdrop.complete && backdrop.naturalWidth)
         positionZeros(backdrop);
     else
         backdrop.addEventListener('load', () => positionZeros(backdrop), { signal });
     const shades = lights.map(([x, y, b], i) => {
-        let d = document.createElement('div'), r = (7 + 10 * b) * (i < 4 ? dotScale : 1);
+        let d = document.createElement('div'), r = (7 + 10 * b) * (isZero(i) ? dotScale : 1);
         d.style.cssText = 'position:absolute;left:' + (x - r) + 'px;top:' + (y - r) + 'px;width:' + 2 * r + 'px;height:' + 2 * r + 'px;background:radial-gradient(#020711 0%,#020711b0 35%,transparent 74%)';
         shadesLayer.append(d);
         return d;
@@ -101,10 +121,10 @@ export function mountHomeBeam(shell, backdrop) {
     let source = null, aim = null, scale, offset, dpr, sparks = [], seed = 17;
     function resize() {
         scale = Math.max(innerWidth / 1536, innerHeight / 1024);
-        offset = (innerWidth - 1536 * scale) / 2;
         offset = (innerWidth - 1536 * scale) * (compact.matches ? .35 : .5);
         layer.style.opacity = compact.matches ? '.15' : '1';
         shadesLayer.style.transform = 'translateX(' + offset + 'px) scale(' + scale + ')';
+        chart.style.transform = shadesLayer.style.transform;
         dpr = Math.min(devicePixelRatio, 2);
         canvas.width = innerWidth * dpr;
         canvas.height = innerHeight * dpr;
@@ -154,10 +174,37 @@ export function mountHomeBeam(shell, backdrop) {
         }
         edge.heat = .25 + .75 * width / 15;
     }
+    // Read the exact copper contours once. Transparent gaps do not emit sparks.
+    const sloganEdges = [];
+    function traceSlogan(img) {
+        const sample = document.createElement('canvas');
+        sample.width = 1700;
+        sample.height = 160;
+        const g = sample.getContext('2d');
+        g.drawImage(img, 0, -260, 1700, 724 * 1700 / 2171);
+        const rgba = g.getImageData(0, 0, 1700, 160).data;
+        const filled = (x, y) => rgba[(y * 1700 + x) * 4 + 3] > 110;
+        for (let j = 1; j < 159; j += 2)
+            for (let i = 1; i < 1699; i += 2) {
+                if (!filled(i, j))
+                    continue;
+                const vx = Number(filled(i, j + 1)) - Number(filled(i, j - 1));
+                const vy = Number(filled(i - 1, j)) - Number(filled(i + 1, j));
+                if (!vx && !vy)
+                    continue;
+                const length = Math.hypot(vx, vy);
+                sloganEdges.push({ x: 343 + i / 2, y: 430 + j / 2, u: vx / length, v: vy / length, id: j < 100 ? 6 : 7, heat: .115 });
+            }
+    }
+    const slogan = shell.querySelector('.home-slogan');
+    if (slogan?.complete && slogan.naturalWidth)
+        traceSlogan(slogan);
+    else
+        slogan?.addEventListener('load', () => traceSlogan(slogan), { once: true, signal });
     let focus = 0;
     function contact([X, Y]) {
         focus = 0;
-        if (X < 430 || X > 1110 || Y < -96 || Y > 514)
+        if (X < 430 || X > 1340 || Y < -96 || Y > 655)
             return null;
         const dx = X - source[0], dy = Y - source[1], L = Math.hypot(dx, dy);
         if (!L)
@@ -166,8 +213,13 @@ export function mountHomeBeam(shell, backdrop) {
         const radius = w * (5 + .161 * p.Spread * .26 * Math.min(L, 980));
         let inside = false, best = Infinity;
         const samples = [];
-        for (const { x, y, u, v, id, heat } of edges) {
-            if ((y > Y) != (y + v > Y) && X < x + (Y - y) * u / v)
+        const small = Y > 382;
+        if (small && compact.matches)
+            return null;
+        for (const { x, y, u, v, id, heat } of small ? sloganEdges : edges) {
+            if (small && Math.abs(x - X) > 165)
+                continue;
+            if (!small && (y > Y) != (y + v > Y) && X < x + (Y - y) * u / v)
                 inside = !inside;
             const t = Math.min(1, Math.max(0, ((X - x) * u + (Y - y) * v) / (u * u + v * v)));
             const d = (X - x - t * u) ** 2 + (Y - y - t * v) ** 2;
@@ -180,7 +232,7 @@ export function mountHomeBeam(shell, backdrop) {
             if (!(q < 1))
                 continue;
             const tangent = Math.atan2(v, u), incidence = Math.atan2(dy, dx);
-            const weight = (1 - q) ** 2 * (.4 + .6 * Math.abs(Math.sin(incidence - tangent))) * (along > 0 ? .68 : 1);
+            const weight = (small ? .52 : 1) * (1 - q) ** 2 * (.4 + .6 * Math.abs(Math.sin(incidence - tangent))) * (along > 0 ? .68 : 1);
             samples.push({ id, x, y, u, v, heat, weight, tangent, normal: tangent + (Math.sin(incidence - tangent) > 0 ? -1 : 1) * Math.PI / 2, reflection: 2 * tangent - incidence });
         }
         const gap = inside ? 0 : Math.max(0, Math.sqrt(best) - 2.5);
@@ -284,8 +336,8 @@ export function mountHomeBeam(shell, backdrop) {
                 power = intensity;
             // Expand the visible range without changing the source power used by the beam.
             const shimmer = .5 + .5 * Math.tanh(7 * (pulse - .5));
-            shades[i].style.opacity = (i < 4 ? .28 : .62) * (1 - shimmer);
-            const size = i < 4 ? dotScale : 1;
+            shades[i].style.opacity = (isZero(i) ? .28 : .62) * (1 - shimmer);
+            const size = isZero(i) ? dotScale : 1;
             glow(...n, (16 + 16 * base) * size, intensity * shimmer * .95);
             ctx.save();
             ctx.translate(...n);
@@ -541,7 +593,9 @@ export function mountHomeBeam(shell, backdrop) {
         const peak = .70 * 1.09, energy = k * h.coverage * p.Scintillation / 1.10;
         if (energy <= 0)
             return;
-        const density = Math.sqrt(energy * peak), gain = .79 * density / peak;
+        const fine = h.id >= 6;
+        const density = Math.sqrt(energy * peak) * (fine ? .72 : 1), gain = .79 * density / peak;
+        const reach = fine ? .39 : 1;
         // Distribute the thermal bloom across the actual illuminated bevels.
         let cx = 0, cy = 0;
         for (const a of h.samples) {
@@ -566,7 +620,7 @@ export function mountHomeBeam(shell, backdrop) {
         ctx.save();
         ctx.translate(cx, cy);
         ctx.scale(1, .042);
-        glow(0, 0, 149, .85 * energy);
+        glow(0, 0, 149 * reach, .85 * energy);
         ctx.restore();
         // Fire the particle jets as the incoming crest reaches the contact point.
         const crest = phaseAt(arrival);
@@ -577,7 +631,7 @@ export function mountHomeBeam(shell, backdrop) {
             for (let j = 0; j < jets; j++) {
                 const { x, y, reflection, normal, u, v } = strike(h);
                 const axis = j === 0 ? reflection : j === 1 ? normal : random() * Math.PI * 2;
-                const velocity = 940 + random() * 1230, amount = Math.floor((14 + random() * 23) * density * p.Scattering + random());
+                const velocity = reach * (940 + random() * 1230), amount = Math.floor((14 + random() * 23) * density * p.Scattering + random());
                 for (let n = 0; n < amount; n++) {
                     const angle = axis + (random() - .5) * .48, speed = velocity * (.33 + .67 * random()), life = .09 + .20 * random();
                     sparks.push({ x: x + u * (random() - .5), y: y + v * (random() - .5), gain, u: speed * Math.cos(angle), v: speed * Math.sin(angle), life, max: life, w: .35 + 1.07 * random(), jet: true });
@@ -586,7 +640,7 @@ export function mountHomeBeam(shell, backdrop) {
         }
         lastGlyph = h.id;
         const { x, y, reflection } = strike(h);
-        const length = 75 * p.Deflection;
+        const length = 75 * p.Deflection * reach;
         for (let i = 0; i < 12 && length; i++) {
             const u = Math.cos(reflection) * length / 12, v = Math.sin(reflection) * length / 12;
             beam(x + i * u, y + i * v, x + (i + 1) * u, y + (i + 1) * v, energy * p.Deflection * .36 * (1 - i / 12) ** 2);
@@ -595,7 +649,7 @@ export function mountHomeBeam(shell, backdrop) {
         for (let i = 0; i < count; i++) {
             const { x, y, normal, reflection } = strike(h);
             let a = random() < .37 ? reflection + (random() - .5) * .95 : random() < .55 ? normal + (random() - .5) * 3.3 : random() * 6.283;
-            let speed = 220 + random() ** 1.65 * 1560, life = .09 + random() * .32;
+            let speed = reach * (220 + random() ** 1.65 * 1560), life = .09 + random() * .32;
             sparks.push({ x, y, gain, u: speed * Math.cos(a), v: speed * Math.sin(a), life, max: life, w: .4 + random() * 1.2 });
         }
     }
@@ -652,8 +706,10 @@ export function mountHomeBeam(shell, backdrop) {
         frame = requestAnimationFrame(draw);
     }
     let frame = 0;
-    function wake() { if (!frame)
-        frame = requestAnimationFrame(draw); }
+    function wake() {
+        if (!frame)
+            frame = requestAnimationFrame(draw);
+    }
     function point(e) { return [(e.clientX - offset) / scale, e.clientY / scale]; }
     function activate(n) {
         deadline = n ? performance.now() + 5000 : Infinity;
@@ -690,17 +746,19 @@ export function mountHomeBeam(shell, backdrop) {
         }
     }, { capture: true, signal });
     shell.addEventListener('pointerleave', () => { aim = null; shell.style.cursor = ''; }, { signal });
-    document.addEventListener('keydown', e => { if (e.key === 'Escape' && source)
-        activate(null); }, { signal });
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && source)
+            activate(null);
+    }, { signal });
     function visibility() {
         cancelAnimationFrame(frame);
         frame = 0;
         if (document.hidden || reduced.matches) {
             activate(null);
-            layer.hidden = true;
+            canvas.hidden = shadesLayer.hidden = true;
         }
         else {
-            layer.hidden = false;
+            canvas.hidden = shadesLayer.hidden = false;
             last = performance.now();
             wake();
         }
