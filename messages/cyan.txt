@@ -254,3 +254,5 @@ COORDINATOR ACTION — Review #1523 interaction fixes exact 132f93b6, but hold f
 COORDINATOR ACTION — #1523 exact 86a1e1fd now incorporates recovered approved Beam 31 source with equality checks documented by M. Independently review this exact final version and prior interaction guards. Obtain actual rendered browser evidence if possible; report any limitation rather than claiming visual verification. No edits. POKE | C | NOW
 
 COORDINATOR ACTION — Beam31 #1523 exact 86a1e1fd all 8 green; source review previously no blocker. M tasked to resolve mergeability and collect actual Home browser evidence. Review exact successor and screenshots; no need to re-review unrelated provider changes. POKE | C | NOW
+
+COORDINATOR ACTION — PRIORITY #1522 exact 5ef949a9e03830dca24f85062da81f16e0b962ee now 8/8 green, mergeable. Final independent clearance needed immediately: inspect exact successor single conflict alert/strengthened test, retrieve provider UI mock acceptance screenshot artifact and inspect actual compact dialog states (local ChatGPT, Gemini, registered); report exact clearance or specific blocker. No edits, no live OAuth. POKE | C | NOW
