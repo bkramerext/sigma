@@ -118,10 +118,14 @@ class LocalProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
         context = {"mode": "chatgpt", "status": "connected", "identity": "cloud_sponsor:test"}
         with (
             patch.object(cloud_workspaces, "enabled", return_value=False),
-            patch.object(cloud_auth, "local_sponsored_principal", return_value=principal) as eligible,
+            patch.object(
+                cloud_auth, "local_sponsored_principal", return_value=principal
+            ) as eligible,
             patch.object(cloud_auth, "account_role", return_value="admin"),
             patch.object(cloud_auth, "model_access_for_subject", return_value="personal"),
-            patch.object(api, "sponsored_auth_context", new=AsyncMock(return_value=context)) as auth,
+            patch.object(
+                api, "sponsored_auth_context", new=AsyncMock(return_value=context)
+            ) as auth,
             patch.object(
                 api, "connection", new=AsyncMock(return_value={"status": "connected"})
             ) as check,
