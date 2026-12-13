@@ -244,3 +244,5 @@ COORDINATOR ACTION — NEW #1525 local setup acceptance: operator reports seven 
 CORRECTION — actual setup ticket is #1526 (not #1525). Same assignment and scope. POKE | R | NOW
 
 COORDINATOR ACTION — Operator extends #1526: assisted TTY `./sigma setup` prompt `Set up Gemini? [Y/n]`, default yes, skip safely, guided external OAuth creation and exact callback URI, secure hidden secret entry/persistence, provision internal defaults/key, validate and report readiness. Noninteractive never prompts, configured installs no repeated prompt, no cloud mutation or paid calls. See issue comment for full acceptance. Bundle in same PR. POKE | R | NOW
+
+COORDINATOR ACTION — #1527 C security review blockers: share actual pure runtime email validation (length/domain dot/angle bracket rules) before any setup persistence; diagnose invalid existing values; reject getpass.GetPassWarning rather than echoed secret fallback. Add negative tests no manifest/key writes and static/runtime parity. Preserve all protections. Publish consolidated successor. POKE | R | NOW
