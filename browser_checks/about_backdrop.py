@@ -26,12 +26,8 @@ def check_home_beam(page) -> None:
     opener = page.get_by_role("button", name="About SIGMA", exact=True)
     expect(canvas).to_have_count(1)
     expect(chart).to_have_count(1)
-    expect(shell.locator(".home-slogan")).to_have_attribute(
-        "src", "/sigma-slogan-lettering.svg"
-    )
-    page.wait_for_function(
-        "() => document.querySelector('.home-slogan').naturalWidth > 0"
-    )
+    expect(shell.locator(".home-slogan")).to_have_attribute("src", "/sigma-slogan-lettering.svg")
+    page.wait_for_function("() => document.querySelector('.home-slogan').naturalWidth > 0")
 
     def source_point():
         # Use the actual cover transform and choose an unobstructed zero on the
@@ -60,11 +56,39 @@ def check_home_beam(page) -> None:
             }"""
         )
 
+    page.emulate_media(reduced_motion="no-preference")
     for width, height in ((1440, 960), (1280, 800)):
         page.set_viewport_size({"width": width, "height": height})
         expect(canvas).to_be_visible()
+        page.wait_for_function(
+            """() => {
+                const c = document.querySelector('.home-atmosphere > div > canvas');
+                const dpr = Math.min(devicePixelRatio, 2);
+                const m = c.getContext('2d').getTransform();
+                const scale = Math.max(innerWidth / 1536, innerHeight / 1024);
+                return !document.hidden && !c.hidden && !document.querySelector('dialog[open]')
+                    && c.width === Math.floor(innerWidth * dpr)
+                    && c.height === Math.floor(innerHeight * dpr)
+                    && Math.abs(m.a - scale * dpr) < .001
+                    && Math.abs(m.e - (innerWidth - 1536 * scale) * .5 * dpr) < .001;
+            }"""
+        )
         x, y, aim_x, aim_y = source_point()
+        page.mouse.move(aim_x, aim_y)
         page.mouse.move(x, y)
+        page.screenshot(path=f"{SCREENSHOTS}/sigma-home-beam-hover-{width}.png")
+        print(
+            "Home source hover:",
+            page.evaluate(
+                """([x, y]) => ({
+                    x, y, target: document.elementFromPoint(x, y)?.className,
+                    cursor: document.querySelector('.home-shell').style.cursor,
+                    hidden: document.hidden, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches
+                })""",
+                [x, y],
+            ),
+            flush=True,
+        )
         expect(shell).to_have_css("cursor", "pointer")
         page.mouse.click(x, y)
         page.mouse.move(aim_x, aim_y)
