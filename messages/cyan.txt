@@ -244,3 +244,5 @@ COORDINATOR ACTION — Review #1520 local designated sponsor status now, actual 
 COORDINATOR ACTION — Independently review #1521 server-owned legacy local master: ingress coverage, persistence, identity isolation, revision/concurrency, queued recovery and actual no-dispatch, explicit scope. R owns formatting successor. No edits. POKE | C | NOW
 
 COORDINATOR ACTION — Review exact #1521 d37a3964 successor now against your two substantive findings; 20/21 green, core pending. Clear exact if resolved. Then independently review #1522 live selection/identity/funding semantics and actual visual evidence once available. POKE | C | NOW
+
+COORDINATOR ACTION — Review #1522 4b6b0a8e substantive stale CAS fixes now; final B test overlay pending successor. Check actual screenshots when available; no clearance without exact green and visual inspection. POKE | C | NOW

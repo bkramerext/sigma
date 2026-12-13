@@ -3,6 +3,7 @@
 import os
 import re
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import expect, sync_playwright
@@ -142,7 +143,16 @@ def provider_api(route):
     elif path == "providers/select":
         operation_id = body["operation_id"]
         assert operation_id not in receipts
-        assert body["expected_revision"] == str(state["revision"])
+        if body["expected_revision"] != str(state["revision"]):
+            rejected = {
+                "operation_id": operation_id,
+                "status": "rejected",
+                "error_code": "stale_revision",
+                "revision": str(state["revision"]),
+            }
+            receipts[operation_id] = rejected
+            route.fulfill(status=409, json=rejected)
+            return
         if state["selection_uncertain"]:
             receipts[operation_id] = {"operation_id": operation_id, "status": "pending"}
             route.fulfill(status=503, json={"detail": "fixture outcome unknown"})
@@ -533,6 +543,46 @@ with sync_playwright() as playwright:
     startup_pill.click()
     expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
     assert not personal_calls
+    # Window A has an unverified draft and a cached disabled admission
+    # revision. Window B re-enables the real server setting independently.
+    startup_provider.click()
+    page.get_by_role("option", name="Gemini", exact=True).click()
+    expect(startup_dialog.get_by_text("Google account", exact=True)).to_be_visible()
+    startup_provider.click()
+    page.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
+    paused = page.request.get(master_url).json()
+    assert paused["enabled"] is False
+    other = page.context.new_page()
+    try:
+        newer = other.request.post(
+            master_url,
+            data={"enabled": True, "expected_revision": paused["revision"]},
+            headers={"Origin": BASE_URL},
+        )
+        assert newer.ok, newer.text()
+        current = newer.json()
+        assert current["enabled"] and current["revision"] != paused["revision"]
+        with page.expect_response(
+            lambda response: (
+                response.url.endswith("/api/ai/local-selection")
+                and response.request.method == "POST"
+            )
+        ) as stale_pause:
+            startup_dialog.get_by_role("button", name="Connect", exact=True).click()
+        assert stale_pause.value.status == 409, stale_pause.value.text()
+        expect(startup_dialog.get_by_role("alert")).to_contain_text(
+            "Model selection could not be confirmed"
+        )
+        assert not personal_calls
+        assert page.request.get(master_url).json() == current
+        expect(startup_provider).to_be_disabled()
+    finally:
+        other.close()
+    startup_dialog.get_by_role("button", name="Close model provider").click()
+    startup_pill.click()
+    expect(startup_checkbox).to_be_checked()
+    expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
     startup_dialog.get_by_role("button", name="Connect", exact=True).click()
     expect(startup_dialog.get_by_text("fixture@example.invalid", exact=True)).to_be_visible()
     expect(startup_dialog).to_be_visible()
@@ -914,6 +964,58 @@ with sync_playwright() as playwright:
     expect(dialog.get_by_text("Google account", exact=True)).to_be_visible()
     expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
     assert state["model_selection_enabled"] is False
+    assert inventory()["effective_connection_id"] is None
+    # A separate window shares the synthetic registered authority. Its
+    # successful selection must make A's cached disabled revision stale.
+    paused_revision = str(state["revision"])
+    old_starts = count("gemini/start")
+    old_commits = count("gemini/commit-selection")
+    other = page.context.new_page()
+    try:
+        other.route(BASE_URL + "/", lambda route: route.fulfill(body="<html></html>"))
+        other.route(re.compile(r"/api/ai/providers(?:/.*)?$"), provider_api)
+        other.goto(BASE_URL)
+        reply = other.evaluate(
+            """async body => {
+              const response = await fetch('/api/ai/providers/select', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(body)
+              });
+              return {status: response.status, data: await response.json()};
+            }""",
+            {
+                "operation_id": str(uuid4()),
+                "expected_revision": paused_revision,
+                "connection_id": sponsored["connection_id"],
+                "model_selection_enabled": True,
+            },
+        )
+        assert reply["status"] == 200, reply
+        assert state["model_selection_enabled"] and str(state["revision"]) != paused_revision
+        newer_revision = state["revision"]
+        with page.expect_response(
+            lambda response: (
+                response.url.endswith("/api/ai/providers/select")
+                and response.request.method == "POST"
+            )
+        ) as stale_pause:
+            dialog.get_by_role("button", name="Connect", exact=True).click()
+        assert stale_pause.value.status == 409, stale_pause.value.text()
+        expect(dialog.get_by_role("alert")).to_be_visible()
+        assert count("gemini/start") == old_starts
+        assert count("gemini/commit-selection") == old_commits
+        assert state["selected"] == sponsored["connection_id"]
+        assert state["model_selection_enabled"] and state["revision"] == newer_revision
+    finally:
+        other.close()
+    dialog.get_by_role("button", name="Close model provider").click()
+    expect(dialog).to_have_count(0)
+    page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
+    expect(sponsor_pill).to_be_visible()
+    sponsor_pill.click()
+    provider.click()
+    options.get_by_role("option", name="Gemini", exact=True).click()
+    expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
     assert inventory()["effective_connection_id"] is None
     state["scenario"] = "multiple"
     dialog.get_by_role("button", name="Connect", exact=True).click()
