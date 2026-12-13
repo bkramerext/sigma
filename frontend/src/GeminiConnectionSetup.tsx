@@ -81,7 +81,6 @@ export default forwardRef<GeminiSetupActions, {
   const [busy, setBusy] = useState(false);
   const starting = useRef(false);
   const [error, setError] = useState('');
-  const [handoff, setHandoff] = useState('');
   const [pending, setPending] = useState<Pending | null>(null);
   const [discovery, setDiscovery] = useState<Discovery | null>(null);
   const [manual, setManual] = useState(false);
@@ -118,7 +117,7 @@ export default forwardRef<GeminiSetupActions, {
     // attempted if the server already has a staged grant or local CLI proof.
     try { popup.current = window.open('about:blank', '_blank'); if (popup.current) popup.current.opener = null; } catch { popup.current = null; }
     const controller = new AbortController(); flow.current = controller;
-    setBusy(true); setError(''); setHandoff(''); setPending(null); setDiscovery(null); setProject('');
+    setBusy(true); setError(''); setPending(null); setDiscovery(null); setProject('');
     try {
       if (transport.reconcile) await transport.reconcile(controller.signal);
       await cancelAttempt();
@@ -130,8 +129,10 @@ export default forwardRef<GeminiSetupActions, {
         attempt.current = {id: start.attempt_id, kind: 'attempt'};
         if (controller.signal.aborted) { await cancelAttempt(); return; }
         const url = safeGoogleUrl(start.authorization_url);
-        setHandoff(url);
-        if (popup.current && !popup.current.closed) popup.current.location.replace(url);
+        if (!popup.current || popup.current.closed) {
+          throw new Error('Google account chooser could not open. Allow pop-ups for SIGMA, then select Connect again.');
+        }
+        popup.current.location.replace(url);
         const deadline = performance.now() + 660000;
         while (!staged && performance.now() < deadline) {
           let status: Record<string, unknown>;
@@ -161,11 +162,11 @@ export default forwardRef<GeminiSetupActions, {
       const projects = result.projects as Project[];
       if (!controller.signal.aborted) {
         setPending(staged); setDiscovery({projects, manual_allowed: result.manual_allowed, discovery_status: String(result.discovery_status)});
-        setManual(projects.length === 0); setProject(projects.length === 1 ? projects[0].project_id : ''); setHandoff('');
+        setManual(projects.length === 0); setProject(projects.length === 1 ? projects[0].project_id : '');
       }
     } catch (cause) {
       closePopup();
-      if (!controller.signal.aborted) { setHandoff(''); setError(cause instanceof Error && cause.message ? cause.message : 'Gemini authorization failed.'); }
+      if (!controller.signal.aborted) { setError(cause instanceof Error && cause.message ? cause.message : 'Gemini authorization failed.'); }
     } finally {
       starting.current = false;
       if (mounted.current && !controller.signal.aborted) { setBusy(false); onBusyChange(false); }
@@ -187,7 +188,7 @@ export default forwardRef<GeminiSetupActions, {
         throw new Error('Connection outcome could not be confirmed. Close and check status before retrying.');
       }
       attempt.current = null;
-      if (mounted.current) { setPending(null); setDiscovery(null); setProject(''); setHandoff(''); onConfirmed(); }
+      if (mounted.current) { setPending(null); setDiscovery(null); setProject(''); onConfirmed(); }
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error && cause.message ? cause.message : 'Project confirmation failed.');
     } finally {
@@ -197,7 +198,6 @@ export default forwardRef<GeminiSetupActions, {
   }
   return <>
       {busy && <p role="status" className="settings-hint">{committing.current ? 'Verifying project…' : 'Waiting for Google account authorization…'}</p>}
-      {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open Google account chooser</a>}
       {pending && discovery && <>
         <p className="settings-hint">{pending.account_label}</p>
         <div className="model-provider-project">
