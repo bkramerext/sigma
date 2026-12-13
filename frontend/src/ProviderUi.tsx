@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import SigmaSelect from './SigmaSelect';
 import DialogDismissButton from './DialogDismissButton';
@@ -175,21 +175,27 @@ export function parseLocalSelection(value: unknown): LocalSelection {
   return {enabled: value.enabled, revision: value.revision};
 }
 
+function ProviderErrorToast({ message, dismiss }: { message: string; dismiss: () => void }) {
+  return <div className="request-toast model-provider-error-toast" data-kind="error" role="alert">
+    <div className="request-toast-content"><strong>Request Failed</strong><p>{message}</p></div>
+    <button className="request-toast-dismiss" type="button" aria-label="Dismiss request error" onClick={dismiss}>×</button>
+  </div>;
+}
 export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady, legacyKind, legacyStatus, personalReady, sponsoredReady, legacyConnect, legacyConfirm, localMaster, initialSelection, onSelectionChange, handoff, sponsorAllowance, refresh, onClose, allowGemini = true }: {
   signedOut: boolean; setupMissing: string[]; registrationReady: boolean;
   legacyKind?: 'chatgpt' | 'chatgpt_sponsored'; legacyStatus: string; personalReady: boolean; sponsoredReady: boolean;
-  legacyConnect?: (signal: AbortSignal) => Promise<boolean>; legacyConfirm: (kind: 'chatgpt' | 'chatgpt_sponsored') => Promise<boolean>; allowGemini?: boolean; localMaster: boolean; initialSelection: LocalSelection | null; onSelectionChange: (next: LocalSelection | null) => void; handoff?: string;
+  legacyConnect?: (signal: AbortSignal, reportError: (message: string) => void) => Promise<boolean>; legacyConfirm: (kind: 'chatgpt' | 'chatgpt_sponsored') => Promise<boolean>; allowGemini?: boolean; localMaster: boolean; initialSelection: LocalSelection | null; onSelectionChange: (next: LocalSelection | null) => void; handoff?: string;
   sponsorAllowance?: string; refresh: () => Promise<void>; onClose: () => void;
 }) {
   const heading = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const [kind, setKind] = useState<ProviderKind>(legacyKind ?? 'chatgpt');
   const [enabled, setEnabled] = useState(initialSelection?.enabled ?? false);
-  const [statusCheck, setStatusCheck] = useState<'idle' | 'checking' | 'unavailable'>('idle');
+  const [statusCheck, setStatusCheck] = useState<'idle' | 'checking' | 'unavailable'>(localMaster && !initialSelection ? 'checking' : 'idle');
   const [readAttempt, setReadAttempt] = useState(0);
   const [conflicted, setConflicted] = useState(false);
-  const [saved, setSaved] = useState<LocalSelection | null>(null);
-  const savedRef = useRef<LocalSelection | null>(null);
+  const [saved, setSaved] = useState<LocalSelection | null>(initialSelection);
+  const savedRef = useRef<LocalSelection | null>(initialSelection);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const active = useRef(false);
@@ -200,13 +206,16 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
   useEffect(() => {
     mounted.current = true;
     const element = dialog.current;
-    element?.showModal();
     return () => { mounted.current = false; authorization.current?.abort(); element?.close(); };
   }, []);
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    if (element && !element.open && statusCheck !== 'checking') element.showModal();
+  }, [statusCheck]);
   useEffect(() => {
-    if (!localMaster || signedOut || registrationReady) return;
+    if (!localMaster || signedOut || registrationReady || (readAttempt === 0 && initialSelection)) return;
     const controller = new AbortController();
-    void fetch('/api/ai/local-selection', {credentials: 'same-origin', cache: 'no-store', signal: controller.signal})
+    void fetch('/api/ai/local-selection', {credentials: 'same-origin', cache: 'no-store', signal: controller.signal, headers: {'X-Sigma-Error-Handled': 'true'}})
       .then(async response => {
         if (!response.ok) throw new Error('Model selection status unavailable');
         const next = parseLocalSelection(await response.json());
@@ -230,7 +239,7 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
     // Even an apparent no-op must validate the revision at the server.
     try {
       const response = await fetch('/api/ai/local-selection', {method: 'POST', credentials: 'same-origin',
-        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled: value, expected_revision: current.revision})});
+        headers: {'Content-Type': 'application/json', 'X-Sigma-Error-Handled': 'true'}, body: JSON.stringify({enabled: value, expected_revision: current.revision})});
       if (!response.ok) throw new Error('Selection rejected');
       const next = parseLocalSelection(await response.json());
       if (next.enabled !== value) throw new Error('Selection unconfirmed');
@@ -250,7 +259,8 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
     if (authorization.current) { authorization.current.abort(); onClose(); }
     else if (!active.current) onClose();
   }
-  async function choose(next: ProviderKind, nextEnabled: boolean) {
+  async function choose(next: ProviderKind, nextEnabled: boolean, completePendingSponsor = false) {
+    if (!completePendingSponsor && nextEnabled === enabled && (!enabled || next === kind)) return;
     if (active.current || !mounted.current || conflicted || (next === 'gemini' && !allowGemini)) return;
     if (!writable) {
       // Configuration intent only; no authorization or payer write without a fresh server revision.
@@ -280,7 +290,7 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
   // Closing the dialog or choosing a different provider abandons this intent.
   useEffect(() => {
     if (pendingSponsor && sponsoredReady && enabled && kind === 'chatgpt_sponsored' && writable && !busy && !active.current) {
-      void choose('chatgpt_sponsored', true);
+      void choose('chatgpt_sponsored', true, true);
     }
   }, [pendingSponsor, sponsoredReady, enabled, kind, writable, busy]);
   async function connect() {
@@ -290,8 +300,12 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
     active.current = true; setBusy(true); setError('');
     try {
       if (!await setAdmission(false) || controller.signal.aborted) return;
-      if (!await legacyConnect(controller.signal)) {
-        if (!controller.signal.aborted) setError('ChatGPT authorization was not completed.');
+      let reported = false;
+      if (!await legacyConnect(controller.signal, detail => {
+        reported = true;
+        if (mounted.current && !controller.signal.aborted) setError(detail);
+      })) {
+        if (!controller.signal.aborted && !reported) setError('ChatGPT authorization was not completed.');
         return;
       }
       if (mounted.current && !controller.signal.aborted) await setAdmission(true);
@@ -307,24 +321,26 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
     <div className="settings-body model-provider-fields">
       <div className="model-provider-inline"><span>Provider</span><SigmaSelect ariaLabel="Provider" className="sigma-select-compact"
         value={enabled ? kind : 'none'} options={providerChoices(allowGemini)}
-        disabled={busy || conflicted || statusCheck === 'checking'} onChange={value => void choose(value === 'none' ? kind : value as ProviderKind, value !== 'none')}/></div>
+        disabled={busy || conflicted || statusCheck === 'checking'} onChange={value => void choose(value === 'none' ? kind : value as ProviderKind, value !== 'none')}/>
+        {!registrationReady && !signedOut && enabled && kind === 'chatgpt' && <button className="text-view-link" type="button" disabled={!legacyConnect || !writable || busy} onClick={() => void connect()}>{personalReady ? 'Change account' : 'Connect'}</button>}
+        {!registrationReady && !signedOut && enabled && allowGemini && kind === 'gemini' && <button type="button" className="text-view-link" disabled>Connect</button>}
+      </div>
       {!enabled && <p className="settings-hint model-provider-caption">Browse projects without a model provider.</p>}
       {signedOut && <p className="settings-hint">Sign in to SIGMA to select a provider. <a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
       {!writable && !conflicted && <p className="settings-hint" role="status">{statusCheck === 'checking' ? 'Checking provider status…' : statusCheck === 'unavailable' ? signedOut ? 'A verified SIGMA session is still required. Sign in with Google.' : 'Provider status is still unavailable. Retry or check your SIGMA configuration.' : signedOut ? 'Provider configuration requires a verified SIGMA session.' : 'Provider status could not be confirmed.'} <button className="text-view-link" type="button" disabled={statusCheck === 'checking'} onClick={() => void checkStatus()}>Check status</button></p>}
       {!registrationReady && !signedOut && enabled && kind === 'chatgpt' && <>
-        <div className="model-provider-inline"><span>ChatGPT account</span><span className="settings-hint">{legacyStatus}</span>
-          <button className="text-view-link" type="button" disabled={!legacyConnect || !writable || busy} onClick={() => void connect()}>{personalReady ? 'Change account' : 'Connect'}</button></div>
+        <p className="settings-hint">{legacyStatus}</p>
         {busy && authorization.current && <p className="settings-hint" role="status">Waiting for ChatGPT authorization…</p>}
         {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open ChatGPT account chooser</a>}
       </>}
       {!registrationReady && !signedOut && enabled && kind === 'chatgpt_sponsored' && <p className="settings-hint">SIGMA-sponsored inference. {sponsorAllowance ?? 'Allowance unavailable'}.{!sponsoredReady ? ' Not currently verified.' : ''}</p>}
       {!registrationReady && !signedOut && enabled && allowGemini && kind === 'gemini' && <>
-        <div className="model-provider-inline"><span>Google account</span><span className="settings-hint">Not connected</span><button type="button" className="text-view-link" disabled>Connect</button></div>
+        <p className="settings-hint">Not connected</p>
         <p className="settings-hint">Gemini {setupMissing.length ? 'requires administrator setup. Run' : 'is not currently available. Run'} <code>./sigma setup</code> for details.</p>
       </>}
       {enabled && (!saved || saved.enabled === false) && !signedOut && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
       {!writable && !conflicted && enabled && <p className="settings-hint">This choice is not saved until provider status is confirmed.</p>}
-      {error && <p className="settings-hint" role="alert">{error}</p>}
+      {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
     </div>
   </dialog>;
 }
@@ -425,6 +441,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     } finally { committing.current = false; setBusy(false); }
   }
   async function resetDraft(next: ProviderKind, active: boolean) {
+    if (active === enabled && (!active || next === kind)) return;
     if (committing.current || cancelling.current || !writable) return;
     if (active && next === 'gemini' && !allowGemini) {
       // A previously saved unsupported choice is not consent to switch payer.
@@ -528,6 +545,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [enabled, kind, discovery, project, manual, transport]);
   function updateProject(value: string) {
+    if (value === project) return;
     verification.current?.abort(); setVerified(''); setChecking(false); setProject(value);
   }
   // A validated staged account/project is the live selection. Each pending
@@ -561,25 +579,22 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     <div className="settings-body model-provider-fields">
       <div className="model-provider-inline"><span>Provider</span><SigmaSelect ariaLabel="Provider" className="sigma-select-compact"
         value={enabled ? kind : 'none'} options={providerChoices(allowGemini)}
-        disabled={signedIn && locked} onChange={value => { const next = value === 'none' ? kind : value as ProviderKind; if (signedIn) void resetDraft(next, value !== 'none'); else { setKind(next); setEnabled(value !== 'none'); } }}/></div>
+        disabled={signedIn && locked} onChange={value => { if (value === (enabled ? kind : 'none')) return; const next = value === 'none' ? kind : value as ProviderKind; if (signedIn) void resetDraft(next, value !== 'none'); else { setKind(next); setEnabled(value !== 'none'); } }}/>
+        {signedIn && enabled && kind === 'chatgpt' && <button className="text-view-link" type="button" disabled={!personalSupported || locked || authorizing} onClick={() => void beginAccount()}>{personal || existing ? 'Change account' : 'Connect'}</button>}
+        {signedIn && enabled && allowGemini && kind === 'gemini' && <button className="text-view-link" type="button" disabled={locked || authorizing} onClick={() => void beginAccount()}>{discovery || existing ? 'Change account' : 'Connect'}</button>}
+      </div>
       {!enabled && <p className="settings-hint model-provider-caption">Browse projects without a model provider.</p>}
       {!signedIn && <p className="settings-hint">Sign in to SIGMA to select a provider. <a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
       {signedIn && enabled && kind === 'chatgpt_sponsored' && <p className="settings-hint">SIGMA-sponsored inference. {sponsorAllowance ?? 'Allowance unavailable'}.{existing?.availability !== 'available' && ' Not currently available.'}</p>}
       {signedIn && enabled && kind === 'chatgpt' && <>
-        <div className="model-provider-inline"><span>ChatGPT account</span>
-          <span className="settings-hint">{personal?.account_label ?? (!changing ? existing?.account_label ?? (existing ? 'Connected' : 'Not connected') : 'Not connected')}</span>
-          <button className="text-view-link" type="button" disabled={!personalSupported || locked || authorizing} onClick={() => void beginAccount()}>{personal || existing ? 'Change account' : 'Connect'}</button>
-        </div>
+        <p className="settings-hint">{personal?.account_label ?? (!changing ? existing?.account_label ?? (existing ? 'Connected' : 'Not connected') : 'Not connected')}</p>
         {!personalSupported && <p className="settings-hint">Connecting or changing a ChatGPT account is not available in this installation.</p>}
         {authorizing && <p className="settings-hint" role="status">Waiting for ChatGPT account authorization…</p>}
         {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open ChatGPT account chooser</a>}
       </>}
       {signedIn && enabled && !allowGemini && kind === 'gemini' && <p className="settings-hint">The saved provider is unavailable. Choose a supported provider.</p>}
       {signedIn && enabled && allowGemini && kind === 'gemini' && <>
-        <div className="model-provider-inline"><span>Google account</span>
-          <span className="settings-hint">{discovery?.account_label ?? (!changing && existing ? existing.account_label ?? 'Connected' : 'Not connected')}</span>
-          <button className="text-view-link" type="button" disabled={!signedIn || locked || authorizing} onClick={() => void beginAccount()}>{discovery || existing ? 'Change account' : 'Connect'}</button>
-        </div>
+        <p className="settings-hint">{discovery?.account_label ?? (!changing && existing ? existing.account_label ?? 'Connected' : 'Not connected')}</p>
         {authorizing && <p className="settings-hint" role="status">Waiting for Google account authorization…</p>}
         {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open Google account chooser</a>}
         {discovery ? <div className="model-provider-project">
@@ -601,7 +616,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       </>}
       {!error && !busy && !currentRevision && <p className="settings-hint" role="alert">Saved provider settings changed. Close and reopen to continue.</p>}
       {enabled && inventory.model_selection_enabled === false && !busy && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
-      {error && <p className="settings-hint" role="alert">{error}</p>}
+      {error && <ProviderErrorToast message={error} dismiss={() => setError('')}/>}
     </div>
   </dialog>;
 }
@@ -651,10 +666,11 @@ export function ProviderSelector({ inventory, transport, runMutation, onLegacyAc
     if (value === 'claude' || stale || (!allowGemini && (value.includes(':gemini') || value === 'automatic'))) return;
     const match = inventory.connections.find(c => 'connection:' + c.connection_id === value);
     if (match) {
+      if (inventory.mode === 'explicit' && match.connection_id === inventory.requested_connection_id) return;
       if (match.availability !== 'available' || (!allowGemini && match.provider === 'gemini')) return;
       void mutate(signal => transport.select(match.connection_id, inventory.revision, signal)); return;
     }
-    if (value === 'automatic') void mutate(signal => transport.select(null, inventory.revision, signal));
+    if (value === 'automatic' && inventory.mode !== 'auto') void mutate(signal => transport.select(null, inventory.revision, signal));
     else if (value === 'connect:gemini') setGemini(true);
     else if (value.startsWith('disconnect:gemini:')) {
       const target = inventory.connections.find(c => c.provider === 'gemini' && 'disconnect:gemini:' + c.connection_id === value);
@@ -775,6 +791,7 @@ export function ConnectionModelSelector({ connection, transport, runMutation, bl
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); document.removeEventListener('keydown', key, true); };
   }, [pending]);
   async function save(choice: Model, effort: string | null, cycle: 'model' | 'thinking') {
+    if (current?.selected_model_id === choice.id && current.selected_thinking_id === effort) return;
     if (blocked || uncertain || !current || !effort || !choices.includes(choice) || !choice.efforts.some(e => e.id === effort) || mutation.current) return;
     const controller = new AbortController(); mutation.current = controller;
     setBusy(true); setError(''); dismiss();
@@ -816,7 +833,7 @@ export function ConnectionModelSelector({ connection, transport, runMutation, bl
   const nextThinking = next && compatibleEffort(next, current?.selected_thinking_id ?? null);
   const thinkingNotice = nextThinking && nextThinking !== current?.selected_thinking_id
     ? ' Switching models also changes Thinking to ' + (next?.efforts.find(e => e.id === nextThinking)?.label ?? nextThinking) + '.' : '';
-  return <span className="global-model-pill-position provider-model-position">
+  return <span className="global-model-pill-position provider-model-position" style={{visibility: current || error ? 'visible' : 'hidden'}}>
     <ModelThinkingPillButton buttonRef={trigger} label={label} thinkingLabel={effort ? 'Thinking · ' + effort.label : null}
       tooltip={error || 'Applies to the next admitted request; in-flight calls are unchanged. Click the upper half to cycle models; lower half to cycle thinking.' + thinkingNotice}
       disabled={blocked || uncertain || !current || busy || !!pending || (!next && !nextEffort)}

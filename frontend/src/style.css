@@ -676,3 +676,6 @@ body:has(.session-log-page)::before, body:has(.session-log-page)::after { displa
     --home-projects-top: max(152px, calc(var(--home-corner-gap) + 3 * var(--home-corner-pill-height) + 2 * var(--identity-pill-gap) + 24px));
   }
 }
+
+/* Never display the original artwork before the interactive chart correction. */
+.home-page .home-atmosphere:not(.home-art-ready) { visibility: hidden; }

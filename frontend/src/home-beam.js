@@ -14,11 +14,14 @@ export function mountHomeBeam(shell, backdrop) {
     const reduced = matchMedia('(prefers-reduced-motion: reduce)'), compact = matchMedia('(max-width: 900px)');
     layer.style.cssText = 'position:absolute;inset:0;pointer-events:none';
     shadesLayer.style.cssText = 'position:absolute;transform-origin:0 0';
-    canvas.style.cssText = 'position:absolute;inset:0;width:100vw;height:100vh;mix-blend-mode:screen';
+    canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;mix-blend-mode:screen';
     const chart = document.createElement('div');
     chart.style.cssText = shadesLayer.style.cssText;
     layer.append(chart, shadesLayer, canvas);
     host.append(layer);
+    // Reveal only the composed artwork, never the uncorrected source followed
+    // by a visibly shifted logo/chart on a later frame.
+    const reveal = () => host.classList.add('home-art-ready');
     const p = { 'Beam width': 1.00, 'Brightness': 0.70, 'Scattering': 0.95, 'Scintillation': 1.10, 'Deflection': 0.95, 'Spread': 0.75, 'Flow speed': 0.95, 'Letter shine': 1.10 };
     // Critical line Re(s)=1/2. The artwork has independent horizontal and vertical scales.
     const ordinates = [21.022039638771555, 14.134725141734694, -14.134725141734694, -21.022039638771555];
@@ -113,11 +116,14 @@ export function mountHomeBeam(shell, backdrop) {
             g.drawImage(halo, 42 - 16 * dotScale, cy - 310 - 16 * dotScale, 32 * dotScale, 32 * dotScale);
         // Keep the corrected chart visible even with reduced motion.
         chart.append(patch);
+        reveal();
     }
     if (backdrop.complete && backdrop.naturalWidth)
         positionZeros(backdrop);
-    else
+    else {
         backdrop.addEventListener('load', () => positionZeros(backdrop), { signal });
+        backdrop.addEventListener('error', reveal, { signal });
+    }
     const shades = lights.map(([x, y, b], i) => {
         let d = document.createElement('div'), r = (7 + 10 * b) * (isZero(i) ? dotScale : 1);
         d.style.cssText = 'position:absolute;left:' + (x - r) + 'px;top:' + (y - r) + 'px;width:' + 2 * r + 'px;height:' + 2 * r + 'px;background:radial-gradient(#020711 0%,#020711b0 35%,transparent 74%)';
@@ -138,16 +144,20 @@ export function mountHomeBeam(shell, backdrop) {
     let time = 0, travel = 0;
     let source = null, aim = null, scale, offset, dpr, sparks = [], seed = 17;
     function resize() {
-        scale = Math.max(innerWidth / 1536, innerHeight / 1024);
-        offset = (innerWidth - 1536 * scale) * (compact.matches ? .35 : .5);
+        const bounds = host.getBoundingClientRect();
+        scale = Math.max(bounds.width / 1536, bounds.height / 1024);
+        offset = (bounds.width - 1536 * scale) * (compact.matches ? .35 : .5);
         shadesLayer.style.transform = 'translateX(' + offset + 'px) scale(' + scale + ')';
         chart.style.transform = shadesLayer.style.transform;
         dpr = Math.min(devicePixelRatio, 2);
-        canvas.width = innerWidth * dpr;
-        canvas.height = innerHeight * dpr;
+        canvas.width = Math.round(bounds.width * dpr);
+        canvas.height = Math.round(bounds.height * dpr);
         ctx.setTransform(scale * dpr, 0, 0, scale * dpr, offset * dpr, 0);
     }
     window.addEventListener('resize', resize, { signal });
+    const observer = new ResizeObserver(resize);
+    observer.observe(host);
+    signal.addEventListener('abort', () => observer.disconnect(), { once: true });
     resize();
     // Coordinates relative to the original 360 x 290 logo region. Only the overlay uses these paths.
     const outlines = [
@@ -782,7 +792,7 @@ export function mountHomeBeam(shell, backdrop) {
     function draw(now) {
         let dt = Math.min(.035, (now - last) / 1000);
         last = now;
-        ctx.clearRect(-offset / scale, 0, innerWidth / scale + 2, innerHeight / scale + 2);
+        ctx.clearRect(-offset / scale, 0, canvas.width / dpr / scale + 2, canvas.height / dpr / scale + 2);
         ctx.globalCompositeOperation = 'lighter';
         time += dt;
         const clock = time;
@@ -842,7 +852,7 @@ export function mountHomeBeam(shell, backdrop) {
         if (!frame)
             frame = requestAnimationFrame(draw);
     }
-    function point(e) { return [(e.clientX - offset) / scale, e.clientY / scale]; }
+    function point(e) { const bounds = host.getBoundingClientRect(); return [(e.clientX - bounds.left - offset) / scale, (e.clientY - bounds.top) / scale]; }
     function activate(n) {
         source = n;
         aim = null;

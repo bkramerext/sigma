@@ -117,7 +117,8 @@ export default function GlobalModelPill({ enabled = true }: { enabled?: boolean 
     };
     refresh();
     window.addEventListener('sigma-global-settings-saved', refresh);
-    return () => { alive = false; window.removeEventListener('sigma-global-settings-saved', refresh); };
+    window.addEventListener('sigma-local-selection-refresh', refresh);
+    return () => { alive = false; window.removeEventListener('sigma-global-settings-saved', refresh); window.removeEventListener('sigma-local-selection-refresh', refresh); };
   }, [enabled]);
   useEffect(() => {
     if (!pending) return;
@@ -175,7 +176,7 @@ export default function GlobalModelPill({ enabled = true }: { enabled?: boolean 
   async function save(choice: ModelChoice, requestedEffort?: string, userCycle?: 'model' | 'thinking') {
     if (!effective || busy) return;
     const effort = requestedEffort ?? suitableEffort(choice, effective.reasoning_effort);
-    if (!effort) return;
+    if (!effort || (choice.id === effective.ai_model && effort === effective.reasoning_effort)) return;
     setBusy(true); setError('');
     try {
       if (!settings) throw new Error('Model defaults are unavailable.');
@@ -206,7 +207,7 @@ export default function GlobalModelPill({ enabled = true }: { enabled?: boolean 
     void save(selected, nextThinking, 'thinking');
   }
   const dismiss = () => { setPending(null); trigger.current?.focus(); };
-  return <span className="global-model-pill-position">
+  return <span className="global-model-pill-position" style={{visibility: ready ? 'visible' : 'hidden'}}>
     <ModelThinkingPillButton buttonRef={trigger} label={label} thinkingLabel={thinkingLabel}
       tooltip={tooltip} disabled={!enabled || !ready || busy || !!pending || !settings || (!next && !nextThinking)}
       modelCycleRevision={modelCycleRevision} thinkingCycleRevision={thinkingCycleRevision}
