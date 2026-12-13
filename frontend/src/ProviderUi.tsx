@@ -164,6 +164,45 @@ export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }:
 }
 
 /** Draft-only selection; no active provider mutation until the header action. */
+/** Local connector entry is visible without a registered inventory. This
+ * read-only shell never fabricates a connection or offers transactional writes. */
+export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady, legacyAction, legacyLabel, refresh, onClose }: {
+  signedOut: boolean; setupMissing: string[]; registrationReady: boolean; legacyAction?: () => void; legacyLabel: string; refresh: () => Promise<void>; onClose: () => void;
+}) {
+  const heading = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [kind, setKind] = useState<ProviderKind>('chatgpt');
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => { element?.close(); };
+  }, []);
+  return <dialog ref={dialog} className="google-account-dialog hosted-personal-chatgpt-dialog model-provider-dialog" aria-labelledby={heading}
+    onCancel={event => { event.preventDefault(); onClose(); }}>
+    <div className="privacy-notice-heading model-provider-heading">
+      <div className="model-provider-title"><h2 id={heading}>Model provider</h2>
+        <button className="text-view-link" type="button" disabled>Use selected provider</button>
+      </div><DialogDismissButton label="Close model provider" onClick={onClose}/>
+    </div>
+    <div className="model-provider-fields">
+      <div><label className="model-provider-inline"><input type="checkbox" checked disabled readOnly/>Enable model selection</label>
+        <p className="model-provider-caption">When disabled, just browse projects.</p></div>
+      <div className="model-provider-inline"><span>Provider</span><SigmaSelect ariaLabel="Provider" className="sigma-select-compact"
+        value={kind} options={explicitProviderKinds.map(value => ({ value, label: providerLabels[value] }))}
+        disabled={signedOut} onChange={value => setKind(value as ProviderKind)}/></div>
+      {signedOut && <p>Sign in to SIGMA to select a provider.</p>}
+      {!registrationReady && <p role="status">Provider selection is not ready. Run <code>./sigma setup</code> to check administrator prerequisites, then restart SIGMA.</p>}
+      {!registrationReady && setupMissing.length > 0 && <p>Administrator setup required: {setupMissing.join(', ')}.</p>}
+      {registrationReady && !signedOut && <p role="status">Provider status could not be confirmed. Check status and reopen the dialog.</p>}
+      {registrationReady && !signedOut && <button className="text-view-link" type="button" onClick={() => { void refresh(); onClose(); }}>Check provider status</button>}
+      {!registrationReady && !signedOut && legacyAction && kind === 'chatgpt' && <>
+        <p>Existing ChatGPT access remains available separately from the new provider selection.</p>
+        <button className="text-view-link" type="button" onClick={legacyAction}>{legacyLabel}</button>
+      </>}
+    </div>
+  </dialog>;
+}
+
 export function ModelProviderDialog({ inventory: currentInventory, transport, runMutation, onClose, sponsorAllowance, signedIn = true }: {
   inventory: Inventory; transport: ProviderUiTransport; runMutation: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void>;
   onClose: () => void; sponsorAllowance?: string; signedIn?: boolean;

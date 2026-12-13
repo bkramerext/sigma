@@ -7358,19 +7358,19 @@ function Header({ goHome, homeHref = '/', close, projectTitle, projectType, proj
     {!close && <span className="local">● Local workspace</span>}
     {close && ((projectView && onProjectUpdated) || sessionPage) ? <>
 
-      <MockAuthSelector/><div className="identity-pill-stack project-identity-pill-stack sigma-header-account-column"><GoogleIdentityPill/>{(showConnectionStatus || cloud?.provider_ui_version === 2) && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}</div>
+      <MockAuthSelector/><div className="identity-pill-stack project-identity-pill-stack sigma-header-account-column"><GoogleIdentityPill/>{(showConnectionStatus || cloud?.provider_ui_version === 2 || cloud?.provider_connector_available === true) && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}</div>
     </> : chatPage
       ? <>
           <MockAuthSelector/>
           <div className="brainstorm-header-pill-stack identity-pill-stack project-identity-pill-stack sigma-header-account-column">
             <GoogleIdentityPill inviteInHeader/>
-            {(showConnectionStatus || cloud?.provider_ui_version === 2) && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}
+            {(showConnectionStatus || cloud?.provider_ui_version === 2 || cloud?.provider_connector_available === true) && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}
           </div>
           <div className="brainstorm-header-model-column sigma-header-model-column">
             <ConnectedModelPill enabled={showConnectionStatus}/>
           </div>
         </>
-      : (showConnectionStatus || cloud?.provider_ui_version === 2) && <ConnectionStatus cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>} 
+      : (showConnectionStatus || cloud?.provider_ui_version === 2 || cloud?.provider_connector_available === true) && <ConnectionStatus cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>} 
     {close && (projectView || sessionPage) && <div className="sigma-header-model-column">
       <div className="sigma-header-secondary-row">
         {cloud?.user?.role === 'admin' && <a href="#administrator-settings" className="administrator-settings-link" aria-label="Administrator settings" onClick={event => { event.preventDefault(); cloud.openAccessManagement(); }}>Admin Settings</a>}
@@ -9419,7 +9419,7 @@ function Home({ initialPath, onOpen, getCachedView, onNavigateActivity, cacheSco
             </div>
             <div className="identity-pill-stack project-identity-pill-stack sigma-header-account-column">
               <GoogleIdentityPill inviteInHeader/>
-              {(showConnectionStatus || cloud?.provider_ui_version === 2) && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}
+              {(showConnectionStatus || cloud?.provider_ui_version === 2 || cloud?.provider_connector_available === true) && <ConnectionStatus projectHeader cloudFunding={cloudFundingFor(cloud)} zeroAllowanceAction={<ReloadMeAction connectionPill/>}/>}
             </div>
           </div>
           <HomeInvitationAction/>
@@ -10988,7 +10988,7 @@ function App() {
   </main><FloatingTooltip/></>;
 }
 
-type CloudStatus = { provider_ui_version?: number; provider_session_generation?: string; mock_auth?: boolean; mock_identity?: boolean; sponsored_test_mode?: boolean; personal_chatgpt_notice_enabled?: boolean; personal_chatgpt_notice_preview?: boolean; personal_browser_lab_enabled?: boolean; personal_browser_ui_mode?: 'external' | 'container'; target?: 'local' | 'hosted'; enabled: boolean; ready: boolean; authenticated: boolean; user: { email: string; role: string } | null; account?: { identity: { email: string; verified: boolean }; access: { status: string; role: string }; workspace: { available: boolean; id: string | null }; model_access: { mode: string; connection: string }; sponsorship: { eligible: boolean; forced?: boolean }; invitation_welcome_pending?: boolean; invitation_status?: string | null } | null; admin_contact_email: string | null; local_setup_missing?: string[] };
+type CloudStatus = { provider_connector_available?: boolean; provider_connector_setup_missing?: string[]; provider_registration_ready?: boolean; provider_ui_version?: number; provider_session_generation?: string; mock_auth?: boolean; mock_identity?: boolean; sponsored_test_mode?: boolean; personal_chatgpt_notice_enabled?: boolean; personal_chatgpt_notice_preview?: boolean; personal_browser_lab_enabled?: boolean; personal_browser_ui_mode?: 'external' | 'container'; target?: 'local' | 'hosted'; enabled: boolean; ready: boolean; authenticated: boolean; user: { email: string; role: string } | null; account?: { identity: { email: string; verified: boolean }; access: { status: string; role: string }; workspace: { available: boolean; id: string | null }; model_access: { mode: string; connection: string }; sponsorship: { eligible: boolean; forced?: boolean }; invitation_welcome_pending?: boolean; invitation_status?: string | null } | null; admin_contact_email: string | null; local_setup_missing?: string[] };
 type CloudGrant = { kind: string; value: string; role: string; active: number; updated_at: number; allowance_usd: number | null; effective_allowance_usd: number | null };
 type CloudAccountSession = { email: string; role: string; authorized: boolean; status: string; expires_at: number | null; allowance_usd: number | null; spending?: { estimated_usage_usd: number; held_usd: number; reserved_and_estimated_usd: number; remaining_usd: number | null; reload_eligible?: boolean } };
 type CloudFunding = { target: 'local' | 'hosted'; personalChatGPTNoticeEnabled: boolean; personalChatGPTNoticePreview: boolean; personalBrowserLabEnabled: boolean; personalBrowserUiMode: 'external' | 'container'; authenticationEnabled: boolean; googleAccount: string | null; budget: CloudResearchBudget | null; loading: boolean; error: string | null; authorized: boolean; sponsorshipEligible: boolean; sponsorshipUnlimited: boolean; provider: { provider?: SponsoredInferenceProvider; status: string; guidance: string } | null; providerLoading: boolean; providerError: string | null; retryProvider: () => Promise<void>; selectedConnection: 'personal' | 'sponsored'; forcedSponsored?: boolean; simulatedSponsored?: boolean; disconnectMockSponsored?: () => Promise<void>; selectConnection: (mode: 'personal' | 'sponsored') => Promise<void>; connectionError: string | null; selectingConnection: boolean };
@@ -11948,10 +11948,10 @@ function CloudAuthGate() {
     && !welcomeDismissedForPage;
   if (!status) return <main className="cloud-auth-shell"><p role="status">Checking access…</p></main>;
   if (redirectSharedInvite) return <main className="cloud-auth-shell"><p role="status">Opening SIGMA Home…</p></main>;
-  if (!status.enabled) return <CloudIdentityContext.Provider value={context}><AIProvider providerCapability={providerCapability} providerSessionGeneration={status.provider_session_generation} identityKey={'local:' + (status.provider_session_generation ?? '')}><App/></AIProvider></CloudIdentityContext.Provider>;
+  if (!status.enabled) return <CloudIdentityContext.Provider value={context}><AIProvider providerCapability={providerCapability} providerSessionGeneration={status.provider_session_generation} connectorAvailable={status.provider_connector_available === true} connectorSetupMissing={status.provider_connector_setup_missing} registrationReady={status.provider_registration_ready} identityKey={'local:' + (status.provider_session_generation ?? '')}><App/></AIProvider></CloudIdentityContext.Provider>;
   if (window.location.pathname === '/demo') return <CloudDemoExperience deniedIdentityAvailable={deniedIdentityAvailable} authenticated={status.authenticated} user={status.user}/>;
   return <CloudIdentityContext.Provider value={context}>
-    <AIProvider providerCapability={providerCapability} providerSessionGeneration={status.provider_session_generation} identityKey={JSON.stringify([status.authenticated, status.user?.email, status.user?.role, status.provider_session_generation])} unavailable={!status.authenticated || status.user?.role === 'guest'}><App/>
+    <AIProvider providerCapability={providerCapability} providerSessionGeneration={status.provider_session_generation} connectorAvailable={status.provider_connector_available === true} connectorSetupMissing={status.provider_connector_setup_missing} registrationReady={status.provider_registration_ready} identityKey={JSON.stringify([status.authenticated, status.user?.email, status.user?.role, status.provider_session_generation])} unavailable={!status.authenticated || status.user?.role === 'guest'}><App/>
     {status.authenticated && showSponsorWelcome && <InvitationWelcomeDialog
       audience={status.account?.sponsorship.eligible ? 'sponsored' : 'invited'}
       allowance={budgetEmail === status.user?.email ? budget?.remaining_usd ?? null : null}

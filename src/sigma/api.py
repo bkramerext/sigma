@@ -5880,7 +5880,12 @@ def _compose_local_provider_registration(application: FastAPI) -> None:
     )
     if issues:
         names = ", ".join(issue.variable for issue in issues)
-        raise RuntimeError(f"Registered local provider setup requires attention: {names}")
+        logging.getLogger("sigma.configuration").warning(
+            "Local provider registration setup requires attention: %s. "
+            "The connector remains available with existing execution.",
+            names,
+        )
+        return
 
     def registration_factory(directory: Path) -> ProviderRegistration:
         registration = ProviderRegistration(directory, bounded_vertex_admission=True)

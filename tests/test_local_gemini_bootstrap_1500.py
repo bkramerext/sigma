@@ -166,6 +166,9 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
             ) as client:
                 status = await client.get("/api/cloud-auth/status")
                 self.assertEqual(status.json()["provider_ui_version"], 2)
+                self.assertTrue(status.json()["provider_connector_available"])
+                self.assertTrue(status.json()["provider_registration_ready"])
+                self.assertEqual(status.json()["provider_connector_setup_missing"], [])
                 self.assertFalse(status.json()["authenticated"])
                 self.assertEqual((await client.get("/api/ai/providers")).status_code, 401)
                 personal = await client.post("/api/ai/personal/stage/start", json={})

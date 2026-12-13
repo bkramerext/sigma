@@ -6,7 +6,7 @@ import { type SponsoredInferenceProvider } from './provider-usage-guidance';
 import { reportRequestFailure } from './request-toast';
 import DialogDismissButton from './DialogDismissButton';
 import { ProviderUiProvider, useProviderUI } from './provider-ui-transport';
-import { ModelProviderDialog, ProviderSelector } from './ProviderUi';
+import { ModelProviderDialog, ProviderSetupDialog, ProviderSelector } from './ProviderUi';
 import { effectiveConnection, providerLabels } from './provider-ui-contract';
 
 export type ConnectionInfo = { mode: 'chatgpt' | 'api_key' | 'unknown'; status: string; label: string; guidance: string; checked_at: string | null; ttl_seconds: number; account_label?: string; active_account?: string; sponsor_account_selected?: boolean; accounts: { id: string; label: string }[]; welcome_pending?: boolean };
@@ -83,7 +83,7 @@ export async function aiPost<T>(route: string, body: object = {}, signal?: Abort
   if (!response.ok) throw new Error(data.error ?? data.detail ?? 'AI account change failed');
   return data as T;
 }
-export function AIProvider({ children, unavailable = false, identityKey = 'local', providerCapability, providerSessionGeneration }: { children: ReactNode; unavailable?: boolean; identityKey?: string; providerCapability?: number; providerSessionGeneration?: string }) {
+export function AIProvider({ children, unavailable = false, identityKey = 'local', providerCapability, providerSessionGeneration, connectorAvailable = false, connectorSetupMissing, registrationReady }: { children: ReactNode; unavailable?: boolean; identityKey?: string; providerCapability?: number; providerSessionGeneration?: string; connectorAvailable?: boolean; connectorSetupMissing?: string[]; registrationReady?: boolean }) {
   const [info, setInfo] = useState<ConnectionInfo | null>(null);
   const [checking, setChecking] = useState(true);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -254,7 +254,7 @@ export function AIProvider({ children, unavailable = false, identityKey = 'local
   async function selectMode(mode: 'chatgpt' | 'api_key', accountId?: string) { invalidateChecks(); const selectedGeneration = generation.current; transitioningRef.current = true; setTransitioning(true); cancelSignIn(); setError(''); try { const next = await aiPost<ConnectionInfo>('mode', { mode, account_id: accountId }); if (selectedGeneration === generation.current) setInfo(next); } catch (error) { if (selectedGeneration === generation.current) setError(message(error)); } finally { if (selectedGeneration === generation.current) { transitioningRef.current = false; setTransitioning(false); } } }
   async function disconnect() { invalidateChecks(); const selectedGeneration = generation.current; transitioningRef.current = true; setTransitioning(true); cancelSignIn(); setError(''); try { await aiPost<{ message: string; remote_revocation_confirmed: boolean }>('disconnect'); setInfo(current => current ? { ...current, status: 'disconnected', label: 'Connect to ChatGPT', account_label: undefined, active_account: undefined, checked_at: new Date().toISOString() } : current); await refresh('background'); return true; } catch (error) { if (selectedGeneration === generation.current) setError(message(error)); return false; } finally { if (selectedGeneration === generation.current) { transitioningRef.current = false; setTransitioning(false); } } }
   const value = { info, checking, initialLoading, backgroundRefreshing, healthError, connecting, transitioning, error, handoff, welcome, dismissWelcome: () => setWelcome(false), refresh, signIn, cancelSignIn, selectMode, disconnect };
-  return <Context.Provider value={value}><ProviderUiProvider key={identityKey} enabled={!unavailable} capability={providerCapability} sessionGeneration={providerSessionGeneration} legacyRevision={[info?.status, info?.active_account, info?.sponsor_account_selected].join('|')}>{children}</ProviderUiProvider>{welcome && !document.querySelector('dialog[open]') && <div className="plan-welcome-toast"><PlanWelcome/></div>}</Context.Provider>;
+  return <Context.Provider value={value}><ProviderUiProvider key={identityKey} enabled={!unavailable} capability={providerCapability} sessionGeneration={providerSessionGeneration} connectorAvailable={connectorAvailable} connectorSetupMissing={connectorSetupMissing} registrationReady={registrationReady} legacyRevision={[info?.status, info?.active_account, info?.sponsor_account_selected].join('|')}>{children}</ProviderUiProvider>{welcome && !document.querySelector('dialog[open]') && <div className="plan-welcome-toast"><PlanWelcome/></div>}</Context.Provider>;
 }
 export function ManageUsage({ connectionAction = false }: { connectionAction?: boolean } = {}) { return <a className={connectionAction ? 'connection-text-action' : undefined} href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a>; }
 export function PlanWelcome() { const ai = useAI(); return ai.welcome ? <aside className="plan-welcome" aria-label="ChatGPT plan welcome"><strong>You're using your ChatGPT plan</strong><p>Eligible requests use your plan allowance or credits, subject to plan, app and workspace limits.</p><ManageUsage/> <button type="button" onClick={ai.dismissWelcome}>Got it</button></aside> : null; }
@@ -1054,8 +1054,25 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
     const success = await signInLocally({ newAccount: true });
     if (success) { await cloudFunding?.selectConnection?.('personal'); await ai.refresh('manual'); }
   }
+  const connectorWaiting = providerUI?.connectorAvailable && (!inventory || providerUI.stale || !inventory.explicit_selection || providerUI.registrationReady !== true);
+  const canManageLegacy = connectorWaiting && providerUI?.registrationReady === false && providerUI.legacy && !disabled;
+  function manageExistingConnection() {
+    if (!canManageLegacy) return;
+    setSignedOutProviderDialog(false);
+    if (forcedSponsored && sponsoredSelected) return;
+    if (connected && !sponsoredPill && cloudFunding?.sponsorshipEligible && !sponsoredSelected) {
+      void (async () => { if (await ai.disconnect()) { await cloudFunding.selectConnection?.('sponsored'); await ai.refresh('manual'); } })();
+    } else if (connected && !sponsoredPill) void ai.disconnect();
+    else void connect();
+  }
   return <>
-  {providerUI?.signedOut ? <><details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}><summary role="combobox" aria-label="Model provider" aria-haspopup="dialog" aria-expanded={signedOutProviderDialog}
+  {connectorWaiting && providerUI ? <><details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}><summary role="combobox" aria-label="Model provider" aria-haspopup="dialog" aria-expanded={signedOutProviderDialog}
+    ref={pillTrigger} onClick={event => { event.preventDefault(); setSignedOutProviderDialog(true); }}><span className={`connection-dot connection-${canManageLegacy && connected ? 'connected' : 'disconnected'}`} aria-hidden="true"/><span>{canManageLegacy ? visibleLabel : 'Model provider'}</span></summary></details>
+    {signedOutProviderDialog && <ProviderSetupDialog signedOut={providerUI.signedOut || googleRequired} setupMissing={providerUI.connectorSetupMissing}
+      registrationReady={providerUI.registrationReady === true} legacyAction={canManageLegacy && !(forcedSponsored && sponsoredSelected) ? manageExistingConnection : undefined}
+      legacyLabel={connected && !sponsoredPill ? 'Disconnect existing ChatGPT account' : 'Connect existing ChatGPT account'}
+      refresh={providerUI.refresh} onClose={() => { setSignedOutProviderDialog(false); requestAnimationFrame(() => pillTrigger.current?.focus()); }}/>}</>
+  : providerUI?.signedOut ? <><details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}><summary role="combobox" aria-label="Model provider" aria-haspopup="dialog" aria-expanded={signedOutProviderDialog}
     ref={pillTrigger} onClick={event => { event.preventDefault(); setSignedOutProviderDialog(true); }}><span className="connection-dot connection-disconnected" aria-hidden="true"/><span>Provider disconnected</span></summary></details>
     {signedOutProviderDialog && <ModelProviderDialog signedIn={false} inventory={{ revision: 'signed-out', mode: 'explicit', requested_connection_id: null, effective_connection_id: null, connections: [], explicit_selection: true }}
       transport={providerUI.transport} runMutation={providerUI.mutate} onClose={() => { setSignedOutProviderDialog(false); requestAnimationFrame(() => pillTrigger.current?.focus()); }}/>}</>
