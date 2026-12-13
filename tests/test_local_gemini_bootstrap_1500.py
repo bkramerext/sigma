@@ -18,6 +18,8 @@ from fastapi import FastAPI
 from sigma import api, chat, cloud_auth, cloud_research, cloud_workspaces, login_sessions
 from sigma import gemini_connection as gemini
 from sigma.inference_vertex import dispatch_vertex
+from sigma.local_config import load_local_config
+from sigma.local_gemini_config import persist_credentials, provision_key
 from sigma.projects import ProjectError
 from sigma.provider_admission import ProviderLimitError
 from sigma.provider_inventory import _VERTEX_LIST, _VERTEX_RESOURCE
@@ -57,13 +59,8 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
             "SIGMA_CLOUD_AUTH_LOCAL": "1",
             "SIGMA_CLOUD_AUTH_HOME": str(root / "auth"),
             "SIGMA_CLOUD_PUBLIC_ORIGIN": origin,
-            "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL": "admin@example.invalid",
             "SIGMA_LOCAL_AUTO_ADMIN": "0",
             "SIGMA_MOCK_AUTH": "0",
-            "GOOGLE_OIDC_CLIENT_ID": "111-login.apps.googleusercontent.com",
-            "GOOGLE_OIDC_CLIENT_SECRET": "fixture-login-secret",
-            "GOOGLE_GEMINI_OAUTH_CLIENT_ID": fixture.config.client_id,
-            "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET": fixture.config.client_secret,
             "SIGMA_GEMINI_VAULT_KEY_FILE": str(fixture.vault.key_file),
             "SIGMA_CLOUD_USER_TOKEN_BUDGET": "20000000",
         }
@@ -135,6 +132,29 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
             patch.object(gemini, "httpx", module_httpx),
             patch.object(chat, "dispatch_vertex", side_effect=vertex_adapter),
         ):
+            # Simulate completed assisted setup, then a new process loading
+            # only the persisted owner-private configuration.
+            persist_credentials(
+                {
+                    "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL": "admin@example.invalid",
+                    "GOOGLE_OIDC_CLIENT_ID": "111-login.apps.googleusercontent.com",
+                    "GOOGLE_GEMINI_OAUTH_CLIENT_ID": fixture.config.client_id,
+                },
+                {
+                    "GOOGLE_OIDC_CLIENT_SECRET": "fixture-login-secret",
+                    "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET": fixture.config.client_secret,
+                },
+            )
+            provision_key()
+            for name in (
+                "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL",
+                "GOOGLE_OIDC_CLIENT_ID",
+                "GOOGLE_OIDC_CLIENT_SECRET_FILE",
+                "GOOGLE_GEMINI_OAUTH_CLIENT_ID",
+                "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET_FILE",
+            ):
+                os.environ.pop(name)
+            load_local_config(root)
             cfg = cloud_auth.config()
             self.assertIsNone(cfg.error)
             with cloud_auth._db(cfg) as db:
@@ -170,6 +190,8 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(status.json()["provider_registration_ready"])
                 self.assertEqual(status.json()["provider_connector_setup_missing"], [])
                 self.assertFalse(status.json()["authenticated"])
+                self.assertEqual(status.json()["local_setup_missing"], [])
+                self.assertIsNone(status.json()["provider_session_generation"])
                 self.assertEqual((await client.get("/api/ai/providers")).status_code, 401)
                 personal = await client.post("/api/ai/personal/stage/start", json={})
                 self.assertEqual(personal.status_code, 401, personal.text)
@@ -177,6 +199,12 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
                 status = await client.get("/api/cloud-auth/status")
                 self.assertEqual(status.json()["provider_ui_version"], 2)
                 self.assertTrue(status.json()["authenticated"])
+                self.assertEqual(status.json()["local_setup_missing"], [])
+                self.assertEqual(
+                    status.json()["provider_session_generation"],
+                    cloud_auth.verified_provider_session_generation(raw),
+                )
+                self.assertIsNotNone(status.json()["provider_session_generation"])
                 inventory = await client.get("/api/ai/providers")
                 self.assertEqual(inventory.status_code, 200, inventory.text)
                 self.assertTrue(inventory.json()["explicit_selection"])

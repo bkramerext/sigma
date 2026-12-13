@@ -2135,14 +2135,23 @@ def status(request: Request, response: Response):
     )
     local_setup_missing = []
     if not cfg.enabled or cfg.local:
+        # Managed setup persists the secret in a protected file, not a
+        # plaintext environment variable. Use the effective secret contract.
+        try:
+            oidc_secret = secret_value("GOOGLE_OIDC_CLIENT_SECRET")
+        except SecretConfigurationError:
+            oidc_secret = None
         local_setup_missing = [
             key
-            for key in (
-                "GOOGLE_OIDC_CLIENT_ID",
-                "GOOGLE_OIDC_CLIENT_SECRET",
-                "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL",
+            for key, present in (
+                ("GOOGLE_OIDC_CLIENT_ID", os.environ.get("GOOGLE_OIDC_CLIENT_ID", "").strip()),
+                ("GOOGLE_OIDC_CLIENT_SECRET", oidc_secret),
+                (
+                    "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL",
+                    os.environ.get("SIGMA_CLOUD_ADMIN_CONTACT_EMAIL", "").strip(),
+                ),
             )
-            if not os.environ.get(key, "").strip()
+            if not present
         ]
     try:
         principal = (
