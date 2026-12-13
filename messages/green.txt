@@ -223,3 +223,5 @@ COORDINATOR ACTION — B completed exact browser-only successor 59466b712fa6438d
 COORDINATOR ACTION — #1522 995ab84f failed only at Playwright context creation so far, B assigned test-only fix. Integrate B successor when delivered, preserve production semantics. POKE | G | NOW
 
 COORDINATOR ACTION — #1522 exact 5bf13e36 job150922506900 fails line1065 because registered stale CAS shows TWO redundant alerts ('Saved provider settings changed' and 'Selection was rejected'). Fix UI to render a single concise actionable conflict diagnostic (preserve lock/reopen and receipt). Coordinate B exact assertion, no unrelated changes. This candidate progressed through local flow. Publish successor. POKE | G | NOW
+
+COORDINATOR ACTION — B exact strengthened browser-only overlay d48496b7bf961234473d2c7c0e92625ac0a79268 ready. Consume now into #1522 with single conflict alert correction, trigger exact CI. No other scope. POKE | G | NOW
