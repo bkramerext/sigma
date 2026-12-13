@@ -7,7 +7,7 @@ import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable } from './provider-ui-transport';
 import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model } from './provider-ui-contract';
 import './provider-ui.css';
-import GeminiConnectionSetup, { type GeminiConnectionSummary } from './GeminiConnectionSetup';
+import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
 
 /** Injection boundary for mock/replay. No OAuth credentials enter this interface. */
 export type ProviderUiTransport = {
@@ -203,7 +203,9 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
   const active = useRef(false);
   const mounted = useRef(true);
   const [pendingSponsor, setPendingSponsor] = useState(false);
-  const [geminiSetupOpen, setGeminiSetupOpen] = useState(false);
+  const geminiSetup = useRef<GeminiSetupActions>(null);
+  const [geminiBusy, setGeminiBusy] = useState(false);
+  const [geminiCommitting, setGeminiCommitting] = useState(false);
   const [geminiConnections, setGeminiConnections] = useState<GeminiConnectionSummary[]>([]);
   const [geminiStatus, setGeminiStatus] = useState<'idle' | 'checking' | 'ready' | 'unavailable'>('idle');
   const [geminiReadRevision, setGeminiReadRevision] = useState(0);
@@ -286,12 +288,13 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
     }
   }
   function close() {
+    if (geminiCommitting) return;
     if (authorization.current) { authorization.current.abort(); onClose(); }
     else if (!active.current) onClose();
   }
   async function choose(next: ProviderKind, nextEnabled: boolean, completePendingSponsor = false) {
     if (!completePendingSponsor && nextEnabled === enabled && (!enabled || next === kind)) return;
-    if (active.current || !mounted.current || conflicted || (next === 'gemini' && !allowGemini)) return;
+    if (active.current || geminiBusy || !mounted.current || conflicted || (next === 'gemini' && !allowGemini)) return;
     if (!writable) {
       // Configuration intent only; no authorization or payer write without a fresh server revision.
       setKind(next); setEnabled(nextEnabled); return;
@@ -309,8 +312,8 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
         return;
       }
       const verified = next === 'chatgpt' ? personalReady : next === 'chatgpt_sponsored' && sponsoredReady;
-      // Do not act on cached payer or disabled state; prove the fence using CAS.
-      if (!await setAdmission(false)) return;
+      // Selecting an unverified draft must not disable the previous payer.
+      // Only explicit None disables admission; commit verified changes.
       if (verified && next !== 'gemini') {
         if (!await legacyConfirm(next)) { setError('The selected connection could not be confirmed.'); return; }
         if (!mounted.current || !await setAdmission(true)) return;
@@ -334,7 +337,7 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
     authorization.current = controller;
     active.current = true; setBusy(true); setError('');
     try {
-      if (!await setAdmission(false) || controller.signal.aborted) return;
+      if (controller.signal.aborted) return;
       let reported = false;
       if (!await legacyConnect(controller.signal, detail => {
         reported = true;
@@ -351,14 +354,14 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
     onCancel={event => { event.preventDefault(); close(); }}>
     <header className="settings-header model-provider-heading">
       <div className="model-provider-title"><h2 id={heading}>Model provider</h2></div>
-      <DialogDismissButton label="Close model provider" disabled={busy && !authorization.current} onClick={close}/>
+      <DialogDismissButton label="Close model provider" disabled={geminiCommitting || (busy && !authorization.current)} onClick={close}/>
     </header>
     <div className="settings-body model-provider-fields">
       <div className="model-provider-inline"><span>Provider</span><SigmaSelect ariaLabel="Provider" className="sigma-select-compact"
         value={enabled ? kind : 'none'} options={providerChoices(allowGemini)}
-        disabled={busy || conflicted || statusCheck === 'checking'} onChange={value => void choose(value === 'none' ? kind : value as ProviderKind, value !== 'none')}/>
+        disabled={busy || geminiBusy || conflicted || statusCheck === 'checking'} onChange={value => void choose(value === 'none' ? kind : value as ProviderKind, value !== 'none')}/>
         {!registrationReady && !signedOut && enabled && kind === 'chatgpt' && <button className="text-view-link" type="button" disabled={!legacyConnect || !writable || busy} onClick={() => void connect()}>{personalReady ? 'Change account' : 'Connect'}</button>}
-        {!registrationReady && !signedOut && enabled && allowGemini && kind === 'gemini' && <button type="button" className="text-view-link" disabled={!geminiSetupAvailable || busy || geminiStatus === 'checking'} onClick={() => setGeminiSetupOpen(true)}>{geminiConnections.some(row => row.status === 'confirmed') ? 'Change account' : 'Connect'}</button>}
+        {!registrationReady && !signedOut && enabled && allowGemini && kind === 'gemini' && <button type="button" className="text-view-link" disabled={!geminiSetupAvailable || busy || geminiBusy || geminiStatus === 'checking'} onClick={() => geminiSetup.current?.begin()}>{geminiConnections.some(row => row.status === 'confirmed') ? 'Change account' : 'Connect'}</button>}
       </div>
       {!enabled && <p className="settings-hint model-provider-caption">Browse projects without a model provider.</p>}
       {signedOut && <p className="settings-hint">Sign in to SIGMA to select a provider. <a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
@@ -376,7 +379,9 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
           : <p className="settings-hint">Not connected</p>}
         {setupMissing.length > 0 ? <p className="settings-hint">Gemini requires administrator setup. Run <code>./sigma setup</code> for details.</p>
           : <p className="settings-hint">Google account and project setup only. The current inference provider is unchanged; Gemini execution is not enabled.</p>}
-        {geminiSetupOpen && geminiTransport && <GeminiConnectionSetup transport={geminiTransport} onClose={() => { setGeminiSetupOpen(false); setGeminiReadRevision(n => n + 1); }}/>} 
+        {geminiSetupAvailable && geminiTransport && <GeminiConnectionSetup ref={geminiSetup} transport={geminiTransport}
+          onBusyChange={setGeminiBusy} onCommittingChange={setGeminiCommitting}
+          onConfirmed={() => setGeminiReadRevision(n => n + 1)}/>} 
       </>}
       {enabled && kind !== 'gemini' && (!saved || saved.enabled === false) && !signedOut && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
       {!writable && !conflicted && enabled && kind !== 'gemini' && <p className="settings-hint">This choice is not saved until provider status is confirmed.</p>}
@@ -498,12 +503,12 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       const saved = inventoryRef.current;
       const chosen = saved.connections.find(c => c.provider === next && c.connection_id === saved.requested_connection_id && c.availability === 'available')
         ?? saved.connections.find(c => c.provider === next && c.availability === 'available');
-      // An unverified selection is not authority to keep dispatching on the
-      // previous payer. Use the server's existing browse-only fence until
-      // an actual verified account/project can be selected.
-      if (!active || !chosen) {
+      // An unverified draft is not a committed selection. Preserve the
+      // previous effective connection until a verified replacement succeeds.
+      // Only an explicit None choice disables model access.
+      if (!active) {
         if (!await applySelection((rev, signal) => transport.select(null, rev, signal, false))) return;
-      } else {
+      } else if (chosen) {
         if (!await applySelection((rev, signal) => transport.select(chosen.connection_id, rev, signal, true))) return;
       }
       if (!mounted.current) return;
@@ -525,9 +530,8 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     const controller = new AbortController(); flow.current = controller;
     setChanging(true); setAuthorizing(true); setDiscovery(null); setPersonal(null); setProject(''); setVerified(''); setChecking(false); setError(''); setHandoff('');
     try {
-      // Pause dispatch before changing a committed account. No automatic
-      // restoration of an old payer on cancellation or failure.
-      if (!await applySelection((rev, signal) => transport.select(null, rev, signal, false))) { closeChooser(); return; }
+      // Authorization is staged. Do not change the effective payer until
+      // the verified account/project commit succeeds.
       if (controller.signal.aborted) return;
       completed.current = false; automaticAttempt.current = '';
       const previous = attempt.current;

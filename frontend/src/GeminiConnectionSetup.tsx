@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import SigmaSelect from './SigmaSelect';
-import DialogDismissButton from './DialogDismissButton';
+import { isDefinitiveProviderRejection } from './provider-ui-transport';
 import type { ProviderUiTransport } from './ProviderUi';
 
 export type GeminiConnectionSummary = {
@@ -62,18 +62,20 @@ function safeGoogleUrl(value: unknown): string {
   return url.href;
 }
 /** Credential setup is independent of execution selection. No payer mutation or inference. */
-export default function GeminiConnectionSetup({transport, onClose}: {
-  transport: ProviderUiTransport; onClose: () => void;
-}) {
-  const title = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
+export type GeminiSetupActions = { begin: () => void };
+export default forwardRef<GeminiSetupActions, {
+  transport: ProviderUiTransport;
+  onConfirmed: () => void;
+  onBusyChange: (busy: boolean) => void;
+  onCommittingChange: (committing: boolean) => void;
+}>(function GeminiConnectionSetup({transport, onConfirmed, onBusyChange, onCommittingChange}, ref) {
   const flow = useRef<AbortController | null>(null);
   const attempt = useRef<Attempt | null>(null);
   const popup = useRef<Window | null>(null);
   const committing = useRef(false);
   const mounted = useRef(true);
   const [busy, setBusy] = useState(false);
-  const [started, setStarted] = useState(false);
+  const starting = useRef(false);
   const [error, setError] = useState('');
   const [handoff, setHandoff] = useState('');
   const [pending, setPending] = useState<Pending | null>(null);
@@ -93,20 +95,26 @@ export default function GeminiConnectionSetup({transport, onClose}: {
   }
   useEffect(() => {
     mounted.current = true;
-    const element = dialog.current; element?.showModal();
     return () => {
-      mounted.current = false; flow.current?.abort(); closePopup();
-      if (!committing.current) void cancelAttempt().catch(() => {});
-      element?.close();
+      mounted.current = false;
+      // Closing the parent abandons only uncommitted authorization.
+      if (!committing.current) {
+        flow.current?.abort(); closePopup();
+        void cancelAttempt().catch(() => {});
+      }
+      onBusyChange(false); onCommittingChange(false);
     };
   }, []);
+  useImperativeHandle(ref, () => ({begin: () => void begin()}));
   async function begin() {
-    if (busy || committing.current || uncertain) return;
+    if (starting.current || busy || committing.current || uncertain) return;
+    starting.current = true;
+    onBusyChange(true);
     // Reserve the popup within the click gesture. No browser sign-in is
     // attempted if the server already has a staged grant or local CLI proof.
     try { popup.current = window.open('about:blank', '_blank'); if (popup.current) popup.current.opener = null; } catch { popup.current = null; }
     const controller = new AbortController(); flow.current = controller;
-    setStarted(true); setBusy(true); setError(''); setHandoff(''); setPending(null); setDiscovery(null); setProject('');
+    setBusy(true); setError(''); setHandoff(''); setPending(null); setDiscovery(null); setProject('');
     try {
       if (transport.reconcile) await transport.reconcile(controller.signal);
       await cancelAttempt();
@@ -154,39 +162,36 @@ export default function GeminiConnectionSetup({transport, onClose}: {
     } catch (cause) {
       closePopup();
       if (!controller.signal.aborted) { setHandoff(''); setError(cause instanceof Error && cause.message ? cause.message : 'Gemini authorization failed.'); }
-    } finally { if (!controller.signal.aborted) setBusy(false); }
+    } finally {
+      starting.current = false;
+      if (mounted.current && !controller.signal.aborted) { setBusy(false); onBusyChange(false); }
+    }
   }
   async function confirm() {
     if (committing.current || busy || uncertain || !pending || !discovery || !project) return;
     if (manual ? !discovery.manual_allowed || !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project) : !discovery.projects.some(row => row.project_id === project)) return;
     const controller = new AbortController(); flow.current = controller;
-    committing.current = true; setBusy(true); setError('');
+    committing.current = true; onCommittingChange(true); onBusyChange(true); setBusy(true); setError('');
     try {
       if (!transport.verifyGemini || !await transport.verifyGemini(pending.pending_id, project, controller.signal)) throw new Error('Project access could not be verified.');
       // Use the existing durable receipt path; confirmation persists only
       // the encrypted connection, never changes the selected model provider.
       try { await transport.confirmGemini(pending.pending_id, project, controller.signal); }
-      catch { setUncertain(true); attempt.current = null; throw new Error('Connection outcome could not be confirmed. Close and check status before retrying.'); }
+      catch (cause) {
+        if (isDefinitiveProviderRejection(cause)) throw new Error('Project confirmation was rejected. The previous connection is unchanged.');
+        setUncertain(true); attempt.current = null;
+        throw new Error('Connection outcome could not be confirmed. Close and check status before retrying.');
+      }
       attempt.current = null;
-      if (mounted.current) onClose();
+      if (mounted.current) { setPending(null); setDiscovery(null); setProject(''); setHandoff(''); onConfirmed(); }
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error && cause.message ? cause.message : 'Project confirmation failed.');
-    } finally { committing.current = false; if (mounted.current && !controller.signal.aborted) setBusy(false); }
+    } finally {
+      committing.current = false;
+      if (mounted.current && !controller.signal.aborted) { setBusy(false); onBusyChange(false); onCommittingChange(false); }
+    }
   }
-  async function close() {
-    if (committing.current) return;
-    flow.current?.abort(); closePopup();
-    try { await cancelAttempt(); onClose(); }
-    catch { setBusy(false); setError('Authorization could not be cancelled. Retry Cancel.'); }
-  }
-  return <dialog ref={dialog} className="project-settings-dialog model-provider-dialog" aria-labelledby={title}
-    onCancel={event => {event.preventDefault(); void close();}}>
-    <header className="settings-header model-provider-heading"><h2 id={title}>Connect Gemini</h2>
-      <DialogDismissButton label="Close Gemini connection" disabled={committing.current} onClick={() => void close()}/>
-    </header>
-    <div className="settings-body model-provider-fields">
-      <p className="settings-hint">Connect a Google account and confirm its Cloud project. This does not change your current model provider or run inference.</p>
-      {!pending && !busy && <button type="button" className="text-view-link" disabled={uncertain} onClick={() => void begin()}>{started ? 'Retry' : 'Choose Google account'}</button>}
+  return <>
       {busy && <p role="status" className="settings-hint">{committing.current ? 'Verifying project…' : 'Waiting for Google account authorization…'}</p>}
       {handoff && <a className="text-view-link" href={handoff} target="_blank" rel="noreferrer">Open Google account chooser</a>}
       {pending && discovery && <>
@@ -207,7 +212,5 @@ export default function GeminiConnectionSetup({transport, onClose}: {
         <div className="request-toast-content"><strong>Request Failed</strong><p>{error}</p></div>
         <button type="button" className="request-toast-dismiss" aria-label="Dismiss request error" onClick={() => setError('')}>×</button>
       </div>}
-      <button type="button" className="text-view-link" disabled={committing.current} onClick={() => void close()}>Cancel</button>
-    </div>
-  </dialog>;
-}
+  </>;
+});
