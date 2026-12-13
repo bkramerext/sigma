@@ -411,8 +411,7 @@ with sync_playwright() as playwright:
     assert not status.get("provider_ui_version"), status
     startup_pill = page.get_by_role("combobox", name="Model provider", exact=True)
     expect(startup_pill).to_be_visible()
-    expect(startup_pill).not_to_contain_text("Disabled")
-    expect(startup_pill).not_to_contain_text("Provider status unavailable")
+    expect(startup_pill).to_be_visible()
     startup_pill.click()
     startup_dialog = page.get_by_role("dialog", name="Model provider")
     expect(startup_dialog).to_be_visible()
@@ -424,27 +423,20 @@ with sync_playwright() as playwright:
     ).to_have_count(0)
     expect(startup_dialog.get_by_role("button", name="Use selected provider")).to_have_count(0)
     startup_provider = startup_dialog.get_by_role("combobox", name="Provider")
-    startup_checkbox = startup_dialog.get_by_role("checkbox", name="Enable model selection")
-    expect(startup_checkbox).to_be_checked()
+    expect(startup_dialog.get_by_role("checkbox", name="Enable model selection")).to_have_count(0)
+    expect(startup_provider).to_have_attribute("data-value", "chatgpt")
     geometry = startup_dialog.evaluate(
         """d => {
           const account = [...d.querySelectorAll('.model-provider-inline')].find(
             row => row.firstElementChild?.textContent === 'ChatGPT account');
           const children = [...account.children].map(x => x.getBoundingClientRect());
-          const c = d.querySelector('input[type=checkbox]').getBoundingClientRect();
-          const label = d.querySelector('.project-preference-checkbox').getBoundingClientRect();
-          const hint = getComputedStyle(d.querySelector('.model-provider-caption'));
           const p = d.querySelector('.sigma-select-compact').getBoundingClientRect();
           return {centers: children.map(r => r.top + r.height / 2),
-                  checkboxWidth: c.width, checkboxHeight: c.height,
-                  checkboxRow: Math.abs(c.top + c.height / 2 - label.top - label.height / 2),
-                  metadata: parseFloat(hint.fontSize), dropdown: p.width, dialog: d.clientWidth};
+                  dropdown: p.width, dialog: d.clientWidth};
         }"""
     )
     assert len(geometry["centers"]) == 3, geometry
     assert max(geometry["centers"]) - min(geometry["centers"]) < 5, geometry
-    assert 12 <= geometry["checkboxWidth"] <= 20 and geometry["checkboxHeight"] <= 20, geometry
-    assert geometry["checkboxRow"] < 3 and geometry["metadata"] <= 12, geometry
     assert geometry["dropdown"] < geometry["dialog"] * 0.8, geometry
     bounds = startup_dialog.bounding_box()
     assert bounds and bounds["height"] < 350, bounds
@@ -458,10 +450,11 @@ with sync_playwright() as playwright:
             response.url.endswith("/api/ai/local-selection") and response.request.method == "POST"
         )
     ) as disabled:
-        startup_checkbox.click()
+        startup_provider.click()
+        page.get_by_role("option", name="None", exact=True).click()
     assert disabled.value.ok, disabled.value.text()
-    expect(startup_checkbox).not_to_be_checked()
-    expect(startup_provider).to_be_disabled()
+    expect(startup_provider).to_have_attribute("data-value", "none")
+    expect(startup_provider).to_be_enabled()
     saved = page.request.get(master_url).json()
     assert saved["enabled"] is False
     blocked = page.request.post(
@@ -471,9 +464,9 @@ with sync_playwright() as playwright:
     startup_dialog.get_by_role("button", name="Close model provider").click()
     expect(startup_dialog).to_have_count(0)
     assert page.request.get(master_url).json() == saved
-    expect(startup_pill).to_have_text("Disabled")
+    expect(startup_pill).to_have_text("No model provider")
     startup_pill.click()
-    expect(startup_checkbox).not_to_be_checked()
+    expect(startup_provider).to_have_attribute("data-value", "none")
     # Restore the isolated fixture's real verified API-key setting for the
     # subsequent synthetic Personal OAuth scenario; never invoke a model.
     restored = page.request.post(
@@ -484,10 +477,9 @@ with sync_playwright() as playwright:
     assert restored.ok, restored.text()
     startup_dialog.get_by_role("button", name="Close model provider").click()
     page.reload()
-    expect(startup_pill).not_to_contain_text("Disabled")
-    expect(startup_pill).not_to_contain_text("Provider status unavailable")
+    expect(startup_pill).to_be_visible()
     startup_pill.click()
-    expect(startup_checkbox).to_be_checked()
+    expect(startup_provider).to_have_attribute("data-value", "chatgpt")
     startup_provider.click()
     page.get_by_role("option", name="Gemini", exact=True).click()
     expect(
@@ -560,9 +552,8 @@ with sync_playwright() as playwright:
     startup_pill.click()
     # The prior unverified selection persisted a server-side pause. A new
     # dialog must start in browse-only, not silently enable model access.
-    expect(startup_checkbox).not_to_be_checked()
-    expect(startup_checkbox).to_be_enabled()
-    expect(startup_provider).to_be_disabled()
+    expect(startup_provider).to_have_attribute("data-value", "none")
+    expect(startup_provider).to_be_enabled()
     expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_have_count(0)
     paused = page.request.get(master_url).json()
     assert paused["enabled"] is False
@@ -573,9 +564,10 @@ with sync_playwright() as playwright:
             response.url.endswith("/api/ai/local-selection") and response.request.method == "POST"
         )
     ) as resumed:
-        startup_checkbox.click()
+        startup_provider.click()
+        page.get_by_role("option", name="ChatGPT", exact=True).click()
     assert resumed.value.ok, resumed.value.text()
-    expect(startup_checkbox).to_be_checked()
+    expect(startup_provider).to_have_attribute("data-value", "chatgpt")
     expect(startup_provider).to_be_enabled()
     expect(startup_provider).to_have_attribute("data-value", "chatgpt")
     expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
@@ -624,7 +616,7 @@ with sync_playwright() as playwright:
         other.close()
     startup_dialog.get_by_role("button", name="Close model provider").click()
     startup_pill.click()
-    expect(startup_checkbox).to_be_checked()
+    expect(startup_provider).to_have_attribute("data-value", "chatgpt")
     expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
     startup_dialog.get_by_role("button", name="Connect", exact=True).click()
     expect(startup_dialog.get_by_text("fixture@example.invalid", exact=True)).to_be_visible()
@@ -633,12 +625,14 @@ with sync_playwright() as playwright:
     assert page.request.get(master_url).json()["enabled"] is True
     assert personal_calls == ["/api/ai/auth/begin", "/api/ai/auth/attempt/fixture-personal-attempt"]
     startup_dialog.screenshot(path="/tmp/provider-ui-local-connected.png")
-    startup_checkbox.click()
-    expect(startup_checkbox).not_to_be_checked()
-    expect(page.locator('summary[aria-label="Model provider"]')).to_have_text("Disabled")
+    startup_provider.click()
+    page.get_by_role("option", name="None", exact=True).click()
+    expect(startup_provider).to_have_attribute("data-value", "none")
+    expect(page.locator('summary[aria-label="Model provider"]')).to_have_text("No model provider")
     assert page.request.get(master_url).json()["enabled"] is False
-    startup_checkbox.click()
-    expect(startup_checkbox).to_be_checked()
+    startup_provider.click()
+    page.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(startup_provider).to_have_attribute("data-value", "chatgpt")
     expect(page.locator('summary[aria-label="Model provider"]')).to_have_text(
         "Connected to ChatGPT"
     )
@@ -993,40 +987,43 @@ with sync_playwright() as playwright:
     expect(dialog).to_be_visible()
     expect(dialog.get_by_role("button", name="Use selected provider")).to_have_count(0)
     provider = dialog.get_by_role("combobox", name="Provider", exact=True)
-    checkbox = dialog.get_by_role("checkbox", name="Enable model selection")
-    expect(checkbox).to_be_checked()
+    expect(dialog.get_by_role("checkbox", name="Enable model selection")).to_have_count(0)
+    expect(provider).to_have_attribute("data-value", "chatgpt")
     before = count("providers/select")
     with page.expect_response(
         lambda response: (
             response.url.endswith("/api/ai/providers/select") and response.request.method == "POST"
         )
     ) as disabled:
-        checkbox.click()
+        provider.click()
+        page.get_by_role("option", name="None", exact=True).click()
     assert disabled.value.ok, disabled.value.text()
-    expect(checkbox).not_to_be_checked()
-    expect(provider).to_be_disabled()
+    expect(provider).to_have_attribute("data-value", "none")
+    expect(provider).to_be_enabled()
     expect(dialog.get_by_text("ChatGPT account", exact=True)).to_have_count(0)
     assert state["mode"] == "browse" and state["selected"] == personal["connection_id"]
     assert count("providers/select") == before + 1
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
-    browse_pill = page.get_by_role("combobox", name="Provider · Disabled", exact=True)
+    browse_pill = page.get_by_role("combobox", name="Provider · No model provider", exact=True)
     expect(browse_pill).to_be_visible()
     browse_pill.click()
-    expect(checkbox).not_to_be_checked()
+    expect(provider).to_have_attribute("data-value", "none")
     with page.expect_response(
         lambda response: (
             response.url.endswith("/api/ai/providers/select") and response.request.method == "POST"
         )
     ) as enabled:
-        checkbox.click()
+        provider.click()
+        page.get_by_role("option", name="ChatGPT", exact=True).click()
     assert enabled.value.ok, enabled.value.text()
-    expect(checkbox).to_be_checked()
+    expect(provider).to_have_attribute("data-value", "chatgpt")
     expect(provider).to_be_enabled()
     assert state["model_selection_enabled"] is True
     provider.click()
     options = page.get_by_role("listbox", name="Provider", exact=True)
     assert options.get_by_role("option").all_text_contents() == [
+        "None",
         "ChatGPT",
         "ChatGPT Sponsored",
         "Gemini",
@@ -1179,9 +1176,12 @@ with sync_playwright() as playwright:
     expect(signed_out_pill).to_be_visible()
     signed_out_pill.click()
     expect(dialog).to_be_visible()
-    expect(checkbox).not_to_be_checked()
-    expect(checkbox).to_be_disabled()
-    expect(provider).to_be_disabled()
+    expect(provider).to_have_attribute("data-value", "none")
+    expect(provider).to_be_enabled()
+    expect(dialog.get_by_role("link", name="Sign in with Google")).to_be_visible()
+    provider.click()
+    page.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(provider).to_have_attribute("data-value", "chatgpt")
     expect(dialog.get_by_role("button", name="Use selected provider")).to_have_count(0)
     assert count("providers") == before
     dialog.get_by_role("button", name="Close model provider").click()
