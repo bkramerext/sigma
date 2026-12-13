@@ -319,9 +319,10 @@ async def _require_unchanged_registered_selection(
 
 
 def _legacy_model_admission(request: Request) -> None:
-    if not getattr(request.app.state, "provider_registration_enabled", False):
-        if not local_model_selection.permits_admission():
-            raise HTTPException(409, "Model selection is disabled. Enable it before starting AI work.")
+    if not getattr(
+        request.app.state, "provider_registration_enabled", False
+    ) and not local_model_selection.permits_admission():
+        raise HTTPException(409, "Model selection is disabled. Enable it before starting AI work.")
 
 
 def _require_provider_execution_context(request: Request) -> None:
@@ -1910,7 +1911,10 @@ async def paper_eli5_view(paper_id: str, body: PaperScoreRequest, request: Reque
     return {"markdown": markdown}
 
 
-@app.post("/api/projects/papers/{paper_id}/markdown-preview", dependencies=[Depends(_legacy_model_admission)])
+@app.post(
+    "/api/projects/papers/{paper_id}/markdown-preview",
+    dependencies=[Depends(_legacy_model_admission)],
+)
 async def paper_markdown_preview_view(paper_id: str, body: PaperScoreRequest, request: Request):
     """AI formatting is a non-destructive view of the immutable saved paper."""
     from sigma.paper_preview_markdown import format_paper_preview
@@ -4551,9 +4555,8 @@ def connection_view_state(state: dict[str, Any], request: Request) -> dict[str, 
 
 def _require_local_selection(request: Request) -> None:
     cfg = cloud_auth.config()
-    if (
-        not local_model_selection.applicable()
-        or getattr(request.app.state, "provider_registration_enabled", False)
+    if not local_model_selection.applicable() or getattr(
+        request.app.state, "provider_registration_enabled", False
     ):
         raise HTTPException(404, "Legacy local selection is unavailable.")
     principal = cloud_auth.current_principal()
