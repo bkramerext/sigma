@@ -405,32 +405,27 @@ with sync_playwright() as playwright:
     # Do not misrepresent it as verified ChatGPT authorization.
     expect(startup_dialog.get_by_text("Not connected", exact=True)).to_be_visible()
     assert not startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_")).count()
-    startup_action = startup_dialog.get_by_role("button", name="Use selected provider")
-    expect(startup_action).to_be_disabled()
+    expect(startup_dialog.get_by_role("button", name="Use selected provider")).to_have_count(0)
     startup_provider = startup_dialog.get_by_role("combobox", name="Provider")
     startup_checkbox = startup_dialog.get_by_role("checkbox", name="Enable model selection")
     expect(startup_checkbox).to_be_checked()
     geometry = startup_dialog.evaluate(
         """d => {
-          const h = d.querySelector('h2').getBoundingClientRect();
-          const a = d.querySelector('.model-provider-title button');
-          const r = a.getBoundingClientRect();
-          const s = getComputedStyle(a);
+          const account = [...d.querySelectorAll('.model-provider-inline')].find(
+            row => row.firstElementChild?.textContent === 'ChatGPT account');
+          const children = [...account.children].map(x => x.getBoundingClientRect());
           const c = d.querySelector('input[type=checkbox]').getBoundingClientRect();
           const label = d.querySelector('.project-preference-checkbox').getBoundingClientRect();
           const hint = getComputedStyle(d.querySelector('.model-provider-caption'));
           const p = d.querySelector('.sigma-select-compact').getBoundingClientRect();
-          return {gap: r.left - h.right, row: r.top < h.bottom && r.bottom > h.top,
-                  bg: s.backgroundColor, underline: s.textDecorationLine,
-                  actionHeight: r.height, fontSize: parseFloat(s.fontSize),
+          return {centers: children.map(r => r.top + r.height / 2),
                   checkboxWidth: c.width, checkboxHeight: c.height,
                   checkboxRow: Math.abs(c.top + c.height / 2 - label.top - label.height / 2),
                   metadata: parseFloat(hint.fontSize), dropdown: p.width, dialog: d.clientWidth};
         }"""
     )
-    assert 0 <= geometry["gap"] <= 20 and geometry["row"], geometry
-    assert geometry["bg"] == "rgba(0, 0, 0, 0)" and "underline" in geometry["underline"], geometry
-    assert geometry["actionHeight"] < 30 and geometry["fontSize"] <= 14, geometry
+    assert len(geometry["centers"]) == 3, geometry
+    assert max(geometry["centers"]) - min(geometry["centers"]) < 5, geometry
     assert 12 <= geometry["checkboxWidth"] <= 20 and geometry["checkboxHeight"] <= 20, geometry
     assert geometry["checkboxRow"] < 3 and geometry["metadata"] <= 12, geometry
     assert geometry["dropdown"] < geometry["dialog"] * 0.8, geometry
@@ -443,12 +438,12 @@ with sync_playwright() as playwright:
     expect(
         startup_dialog.get_by_text(re.compile("Gemini requires administrator setup"))
     ).to_be_visible()
-    expect(startup_action).to_be_disabled()
+    expect(startup_dialog.get_by_text("Google account", exact=True)).to_be_visible()
+    expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_visible()
     startup_provider.click()
     page.get_by_role("option", name="ChatGPT", exact=True).click()
     expect(startup_dialog.get_by_text("Not connected", exact=True)).to_be_visible()
     assert not startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_")).count()
-    expect(startup_action).to_be_disabled()
     assert not page.get_by_role("dialog", name=re.compile("Connect to ChatGPT")).count()
     startup_dialog.get_by_role("button", name="Close model provider").click()
     expect(startup_dialog).to_have_count(0)
@@ -503,11 +498,11 @@ with sync_playwright() as playwright:
     expect(startup_pill).to_be_visible()
     startup_pill.click()
     expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
-    expect(startup_action).to_be_disabled()
     assert not personal_calls
     startup_dialog.get_by_role("button", name="Connect", exact=True).click()
     expect(startup_dialog.get_by_text("fixture@example.invalid", exact=True)).to_be_visible()
-    expect(startup_action).to_be_enabled()
+    expect(startup_dialog).to_be_visible()
+    expect(startup_dialog.get_by_role("button", name="Change account", exact=True)).to_be_enabled()
     assert personal_calls == ["/api/ai/auth/begin", "/api/ai/auth/attempt/fixture-personal-attempt"]
     startup_dialog.screenshot(path="/tmp/provider-ui-local-connected.png")
     startup_provider.click()
@@ -515,12 +510,11 @@ with sync_playwright() as playwright:
     expect(
         startup_dialog.get_by_text(re.compile("Gemini requires administrator setup"))
     ).to_be_visible()
-    expect(startup_action).to_be_disabled()
     startup_dialog.screenshot(path="/tmp/provider-ui-local-gemini.png")
     startup_provider.click()
     page.get_by_role("option", name="ChatGPT", exact=True).click()
-    expect(startup_action).to_be_enabled()
-    startup_action.click()
+    expect(startup_dialog).to_be_visible()
+    startup_dialog.get_by_role("button", name="Close model provider").click()
     expect(startup_dialog).to_have_count(0)
     assert len(personal_calls) == 2
     page.unroute(connection_route, legacy_connection)
@@ -777,29 +771,25 @@ with sync_playwright() as playwright:
     pill.click()
     dialog = page.get_by_role("dialog", name="Model provider")
     expect(dialog).to_be_visible()
-    action = dialog.get_by_role("button", name="Use selected provider")
+    expect(dialog.get_by_role("button", name="Use selected provider")).to_have_count(0)
     provider = dialog.get_by_role("combobox", name="Provider", exact=True)
     checkbox = dialog.get_by_role("checkbox", name="Enable model selection")
     expect(checkbox).to_be_checked()
-    expect(action).to_be_enabled()
     before = count("providers/select")
     checkbox.uncheck()
     expect(provider).to_be_disabled()
     expect(dialog.get_by_text("ChatGPT account", exact=True)).to_have_count(0)
+    assert state["mode"] == "browse" and state["selected"] == personal["connection_id"]
+    assert count("providers/select") == before + 1
     dialog.get_by_role("button", name="Close model provider").click()
-    expect(dialog).to_have_count(0)
-    assert count("providers/select") == before
-    pill.click()
-    checkbox.uncheck()
-    action.click()
     expect(dialog).to_have_count(0)
     browse_pill = page.get_by_role("combobox", name="Provider · Browse projects", exact=True)
     expect(browse_pill).to_be_visible()
-    assert state["mode"] == "browse" and state["selected"] == personal["connection_id"]
     browse_pill.click()
     expect(checkbox).not_to_be_checked()
     checkbox.check()
     expect(provider).to_be_enabled()
+    assert state["model_selection_enabled"] is True
     provider.click()
     options = page.get_by_role("listbox", name="Provider", exact=True)
     assert options.get_by_role("option").all_text_contents() == [
@@ -809,78 +799,64 @@ with sync_playwright() as playwright:
     ]
     options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
     expect(dialog.get_by_text(re.compile("SIGMA-sponsored inference"))).to_be_visible()
+    assert state["selected"] == sponsored["connection_id"]
+    expect(dialog).to_be_visible()
     provider.click()
     options.get_by_role("option", name="Gemini", exact=True).click()
-    state["scenario"] = "manual"
+    expect(dialog.get_by_text("Google account", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
+    assert state["model_selection_enabled"] is False
+    assert inventory()["effective_connection_id"] is None
+    state["scenario"] = "multiple"
     dialog.get_by_role("button", name="Connect", exact=True).click()
-    expect(dialog.get_by_role("radio", name="Manually enter")).to_be_checked()
+    expect(dialog.get_by_text("fixture-b@example.invalid", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("radio", name="Select project")).to_be_checked()
+    expect(dialog.get_by_role("textbox", name="Google Cloud project ID")).to_be_disabled()
+    expect(dialog.get_by_role("combobox", name="Google Cloud project")).to_be_enabled()
+    dialog.screenshot(path="/tmp/provider-ui-local-gemini-expanded.png")
+    dialog.get_by_role("radio", name="Manually enter").check()
     expect(dialog.get_by_role("combobox", name="Google Cloud project")).to_be_disabled()
     field = dialog.get_by_role("textbox", name="Google Cloud project ID")
     field.fill("denied-project")
     expect(dialog.get_by_role("alert")).to_contain_text("Project access could not be verified")
-    expect(action).to_be_disabled()
-    field.fill("manual-project")
-    expect(action).to_be_enabled()
+    assert count("gemini/commit-selection") == 0
+    assert inventory()["effective_connection_id"] is None
     before = count("providers/select")
     old_confirm = count("gemini/confirm")
-    assert count("gemini/commit-selection") == 0
-    action.click()
-    expect(dialog).to_have_count(0)
-    expect(gemini_pill).to_be_visible()
-    expect(model).to_contain_text("Fixture Gemini")
+    field.fill("manual-project")
+    expect(dialog.get_by_text(re.compile("Google Cloud project: manual-project"))).to_be_visible()
+    expect(dialog).to_be_visible()
+    assert state["selected"] == "gemini-fixture" and state["model_selection_enabled"]
     assert count("providers/select") == before
     assert count("gemini/confirm") == old_confirm
     assert count("gemini/commit-selection") == 1
-    gemini_pill.click()
-    expect(dialog.get_by_text(re.compile("Google Cloud project: manual-project"))).to_be_visible()
-    # Real geometry: title action is adjacent, provider picker is not stretched.
-    geometry = dialog.evaluate(
-        """d => {
-          const h = d.querySelector('h2').getBoundingClientRect();
-          const a = d.querySelector('.model-provider-title button').getBoundingClientRect();
-          const p = d.querySelector('.sigma-select-compact').getBoundingClientRect();
-          return {gap: a.left - h.right, width: p.width, dialog: d.clientWidth,
-                  sameRow: a.top < h.bottom && a.bottom > h.top};
-        }"""
-    )
-    assert 0 <= geometry["gap"] <= 20 and geometry["sameRow"], geometry
-    assert geometry["width"] < geometry["dialog"] * 0.8, geometry
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
-    # A dormant installation must not advertise a working Personal chooser.
+    expect(gemini_pill).to_be_visible()
+    expect(model).to_contain_text("Fixture Gemini")
+    # Changing to an already authorized provider applies live. Changing the
+    # account pauses dispatch until the newly authorized grant commits.
     gemini_pill.click()
     provider.click()
     options.get_by_role("option", name="ChatGPT", exact=True).click()
     expect(dialog.get_by_role("button", name="Change account", exact=True)).to_be_disabled()
+    assert state["selected"] == personal["connection_id"]
     assert count("personal/stage/start") == 0
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     state["personal_staging_available"] = True
     with page.expect_response(re.compile(r"/api/ai/providers$")):
         page.evaluate("window.dispatchEvent(new Event('sigma-provider-inventory-refresh'))")
-    # Personal account authorization must not commit during exploration.
-    gemini_pill.click()
-    provider.click()
-    options.get_by_role("option", name="ChatGPT", exact=True).click()
+    pill.click()
     dialog.get_by_role("button", name="Change account", exact=True).click()
-    expect(dialog.get_by_text("staged-chatgpt@example.invalid")).to_be_visible()
-    assert state["selected"] == "gemini-fixture"
-    assert count("personal/stage/commit-selection") == 0
+    expect(dialog.get_by_text("staged-chatgpt@example.invalid", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("button", name="Change account", exact=True)).to_be_enabled()
+    assert count("personal/stage/commit-selection") == 1
+    assert state["selected"] == personal["connection_id"] and state["model_selection_enabled"]
+    expect(dialog).to_be_visible()
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
-    assert count("personal/stage/cancel") == 1
-    assert state["selected"] == "gemini-fixture"
-    gemini_pill.click()
-    provider.click()
-    options.get_by_role("option", name="ChatGPT", exact=True).click()
-    dialog.get_by_role("button", name="Change account", exact=True).click()
-    expect(dialog.get_by_text("staged-chatgpt@example.invalid")).to_be_visible()
-    before = count("providers/select")
-    action.click()
-    expect(dialog).to_have_count(0)
-    expect(pill).to_be_visible()
-    assert count("personal/stage/commit-selection") == 1
-    assert count("providers/select") == before
+    assert count("personal/stage/cancel") == 0
     # Version 2 exposes only a noncredential capability while signed out.
     state["signed_out"] = True
     page.evaluate("sessionStorage.setItem('sigma.guestWelcomeDismissed', 'true')")
@@ -893,7 +869,7 @@ with sync_playwright() as playwright:
     expect(checkbox).to_be_checked()
     expect(checkbox).to_be_disabled()
     expect(provider).to_be_disabled()
-    expect(action).to_be_disabled()
+    expect(dialog.get_by_role("button", name="Use selected provider")).to_have_count(0)
     assert count("providers") == before
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
