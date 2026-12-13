@@ -738,16 +738,24 @@ export function mountHomeBeam(shell, backdrop) {
     }
     const interactive = 'button,a,input,select,textarea,summary,dialog,[role="button"],[role="menu"],[role="dialog"],[contenteditable],.home-projects,.home-art-credit';
     function canAim(event) {
-        return shell.contains(event.target) && !event.target.closest(interactive) && !document.querySelector('dialog[open]');
+        return !document.hidden && !reduced.matches &&
+            shell.contains(event.target) && !event.target.closest(interactive) && !document.querySelector('dialog[open]');
     }
     shell.addEventListener('pointermove', e => {
+        if (!canAim(e)) {
+            aim = null;
+            shell.style.cursor = '';
+            return;
+        }
         const pt = point(e);
         if (source && (!aim || pt[0] !== aim[0] || pt[1] !== aim[1]))
             deadline = performance.now() + 5000;
         aim = source ? pt : null;
-        shell.style.cursor = !canAim(e) ? '' : snap(pt) ? 'pointer' : source ? 'crosshair' : '';
+        shell.style.cursor = snap(pt) ? 'pointer' : source ? 'crosshair' : '';
     }, { signal });
     document.addEventListener('pointerdown', e => {
+        if (document.hidden || reduced.matches)
+            return;
         if (source) {
             activate(null);
             return;
