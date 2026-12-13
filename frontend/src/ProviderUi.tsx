@@ -166,18 +166,24 @@ export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }:
 /** Draft-only selection; no active provider mutation until the header action. */
 /** Local connector entry is visible without a registered inventory. This
  * read-only shell never fabricates a connection or offers transactional writes. */
-type LocalSelection = { enabled: boolean; revision: string };
+export type LocalSelection = { enabled: boolean; revision: string };
+export const localSelectionRefresh = 'sigma-local-selection-refresh';
+export function parseLocalSelection(value: unknown): LocalSelection {
+  if (!value || typeof value !== 'object' || !('enabled' in value) || typeof value.enabled !== 'boolean'
+      || !('revision' in value) || typeof value.revision !== 'string' || !value.revision) throw new Error('Invalid model selection status');
+  return {enabled: value.enabled, revision: value.revision};
+}
 
-export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady, legacyKind, legacyStatus, personalReady, sponsoredReady, legacyConnect, legacyConfirm, localMaster, handoff, sponsorAllowance, refresh, onClose }: {
+export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady, legacyKind, legacyStatus, personalReady, sponsoredReady, legacyConnect, legacyConfirm, localMaster, initialSelection, onSelectionChange, handoff, sponsorAllowance, refresh, onClose }: {
   signedOut: boolean; setupMissing: string[]; registrationReady: boolean;
   legacyKind?: 'chatgpt' | 'chatgpt_sponsored'; legacyStatus: string; personalReady: boolean; sponsoredReady: boolean;
-  legacyConnect?: (signal: AbortSignal) => Promise<boolean>; legacyConfirm: (kind: 'chatgpt' | 'chatgpt_sponsored') => Promise<boolean>; localMaster: boolean; handoff?: string;
+  legacyConnect?: (signal: AbortSignal) => Promise<boolean>; legacyConfirm: (kind: 'chatgpt' | 'chatgpt_sponsored') => Promise<boolean>; localMaster: boolean; initialSelection: LocalSelection | null; onSelectionChange: (next: LocalSelection | null) => void; handoff?: string;
   sponsorAllowance?: string; refresh: () => Promise<void>; onClose: () => void;
 }) {
   const heading = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const [kind, setKind] = useState<ProviderKind>(legacyKind ?? 'chatgpt');
-  const [enabled, setEnabled] = useState(true);
+  const [enabled, setEnabled] = useState(initialSelection?.enabled ?? false);
   const [saved, setSaved] = useState<LocalSelection | null>(null);
   const savedRef = useRef<LocalSelection | null>(null);
   const [busy, setBusy] = useState(false);
@@ -199,9 +205,9 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
     void fetch('/api/ai/local-selection', {credentials: 'same-origin', cache: 'no-store', signal: controller.signal})
       .then(async response => {
         if (!response.ok) throw new Error('Model selection status unavailable');
-        const next = await response.json() as LocalSelection;
-        if (!controller.signal.aborted) { savedRef.current = next; setSaved(next); setEnabled(next.enabled); }
-      }).catch(() => { if (!controller.signal.aborted) setError('Model selection status could not be read. Close and reopen to retry.'); });
+        const next = parseLocalSelection(await response.json());
+        if (!controller.signal.aborted) { savedRef.current = next; setSaved(next); setEnabled(next.enabled); onSelectionChange(next); }
+      }).catch(() => { if (!controller.signal.aborted) { onSelectionChange(null); setError('Model selection status could not be read. Close and reopen to retry.'); } });
     return () => controller.abort();
   }, [localMaster, signedOut, registrationReady]);
   async function setAdmission(value: boolean) {
@@ -214,11 +220,15 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
       const response = await fetch('/api/ai/local-selection', {method: 'POST', credentials: 'same-origin',
         headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled: value, expected_revision: current.revision})});
       if (!response.ok) throw new Error('Selection rejected');
-      const next = await response.json() as LocalSelection;
+      const next = parseLocalSelection(await response.json());
+      if (next.enabled !== value) throw new Error('Selection unconfirmed');
+      if (mounted.current) onSelectionChange(next);
+      window.dispatchEvent(new Event(localSelectionRefresh));
       if (!mounted.current) return false;
-      if (next.enabled !== value || !next.revision) throw new Error('Selection unconfirmed');
       savedRef.current = next; setSaved(next); return true;
     } catch {
+      if (mounted.current) onSelectionChange(null);
+      window.dispatchEvent(new Event(localSelectionRefresh));
       savedRef.current = null; setSaved(null);
       setError('Model selection could not be confirmed. Close and reopen to check saved settings.');
       return false;

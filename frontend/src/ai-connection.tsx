@@ -6,7 +6,7 @@ import { type SponsoredInferenceProvider } from './provider-usage-guidance';
 import { reportRequestFailure } from './request-toast';
 import DialogDismissButton from './DialogDismissButton';
 import { ProviderUiProvider, useProviderUI } from './provider-ui-transport';
-import { ModelProviderDialog, ProviderSetupDialog, ProviderSelector } from './ProviderUi';
+import { ModelProviderDialog, ProviderSetupDialog, ProviderSelector, localSelectionRefresh, parseLocalSelection, type LocalSelection } from './ProviderUi';
 import { effectiveConnection, providerLabels } from './provider-ui-contract';
 
 export type ConnectionInfo = { mode: 'chatgpt' | 'api_key' | 'unknown'; status: string; label: string; guidance: string; checked_at: string | null; ttl_seconds: number; account_label?: string; active_account?: string; sponsor_account_selected?: boolean; accounts: { id: string; label: string }[]; welcome_pending?: boolean };
@@ -1029,7 +1029,7 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
   const actual = inventory ? effectiveConnection(inventory) : undefined;
   const requested = inventory?.connections.find(item => item.connection_id === inventory?.requested_connection_id);
   const displayConnection = actual ?? requested;
-  const providerLabel = inventory?.mode === 'browse' ? 'Browse projects' : displayConnection ? providerLabels[displayConnection.provider] : 'Provider disconnected';
+  const providerLabel = inventory?.mode === 'browse' || inventory?.model_selection_enabled === false ? 'Disabled' : displayConnection ? providerLabels[displayConnection.provider] : 'Provider disconnected';
   const isSponsor = actual?.provider === 'chatgpt_sponsored';
   const isGemini = actual?.provider === 'gemini';
   const providerPillText = providerUI?.stale ? 'Provider status unavailable' : providerLabel;
@@ -1058,6 +1058,28 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
   // Capability is stable during authorization/mode transitions. Busy state is
   // owned by the dialog; do not drop its master transport while a mutation runs.
   const canManageLegacy = !!connectorWaiting && providerUI?.registrationReady === false && providerUI.legacy && !googleRequired && !hosted && !containerBrowserLab && !simulatedSponsored;
+  const [localSelection, setLocalSelection] = useState<LocalSelection | null>(null);
+  const localRead = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setLocalSelection(null);
+    if (!canManageLegacy) return;
+    const read = () => {
+      localRead.current?.abort();
+      const controller = new AbortController(); localRead.current = controller;
+      void fetch('/api/ai/local-selection', {credentials: 'same-origin', cache: 'no-store', signal: controller.signal})
+        .then(async response => {
+          if (!response.ok) throw new Error('Selection status unavailable');
+          const next = parseLocalSelection(await response.json());
+          if (!controller.signal.aborted) setLocalSelection(next);
+        }).catch(() => { if (!controller.signal.aborted) setLocalSelection(null); });
+    };
+    read();
+    window.addEventListener(localSelectionRefresh, read);
+    window.addEventListener('focus', read);
+    return () => { localRead.current?.abort(); window.removeEventListener(localSelectionRefresh, read); window.removeEventListener('focus', read); };
+  }, [canManageLegacy, cloudFunding?.googleAccount]);
+  function acceptLocalSelection(next: LocalSelection | null) { localRead.current?.abort(); setLocalSelection(next); }
+  const localPillLabel = !localSelection ? 'Provider status unavailable' : localSelection.enabled ? visibleLabel : 'Disabled';
   const legacyKind = sponsoredPill && sponsoredSelected ? 'chatgpt_sponsored' : 'chatgpt';
   const personalAuthorized = useRef<string | null>(null);
   const [legacyPersonalGrant, setLegacyPersonalGrant] = useState<string | null>(null);
@@ -1107,9 +1129,9 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
   }
   return <>
   {connectorWaiting && providerUI ? <><details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}><summary role="combobox" aria-label="Model provider" aria-haspopup="dialog" aria-expanded={signedOutProviderDialog}
-    ref={pillTrigger} onClick={event => { event.preventDefault(); setSignedOutProviderDialog(true); }}><span className={`connection-dot connection-${canManageLegacy && connected ? 'connected' : 'disconnected'}`} aria-hidden="true"/><span>{canManageLegacy ? visibleLabel : 'Model provider'}</span></summary></details>
+    ref={pillTrigger} onClick={event => { event.preventDefault(); setSignedOutProviderDialog(true); }}><span className={`connection-dot connection-${canManageLegacy && localSelection?.enabled && connected ? 'connected' : 'disconnected'}`} aria-hidden="true"/><span>{canManageLegacy ? localPillLabel : 'Model provider'}</span></summary></details>
     {signedOutProviderDialog && <ProviderSetupDialog key={cloudFunding?.googleAccount ?? 'local'} signedOut={providerUI.signedOut || googleRequired} setupMissing={providerUI.connectorSetupMissing}
-      registrationReady={providerUI.registrationReady === true} localMaster={canManageLegacy && !hosted && !containerBrowserLab && !simulatedSponsored} legacyKind={legacyKind}
+      registrationReady={providerUI.registrationReady === true} localMaster={canManageLegacy} initialSelection={localSelection} onSelectionChange={acceptLocalSelection} legacyKind={legacyKind}
       legacyStatus={personalReady ? ai.info?.account_label || 'Connected' : 'Not connected'}
       personalReady={personalReady} sponsoredReady={sponsoredReady} legacyConnect={legacyConnect} legacyConfirm={confirmExistingConnection} handoff={ai.handoff} sponsorAllowance={providerAllowanceText}
       refresh={providerUI.refresh} onClose={() => { personalAuthorized.current = null; setLegacyPersonalGrant(null); setSignedOutProviderDialog(false); requestAnimationFrame(() => pillTrigger.current?.focus()); }}/>}</>

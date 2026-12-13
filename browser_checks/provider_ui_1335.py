@@ -409,6 +409,8 @@ with sync_playwright() as playwright:
     assert not status.get("provider_ui_version"), status
     startup_pill = page.get_by_role("combobox", name="Model provider", exact=True)
     expect(startup_pill).to_be_visible()
+    expect(startup_pill).not_to_contain_text("Disabled")
+    expect(startup_pill).not_to_contain_text("Provider status unavailable")
     startup_pill.click()
     startup_dialog = page.get_by_role("dialog", name="Model provider")
     expect(startup_dialog).to_be_visible()
@@ -467,6 +469,7 @@ with sync_playwright() as playwright:
     startup_dialog.get_by_role("button", name="Close model provider").click()
     expect(startup_dialog).to_have_count(0)
     assert page.request.get(master_url).json() == saved
+    expect(startup_pill).to_have_text("Disabled")
     startup_pill.click()
     expect(startup_checkbox).not_to_be_checked()
     # Restore the isolated fixture's real verified API-key setting for the
@@ -479,6 +482,8 @@ with sync_playwright() as playwright:
     assert restored.ok, restored.text()
     startup_dialog.get_by_role("button", name="Close model provider").click()
     page.reload()
+    expect(startup_pill).not_to_contain_text("Disabled")
+    expect(startup_pill).not_to_contain_text("Provider status unavailable")
     startup_pill.click()
     expect(startup_checkbox).to_be_checked()
     startup_provider.click()
@@ -626,6 +631,14 @@ with sync_playwright() as playwright:
     assert page.request.get(master_url).json()["enabled"] is True
     assert personal_calls == ["/api/ai/auth/begin", "/api/ai/auth/attempt/fixture-personal-attempt"]
     startup_dialog.screenshot(path="/tmp/provider-ui-local-connected.png")
+    startup_checkbox.click()
+    expect(startup_checkbox).not_to_be_checked()
+    expect(page.locator('summary[aria-label="Model provider"]')).to_have_text("Disabled")
+    assert page.request.get(master_url).json()["enabled"] is False
+    startup_checkbox.click()
+    expect(startup_checkbox).to_be_checked()
+    expect(page.locator('summary[aria-label="Model provider"]')).to_have_text("Connected to ChatGPT")
+    assert page.request.get(master_url).json()["enabled"] is True
     startup_provider.click()
     page.get_by_role("option", name="Gemini", exact=True).click()
     expect(
@@ -993,7 +1006,7 @@ with sync_playwright() as playwright:
     assert count("providers/select") == before + 1
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
-    browse_pill = page.get_by_role("combobox", name="Provider · Browse projects", exact=True)
+    browse_pill = page.get_by_role("combobox", name="Provider · Disabled", exact=True)
     expect(browse_pill).to_be_visible()
     browse_pill.click()
     expect(checkbox).not_to_be_checked()
