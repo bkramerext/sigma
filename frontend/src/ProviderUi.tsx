@@ -183,12 +183,15 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const active = useRef(false);
+  const mounted = useRef(true);
+  const [pendingSponsor, setPendingSponsor] = useState(false);
   const authorization = useRef<AbortController | null>(null);
   const writable = !signedOut && !registrationReady && (!localMaster || !!saved);
   useEffect(() => {
+    mounted.current = true;
     const element = dialog.current;
     element?.showModal();
-    return () => { authorization.current?.abort(); element?.close(); };
+    return () => { mounted.current = false; authorization.current?.abort(); element?.close(); };
   }, []);
   useEffect(() => {
     if (!localMaster || signedOut || registrationReady) return;
@@ -202,7 +205,8 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
     return () => controller.abort();
   }, [localMaster, signedOut, registrationReady]);
   async function setAdmission(value: boolean) {
-    if (!localMaster) return true;
+    if (!mounted.current) return false;
+    if (!localMaster) return false;
     const current = savedRef.current;
     if (!current) return false;
     if (current.enabled === value) return true;
@@ -211,6 +215,7 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
         headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled: value, expected_revision: current.revision})});
       if (!response.ok) throw new Error('Selection rejected');
       const next = await response.json() as LocalSelection;
+      if (!mounted.current) return false;
       if (next.enabled !== value || !next.revision) throw new Error('Selection unconfirmed');
       savedRef.current = next; setSaved(next); return true;
     } catch {
@@ -224,7 +229,8 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
     else if (!active.current) onClose();
   }
   async function choose(next: ProviderKind, nextEnabled: boolean) {
-    if (!writable || active.current) return;
+    if (!writable || active.current || !mounted.current) return;
+    setPendingSponsor(false);
     active.current = true; setBusy(true); setError('');
     try {
       if (!nextEnabled) {
@@ -237,12 +243,21 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
       }
       if (verified && next !== 'gemini') {
         if (!await legacyConfirm(next)) { setError('The selected connection could not be confirmed.'); return; }
-        if (!await setAdmission(true)) return;
+        if (!mounted.current || !await setAdmission(true)) return;
       }
+      if (!mounted.current) return;
+      if (next === 'chatgpt_sponsored' && !verified) setPendingSponsor(true);
       setKind(next); setEnabled(true);
     } catch { setError('Provider selection could not be confirmed.'); }
     finally { active.current = false; setBusy(false); }
   }
+  // Complete only an explicit pending sponsor choice once its health is verified.
+  // Closing the dialog or choosing a different provider abandons this intent.
+  useEffect(() => {
+    if (pendingSponsor && sponsoredReady && enabled && kind === 'chatgpt_sponsored' && writable && !busy && !active.current) {
+      void choose('chatgpt_sponsored', true);
+    }
+  }, [pendingSponsor, sponsoredReady, enabled, kind, writable, busy]);
   async function connect() {
     if (!legacyConnect || active.current || !writable || !enabled || kind !== 'chatgpt') return;
     const controller = new AbortController();
@@ -254,7 +269,7 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
         if (!controller.signal.aborted) setError('ChatGPT authorization was not completed.');
         return;
       }
-      if (!controller.signal.aborted) await setAdmission(true);
+      if (mounted.current && !controller.signal.aborted) await setAdmission(true);
     } catch { if (!controller.signal.aborted) setError('ChatGPT connection could not be confirmed.'); }
     finally { authorization.current = null; active.current = false; if (!controller.signal.aborted) setBusy(false); }
   }

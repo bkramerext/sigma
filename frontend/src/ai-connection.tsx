@@ -1055,7 +1055,9 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
     if (success) { await cloudFunding?.selectConnection?.('personal'); await ai.refresh('manual'); }
   }
   const connectorWaiting = providerUI?.connectorAvailable && (!inventory || !inventory.explicit_selection || providerUI.registrationReady !== true);
-  const canManageLegacy = !!connectorWaiting && providerUI?.registrationReady === false && providerUI.legacy && !disabled && !googleRequired;
+  // Capability is stable during authorization/mode transitions. Busy state is
+  // owned by the dialog; do not drop its master transport while a mutation runs.
+  const canManageLegacy = !!connectorWaiting && providerUI?.registrationReady === false && providerUI.legacy && !googleRequired && !hosted && !containerBrowserLab && !simulatedSponsored;
   const legacyKind = sponsoredPill && sponsoredSelected ? 'chatgpt_sponsored' : 'chatgpt';
   const personalAuthorized = useRef<string | null>(null);
   const [legacyPersonalGrant, setLegacyPersonalGrant] = useState<string | null>(null);
@@ -1106,7 +1108,7 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
   return <>
   {connectorWaiting && providerUI ? <><details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}><summary role="combobox" aria-label="Model provider" aria-haspopup="dialog" aria-expanded={signedOutProviderDialog}
     ref={pillTrigger} onClick={event => { event.preventDefault(); setSignedOutProviderDialog(true); }}><span className={`connection-dot connection-${canManageLegacy && connected ? 'connected' : 'disconnected'}`} aria-hidden="true"/><span>{canManageLegacy ? visibleLabel : 'Model provider'}</span></summary></details>
-    {signedOutProviderDialog && <ProviderSetupDialog signedOut={providerUI.signedOut || googleRequired} setupMissing={providerUI.connectorSetupMissing}
+    {signedOutProviderDialog && <ProviderSetupDialog key={cloudFunding?.googleAccount ?? 'local'} signedOut={providerUI.signedOut || googleRequired} setupMissing={providerUI.connectorSetupMissing}
       registrationReady={providerUI.registrationReady === true} localMaster={canManageLegacy && !hosted && !containerBrowserLab && !simulatedSponsored} legacyKind={legacyKind}
       legacyStatus={personalReady ? ai.info?.account_label || 'Connected' : 'Not connected'}
       personalReady={personalReady} sponsoredReady={sponsoredReady} legacyConnect={legacyConnect} legacyConfirm={confirmExistingConnection} handoff={ai.handoff} sponsorAllowance={providerAllowanceText}
