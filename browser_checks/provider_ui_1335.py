@@ -437,8 +437,9 @@ with sync_playwright() as playwright:
     # The isolated fixture has a synthetic API key; no upstream calls.
     master_url = FIXTURE_URL + "/api/ai/local-selection"
     with page.expect_response(
-        lambda response: response.url.endswith("/api/ai/local-selection")
-        and response.request.method == "POST"
+        lambda response: (
+            response.url.endswith("/api/ai/local-selection") and response.request.method == "POST"
+        )
     ) as disabled:
         startup_checkbox.uncheck()
     assert disabled.value.ok, disabled.value.text()
@@ -611,7 +612,9 @@ with sync_playwright() as playwright:
     assert not startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_")).count()
     expect(startup_dialog).to_be_visible()
     expect(startup_dialog.get_by_text(re.compile("Not currently verified"))).to_have_count(0)
-    page.wait_for_function("() => !document.querySelector('.model-provider-dialog [aria-busy=true]')")
+    page.wait_for_function(
+        "() => !document.querySelector('.model-provider-dialog [aria-busy=true]')"
+    )
     assert sponsor_reads and sponsor_writes == [{"mode": "sponsored"}], sponsor_writes
     startup_dialog.screenshot(path="/tmp/provider-ui-local-sponsored.png")
     startup_dialog.get_by_role("button", name="Close model provider").click()
