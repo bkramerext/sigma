@@ -1054,7 +1054,7 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
     const success = await signInLocally({ newAccount: true });
     if (success) { await cloudFunding?.selectConnection?.('personal'); await ai.refresh('manual'); }
   }
-  const connectorWaiting = providerUI?.connectorAvailable && (!inventory || providerUI.stale || !inventory.explicit_selection || providerUI.registrationReady !== true);
+  const connectorWaiting = providerUI?.connectorAvailable && (!inventory || !inventory.explicit_selection || providerUI.registrationReady !== true);
   const canManageLegacy = !!connectorWaiting && providerUI?.registrationReady === false && providerUI.legacy && !disabled && !googleRequired;
   const legacyKind = sponsoredPill && sponsoredSelected ? 'chatgpt_sponsored' : 'chatgpt';
   const personalAuthorized = useRef<string | null>(null);
@@ -1063,15 +1063,22 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
     && ai.info.mode === 'chatgpt' && (!sponsoredSelected || (!!legacyPersonalGrant && legacyPersonalGrant === ai.info.active_account));
   const sponsoredReady = canManageLegacy && !!cloudFunding?.authorized && !!cloudFunding.sponsorshipEligible
     && cloudFunding.provider?.status === 'connected' && !cloudFunding.providerLoading && !cloudFunding.providerError;
-  const legacyConnect = canManageLegacy && !forcedSponsored && !personalReady
+  const legacyConnect = canManageLegacy && !forcedSponsored
     ? async (signal: AbortSignal) => {
-        const success = await ai.signIn({ accountId: sponsoredSelected ? undefined : ai.info?.active_account,
-          newAccount: sponsoredSelected, enablePlan: ai.info?.status === 'plan_not_permitted', signal });
+        const success = await ai.signIn({ accountId: sponsoredSelected || personalReady ? undefined : ai.info?.active_account,
+          newAccount: sponsoredSelected || personalReady, enablePlan: ai.info?.status === 'plan_not_permitted', signal });
         if (!success || signal.aborted) return false;
         const next = await ai.refresh('manual');
         if (signal.aborted || next.status !== 'connected' || next.mode !== 'chatgpt') return false;
         personalAuthorized.current = next.active_account ?? null;
         setLegacyPersonalGrant(personalAuthorized.current);
+        if (sponsoredSelected) {
+          if (!cloudFunding?.selectConnection || !next.active_account || signal.aborted) return false;
+          await cloudFunding.selectConnection('personal');
+          if (signal.aborted) return false;
+          const current = await ai.refresh('manual');
+          if (current.status !== 'connected' || current.mode !== 'chatgpt' || current.active_account !== next.active_account) return false;
+        }
         return true;
       } : undefined;
   async function confirmExistingConnection(kind: 'chatgpt' | 'chatgpt_sponsored') {
@@ -1100,7 +1107,7 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
   {connectorWaiting && providerUI ? <><details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}><summary role="combobox" aria-label="Model provider" aria-haspopup="dialog" aria-expanded={signedOutProviderDialog}
     ref={pillTrigger} onClick={event => { event.preventDefault(); setSignedOutProviderDialog(true); }}><span className={`connection-dot connection-${canManageLegacy && connected ? 'connected' : 'disconnected'}`} aria-hidden="true"/><span>{canManageLegacy ? visibleLabel : 'Model provider'}</span></summary></details>
     {signedOutProviderDialog && <ProviderSetupDialog signedOut={providerUI.signedOut || googleRequired} setupMissing={providerUI.connectorSetupMissing}
-      registrationReady={providerUI.registrationReady === true} legacyKind={legacyKind}
+      registrationReady={providerUI.registrationReady === true} localMaster={canManageLegacy && !hosted && !containerBrowserLab && !simulatedSponsored} legacyKind={legacyKind}
       legacyStatus={personalReady ? ai.info?.account_label || 'Connected' : 'Not connected'}
       personalReady={personalReady} sponsoredReady={sponsoredReady} legacyConnect={legacyConnect} legacyConfirm={confirmExistingConnection} handoff={ai.handoff} sponsorAllowance={providerAllowanceText}
       refresh={providerUI.refresh} onClose={() => { personalAuthorized.current = null; setLegacyPersonalGrant(null); setSignedOutProviderDialog(false); requestAnimationFrame(() => pillTrigger.current?.focus()); }}/>}</>
