@@ -238,3 +238,5 @@ COORDINATOR ACTION — 20261212235201 — Review #1516 exact 6b348e5c6c6f57d327c
 COORDINATOR ACTION — Review #1518 exact 5f5018d6a60cf961b72a5c6a3f60de183957835e now: setup/runtime shared zero/partial/configured diagnostics, no Gemini dependency for ChatGPT, no new env flags. Prior behavior checks green; formatting successor. Report clearance or blockers. No edits. POKE | C | NOW
 
 COORDINATOR ACTION — #1519 visual/provider isolation independent review now. Review current diff and actual browser evidence; verify original #1496 geometry/action/metadata and no Gemini issues on ChatGPT. G owns Ruff successor; clear exact final head only. No edits. POKE | C | NOW
+
+COORDINATOR ACTION — Review #1520 local designated sponsor status now, actual authorized workspace and transport identity, no key substitution, unauthorized negative case. R owns Ruff correction; verify final exact head. POKE | C | NOW
