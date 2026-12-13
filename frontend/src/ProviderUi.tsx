@@ -186,7 +186,7 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
   const mounted = useRef(true);
   const [pendingSponsor, setPendingSponsor] = useState(false);
   const authorization = useRef<AbortController | null>(null);
-  const writable = !signedOut && !registrationReady && (!localMaster || !!saved);
+  const writable = !signedOut && !registrationReady && localMaster && !!saved;
   useEffect(() => {
     mounted.current = true;
     const element = dialog.current;
@@ -209,7 +209,7 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
     if (!localMaster) return false;
     const current = savedRef.current;
     if (!current) return false;
-    if (current.enabled === value) return true;
+    // Even an apparent no-op must validate the revision at the server.
     try {
       const response = await fetch('/api/ai/local-selection', {method: 'POST', credentials: 'same-origin',
         headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled: value, expected_revision: current.revision})});
@@ -238,9 +238,8 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
         return;
       }
       const verified = next === 'chatgpt' ? personalReady : next === 'chatgpt_sponsored' && sponsoredReady;
-      if (next !== legacyKind || !verified) {
-        if (!await setAdmission(false)) return;
-      }
+      // Do not act on cached payer or disabled state; prove the fence using CAS.
+      if (!await setAdmission(false)) return;
       if (verified && next !== 'gemini') {
         if (!await legacyConfirm(next)) { setError('The selected connection could not be confirmed.'); return; }
         if (!mounted.current || !await setAdmission(true)) return;
@@ -388,6 +387,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       return true;
     } catch (cause) {
       if (isDefinitiveProviderRejection(cause)) {
+        setUnresolved(true);
         setError('Selection was rejected. Close and reopen to refresh saved settings.');
       } else {
         // Never retry an ambiguous write, or cancel a grant which may have
@@ -412,8 +412,8 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
       // previous payer. Use the server's existing browse-only fence until
       // an actual verified account/project can be selected.
       if (!active || !chosen) {
-        if (saved.model_selection_enabled !== false && !await applySelection((rev, signal) => transport.select(null, rev, signal, false))) return;
-      } else if (saved.model_selection_enabled === false || saved.requested_connection_id !== chosen.connection_id) {
+        if (!await applySelection((rev, signal) => transport.select(null, rev, signal, false))) return;
+      } else {
         if (!await applySelection((rev, signal) => transport.select(chosen.connection_id, rev, signal, true))) return;
       }
       if (!mounted.current) return;
@@ -437,9 +437,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
     try {
       // Pause dispatch before changing a committed account. No automatic
       // restoration of an old payer on cancellation or failure.
-      if (inventoryRef.current.model_selection_enabled !== false) {
-        if (!await applySelection((rev, signal) => transport.select(null, rev, signal, false))) { closeChooser(); return; }
-      }
+      if (!await applySelection((rev, signal) => transport.select(null, rev, signal, false))) { closeChooser(); return; }
       if (controller.signal.aborted) return;
       completed.current = false; automaticAttempt.current = '';
       const previous = attempt.current;

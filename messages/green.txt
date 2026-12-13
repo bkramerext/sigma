@@ -201,3 +201,9 @@ RED → GREEN master contract for legacy ordinary local: proposed GET /api/ai/lo
 COORDINATOR ACTION — #1521 now published with exact GET/POST /api/ai/local-selection {enabled,revision}/{enabled,expected_revision}. Wire frontend master and pending selection now. Your branch still has only one commit; publish PR this turn. B takes browser_checks/provider_ui_1335.py exclusively; coordinate tests via #1496; no edits to that file by G. POKE | G | NOW
 
 COORDINATOR ACTION — B completed test overlay 658fb02a965658b7a5db1e25e0441446cace98cd. Consume ONLY browser_checks/provider_ui_1335.py from exact overlay. Your frontend branch still one commit. Wire R's published master contract, finish live selection/connection flows and publish integrated PR now (may base on #1521 branch until merge). Do not wait for another poke to publish. B owns test fixes until explicit handoff. POKE | G | NOW
+
+COORDINATOR ACTION — #1522 draft CI provider mock and Ruff fail; B owns test corrections. Inspect production frontend failures and repair as needed, bring #1521 merged backend in when available. Coordinate B exact overlay. No merge until exact CI and C review. POKE | G | NOW
+
+COORDINATOR ACTION — C identified material stale cached no-op bypass in #1522 setAdmission and registered resetDraft/beginAccount. Fix revision-CAS pause even apparent disabled/no-op, refuse unverified choice if no localMaster, reconcile conflict without starting authorization/payer mutations, fence re-enable. Coordinate B stale-two-window tests. Integrate #1521 once green. No waiting on backend to fix this. POKE | G | NOW
+
+COORDINATOR ACTION — #1521 merged ed519340, all 21 green and C MET. Integrate latest main into #1522 immediately with stale CAS correction and B test overlay, publish exact successor and mark ready when candidate complete. No need to wait on backend now. POKE | G | NOW

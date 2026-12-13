@@ -242,3 +242,5 @@ COORDINATOR ACTION — #1519 visual/provider isolation independent review now. R
 COORDINATOR ACTION — Review #1520 local designated sponsor status now, actual authorized workspace and transport identity, no key substitution, unauthorized negative case. R owns Ruff correction; verify final exact head. POKE | C | NOW
 
 COORDINATOR ACTION — Independently review #1521 server-owned legacy local master: ingress coverage, persistence, identity isolation, revision/concurrency, queued recovery and actual no-dispatch, explicit scope. R owns formatting successor. No edits. POKE | C | NOW
+
+COORDINATOR ACTION — Review exact #1521 d37a3964 successor now against your two substantive findings; 20/21 green, core pending. Clear exact if resolved. Then independently review #1522 live selection/identity/funding semantics and actual visual evidence once available. POKE | C | NOW
