@@ -202,6 +202,21 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.service.begin(self.browser))["pending_id"], pending)
         self.assertEqual(self.token_calls, 1)
 
+    async def test_access_denied_diagnostic_omits_request_secrets(self):
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(403))
+        ) as client:
+            service = g.GeminiService(
+                "sigma-owner-a", "primary@example.invalid", self.config, self.vault, client
+            )
+            with self.assertLogs("sigma.gemini.connection", level="WARNING") as logs:
+                with self.assertRaises(g.GeminiConnectionError) as failure:
+                    await service._json("GET", g._USERINFO, token="secret-test-token")
+            self.assertEqual(failure.exception.code, "access_denied")
+            self.assertEqual(failure.exception.diagnostic, "Google account identity: HTTP 403")
+            self.assertIn("Google account identity: HTTP 403", logs.output[0])
+            self.assertNotIn("secret-test-token", logs.output[0])
+
     async def test_callback_reports_controlled_error_code(self):
         state = await self.start()
         self.userinfo_subject = "different-google-subject"

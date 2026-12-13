@@ -12,6 +12,7 @@ import fcntl
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -58,13 +59,38 @@ _MAX_TOKEN = 16384
 class GeminiConnectionError(RuntimeError):
     """Controlled errors only; never surface Google's response or credentials."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, diagnostic: str | None = None) -> None:
         super().__init__(message)
         self.code = code
+        self.diagnostic = diagnostic
 
 
-def _fail(code: str, message: str) -> GeminiConnectionError:
-    return GeminiConnectionError(code, message)
+def _fail(
+    code: str, message: str, diagnostic: str | None = None
+) -> GeminiConnectionError:
+    return GeminiConnectionError(code, message, diagnostic)
+
+
+def _google_stage(url: str, data: dict[str, str] | None) -> str:
+    # Fixed labels only. Never log URLs, request bodies, tokens, or identities.
+    if url == _TOKEN:
+        return "token refresh" if (data or {}).get("grant_type") == "refresh_token" else "token exchange"
+    if url == _JWKS:
+        return "identity signing keys"
+    if url == _USERINFO:
+        return "Google account identity"
+    if url == _RESOURCE + "/projects:search":
+        return "project discovery"
+    if url.startswith(_RESOURCE + "/projects/"):
+        return "project IAM" if url.endswith(":testIamPermissions") else "project metadata"
+    if url.startswith("https://serviceusage.googleapis.com/"):
+        return "Vertex API status"
+    if url.startswith("https://cloudbilling.googleapis.com/"):
+        return "project billing status"
+    return "Google Cloud metadata"
+
+
+_log = logging.getLogger("sigma.gemini.connection")
 
 
 def _digest(value: str) -> str:
@@ -359,19 +385,25 @@ class GeminiService:
                 ) as response,
             ):
                 status = response.status_code
+                diagnostic = f"{_google_stage(url, data)}: HTTP {status}"
+                if not 200 <= status < 300:
+                    _log.warning("Gemini connection: %s (optional=%s)", diagnostic, optional)
                 if optional and status in (403, 404):
                     return None
                 if status in (429, 500, 502, 503, 504):
-                    raise _fail("temporary", "Google Cloud is temporarily unavailable.")
+                    raise _fail("temporary", "Google Cloud is temporarily unavailable.", diagnostic)
                 if status in (401, 403, 404):
-                    raise _fail("access_denied", "Google Cloud access could not be verified.")
+                    raise _fail(
+                        "access_denied", "Google Cloud access could not be verified.", diagnostic
+                    )
                 if status == 400 and url == _TOKEN:
                     raise _fail(
                         "reauthorize",
                         "Gemini authorization expired or was denied. Reconnect Gemini.",
+                        diagnostic,
                     )
                 if not 200 <= status < 300:
-                    raise _fail("request_failed", "Google Cloud rejected the request.")
+                    raise _fail("request_failed", "Google Cloud rejected the request.", diagnostic)
                 # Reject compressed payloads rather than inflate an unbounded
                 # chunk. Request identity encoding and enforce the wire limit.
                 if response.headers.get("content-encoding", "identity").lower() != "identity":
@@ -384,7 +416,9 @@ class GeminiService:
                         )
                     raw.extend(chunk)
         except (httpx.HTTPError, TimeoutError):
-            raise _fail("temporary", "Google Cloud is temporarily unavailable.") from None
+            diagnostic = f"{_google_stage(url, data)}: transport failure"
+            _log.warning("Gemini connection: %s", diagnostic)
+            raise _fail("temporary", "Google Cloud is temporarily unavailable.", diagnostic) from None
         try:
             value = json.loads(raw)
             if not isinstance(value, dict):
@@ -559,6 +593,8 @@ class GeminiService:
                 return await self._complete_authorization(stored, flow, browser, code)
             except GeminiConnectionError as exc:
                 stored["attempt"]["error_code"] = exc.code
+                if exc.diagnostic:
+                    stored["attempt"]["diagnostic"] = exc.diagnostic
                 self._write(stored)
                 raise
 
@@ -629,6 +665,8 @@ class GeminiService:
                 result = {"status": record["status"]}
                 if record["status"] == "failed" and record.get("error_code"):
                     result["error_code"] = record["error_code"]
+                    if record.get("diagnostic"):
+                        result["diagnostic"] = record["diagnostic"]
                 return result
             return {"status": "expired"}
 

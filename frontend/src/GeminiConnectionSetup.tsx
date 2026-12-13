@@ -26,7 +26,10 @@ const messages: Record<string, string> = {
   temporary: 'Google Cloud is temporarily unavailable.',
 };
 class ConnectionError extends Error {
-  constructor(readonly code: string, fallback: string) { super(messages[code] ?? fallback); }
+  constructor(readonly code: string, fallback: string, diagnostic?: unknown) {
+    const safe = typeof diagnostic === 'string' && /^(token exchange|token refresh|identity signing keys|Google account identity|project discovery|project IAM|project metadata|Vertex API status|project billing status|Google Cloud metadata): (HTTP [1-5][0-9]{2}|transport failure)$/.test(diagnostic) ? diagnostic : '';
+    super((messages[code] ?? fallback) + (safe ? ' (' + safe + ')' : ''));
+  }
 }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 async function request(path: string, body: object, signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -38,7 +41,8 @@ async function request(path: string, body: object, signal?: AbortSignal): Promis
   const value: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const code = record(value) && record(value.detail) && typeof value.detail.code === 'string' ? value.detail.code : '';
-    throw new ConnectionError(code, 'Gemini request failed (HTTP ' + response.status + ').');
+    throw new ConnectionError(code, 'Gemini request failed (HTTP ' + response.status + ').',
+      record(value) && record(value.detail) ? value.detail.diagnostic : undefined);
   }
   if (!record(value)) throw new Error('Invalid Gemini status response.');
   return value;
@@ -136,7 +140,7 @@ export default forwardRef<GeminiSetupActions, {
           if (status.status === 'authorizing') { await delay(controller.signal); continue; }
           if (status.status === 'project_selection') { staged = pendingValue(status); break; }
           if (status.status === 'denied') throw new Error('Google authorization was cancelled or denied.');
-          if (status.status === 'failed') throw new ConnectionError(typeof status.error_code === 'string' ? status.error_code : '', 'SIGMA could not verify Google authorization.');
+          if (status.status === 'failed') throw new ConnectionError(typeof status.error_code === 'string' ? status.error_code : '', 'SIGMA could not verify Google authorization.', status.diagnostic);
           throw new Error('Google authorization expired. Connect again.');
         }
       }

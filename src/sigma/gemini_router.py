@@ -88,7 +88,10 @@ async def _service(request: Request) -> AsyncIterator[gemini.GeminiService]:
             "access_denied": 403,
             "connection_unknown": 404,
         }.get(exc.code, 400)
-        raise HTTPException(status, {"code": exc.code, "message": str(exc)}) from None
+        detail = {"code": exc.code, "message": str(exc)}
+        if exc.diagnostic:
+            detail["diagnostic"] = exc.diagnostic
+        raise HTTPException(status, detail) from None
 
 
 @router.post(_PREFIX + "/start")
