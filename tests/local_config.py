@@ -235,8 +235,13 @@ with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
     assert manifest.stat().st_mode & 0o777 == 0o600
     with patch.dict(os.environ, {"SIGMA_CLOUD_AUTH_HOME": str(root / "auth")}, clear=True):
         load_local_config(root)
-        assert os.environ["GOOGLE_GEMINI_OAUTH_CLIENT_ID"] == "222-gemini.apps.googleusercontent.com"
-        assert Path(os.environ["GOOGLE_GEMINI_OAUTH_CLIENT_SECRET_FILE"]).read_text() == "private-gemini"
+        assert (
+            os.environ["GOOGLE_GEMINI_OAUTH_CLIENT_ID"] == "222-gemini.apps.googleusercontent.com"
+        )
+        assert (
+            Path(os.environ["GOOGLE_GEMINI_OAUTH_CLIENT_SECRET_FILE"]).read_text()
+            == "private-gemini"
+        )
         with (
             patch("builtins.input", side_effect=AssertionError("repeat prompt")),
             redirect_stdout(StringIO()),

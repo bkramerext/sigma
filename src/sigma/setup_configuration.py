@@ -12,9 +12,9 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from sigma import local_gemini_config
 from sigma.config_secrets import SecretConfigurationError, secret_value
 from sigma.local_config import load_local_config
-from sigma import local_gemini_config
 from sigma.projects import ROOT
 
 _GOOGLE_CLIENT = re.compile(r"([0-9]+)-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com")
@@ -460,7 +460,9 @@ def validate_setup(root: Path = ROOT) -> bool:
     if ordinary_local:
         gemini_issues = local_gemini_prerequisites()
         if gemini_issues:
-            print("SIGMA setup: Gemini unavailable (NOT READY); administrator prerequisites need attention.")
+            print(
+                "SIGMA setup: Gemini unavailable (NOT READY); administrator prerequisites need attention."
+            )
             for issue in gemini_issues:
                 print(f"  {issue.variable}: {issue.remedy}")
             print("Gemini is optional for existing ChatGPT access. See docs/GEMINI_OAUTH.md.")
@@ -468,8 +470,11 @@ def validate_setup(root: Path = ROOT) -> bool:
             print("SIGMA setup: Gemini configuration checks passed; live access not verified.")
     if issues:
         return False
-    print("SIGMA setup: base SIGMA configuration checks passed; provider access has not been tested.")
+    print(
+        "SIGMA setup: base SIGMA configuration checks passed; provider access has not been tested."
+    )
     return True
+
 
 def prepare_local_setup(root: Path = ROOT) -> bool:
     """Interactive assistance for the ordinary launcher; no external service I/O."""
@@ -511,7 +516,9 @@ def prepare_local_setup(root: Path = ROOT) -> bool:
                 print("\nGemini setup cancelled. Existing configuration is unchanged.")
     except (OSError, ValueError):
         print("Gemini NOT READY: protected OAuth configuration or vault key needs attention.")
-        print("Restore existing keys/credentials or fix private storage permissions; nothing is rotated.")
+        print(
+            "Restore existing keys/credentials or fix private storage permissions; nothing is rotated."
+        )
     return validate_setup(root)
 
 
@@ -535,7 +542,9 @@ def _assist_gemini(external: set[str], missing: set[str]) -> None:
         if name not in external or name not in missing:
             continue
         if name in os.environ or name + "_FILE" in os.environ:
-            print(f"Existing {name} is invalid or empty; correct its original source and rerun setup.")
+            print(
+                f"Existing {name} is invalid or empty; correct its original source and rerun setup."
+            )
             return
         if name.endswith("_SECRET"):
             value = getpass.getpass(f"{name}: ").strip()

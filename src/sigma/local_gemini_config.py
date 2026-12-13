@@ -40,7 +40,9 @@ def ordinary_local() -> bool:
 
 
 def auth_root() -> Path:
-    return Path(os.environ.get("SIGMA_CLOUD_AUTH_HOME", local_launch_defaults()["SIGMA_CLOUD_AUTH_HOME"]))
+    return Path(
+        os.environ.get("SIGMA_CLOUD_AUTH_HOME", local_launch_defaults()["SIGMA_CLOUD_AUTH_HOME"])
+    )
 
 
 def _private_root(root: Path, *, create: bool = False) -> None:
@@ -70,8 +72,7 @@ def _read_manifest(root: Path) -> dict[str, str]:
             raise ValueError("Unsafe managed OAuth configuration.")
         value = json.loads(stream.read(16385))
     if not isinstance(value, dict) or any(
-        key not in _ALLOWED or not isinstance(item, str) or not item
-        for key, item in value.items()
+        key not in _ALLOWED or not isinstance(item, str) or not item for key, item in value.items()
     ):
         raise ValueError("Invalid managed OAuth configuration.")
     for key, item in value.items():
@@ -183,7 +184,9 @@ def provision_key() -> None:
     if vault.exists() or vault.is_symlink():
         _private_root(vault)
         if any(vault.iterdir()):
-            raise ValueError("Existing Gemini vault has no configured key; restore its original key.")
+            raise ValueError(
+                "Existing Gemini vault has no configured key; restore its original key."
+            )
     candidate = _new_file(root, "gemini-key-", secrets.token_bytes(32))
     try:
         try:

@@ -9,7 +9,6 @@ import subprocess
 import sys
 import time
 import webbrowser
-from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
 from uuid import uuid4

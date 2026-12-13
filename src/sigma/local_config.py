@@ -5,8 +5,8 @@ from pathlib import Path
 
 from dotenv.parser import parse_stream
 
-from sigma.projects import ROOT
 from sigma.local_gemini_config import load_managed_config
+from sigma.projects import ROOT
 
 
 def load_local_config(root: Path = ROOT) -> None:
