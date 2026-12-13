@@ -6,6 +6,7 @@ from pathlib import Path
 from dotenv.parser import parse_stream
 
 from sigma.projects import ROOT
+from sigma.local_gemini_config import load_managed_config
 
 
 def load_local_config(root: Path = ROOT) -> None:
@@ -14,6 +15,7 @@ def load_local_config(root: Path = ROOT) -> None:
         with path.open(encoding="utf-8") as stream:
             bindings = list(parse_stream(stream))
     except FileNotFoundError:
+        load_managed_config()
         return
     except (OSError, UnicodeError):
         raise RuntimeError(
@@ -29,3 +31,4 @@ def load_local_config(root: Path = ROOT) -> None:
     for binding in bindings:
         if binding.key is not None and binding.value is not None:
             os.environ.setdefault(binding.key, binding.value)
+    load_managed_config()

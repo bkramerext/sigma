@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import getpass
 import os
 import re
 import stat
+import sys
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -12,6 +14,7 @@ from urllib.parse import urlsplit
 
 from sigma.config_secrets import SecretConfigurationError, secret_value
 from sigma.local_config import load_local_config
+from sigma import local_gemini_config
 from sigma.projects import ROOT
 
 _GOOGLE_CLIENT = re.compile(r"([0-9]+)-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com")
@@ -457,7 +460,7 @@ def validate_setup(root: Path = ROOT) -> bool:
     if ordinary_local:
         gemini_issues = local_gemini_prerequisites()
         if gemini_issues:
-            print("SIGMA setup: Gemini unavailable; administrator prerequisites need attention.")
+            print("SIGMA setup: Gemini unavailable (NOT READY); administrator prerequisites need attention.")
             for issue in gemini_issues:
                 print(f"  {issue.variable}: {issue.remedy}")
             print("Gemini is optional for existing ChatGPT access. See docs/GEMINI_OAUTH.md.")
@@ -465,5 +468,96 @@ def validate_setup(root: Path = ROOT) -> bool:
             print("SIGMA setup: Gemini configuration checks passed; live access not verified.")
     if issues:
         return False
-    print("SIGMA setup: local configuration checks passed; provider access has not been tested.")
+    print("SIGMA setup: base SIGMA configuration checks passed; provider access has not been tested.")
     return True
+
+def prepare_local_setup(root: Path = ROOT) -> bool:
+    """Interactive assistance for the ordinary launcher; no external service I/O."""
+    try:
+        load_local_config(root)
+    except RuntimeError as exc:
+        print(str(exc))
+        return False
+    if not local_gemini_config.ordinary_local():
+        return validate_setup(root)
+    # These are already supplied by the ordinary UI launcher. Do not persist
+    # activation switches, or alter the standalone/hosted server contract.
+    defaults = local_gemini_config.local_launch_defaults()
+    for name, value in defaults.items():
+        if name != "SIGMA_CLOUD_AUTH_HOME":
+            os.environ[name] = value
+        else:
+            os.environ.setdefault(name, value)
+    try:
+        local_gemini_config.load_managed_config()
+        external = {
+            "GOOGLE_OIDC_CLIENT_ID",
+            "GOOGLE_OIDC_CLIENT_SECRET",
+            "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL",
+            "GOOGLE_GEMINI_OAUTH_CLIENT_ID",
+            "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET",
+        }
+        missing = {issue.variable for issue in local_gemini_prerequisites()}
+        if not (missing & external):
+            local_gemini_config.provision_key()
+        elif sys.stdin.isatty() and sys.stdout.isatty() and not _enabled("CI"):
+            try:
+                answer = input("Set up Gemini? [Y/n] ").strip().casefold()
+                if answer in {"", "y", "yes"}:
+                    _assist_gemini(external, missing)
+                else:
+                    print("Gemini setup skipped. Existing ChatGPT access is unchanged.")
+            except (EOFError, KeyboardInterrupt):
+                print("\nGemini setup cancelled. Existing configuration is unchanged.")
+    except (OSError, ValueError):
+        print("Gemini NOT READY: protected OAuth configuration or vault key needs attention.")
+        print("Restore existing keys/credentials or fix private storage permissions; nothing is rotated.")
+    return validate_setup(root)
+
+
+def _assist_gemini(external: set[str], missing: set[str]) -> None:
+    values: dict[str, str] = {}
+    credentials: dict[str, str] = {}
+    origin = local_gemini_config.LOCAL_ORIGIN
+    print("Google Cloud console: https://console.cloud.google.com/auth/clients")
+    print("Create Web application OAuth clients in TWO separate Google Cloud projects.")
+    print(f"SIGMA sign-in redirect URI: {origin}/api/cloud-auth/callback")
+    print(f"Gemini redirect URI: {origin}/api/ai/auth/callback/gemini")
+    print("Configure consent and test users in Google Auth Platform for each application.")
+    print("Existing credentials are retained. Enter a blank value to cancel.")
+    for name in (
+        "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL",
+        "GOOGLE_OIDC_CLIENT_ID",
+        "GOOGLE_OIDC_CLIENT_SECRET",
+        "GOOGLE_GEMINI_OAUTH_CLIENT_ID",
+        "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET",
+    ):
+        if name not in external or name not in missing:
+            continue
+        if name in os.environ or name + "_FILE" in os.environ:
+            print(f"Existing {name} is invalid or empty; correct its original source and rerun setup.")
+            return
+        if name.endswith("_SECRET"):
+            value = getpass.getpass(f"{name}: ").strip()
+        else:
+            value = input(f"{name}: ").strip()
+        if not value:
+            print("Gemini setup cancelled. Existing configuration is unchanged.")
+            return
+        if name.endswith("_CLIENT_ID") and not _GOOGLE_CLIENT.fullmatch(value):
+            print(f"Invalid {name}; use a Google Web application client ID.")
+            return
+        if name.endswith("_EMAIL") and not re.fullmatch(r"[^\s@]+@[^\s@]+", value):
+            print("Invalid administrator email.")
+            return
+        if name.endswith("_SECRET"):
+            credentials[name] = value
+        else:
+            values[name] = value
+    identity = values.get("GOOGLE_OIDC_CLIENT_ID", _value("GOOGLE_OIDC_CLIENT_ID"))
+    gemini = values.get("GOOGLE_GEMINI_OAUTH_CLIENT_ID", _value("GOOGLE_GEMINI_OAUTH_CLIENT_ID"))
+    if identity.split("-", 1)[0] == gemini.split("-", 1)[0]:
+        print("Gemini and SIGMA sign-in require separate OAuth application projects.")
+        return
+    local_gemini_config.persist_credentials(values, credentials)
+    local_gemini_config.provision_key()

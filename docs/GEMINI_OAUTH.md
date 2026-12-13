@@ -12,7 +12,16 @@ same-origin endpoints for status. No credential is returned to the UI.
 
 ## Configuration prerequisites (not deployed)
 
-Run `./sigma setup` for local configuration diagnostics. These checks do not
+Run `./sigma setup` for local configuration diagnostics and assisted OAuth setup.
+On a terminal, accept the default **Set up Gemini? [Y/n]** prompt or skip.
+The ordinary launcher supplies local-auth mode, loopback origin and default private
+storage. Setup saves missing external OAuth credentials in owner-only files under
+that root, with a protected manifest; explicit environment and checkout .env
+settings take precedence. It creates the default 32-byte vault key only if absent
+and no existing vault data requires recovery. It never rotates existing keys.
+Noninteractive setup does not prompt. The actual sign-in and Gemini grants remain
+user actions after launch.
+ These checks do not
 contact Google or establish actual model access. Optional Gemini configuration
 may be omitted entirely for a non-Gemini installation; if supplied, complete
 all administrator prerequisites. Shell values take precedence over checkout

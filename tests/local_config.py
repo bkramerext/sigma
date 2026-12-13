@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from sigma.local_config import load_local_config
-from sigma.setup_configuration import validate_setup
+from sigma.setup_configuration import prepare_local_setup, validate_setup
 
 with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
     root = Path(temporary)
@@ -180,3 +180,66 @@ with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
         assert validate_setup(root)
     assert not (storage / "access.sqlite3").exists()
     assert "SIGMA_CLOUD_AUTH_HOME" not in os.environ
+
+# Assisted setup: default yes, skip, interrupt, noninteractive and restart parity.
+with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+    root = Path(temporary)
+    os.environ["SIGMA_CLOUD_AUTH_HOME"] = str(root / "auth")
+    with (
+        patch("sys.stdin.isatty", return_value=True),
+        patch("sys.stdout.isatty", return_value=True),
+        patch("builtins.input", side_effect=["n"]),
+        redirect_stdout(StringIO()),
+    ):
+        assert prepare_local_setup(root)
+    assert not (root / "auth").exists()
+    with (
+        patch("sys.stdin.isatty", return_value=True),
+        patch("sys.stdout.isatty", return_value=True),
+        patch("builtins.input", side_effect=KeyboardInterrupt),
+        redirect_stdout(StringIO()),
+    ):
+        assert prepare_local_setup(root)
+    assert not (root / "auth").exists()
+    with (
+        patch("sys.stdin.isatty", return_value=False),
+        patch("builtins.input", side_effect=AssertionError("noninteractive prompt")),
+        redirect_stdout(StringIO()),
+    ):
+        assert prepare_local_setup(root)
+    assert not (root / "auth").exists()
+    output = StringIO()
+    with (
+        redirect_stdout(output),
+        patch("sys.stdin.isatty", return_value=True),
+        patch("sys.stdout.isatty", return_value=True),
+        patch(
+            "builtins.input",
+            side_effect=[
+                "",
+                "admin@example.invalid",
+                "111-signin.apps.googleusercontent.com",
+                "222-gemini.apps.googleusercontent.com",
+            ],
+        ),
+        patch("getpass.getpass", side_effect=["private-identity", "private-gemini"]),
+    ):
+        assert prepare_local_setup(root)
+    assert "private-identity" not in output.getvalue()
+    assert "private-gemini" not in output.getvalue()
+    assert "Gemini configuration checks passed" in output.getvalue()
+    key = root / "auth" / "gemini-vault.key"
+    original = key.read_bytes()
+    assert len(original) == 32 and key.stat().st_mode & 0o777 == 0o600
+    manifest = root / "auth" / "gemini-setup.json"
+    assert manifest.stat().st_mode & 0o777 == 0o600
+    with patch.dict(os.environ, {"SIGMA_CLOUD_AUTH_HOME": str(root / "auth")}, clear=True):
+        load_local_config(root)
+        assert os.environ["GOOGLE_GEMINI_OAUTH_CLIENT_ID"] == "222-gemini.apps.googleusercontent.com"
+        assert Path(os.environ["GOOGLE_GEMINI_OAUTH_CLIENT_SECRET_FILE"]).read_text() == "private-gemini"
+        with (
+            patch("builtins.input", side_effect=AssertionError("repeat prompt")),
+            redirect_stdout(StringIO()),
+        ):
+            assert prepare_local_setup(root)
+        assert key.read_bytes() == original
