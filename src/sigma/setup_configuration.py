@@ -138,10 +138,14 @@ def local_gemini_prerequisites() -> tuple[ConfigurationIssue, ...]:
     issues: list[ConfigurationIssue] = []
     for name in ("SIGMA_CLOUD_AUTH_ENABLED", "SIGMA_CLOUD_AUTH_LOCAL"):
         if not _enabled(name):
-            issues.append(ConfigurationIssue(name, "Gemini requires verified local SIGMA identity."))
+            issues.append(
+                ConfigurationIssue(name, "Gemini requires verified local SIGMA identity.")
+            )
     client = _value("GOOGLE_OIDC_CLIENT_ID")
     if not _GOOGLE_CLIENT.fullmatch(client):
-        issues.append(ConfigurationIssue("GOOGLE_OIDC_CLIENT_ID", "Configure SIGMA Google sign-in."))
+        issues.append(
+            ConfigurationIssue("GOOGLE_OIDC_CLIENT_ID", "Configure SIGMA Google sign-in.")
+        )
     secret = _secret_issue("GOOGLE_OIDC_CLIENT_SECRET", required=True)
     if secret is not None:
         issues.append(secret)
@@ -447,9 +451,8 @@ def validate_setup(root: Path = ROOT) -> bool:
         for issue in issues:
             print(f"  {issue.variable}: {issue.remedy}")
         print("Set these in the launching environment or checkout .env, then retry ./sigma setup.")
-    ordinary_local = (
-        _value("SIGMA_STORAGE_BACKEND").casefold() != "persistent_disk"
-        and (not _enabled("SIGMA_CLOUD_AUTH_ENABLED") or _enabled("SIGMA_CLOUD_AUTH_LOCAL"))
+    ordinary_local = _value("SIGMA_STORAGE_BACKEND").casefold() != "persistent_disk" and (
+        not _enabled("SIGMA_CLOUD_AUTH_ENABLED") or _enabled("SIGMA_CLOUD_AUTH_LOCAL")
     )
     if ordinary_local:
         gemini_issues = local_gemini_prerequisites()
