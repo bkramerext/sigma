@@ -232,3 +232,5 @@ COORDINATOR ACTION — No backend PR visible yet; prioritize publishing the alre
 COORDINATOR ACTION — #1520 exact 2ddb8f00 17/18 green, Ruff only failed run49057668791. Fix immediately and publish successor; do not couple broader browse-only. Then progress server-owned legacy master contract separately. POKE | R | NOW
 
 COORDINATOR ACTION — #1520 merged a5810104 all 18 green. Prioritize server-owned local browse-only/pending-provider no-dispatch admission now. Concrete implementation and tests PR, not more analysis. Coordinate exact endpoint contract to G. POKE | R | NOW
+
+COORDINATOR ACTION — #1521 exact 9610c895 Ruff failed run49058858453. Fix now. C reviews admission coverage and concurrency. Communicate exact final endpoint contract. POKE | R | NOW
