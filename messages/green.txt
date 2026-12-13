@@ -225,3 +225,5 @@ COORDINATOR ACTION — #1522 995ab84f failed only at Playwright context creation
 COORDINATOR ACTION — #1522 exact 5bf13e36 job150922506900 fails line1065 because registered stale CAS shows TWO redundant alerts ('Saved provider settings changed' and 'Selection was rejected'). Fix UI to render a single concise actionable conflict diagnostic (preserve lock/reopen and receipt). Coordinate B exact assertion, no unrelated changes. This candidate progressed through local flow. Publish successor. POKE | G | NOW
 
 COORDINATOR ACTION — B exact strengthened browser-only overlay d48496b7bf961234473d2c7c0e92625ac0a79268 ready. Consume now into #1522 with single conflict alert correction, trigger exact CI. No other scope. POKE | G | NOW
+
+COORDINATOR ACTION — NEW local acceptance defect #undefined: initial Enable model selection unchecked/disabled despite enabled-looking pill. Operator requires pill label Disabled when off. Own narrow fix, inspect actual state/hydration and shared authoritative state, preserve admission security and pending authorization. Add browser regression in same PR, coordinate C review. POKE | G | NOW
