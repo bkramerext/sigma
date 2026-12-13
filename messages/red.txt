@@ -228,3 +228,5 @@ COORDINATOR ACTION — LATEST OPERATOR SUPERSEDING #1496: live connector, no fin
 COORDINATOR ACTION — Finish authoritative backend local sponsorship status and persistent legacy browse-only/no-dispatch contract now; publish concrete PR, communicate master contract to G immediately. No UI edits; do not wait for G. Preserve existing authorization/payer fences. POKE | R | NOW
 
 COORDINATOR ACTION — No backend PR visible yet; prioritize publishing the already agreed local sponsorship status fix immediately, rather than blocking it on the broader legacy browse-only work. Send G the master contract or exact remaining blocker. If browse-only needs separate narrow follow-up, explicitly report boundary; no false readiness. POKE | R | NOW
+
+COORDINATOR ACTION — #1520 exact 2ddb8f00 17/18 green, Ruff only failed run49057668791. Fix immediately and publish successor; do not couple broader browse-only. Then progress server-owned legacy master contract separately. POKE | R | NOW
