@@ -414,7 +414,9 @@ with sync_playwright() as playwright:
     # The actual startup fixture uses an API key, not a Personal plan.
     # Do not misrepresent it as verified ChatGPT authorization.
     expect(startup_dialog.get_by_text("Not connected", exact=True)).to_be_visible()
-    expect(startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_"))).to_have_count(0)
+    expect(
+        startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_"))
+    ).to_have_count(0)
     expect(startup_dialog.get_by_role("button", name="Use selected provider")).to_have_count(0)
     startup_provider = startup_dialog.get_by_role("combobox", name="Provider")
     startup_checkbox = startup_dialog.get_by_role("checkbox", name="Enable model selection")
@@ -490,7 +492,9 @@ with sync_playwright() as playwright:
     expect(startup_provider).to_have_attribute("data-value", "chatgpt")
     expect(startup_dialog.get_by_text("ChatGPT account", exact=True)).to_be_visible()
     expect(startup_dialog.get_by_text("Not connected", exact=True)).to_be_visible()
-    expect(startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_"))).to_have_count(0)
+    expect(
+        startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_"))
+    ).to_have_count(0)
     expect(startup_provider).to_be_enabled()
     assert page.request.get(master_url).json()["enabled"] is False
     expect(page.get_by_role("dialog", name=re.compile("Connect to ChatGPT"))).to_have_count(0)
@@ -546,7 +550,30 @@ with sync_playwright() as playwright:
     page.reload()
     expect(startup_pill).to_be_visible()
     startup_pill.click()
+    # The prior unverified selection persisted a server-side pause. A new
+    # dialog must start in browse-only, not silently enable model access.
+    expect(startup_checkbox).not_to_be_checked()
+    expect(startup_checkbox).to_be_enabled()
+    expect(startup_provider).to_be_disabled()
+    expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_have_count(0)
+    paused = page.request.get(master_url).json()
+    assert paused["enabled"] is False
+    # Explicitly resume selection in the UI; unverified Personal remains
+    # fenced until authorization and successful server enable.
+    with page.expect_response(
+        lambda response: (
+            response.url.endswith("/api/ai/local-selection") and response.request.method == "POST"
+        )
+    ) as resumed:
+        startup_checkbox.click()
+    assert resumed.value.ok, resumed.value.text()
+    expect(startup_checkbox).to_be_checked()
+    expect(startup_provider).to_be_enabled()
+    expect(startup_provider).to_have_attribute("data-value", "chatgpt")
     expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
+    saved_pending = page.request.get(master_url).json()
+    assert saved_pending["enabled"] is False
+    assert saved_pending["revision"] != paused["revision"]
     assert not personal_calls
     # Window A has an unverified draft and a cached disabled admission
     # revision. Window B re-enables the real server setting independently.
@@ -671,12 +698,16 @@ with sync_playwright() as playwright:
     startup_provider.click()
     page.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
     expect(startup_dialog.get_by_text(re.compile("Unlimited"))).to_be_visible()
-    expect(startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_"))).to_have_count(0)
+    expect(
+        startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_"))
+    ).to_have_count(0)
     expect(startup_dialog).to_be_visible()
     expect(startup_dialog.get_by_text(re.compile("Not currently verified"))).to_have_count(0)
     expect(startup_provider).to_have_attribute("data-value", "chatgpt_sponsored")
     expect(startup_provider).to_be_enabled()
-    expect(startup_dialog.get_by_text("Model access is paused until a verified provider is selected.")).to_have_count(0)
+    expect(
+        startup_dialog.get_by_text("Model access is paused until a verified provider is selected.")
+    ).to_have_count(0)
     assert page.request.get(master_url).json()["enabled"] is True
     assert sponsor_reads and sponsor_writes == [{"mode": "sponsored"}], sponsor_writes
     startup_dialog.screenshot(path="/tmp/provider-ui-local-sponsored.png")
