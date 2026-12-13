@@ -567,7 +567,7 @@ export function ModelProviderDialog({ inventory: currentInventory, transport, ru
           <p className="settings-hint">Inference charges apply to the selected project.</p>
         </div> : !changing && existing && <p className="settings-hint">Google Cloud project: {existing.project_id}. Inference charges apply to the selected project.</p>}
       </>}
-      {!busy && !currentRevision && <p className="settings-hint" role="alert">Saved provider settings changed. Close and reopen to continue.</p>}
+      {!error && !busy && !currentRevision && <p className="settings-hint" role="alert">Saved provider settings changed. Close and reopen to continue.</p>}
       {enabled && inventory.model_selection_enabled === false && !busy && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
       {error && <p className="settings-hint" role="alert">{error}</p>}
     </div>

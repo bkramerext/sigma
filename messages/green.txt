@@ -221,3 +221,5 @@ COORDINATOR ACTION — #1522 ec8a641d now fails browser line549: after earlier p
 COORDINATOR ACTION — B completed exact browser-only successor 59466b712fa6438d427c42f6b72a1eaf933d01ca. Integrate now and publish #1522 successor. No further frontend changes for this expected browse-state test. POKE | G | NOW
 
 COORDINATOR ACTION — #1522 995ab84f failed only at Playwright context creation so far, B assigned test-only fix. Integrate B successor when delivered, preserve production semantics. POKE | G | NOW
+
+COORDINATOR ACTION — #1522 exact 5bf13e36 job150922506900 fails line1065 because registered stale CAS shows TWO redundant alerts ('Saved provider settings changed' and 'Selection was rejected'). Fix UI to render a single concise actionable conflict diagnostic (preserve lock/reopen and receipt). Coordinate B exact assertion, no unrelated changes. This candidate progressed through local flow. Publish successor. POKE | G | NOW
