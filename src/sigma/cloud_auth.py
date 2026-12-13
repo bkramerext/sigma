@@ -2073,7 +2073,7 @@ def adopt_window_session(request: Request):
 def _provider_connector_status(request: Request, cfg: Config) -> dict[str, Any]:
     """UI availability is independent of registered execution authority."""
     from sigma import personal_browser
-    from sigma.setup_configuration import gemini_configuration_issues
+    from sigma.setup_configuration import local_gemini_prerequisites
 
     available = (
         (not cfg.enabled or cfg.local)
@@ -2093,28 +2093,12 @@ def _provider_connector_status(request: Request, cfg: Config) -> dict[str, Any]:
     )
     missing: list[str] = []
     if not ready:
-        if not cfg.enabled:
-            missing.extend(("SIGMA_CLOUD_AUTH_ENABLED", "SIGMA_CLOUD_AUTH_LOCAL"))
-        if not cfg.client_id:
-            missing.append("GOOGLE_OIDC_CLIENT_ID")
-        if not cfg.client_secret:
-            missing.append("GOOGLE_OIDC_CLIENT_SECRET")
-        if not cfg.admin_contact_email:
-            missing.append("SIGMA_CLOUD_ADMIN_CONTACT_EMAIL")
-        if not cfg.origin:
-            missing.append("SIGMA_CLOUD_PUBLIC_ORIGIN")
-        if cfg.database is None:
+        missing.extend(issue.variable for issue in local_gemini_prerequisites())
+        # The runtime can also detect storage failures after static setup checks.
+        if cfg.enabled and cfg.database is None:
             missing.append("SIGMA_CLOUD_AUTH_HOME")
-        if os.environ.get("SIGMA_LOCAL_AUTO_ADMIN", "").strip().lower() in ("1", "true", "yes"):
-            missing.append("SIGMA_LOCAL_AUTO_ADMIN")
-        missing.extend(
-            issue.variable
-            for issue in gemini_configuration_issues(
-                identity_client_id=cfg.client_id,
-                auth_root=cfg.database.parent if cfg.database is not None else None,
-                local=True,
-            )
-        )
+        if cfg.enabled and not cfg.client_secret:
+            missing.append("GOOGLE_OIDC_CLIENT_SECRET")
     return {
         "provider_connector_available": True,
         "provider_registration_ready": ready,

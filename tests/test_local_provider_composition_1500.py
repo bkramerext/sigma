@@ -19,6 +19,7 @@ from fastapi import Depends, FastAPI, Request
 from sigma import api, cloud_auth, cloud_workspaces, login_sessions
 from sigma.provider_registration import ProviderRegistration
 from sigma.server import _BuildAccessFormatter
+from sigma.setup_configuration import local_gemini_prerequisites
 
 
 class LocalProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
@@ -115,6 +116,10 @@ class LocalProviderCompositionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("provider_ui_version", status)
                 self.assertIn(
                     "GOOGLE_GEMINI_OAUTH_CLIENT_ID", status["provider_connector_setup_missing"]
+                )
+                self.assertEqual(
+                    status["provider_connector_setup_missing"],
+                    list(dict.fromkeys(issue.variable for issue in local_gemini_prerequisites())),
                 )
                 self.assertFalse(status["authenticated"])
                 self.assertEqual((await client.get("/api/ai/providers")).status_code, 404)

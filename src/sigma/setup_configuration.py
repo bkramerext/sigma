@@ -133,6 +133,55 @@ def gemini_configured() -> bool:
     )
 
 
+def local_gemini_prerequisites() -> tuple[ConfigurationIssue, ...]:
+    """Shared optional Gemini diagnostics, without auth DB writes or network I/O."""
+    issues: list[ConfigurationIssue] = []
+    for name in ("SIGMA_CLOUD_AUTH_ENABLED", "SIGMA_CLOUD_AUTH_LOCAL"):
+        if not _enabled(name):
+            issues.append(ConfigurationIssue(name, "Gemini requires verified local SIGMA identity."))
+    client = _value("GOOGLE_OIDC_CLIENT_ID")
+    if not _GOOGLE_CLIENT.fullmatch(client):
+        issues.append(ConfigurationIssue("GOOGLE_OIDC_CLIENT_ID", "Configure SIGMA Google sign-in."))
+    secret = _secret_issue("GOOGLE_OIDC_CLIENT_SECRET", required=True)
+    if secret is not None:
+        issues.append(secret)
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+", _value("SIGMA_CLOUD_ADMIN_CONTACT_EMAIL")):
+        issues.append(
+            ConfigurationIssue("SIGMA_CLOUD_ADMIN_CONTACT_EMAIL", "Set the administrator email.")
+        )
+    try:
+        origin = urlsplit(_value("SIGMA_CLOUD_PUBLIC_ORIGIN").rstrip("/"))
+        if (
+            origin.scheme != "http"
+            or origin.hostname not in {"localhost", "127.0.0.1"}
+            or origin.port is None
+            or origin.path
+            or origin.query
+            or origin.fragment
+            or origin.username
+        ):
+            raise ValueError
+    except ValueError:
+        issues.append(
+            ConfigurationIssue("SIGMA_CLOUD_PUBLIC_ORIGIN", "Set the exact local loopback origin.")
+        )
+    root = Path(_value("SIGMA_CLOUD_AUTH_HOME"))
+    if not root.is_absolute():
+        issues.append(
+            ConfigurationIssue("SIGMA_CLOUD_AUTH_HOME", "Set an owned private authentication root.")
+        )
+    if _enabled("SIGMA_LOCAL_AUTO_ADMIN"):
+        issues.append(
+            ConfigurationIssue("SIGMA_LOCAL_AUTO_ADMIN", "Gemini requires real Google sign-in.")
+        )
+    issues.extend(
+        gemini_configuration_issues(
+            identity_client_id=client, auth_root=root if root.is_absolute() else None, local=True
+        )
+    )
+    return tuple(issues)
+
+
 def configuration_issues() -> tuple[ConfigurationIssue, ...]:
     """Evaluate effective process configuration after loading checkout dotenv."""
     issues: list[ConfigurationIssue] = []
@@ -398,16 +447,20 @@ def validate_setup(root: Path = ROOT) -> bool:
         for issue in issues:
             print(f"  {issue.variable}: {issue.remedy}")
         print("Set these in the launching environment or checkout .env, then retry ./sigma setup.")
+    ordinary_local = (
+        _value("SIGMA_STORAGE_BACKEND").casefold() != "persistent_disk"
+        and (not _enabled("SIGMA_CLOUD_AUTH_ENABLED") or _enabled("SIGMA_CLOUD_AUTH_LOCAL"))
+    )
+    if ordinary_local:
+        gemini_issues = local_gemini_prerequisites()
+        if gemini_issues:
+            print("SIGMA setup: Gemini unavailable; administrator prerequisites need attention.")
+            for issue in gemini_issues:
+                print(f"  {issue.variable}: {issue.remedy}")
+            print("Gemini is optional for existing ChatGPT access. See docs/GEMINI_OAUTH.md.")
+        else:
+            print("SIGMA setup: Gemini configuration checks passed; live access not verified.")
+    if issues:
         return False
-    if (
-        _enabled("SIGMA_CLOUD_AUTH_ENABLED")
-        and _enabled("SIGMA_CLOUD_AUTH_LOCAL")
-        and _value("GOOGLE_OIDC_CLIENT_ID")
-        and not gemini_configured()
-    ):
-        print(
-            "SIGMA setup: the new provider connector requires administrator Gemini OAuth "
-            "configuration; see docs/GEMINI_OAUTH.md. Existing connections remain available."
-        )
     print("SIGMA setup: local configuration checks passed; provider access has not been tested.")
     return True
