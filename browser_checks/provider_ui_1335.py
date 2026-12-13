@@ -414,7 +414,7 @@ with sync_playwright() as playwright:
     # The actual startup fixture uses an API key, not a Personal plan.
     # Do not misrepresent it as verified ChatGPT authorization.
     expect(startup_dialog.get_by_text("Not connected", exact=True)).to_be_visible()
-    assert not startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_")).count()
+    expect(startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_"))).to_have_count(0)
     expect(startup_dialog.get_by_role("button", name="Use selected provider")).to_have_count(0)
     startup_provider = startup_dialog.get_by_role("combobox", name="Provider")
     startup_checkbox = startup_dialog.get_by_role("checkbox", name="Enable model selection")
@@ -487,9 +487,13 @@ with sync_playwright() as playwright:
     expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_visible()
     startup_provider.click()
     page.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(startup_provider).to_have_attribute("data-value", "chatgpt")
+    expect(startup_dialog.get_by_text("ChatGPT account", exact=True)).to_be_visible()
     expect(startup_dialog.get_by_text("Not connected", exact=True)).to_be_visible()
-    assert not startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_")).count()
-    assert not page.get_by_role("dialog", name=re.compile("Connect to ChatGPT")).count()
+    expect(startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_"))).to_have_count(0)
+    expect(startup_provider).to_be_enabled()
+    assert page.request.get(master_url).json()["enabled"] is False
+    expect(page.get_by_role("dialog", name=re.compile("Connect to ChatGPT"))).to_have_count(0)
     startup_dialog.get_by_role("button", name="Close model provider").click()
     expect(startup_dialog).to_have_count(0)
 
@@ -549,8 +553,11 @@ with sync_playwright() as playwright:
     startup_provider.click()
     page.get_by_role("option", name="Gemini", exact=True).click()
     expect(startup_dialog.get_by_text("Google account", exact=True)).to_be_visible()
+    expect(startup_provider).to_have_attribute("data-value", "gemini")
     startup_provider.click()
     page.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(startup_provider).to_have_attribute("data-value", "chatgpt")
+    expect(startup_dialog.get_by_text("ChatGPT account", exact=True)).to_be_visible()
     expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
     paused = page.request.get(master_url).json()
     assert paused["enabled"] is False
@@ -588,6 +595,7 @@ with sync_playwright() as playwright:
     expect(startup_dialog.get_by_text("fixture@example.invalid", exact=True)).to_be_visible()
     expect(startup_dialog).to_be_visible()
     expect(startup_dialog.get_by_role("button", name="Change account", exact=True)).to_be_enabled()
+    assert page.request.get(master_url).json()["enabled"] is True
     assert personal_calls == ["/api/ai/auth/begin", "/api/ai/auth/attempt/fixture-personal-attempt"]
     startup_dialog.screenshot(path="/tmp/provider-ui-local-connected.png")
     startup_provider.click()
@@ -598,7 +606,10 @@ with sync_playwright() as playwright:
     startup_dialog.screenshot(path="/tmp/provider-ui-local-gemini.png")
     startup_provider.click()
     page.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(startup_provider).to_have_attribute("data-value", "chatgpt")
+    expect(startup_dialog.get_by_role("button", name="Change account", exact=True)).to_be_enabled()
     expect(startup_dialog).to_be_visible()
+    assert page.request.get(master_url).json()["enabled"] is True
     startup_dialog.get_by_role("button", name="Close model provider").click()
     expect(startup_dialog).to_have_count(0)
     assert len(personal_calls) == 2
@@ -660,12 +671,13 @@ with sync_playwright() as playwright:
     startup_provider.click()
     page.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
     expect(startup_dialog.get_by_text(re.compile("Unlimited"))).to_be_visible()
-    assert not startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_")).count()
+    expect(startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_"))).to_have_count(0)
     expect(startup_dialog).to_be_visible()
     expect(startup_dialog.get_by_text(re.compile("Not currently verified"))).to_have_count(0)
-    page.wait_for_function(
-        "() => !document.querySelector('.model-provider-dialog [aria-busy=true]')"
-    )
+    expect(startup_provider).to_have_attribute("data-value", "chatgpt_sponsored")
+    expect(startup_provider).to_be_enabled()
+    expect(startup_dialog.get_by_text("Model access is paused until a verified provider is selected.")).to_have_count(0)
+    assert page.request.get(master_url).json()["enabled"] is True
     assert sponsor_reads and sponsor_writes == [{"mode": "sponsored"}], sponsor_writes
     startup_dialog.screenshot(path="/tmp/provider-ui-local-sponsored.png")
     startup_dialog.get_by_role("button", name="Close model provider").click()
@@ -972,6 +984,8 @@ with sync_playwright() as playwright:
     ]
     options.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
     expect(dialog.get_by_text(re.compile("SIGMA-sponsored inference"))).to_be_visible()
+    expect(provider).to_have_attribute("data-value", "chatgpt_sponsored")
+    expect(provider).to_be_enabled()
     assert state["selected"] == sponsored["connection_id"]
     expect(dialog).to_be_visible()
     provider.click()
@@ -1064,6 +1078,8 @@ with sync_playwright() as playwright:
     gemini_pill.click()
     provider.click()
     options.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(provider).to_have_attribute("data-value", "chatgpt")
+    expect(provider).to_be_enabled()
     expect(dialog.get_by_role("button", name="Change account", exact=True)).to_be_disabled()
     assert state["selected"] == personal["connection_id"]
     assert count("personal/stage/start") == 0
