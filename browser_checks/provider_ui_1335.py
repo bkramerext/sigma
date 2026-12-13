@@ -437,7 +437,9 @@ with sync_playwright() as playwright:
     startup_dialog.screenshot(path="/tmp/provider-ui-local-disconnected.png")
     startup_provider.click()
     page.get_by_role("option", name="Gemini", exact=True).click()
-    expect(startup_dialog.get_by_text(re.compile("Gemini requires administrator setup"))).to_be_visible()
+    expect(
+        startup_dialog.get_by_text(re.compile("Gemini requires administrator setup"))
+    ).to_be_visible()
     expect(startup_action).to_be_disabled()
     startup_provider.click()
     page.get_by_role("option", name="ChatGPT", exact=True).click()
@@ -455,18 +457,36 @@ with sync_playwright() as playwright:
 
     def legacy_connection(route):
         connected = personal_state["connected"]
-        route.fulfill(json={
-            "mode": "chatgpt", "status": "connected" if connected else "disconnected",
-            "label": "Connected to ChatGPT" if connected else "Connect to ChatGPT",
-            "guidance": "", "checked_at": None, "ttl_seconds": 60,
-            "accounts": [], **({"active_account": "fixture-personal", "account_label": "fixture@example.invalid"} if connected else {}),
-        })
+        route.fulfill(
+            json={
+                "mode": "chatgpt",
+                "status": "connected" if connected else "disconnected",
+                "label": "Connected to ChatGPT" if connected else "Connect to ChatGPT",
+                "guidance": "",
+                "checked_at": None,
+                "ttl_seconds": 60,
+                "accounts": [],
+                **(
+                    {
+                        "active_account": "fixture-personal",
+                        "account_label": "fixture@example.invalid",
+                    }
+                    if connected
+                    else {}
+                ),
+            }
+        )
 
     def legacy_auth(route):
         path = urlparse(route.request.url).path
         personal_calls.append(path)
         if path.endswith("/begin"):
-            route.fulfill(json={"id": "fixture-personal-attempt", "authorization_url": "/api/ai/auth/open/fixture-personal-attempt"})
+            route.fulfill(
+                json={
+                    "id": "fixture-personal-attempt",
+                    "authorization_url": "/api/ai/auth/open/fixture-personal-attempt",
+                }
+            )
         elif "/attempt/" in path:
             personal_state["connected"] = True
             route.fulfill(json={"status": "connected"})
@@ -489,7 +509,9 @@ with sync_playwright() as playwright:
     startup_dialog.screenshot(path="/tmp/provider-ui-local-connected.png")
     startup_provider.click()
     page.get_by_role("option", name="Gemini", exact=True).click()
-    expect(startup_dialog.get_by_text(re.compile("Gemini requires administrator setup"))).to_be_visible()
+    expect(
+        startup_dialog.get_by_text(re.compile("Gemini requires administrator setup"))
+    ).to_be_visible()
     expect(startup_action).to_be_disabled()
     startup_dialog.screenshot(path="/tmp/provider-ui-local-gemini.png")
     startup_provider.click()
