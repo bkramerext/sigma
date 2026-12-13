@@ -62,4 +62,6 @@ jobs:
         if: always()
         with:
           name: provider-ui-fixture-logs
-          path: /tmp/provider-ui-*.log
+          path: |
+            /tmp/provider-ui-*.log
+            /tmp/provider-ui-local-*.png
