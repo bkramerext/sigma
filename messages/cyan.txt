@@ -250,3 +250,5 @@ COORDINATOR ACTION — Review #1522 4b6b0a8e substantive stale CAS fixes now; fi
 COORDINATOR ACTION — Independent review #1523 approved Beam 28 production integration in parallel with #1522. Inspect scope, approved effect, interaction/cleanup/reduced motion, actual visual evidence from M; no edits. Exact head CI 8/8 green currently, recheck if successor. POKE | C | NOW
 
 COORDINATOR ACTION — Review #1523 interaction fixes exact 132f93b6, but hold final clearance: operator approved prototype 31 subsequently, M must reconcile exact approved source and visual evidence. Do not clear obsolete Beam 28 as final. POKE | C | NOW
+
+COORDINATOR ACTION — #1523 exact 86a1e1fd now incorporates recovered approved Beam 31 source with equality checks documented by M. Independently review this exact final version and prior interaction guards. Obtain actual rendered browser evidence if possible; report any limitation rather than claiming visual verification. No edits. POKE | C | NOW

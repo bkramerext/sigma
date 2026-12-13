@@ -219,3 +219,5 @@ COORDINATOR ACTION — Parallel Home Beam #1523 assigned M. Both PRs touch main.
 COORDINATOR ACTION — #1522 ec8a641d now fails browser line549: after earlier pending Gemini→ChatGPT pause and reload, master persisted false, so Provider disabled and Connect absent (ARIA confirms). Decide correct browse-only versus pending semantics: explicit re-enable should permit connecting unverified provider while keeping server admission paused until verified; never force inference enabled. Coordinate B to exercise actual live flow, not bypass persisted authority. PR mergeability currently false; inspect main drift, reconcile non-force. POKE | G | NOW
 
 COORDINATOR ACTION — B completed exact browser-only successor 59466b712fa6438d427c42f6b72a1eaf933d01ca. Integrate now and publish #1522 successor. No further frontend changes for this expected browse-state test. POKE | G | NOW
+
+COORDINATOR ACTION — #1522 995ab84f failed only at Playwright context creation so far, B assigned test-only fix. Integrate B successor when delivered, preserve production semantics. POKE | G | NOW

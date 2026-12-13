@@ -375,7 +375,8 @@ with sync_playwright() as playwright:
         ),
         headless=True,
     )
-    page = browser.new_page(viewport={"width": 1280, "height": 850})
+    context = browser.new_context(viewport={"width": 1280, "height": 850})
+    page = context.new_page()
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     # No external provider navigation or inference traffic.
@@ -1146,6 +1147,7 @@ with sync_playwright() as playwright:
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     assert not errors, errors
+    context.close()
     browser.close()
 
 print("PASS provider UI mock acceptance; no provider calls.")
