@@ -117,8 +117,8 @@ export default function GlobalModelPill({ enabled = true }: { enabled?: boolean 
     };
     refresh();
     window.addEventListener('sigma-global-settings-saved', refresh);
-    window.addEventListener('sigma-local-selection-refresh', refresh);
-    return () => { alive = false; window.removeEventListener('sigma-global-settings-saved', refresh); window.removeEventListener('sigma-local-selection-refresh', refresh); };
+    window.addEventListener('sigma-model-provider-confirmed', refresh);
+    return () => { alive = false; window.removeEventListener('sigma-global-settings-saved', refresh); window.removeEventListener('sigma-model-provider-confirmed', refresh); };
   }, [enabled]);
   useEffect(() => {
     if (!pending) return;

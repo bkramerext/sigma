@@ -245,6 +245,7 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
       if (next.enabled !== value) throw new Error('Selection unconfirmed');
       if (mounted.current) onSelectionChange(next);
       window.dispatchEvent(new Event(localSelectionRefresh));
+      if (next.enabled) window.dispatchEvent(new Event('sigma-model-provider-confirmed'));
       if (!mounted.current) return false;
       savedRef.current = next; setSaved(next); return true;
     } catch {

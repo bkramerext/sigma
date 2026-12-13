@@ -118,10 +118,14 @@ export function mountHomeBeam(shell, backdrop) {
         chart.append(patch);
         reveal();
     }
-    if (backdrop.complete && backdrop.naturalWidth)
-        positionZeros(backdrop);
+    function prepareArtwork() {
+        try { if (backdrop.naturalWidth) positionZeros(backdrop); }
+        finally { reveal(); }
+    }
+    if (backdrop.complete)
+        prepareArtwork();
     else {
-        backdrop.addEventListener('load', () => positionZeros(backdrop), { signal });
+        backdrop.addEventListener('load', prepareArtwork, { signal });
         backdrop.addEventListener('error', reveal, { signal });
     }
     const shades = lights.map(([x, y, b], i) => {
@@ -934,5 +938,6 @@ export function mountHomeBeam(shell, backdrop) {
         cancelAnimationFrame(frame);
         shell.style.cursor = '';
         layer.remove();
+        host.classList.remove('home-art-ready');
     };
 }
