@@ -136,8 +136,15 @@ export default function GeminiConnectionSetup({transport, onClose}: {
       attempt.current = {id: staged.pending_id, kind: 'pending'};
       closePopup();
       if (controller.signal.aborted) { await cancelAttempt(); return; }
-      const result = await request('projects', {pending_id: staged.pending_id}, controller.signal);
-      if (!Array.isArray(result.projects) || typeof result.manual_allowed !== 'boolean' || result.confirmation_required !== true ||
+      let result: Record<string, unknown> | undefined;
+      for (let read = 0; read < 8; read += 1) {
+        try { result = await request('projects', {pending_id: staged.pending_id}, controller.signal); break; }
+        catch (cause) {
+          if (!(cause instanceof ConnectionError) || cause.code !== 'busy' || read === 7) throw cause;
+          await delay(controller.signal);
+        }
+      }
+      if (!result || !Array.isArray(result.projects) || typeof result.manual_allowed !== 'boolean' || result.confirmation_required !== true ||
           !result.projects.every(row => record(row) && typeof row.project_id === 'string' && typeof row.display_name === 'string')) throw new Error('Invalid Google Cloud project list.');
       const projects = result.projects as Project[];
       if (!controller.signal.aborted) {

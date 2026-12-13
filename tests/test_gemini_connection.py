@@ -189,6 +189,30 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.other.status(self.browser, state)["status"], "expired")
         return result["pending_id"]
 
+    async def test_resume_pending_in_original_verified_browser(self):
+        pending = await self.pending()
+        resumed = await self.service.begin(self.browser)
+        self.assertEqual(
+            resumed, {"pending_id": pending, "account_label": "secondary@example.invalid"}
+        )
+        self.assertEqual(self.service.connections(), [])
+        with self.assertRaises(g.GeminiConnectionError) as blocked:
+            await self.service.begin("different-browser-session-proof")
+        self.assertEqual(blocked.exception.code, "confirmation_pending")
+        self.assertEqual((await self.service.begin(self.browser))["pending_id"], pending)
+        self.assertEqual(self.token_calls, 1)
+
+    async def test_callback_reports_controlled_error_code(self):
+        state = await self.start()
+        self.userinfo_subject = "different-google-subject"
+        with self.assertRaises(g.GeminiConnectionError) as failure:
+            await self.service.finish(self.browser, state, state, code="fixture-code")
+        self.assertEqual(
+            self.service.status(self.browser, state),
+            {"status": "failed", "error_code": failure.exception.code},
+        )
+        self.assertEqual(self.service.connections(), [])
+
     async def test_staged_project_verification_never_confirms_connection(self):
         pending = await self.pending()
         result = await self.service.verify_pending_project(

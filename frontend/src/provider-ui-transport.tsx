@@ -235,7 +235,7 @@ return {
   },
 };
 }
-type State = { inventory: Inventory | null; stale: boolean; legacy: boolean; signedOut: boolean; busy: boolean; uncertain: boolean; transport: ProviderUiTransport; connectorAvailable: boolean; connectorSetupMissing: string[]; registrationReady?: boolean;
+type State = { inventory: Inventory | null; stale: boolean; legacy: boolean; signedOut: boolean; busy: boolean; uncertain: boolean; transport: ProviderUiTransport; geminiSetupTransport?: ProviderUiTransport; connectorAvailable: boolean; connectorSetupMissing: string[]; registrationReady?: boolean;
   refresh: () => Promise<void>; mutate: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void> };
 const ProviderContext = createContext<State | null>(null);
 export function useProviderUI() { return useContext(ProviderContext); }
@@ -252,6 +252,11 @@ export function ProviderUiProvider({ enabled, capability, sessionGeneration, chi
     || (connectorAvailable && registrationReady === true && !sessionGeneration);
   const journal = useMemo(() => createOperationJournal(sessionGeneration ?? 'unavailable'), [sessionGeneration]);
   const transport = useMemo(() => createProviderTransport(journal), [journal]);
+  // Independent setup receipts cannot be confused with earlier registered
+  // provider selection receipts. Never journal an unverified browser.
+  const geminiSetupTransport = useMemo(() => sessionGeneration
+    ? createProviderTransport(createOperationJournal(sessionGeneration + '.gemini-setup'))
+    : undefined, [sessionGeneration]);
   const legacy = capability !== 2 && (!enabled || capability === undefined);
   const [current, setCurrent] = useState<Inventory | null>(null);
   const [stale, setStale] = useState(true);
@@ -312,5 +317,5 @@ export function ProviderUiProvider({ enabled, capability, sessionGeneration, chi
       mutation.current.abort(); mutation.current = null;
     }
   }, [supported]);
-  return <ProviderContext.Provider value={{ inventory: supported ? current : null, stale: !legacy && (!supported || stale), legacy, signedOut, busy, uncertain, transport, refresh, mutate, connectorAvailable, connectorSetupMissing: Array.isArray(connectorSetupMissing) ? connectorSetupMissing.filter(x => typeof x === 'string') : [], registrationReady }}>{children}</ProviderContext.Provider>;
+  return <ProviderContext.Provider value={{ inventory: supported ? current : null, stale: !legacy && (!supported || stale), legacy, signedOut, busy, uncertain, transport, geminiSetupTransport, refresh, mutate, connectorAvailable, connectorSetupMissing: Array.isArray(connectorSetupMissing) ? connectorSetupMissing.filter(x => typeof x === 'string') : [], registrationReady }}>{children}</ProviderContext.Provider>;
 }
