@@ -170,7 +170,7 @@ export function GeminiProjectDialog({ transport, onClose, commit, onUncertain }:
  * read-only shell never fabricates a connection or offers transactional writes. */
 export type LocalSelection = { enabled: boolean; revision: string };
 export const localSelectionRefresh = 'sigma-local-selection-refresh';
-const providerChoices = (allowGemini: boolean) => [{value: 'none', label: 'None'}, ...explicitProviderKinds.filter(value => allowGemini || value !== 'gemini').map(value => ({value, label: providerLabels[value]}))];
+const providerChoices = (allowGemini: boolean) => [...explicitProviderKinds.filter(value => allowGemini || value !== 'gemini').map(value => ({value, label: providerLabels[value]})), {value: 'none', label: 'None'}];
 export function parseLocalSelection(value: unknown): LocalSelection {
   if (!value || typeof value !== 'object' || !('enabled' in value) || typeof value.enabled !== 'boolean'
       || !('revision' in value) || typeof value.revision !== 'string' || !value.revision) throw new Error('Invalid model selection status');

@@ -10,8 +10,8 @@ export type Inventory = {
   requested_connection_id: string | null; effective_connection_id: string | null;
   unavailable_reason?: string; connections: Connection[];
 };
-export const explicitProviderKinds = ['chatgpt', 'chatgpt_sponsored', 'gemini'] as const;
-export const providerKinds = ['chatgpt', 'chatgpt_sponsored', 'gemini', 'claude'] as const;
+export const explicitProviderKinds = ['chatgpt_sponsored', 'chatgpt', 'gemini'] as const;
+export const providerKinds = ['chatgpt_sponsored', 'chatgpt', 'gemini', 'claude'] as const;
 export const providerLabels = { chatgpt: 'ChatGPT', chatgpt_sponsored: 'ChatGPT Sponsored', gemini: 'Gemini', claude: 'Claude' } as const;
 export function effectiveConnection(inventory: Inventory): Connection | undefined {
   // The server is the only authority for effective selection. Do not resolve
