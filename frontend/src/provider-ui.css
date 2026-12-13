@@ -33,3 +33,6 @@
   .project-settings-dialog.model-provider-dialog .model-provider-title h2 { font-size: 21px; }
   .project-settings-dialog.model-provider-dialog .model-provider-fields { padding-inline: 14px; }
 }
+
+/* Account metadata and action share the same typographic baseline. */
+.project-settings-dialog.model-provider-dialog .model-provider-account { align-items: baseline; }

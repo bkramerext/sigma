@@ -11802,23 +11802,31 @@ function CloudAuthGate() {
     window.addEventListener('sigma-sponsored-budget-refresh', fetchBudget);
     return () => { active = false; window.clearInterval(interval); window.removeEventListener('focus', fetchBudget); window.removeEventListener('sigma-sponsored-budget-refresh', fetchBudget); };
   }, [status?.enabled, status?.authenticated, status?.target, status?.user?.email, status?.mock_auth, status?.account?.sponsorship.eligible, status?.account?.model_access.mode]);
+  const sponsorReadSequence = useRef(0);
+  const sponsorReadIdentity = useRef('');
+  sponsorReadIdentity.current = JSON.stringify([status?.enabled, status?.authenticated, status?.target, status?.user?.email, status?.account?.sponsorship.eligible]);
   const refreshSponsoredConnection = useCallback(async () => {
-    if (!status?.enabled || !status.authenticated || status.target !== 'hosted') return;
+    if (!status?.enabled || !status.authenticated || (status.target !== 'hosted' && (status.mock_auth || !status.account?.sponsorship.eligible))) return;
+    const sequence = ++sponsorReadSequence.current;
+    const identity = sponsorReadIdentity.current;
+    const currentRead = () => sequence === sponsorReadSequence.current && identity === sponsorReadIdentity.current;
     setProviderLoading(true);
     setProviderError(null);
     try {
       const response = await fetch('/api/cloud-research/connection', { credentials: 'same-origin', cache: 'no-store' });
       if (!response.ok) throw await cloudFailure(response, 'SIGMA-sponsored model access could not be checked.');
       const current = await response.json() as { provider?: SponsoredInferenceProvider; status: string; guidance: string };
-      setProviderStatus(current);
+      if (currentRead()) setProviderStatus(current);
     } catch (cause) {
-      setProviderError(cause instanceof Error ? cause.message : 'SIGMA-sponsored model access could not be checked.');
-    } finally { setProviderLoading(false); }
-  }, [status?.enabled, status?.authenticated, status?.target, status?.account?.sponsorship.eligible]);
+      if (currentRead()) setProviderError(cause instanceof Error ? cause.message : 'SIGMA-sponsored model access could not be checked.');
+    } finally { if (currentRead()) setProviderLoading(false); }
+  }, [status?.enabled, status?.authenticated, status?.target, status?.user?.email, status?.mock_auth, status?.account?.sponsorship.eligible]);
   useEffect(() => {
-    setProviderStatus(null);
-    if (status?.authenticated && status.target === 'hosted') void refreshSponsoredConnection();
-  }, [status?.authenticated, status?.target, refreshSponsoredConnection]);
+    ++sponsorReadSequence.current;
+    setProviderStatus(null); setProviderLoading(false); setProviderError(null);
+    if (status?.authenticated && (status.target === 'hosted' || (!status.mock_auth && status.account?.sponsorship.eligible))) void refreshSponsoredConnection();
+    return () => { ++sponsorReadSequence.current; };
+  }, [status?.authenticated, status?.target, status?.user?.email, status?.mock_auth, status?.account?.sponsorship.eligible, refreshSponsoredConnection]);
   async function addGrant(entry: { kind: 'email' | 'domain'; value: string; role: 'member' | 'admin'; allowance_usd: number | null }) {
     setBusy(true);
     try {
