@@ -68,6 +68,13 @@ with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
     with redirect_stdout(output):
         assert validate_setup(root)
     assert "provider access has not been tested" in output.getvalue()
+    assert "Gemini unavailable" in output.getvalue()
+    for name in (
+        "GOOGLE_GEMINI_OAUTH_CLIENT_ID",
+        "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET",
+        "SIGMA_GEMINI_VAULT_KEY_FILE",
+    ):
+        assert name in output.getvalue()
     (root / ".env").write_text(
         "GOOGLE_GEMINI_OAUTH_CLIENT_ID=bad-client\n"
         "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET=synthetic-sentinel\n"
@@ -116,6 +123,16 @@ with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
     (vault_root / "gemini-vault").chmod(0o700)
     with redirect_stdout(StringIO()):
         assert validate_setup(root)
+    os.environ.update(
+        SIGMA_CLOUD_AUTH_ENABLED="1",
+        SIGMA_CLOUD_AUTH_LOCAL="1",
+        SIGMA_CLOUD_PUBLIC_ORIGIN="http://127.0.0.1:5173",
+    )
+    output = StringIO()
+    with redirect_stdout(output):
+        assert validate_setup(root)
+    assert "Gemini configuration checks passed; live access not verified" in output.getvalue()
+    assert "Gemini unavailable" not in output.getvalue()
 
 # Existing optional settings are checked together; retired local activation is ignored.
 with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):

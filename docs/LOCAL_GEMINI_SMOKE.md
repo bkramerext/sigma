@@ -69,6 +69,8 @@ available without registered selection. Partial configuration fails setup
 validation, but a direct launch retains the dialog and existing execution.
 Rollback uses the previous known-good application revision, not a user activation
 switch; no saved credentials or project data should be deleted.
+Setup prints Gemini availability separately from ordinary setup success, even
+when all Gemini settings are absent. ChatGPT does not require Gemini setup.
 The setup accessor reports prerequisite names, not secret values or proof
 of Google entitlement. Use the approved local setup instructions to obtain
 and configure these inputs; do not copy credentials from another user.
