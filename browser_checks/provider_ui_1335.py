@@ -1167,6 +1167,41 @@ with sync_playwright() as playwright:
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     state["hosted"] = False
+    # Managed local capability is present but the first inventory read fails.
+    # Check status must actually retry cloud status and inventory, keep the
+    # dialog open, and never commit a draft against an unknown revision.
+    state["inventory_failure"] = True
+    state.update(mode="browse", model_selection_enabled=False)
+    before_select = count("providers/select")
+    page.reload()
+    expect(startup_pill).to_have_text("No model provider")
+    startup_pill.click()
+    expect(
+        dialog.get_by_text("Provider status could not be confirmed.", exact=False)
+    ).to_be_visible()
+    expect(provider).to_be_enabled()
+    expect(provider).to_have_attribute("data-value", "none")
+    provider.click()
+    page.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(provider).to_have_attribute("data-value", "chatgpt")
+    expect(dialog.get_by_text("This choice is not saved", exact=False)).to_be_visible()
+    with page.expect_response(re.compile(r"/api/cloud-auth/status$")):
+        with page.expect_response(re.compile(r"/api/ai/providers$")):
+            dialog.get_by_role("button", name="Check status").click()
+    expect(
+        dialog.get_by_text("Provider status is still unavailable.", exact=False)
+    ).to_be_visible()
+    assert count("providers/select") == before_select
+    state["inventory_failure"] = False
+    with page.expect_response(re.compile(r"/api/ai/providers$")):
+        dialog.get_by_role("button", name="Check status").click()
+    expect(dialog).to_be_visible()
+    expect(provider).to_have_attribute("data-value", "none")
+    expect(provider).to_be_enabled()
+    assert count("providers/select") == before_select
+    assert state["model_selection_enabled"] is False
+    dialog.get_by_role("button", name="Close model provider").click()
+    expect(dialog).to_have_count(0)
     # Version 2 exposes only a noncredential capability while signed out.
     state["signed_out"] = True
     page.evaluate("sessionStorage.setItem('sigma.guestWelcomeDismissed', 'true')")

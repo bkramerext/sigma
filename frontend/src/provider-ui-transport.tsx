@@ -247,7 +247,8 @@ export function ProviderUiProvider({ enabled, capability, sessionGeneration, chi
   // no capability marker. Do not probe unknown routes on that installation.
   // Once advertised, every inventory failure is ambiguous, not legacy.
   const supported = enabled && (capability === 1 || capability === 2) && !!sessionGeneration && (!connectorAvailable || registrationReady === true);
-  const signedOut = (connectorAvailable || capability === 2) && !enabled;
+  const signedOut = ((connectorAvailable || capability === 2) && !enabled)
+    || (connectorAvailable && registrationReady === true && !sessionGeneration);
   const journal = useMemo(() => createOperationJournal(sessionGeneration ?? 'unavailable'), [sessionGeneration]);
   const transport = useMemo(() => createProviderTransport(journal), [journal]);
   const legacy = capability !== 2 && (!enabled || capability === undefined);

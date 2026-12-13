@@ -310,7 +310,7 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
         disabled={busy || conflicted || statusCheck === 'checking'} onChange={value => void choose(value === 'none' ? kind : value as ProviderKind, value !== 'none')}/></div>
       {!enabled && <p className="settings-hint model-provider-caption">Browse projects without a model provider.</p>}
       {signedOut && <p className="settings-hint">Sign in to SIGMA to select a provider. <a className="text-view-link" href="/api/cloud-auth/login">Sign in with Google</a></p>}
-      {!signedOut && !writable && !conflicted && <p className="settings-hint" role="status">{statusCheck === 'checking' ? 'Checking provider status…' : statusCheck === 'unavailable' ? 'Provider status is still unavailable. Retry or check your SIGMA configuration.' : 'Provider status could not be confirmed.'} <button className="text-view-link" type="button" disabled={statusCheck === 'checking'} onClick={() => void checkStatus()}>Check status</button></p>}
+      {!writable && !conflicted && <p className="settings-hint" role="status">{statusCheck === 'checking' ? 'Checking provider status…' : statusCheck === 'unavailable' ? signedOut ? 'A verified SIGMA session is still required. Sign in with Google.' : 'Provider status is still unavailable. Retry or check your SIGMA configuration.' : signedOut ? 'Provider configuration requires a verified SIGMA session.' : 'Provider status could not be confirmed.'} <button className="text-view-link" type="button" disabled={statusCheck === 'checking'} onClick={() => void checkStatus()}>Check status</button></p>}
       {!registrationReady && !signedOut && enabled && kind === 'chatgpt' && <>
         <div className="model-provider-inline"><span>ChatGPT account</span><span className="settings-hint">{legacyStatus}</span>
           <button className="text-view-link" type="button" disabled={!legacyConnect || !writable || busy} onClick={() => void connect()}>{personalReady ? 'Change account' : 'Connect'}</button></div>
@@ -323,6 +323,7 @@ export function ProviderSetupDialog({ signedOut, setupMissing, registrationReady
         <p className="settings-hint">Gemini {setupMissing.length ? 'requires administrator setup. Run' : 'is not currently available. Run'} <code>./sigma setup</code> for details.</p>
       </>}
       {enabled && (!saved || saved.enabled === false) && !signedOut && <p className="settings-hint">Model access is paused until a verified provider is selected.</p>}
+      {!writable && !conflicted && enabled && <p className="settings-hint">This choice is not saved until provider status is confirmed.</p>}
       {error && <p className="settings-hint" role="alert">{error}</p>}
     </div>
   </dialog>;
