@@ -1055,23 +1055,55 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
     if (success) { await cloudFunding?.selectConnection?.('personal'); await ai.refresh('manual'); }
   }
   const connectorWaiting = providerUI?.connectorAvailable && (!inventory || providerUI.stale || !inventory.explicit_selection || providerUI.registrationReady !== true);
-  const canManageLegacy = connectorWaiting && providerUI?.registrationReady === false && providerUI.legacy && !disabled;
-  function manageExistingConnection() {
-    if (!canManageLegacy) return;
-    setSignedOutProviderDialog(false);
-    if (forcedSponsored && sponsoredSelected) return;
-    if (connected && !sponsoredPill && cloudFunding?.sponsorshipEligible && !sponsoredSelected) {
-      void (async () => { if (await ai.disconnect()) { await cloudFunding.selectConnection?.('sponsored'); await ai.refresh('manual'); } })();
-    } else if (connected && !sponsoredPill) void ai.disconnect();
-    else void connect();
+  const canManageLegacy = !!connectorWaiting && providerUI?.registrationReady === false && providerUI.legacy && !disabled && !googleRequired;
+  const legacyKind = sponsoredPill && sponsoredSelected ? 'chatgpt_sponsored' : 'chatgpt';
+  const personalAuthorized = useRef<string | null>(null);
+  const [legacyPersonalGrant, setLegacyPersonalGrant] = useState<string | null>(null);
+  const personalReady = canManageLegacy && !forcedSponsored && !ai.healthError && ai.info?.status === 'connected'
+    && ai.info.mode === 'chatgpt' && (!sponsoredSelected || (!!legacyPersonalGrant && legacyPersonalGrant === ai.info.active_account));
+  const sponsoredReady = canManageLegacy && !!cloudFunding?.authorized && !!cloudFunding.sponsorshipEligible
+    && cloudFunding.provider?.status === 'connected' && !cloudFunding.providerLoading && !cloudFunding.providerError;
+  const legacyConnect = canManageLegacy && !forcedSponsored && !personalReady
+    ? async (signal: AbortSignal) => {
+        const success = await ai.signIn({ accountId: sponsoredSelected ? undefined : ai.info?.active_account,
+          newAccount: sponsoredSelected, enablePlan: ai.info?.status === 'plan_not_permitted', signal });
+        if (!success || signal.aborted) return false;
+        const next = await ai.refresh('manual');
+        if (signal.aborted || next.status !== 'connected' || next.mode !== 'chatgpt') return false;
+        personalAuthorized.current = next.active_account ?? null;
+        setLegacyPersonalGrant(personalAuthorized.current);
+        return true;
+      } : undefined;
+  async function confirmExistingConnection(kind: 'chatgpt' | 'chatgpt_sponsored') {
+    if (kind === 'chatgpt_sponsored') {
+      if (!sponsoredReady) return false;
+      if (sponsoredSelected) return true;
+      if (!cloudFunding?.selectConnection) return false;
+      await cloudFunding.selectConnection('sponsored');
+    } else {
+      if (!personalReady) return false;
+      const next = await ai.refresh('manual');
+      if (next.status !== 'connected' || next.mode !== 'chatgpt' || next.active_account !== ai.info?.active_account) return false;
+      if (!sponsoredSelected) return true;
+      if (!personalAuthorized.current || personalAuthorized.current !== next.active_account || !cloudFunding?.selectConnection) return false;
+      await cloudFunding.selectConnection('personal');
+    }
+    // The legacy mutation has no operation receipt. Confirm the exact payer
+    // and identity from the server; never blindly repeat a failed write.
+    const response = await fetch('/api/cloud-auth/status', { cache: 'no-store', credentials: 'same-origin' });
+    if (!response.ok) return false;
+    const current = await response.json();
+    return current.authenticated === true && current.user?.email === cloudFunding?.googleAccount
+      && current.account?.model_access?.mode === (kind === 'chatgpt' ? 'personal' : 'sponsored');
   }
   return <>
   {connectorWaiting && providerUI ? <><details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}><summary role="combobox" aria-label="Model provider" aria-haspopup="dialog" aria-expanded={signedOutProviderDialog}
     ref={pillTrigger} onClick={event => { event.preventDefault(); setSignedOutProviderDialog(true); }}><span className={`connection-dot connection-${canManageLegacy && connected ? 'connected' : 'disconnected'}`} aria-hidden="true"/><span>{canManageLegacy ? visibleLabel : 'Model provider'}</span></summary></details>
     {signedOutProviderDialog && <ProviderSetupDialog signedOut={providerUI.signedOut || googleRequired} setupMissing={providerUI.connectorSetupMissing}
-      registrationReady={providerUI.registrationReady === true} legacyAction={canManageLegacy && !(forcedSponsored && sponsoredSelected) ? manageExistingConnection : undefined}
-      legacyLabel={connected && !sponsoredPill ? 'Disconnect existing ChatGPT account' : 'Connect existing ChatGPT account'}
-      refresh={providerUI.refresh} onClose={() => { setSignedOutProviderDialog(false); requestAnimationFrame(() => pillTrigger.current?.focus()); }}/>}</>
+      registrationReady={providerUI.registrationReady === true} legacyKind={legacyKind}
+      legacyStatus={personalReady ? ai.info?.account_label || 'Connected' : 'Not connected'}
+      personalReady={personalReady} sponsoredReady={sponsoredReady} legacyConnect={legacyConnect} legacyConfirm={confirmExistingConnection} handoff={ai.handoff} sponsorAllowance={providerAllowanceText}
+      refresh={providerUI.refresh} onClose={() => { personalAuthorized.current = null; setLegacyPersonalGrant(null); setSignedOutProviderDialog(false); requestAnimationFrame(() => pillTrigger.current?.focus()); }}/>}</>
   : providerUI?.signedOut ? <><details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}><summary role="combobox" aria-label="Model provider" aria-haspopup="dialog" aria-expanded={signedOutProviderDialog}
     ref={pillTrigger} onClick={event => { event.preventDefault(); setSignedOutProviderDialog(true); }}><span className="connection-dot connection-disconnected" aria-hidden="true"/><span>Provider disconnected</span></summary></details>
     {signedOutProviderDialog && <ModelProviderDialog signedIn={false} inventory={{ revision: 'signed-out', mode: 'explicit', requested_connection_id: null, effective_connection_id: null, connections: [], explicit_selection: true }}

@@ -401,14 +401,130 @@ with sync_playwright() as playwright:
     startup_pill.click()
     startup_dialog = page.get_by_role("dialog", name="Model provider")
     expect(startup_dialog).to_be_visible()
+    # The actual startup fixture uses an API key, not a Personal plan.
+    # Do not misrepresent it as verified ChatGPT authorization.
+    expect(startup_dialog.get_by_text("Not connected", exact=True)).to_be_visible()
+    assert not startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_")).count()
+    startup_action = startup_dialog.get_by_role("button", name="Use selected provider")
+    expect(startup_action).to_be_disabled()
+    startup_provider = startup_dialog.get_by_role("combobox", name="Provider")
+    startup_checkbox = startup_dialog.get_by_role("checkbox", name="Enable model selection")
+    expect(startup_checkbox).to_be_checked()
+    geometry = startup_dialog.evaluate(
+        """d => {
+          const h = d.querySelector('h2').getBoundingClientRect();
+          const a = d.querySelector('.model-provider-title button');
+          const r = a.getBoundingClientRect();
+          const s = getComputedStyle(a);
+          const c = d.querySelector('input[type=checkbox]').getBoundingClientRect();
+          const label = d.querySelector('.project-preference-checkbox').getBoundingClientRect();
+          const hint = getComputedStyle(d.querySelector('.model-provider-caption'));
+          const p = d.querySelector('.sigma-select-compact').getBoundingClientRect();
+          return {gap: r.left - h.right, row: r.top < h.bottom && r.bottom > h.top,
+                  bg: s.backgroundColor, underline: s.textDecorationLine,
+                  actionHeight: r.height, fontSize: parseFloat(s.fontSize),
+                  checkboxWidth: c.width, checkboxHeight: c.height,
+                  checkboxRow: Math.abs(c.top + c.height / 2 - label.top - label.height / 2),
+                  metadata: parseFloat(hint.fontSize), dropdown: p.width, dialog: d.clientWidth};
+        }"""
+    )
+    assert 0 <= geometry["gap"] <= 20 and geometry["row"], geometry
+    assert geometry["bg"] == "rgba(0, 0, 0, 0)" and "underline" in geometry["underline"], geometry
+    assert geometry["actionHeight"] < 30 and geometry["fontSize"] <= 14, geometry
+    assert 12 <= geometry["checkboxWidth"] <= 20 and geometry["checkboxHeight"] <= 20, geometry
+    assert geometry["checkboxRow"] < 3 and geometry["metadata"] <= 12, geometry
+    assert geometry["dropdown"] < geometry["dialog"] * 0.8, geometry
+    bounds = startup_dialog.bounding_box()
+    assert bounds and bounds["height"] < 350, bounds
+    assert abs(bounds["y"] + bounds["height"] / 2 - 425) < 5, bounds
+    startup_dialog.screenshot(path="/tmp/provider-ui-local-disconnected.png")
+    startup_provider.click()
+    page.get_by_role("option", name="Gemini", exact=True).click()
     expect(
-        startup_dialog.get_by_text(re.compile("Provider selection is not ready"))
+        startup_dialog.get_by_text(re.compile("Gemini requires administrator setup"))
     ).to_be_visible()
-    expect(startup_dialog.get_by_role("button", name="Use selected provider")).to_be_disabled()
+    expect(startup_action).to_be_disabled()
+    startup_provider.click()
+    page.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(startup_dialog.get_by_text("Not connected", exact=True)).to_be_visible()
+    assert not startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_")).count()
+    expect(startup_action).to_be_disabled()
     assert not page.get_by_role("dialog", name=re.compile("Connect to ChatGPT")).count()
-    expect(startup_dialog.get_by_role("button", name="Close model provider")).to_be_visible()
     startup_dialog.get_by_role("button", name="Close model provider").click()
     expect(startup_dialog).to_have_count(0)
+
+    # Keep the real no-Gemini status route. Substitute only offline Personal
+    # authorization/health responses; never contact OAuth or a model provider.
+    personal_state = {"connected": False}
+    personal_calls = []
+
+    def legacy_connection(route):
+        connected = personal_state["connected"]
+        route.fulfill(
+            json={
+                "mode": "chatgpt",
+                "status": "connected" if connected else "disconnected",
+                "label": "Connected to ChatGPT" if connected else "Connect to ChatGPT",
+                "guidance": "",
+                "checked_at": None,
+                "ttl_seconds": 60,
+                "accounts": [],
+                **(
+                    {
+                        "active_account": "fixture-personal",
+                        "account_label": "fixture@example.invalid",
+                    }
+                    if connected
+                    else {}
+                ),
+            }
+        )
+
+    def legacy_auth(route):
+        path = urlparse(route.request.url).path
+        personal_calls.append(path)
+        if path.endswith("/begin"):
+            route.fulfill(
+                json={
+                    "id": "fixture-personal-attempt",
+                    "authorization_url": "/api/ai/auth/open/fixture-personal-attempt",
+                }
+            )
+        elif "/attempt/" in path:
+            personal_state["connected"] = True
+            route.fulfill(json={"status": "connected"})
+        else:
+            route.fulfill(status=200, json={})
+
+    connection_route = re.compile(r"/api/ai/connection(?:\?.*)?$")
+    page.route(connection_route, legacy_connection)
+    page.route("**/api/ai/auth/**", legacy_auth)
+    page.reload()
+    expect(startup_pill).to_be_visible()
+    startup_pill.click()
+    expect(startup_dialog.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
+    expect(startup_action).to_be_disabled()
+    assert not personal_calls
+    startup_dialog.get_by_role("button", name="Connect", exact=True).click()
+    expect(startup_dialog.get_by_text("fixture@example.invalid", exact=True)).to_be_visible()
+    expect(startup_action).to_be_enabled()
+    assert personal_calls == ["/api/ai/auth/begin", "/api/ai/auth/attempt/fixture-personal-attempt"]
+    startup_dialog.screenshot(path="/tmp/provider-ui-local-connected.png")
+    startup_provider.click()
+    page.get_by_role("option", name="Gemini", exact=True).click()
+    expect(
+        startup_dialog.get_by_text(re.compile("Gemini requires administrator setup"))
+    ).to_be_visible()
+    expect(startup_action).to_be_disabled()
+    startup_dialog.screenshot(path="/tmp/provider-ui-local-gemini.png")
+    startup_provider.click()
+    page.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(startup_action).to_be_enabled()
+    startup_action.click()
+    expect(startup_dialog).to_have_count(0)
+    assert len(personal_calls) == 2
+    page.unroute(connection_route, legacy_connection)
+    page.unroute("**/api/ai/auth/**", legacy_auth)
     page.route("**/api/cloud-auth/status", cloud_status)
     page.route(re.compile(r"/api/ai/providers(?:/.*)?$"), provider_api)
     page.route("**/api/ai/gemini/**", provider_api)
