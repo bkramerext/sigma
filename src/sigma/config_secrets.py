@@ -12,6 +12,16 @@ class SecretConfigurationError(ValueError):
     """A secret has conflicting, unsafe, or unreadable configuration."""
 
 
+def validate_secret(name: str, value: str) -> str:
+    """Reject malformed Google OAuth secrets without exposing their contents."""
+    if name in {"GOOGLE_OIDC_CLIENT_SECRET", "GOOGLE_GEMINI_OAUTH_CLIENT_SECRET"}:
+        if value.count("GOCSPX-") > 1 or any(char.isspace() for char in value):
+            raise SecretConfigurationError(
+                f"{name} must contain one OAuth client secret, not concatenated values"
+            )
+    return value
+
+
 def secret_value(name: str, *, max_bytes: int = 16_384) -> str | None:
     """Return one secret source; never fall back when file configuration is bad."""
     value = os.environ.get(name, "").strip()
@@ -19,7 +29,7 @@ def secret_value(name: str, *, max_bytes: int = 16_384) -> str | None:
     if value and file_name:
         raise SecretConfigurationError(f"{name} and {name}_FILE cannot both be configured")
     if not file_name:
-        return value or None
+        return validate_secret(name, value) if value else None
 
     path = Path(file_name)
     if not path.is_absolute():
@@ -41,4 +51,4 @@ def secret_value(name: str, *, max_bytes: int = 16_384) -> str | None:
         secret = raw.decode("utf-8").strip()
     except UnicodeDecodeError as exc:
         raise SecretConfigurationError(f"{name}_FILE is not UTF-8 text") from exc
-    return secret or None
+    return validate_secret(name, secret) if secret else None

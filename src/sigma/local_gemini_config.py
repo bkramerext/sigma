@@ -10,6 +10,8 @@ import stat
 import tempfile
 from pathlib import Path
 
+from sigma.config_secrets import validate_secret
+
 LOCAL_ORIGIN = "http://127.0.0.1:5173"
 _MANIFEST = "gemini-setup.json"
 _KEY = "gemini-vault.key"
@@ -134,6 +136,9 @@ def _new_file(root: Path, prefix: str, data: bytes) -> Path:
 
 def persist_credentials(values: dict[str, str], credentials: dict[str, str]) -> None:
     """Append missing values only, atomically publish references, never replace secrets."""
+    # Validate every supplied secret before creating any credential files.
+    for name, secret in credentials.items():
+        validate_secret(name, secret)
     root = auth_root()
     _private_root(root, create=True)
     fd = os.open(root / "gemini-setup.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
