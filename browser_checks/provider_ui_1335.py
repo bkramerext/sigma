@@ -401,7 +401,9 @@ with sync_playwright() as playwright:
     startup_pill.click()
     startup_dialog = page.get_by_role("dialog", name="Model provider")
     expect(startup_dialog).to_be_visible()
-    expect(startup_dialog.get_by_text(re.compile("Provider selection is not ready"))).to_be_visible()
+    expect(
+        startup_dialog.get_by_text(re.compile("Provider selection is not ready"))
+    ).to_be_visible()
     expect(startup_dialog.get_by_role("button", name="Use selected provider")).to_be_disabled()
     assert not page.get_by_role("dialog", name=re.compile("Connect to ChatGPT")).count()
     expect(startup_dialog.get_by_role("button", name="Close model provider")).to_be_visible()
