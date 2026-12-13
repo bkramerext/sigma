@@ -433,6 +433,39 @@ with sync_playwright() as playwright:
     assert bounds and bounds["height"] < 350, bounds
     assert abs(bounds["y"] + bounds["height"] / 2 - 425) < 5, bounds
     startup_dialog.screenshot(path="/tmp/provider-ui-local-disconnected.png")
+    # Real no-auth local backend, not an intercepted master response.
+    # The isolated fixture has a synthetic API key; no upstream calls.
+    master_url = FIXTURE_URL + "/api/ai/local-selection"
+    with page.expect_response(
+        lambda response: response.url.endswith("/api/ai/local-selection")
+        and response.request.method == "POST"
+    ) as disabled:
+        startup_checkbox.uncheck()
+    assert disabled.value.ok, disabled.value.text()
+    expect(startup_provider).to_be_disabled()
+    saved = page.request.get(master_url).json()
+    assert saved["enabled"] is False
+    blocked = page.request.post(
+        FIXTURE_URL + "/api/chat/turn", data={}, headers={"Origin": BASE_URL}
+    )
+    assert blocked.status == 409, blocked.text()
+    startup_dialog.get_by_role("button", name="Close model provider").click()
+    expect(startup_dialog).to_have_count(0)
+    assert page.request.get(master_url).json() == saved
+    startup_pill.click()
+    expect(startup_checkbox).not_to_be_checked()
+    # Restore the isolated fixture's real verified API-key setting for the
+    # subsequent synthetic Personal OAuth scenario; never invoke a model.
+    restored = page.request.post(
+        master_url,
+        data={"enabled": True, "expected_revision": saved["revision"]},
+        headers={"Origin": BASE_URL},
+    )
+    assert restored.ok, restored.text()
+    startup_dialog.get_by_role("button", name="Close model provider").click()
+    page.reload()
+    startup_pill.click()
+    expect(startup_checkbox).to_be_checked()
     startup_provider.click()
     page.get_by_role("option", name="Gemini", exact=True).click()
     expect(
@@ -517,6 +550,78 @@ with sync_playwright() as playwright:
     startup_dialog.get_by_role("button", name="Close model provider").click()
     expect(startup_dialog).to_have_count(0)
     assert len(personal_calls) == 2
+    # Synthetic issued-admin status and subscription health for the UI
+    # contract only. The real authenticated endpoint/eligibility is covered
+    # separately by backend acceptance; no production account is claimed.
+    sponsor_state = {"mode": "personal", "eligible": True}
+    sponsor_reads = []
+    sponsor_writes = []
+
+    def local_admin_status(route):
+        result = route.fetch(url=route.request.url.replace(BASE_URL, FIXTURE_URL)).json()
+        result.update(
+            enabled=True,
+            ready=True,
+            authenticated=True,
+            target="local",
+            mock_auth=False,
+            user={"email": "admin@example.invalid", "role": "admin"},
+            account={
+                "identity": {"email": "admin@example.invalid", "verified": True},
+                "access": {"status": "authorized", "role": "admin"},
+                "workspace": {"available": True, "id": "fixture-workspace"},
+                "model_access": {"mode": sponsor_state["mode"], "connection": "connected"},
+                "sponsorship": {"eligible": sponsor_state["eligible"], "forced": False},
+            },
+        )
+        route.fulfill(json=result)
+
+    def local_sponsor_health(route):
+        sponsor_reads.append(route.request.method)
+        if not sponsor_state["eligible"]:
+            route.fulfill(status=403, json={"error": "Not eligible"})
+            return
+        route.fulfill(
+            json={
+                "mode": "sponsored",
+                "provider": "chatgpt",
+                "status": "connected",
+                "label": "Connected to ChatGPT",
+                "guidance": "",
+                "checked_at": None,
+            }
+        )
+
+    def local_sponsor_choice(route):
+        body = route.request.post_data_json
+        assert sponsor_state["eligible"] and body == {"mode": "sponsored"}, body
+        sponsor_writes.append(body)
+        sponsor_state["mode"] = "sponsored"
+        route.fulfill(json={"mode": "sponsored"})
+
+    page.route("**/api/cloud-auth/status", local_admin_status)
+    page.route("**/api/cloud-research/connection", local_sponsor_health)
+    page.route("**/api/ai/mode", local_sponsor_choice)
+    page.reload()
+    expect(startup_pill).to_be_visible()
+    startup_pill.click()
+    startup_provider.click()
+    page.get_by_role("option", name="ChatGPT Sponsored", exact=True).click()
+    expect(startup_dialog.get_by_text(re.compile("Unlimited"))).to_be_visible()
+    assert not startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_")).count()
+    expect(startup_dialog).to_be_visible()
+    expect(startup_dialog.get_by_text(re.compile("Not currently verified"))).to_have_count(0)
+    page.wait_for_function("() => !document.querySelector('.model-provider-dialog [aria-busy=true]')")
+    assert sponsor_reads and sponsor_writes == [{"mode": "sponsored"}], sponsor_writes
+    startup_dialog.screenshot(path="/tmp/provider-ui-local-sponsored.png")
+    startup_dialog.get_by_role("button", name="Close model provider").click()
+    startup_pill.click()
+    expect(startup_provider).to_have_attribute("data-value", "chatgpt_sponsored")
+    assert len(sponsor_writes) == 1
+    startup_dialog.get_by_role("button", name="Close model provider").click()
+    page.unroute("**/api/cloud-auth/status", local_admin_status)
+    page.unroute("**/api/cloud-research/connection", local_sponsor_health)
+    page.unroute("**/api/ai/mode", local_sponsor_choice)
     page.unroute(connection_route, legacy_connection)
     page.unroute("**/api/ai/auth/**", legacy_auth)
     page.route("**/api/cloud-auth/status", cloud_status)
