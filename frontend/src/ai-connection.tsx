@@ -1026,9 +1026,10 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
       : sponsoredPill ? undefined : connectionTooltip;
   const zeroAllowance = sponsoredPill && sponsoredSelected && !adminSponsored && typeof cloudFunding?.budget?.remaining_usd === 'number' && cloudFunding.budget.remaining_usd < 0.05;
   const inventory = providerUI?.inventory;
-  const actual = inventory ? effectiveConnection(inventory) : undefined;
+  const rawActual = inventory ? effectiveConnection(inventory) : undefined;
+  const actual = hosted && rawActual?.provider === 'gemini' ? undefined : rawActual;
   const requested = inventory?.connections.find(item => item.connection_id === inventory?.requested_connection_id);
-  const displayConnection = actual ?? requested;
+  const displayConnection = actual ?? (hosted && requested?.provider === 'gemini' ? undefined : requested);
   const providerLabel = inventory?.mode === 'browse' || inventory?.model_selection_enabled === false ? 'Disabled' : displayConnection ? providerLabels[displayConnection.provider] : 'Provider disconnected';
   const isSponsor = actual?.provider === 'chatgpt_sponsored';
   const isGemini = actual?.provider === 'gemini';
@@ -1130,16 +1131,16 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
   return <>
   {connectorWaiting && providerUI ? <><details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}><summary role="combobox" aria-label="Model provider" aria-haspopup="dialog" aria-expanded={signedOutProviderDialog}
     ref={pillTrigger} onClick={event => { event.preventDefault(); setSignedOutProviderDialog(true); }}><span className={`connection-dot connection-${canManageLegacy && localSelection?.enabled && connected ? 'connected' : 'disconnected'}`} aria-hidden="true"/><span>{canManageLegacy ? localPillLabel : 'Model provider'}</span></summary></details>
-    {signedOutProviderDialog && <ProviderSetupDialog key={cloudFunding?.googleAccount ?? 'local'} signedOut={providerUI.signedOut || googleRequired} setupMissing={providerUI.connectorSetupMissing}
+    {signedOutProviderDialog && <ProviderSetupDialog allowGemini={!hosted} key={cloudFunding?.googleAccount ?? 'local'} signedOut={providerUI.signedOut || googleRequired} setupMissing={providerUI.connectorSetupMissing}
       registrationReady={providerUI.registrationReady === true} localMaster={canManageLegacy} initialSelection={localSelection} onSelectionChange={acceptLocalSelection} legacyKind={legacyKind}
       legacyStatus={personalReady ? ai.info?.account_label || 'Connected' : 'Not connected'}
       personalReady={personalReady} sponsoredReady={sponsoredReady} legacyConnect={legacyConnect} legacyConfirm={confirmExistingConnection} handoff={ai.handoff} sponsorAllowance={providerAllowanceText}
       refresh={providerUI.refresh} onClose={() => { personalAuthorized.current = null; setLegacyPersonalGrant(null); setSignedOutProviderDialog(false); requestAnimationFrame(() => pillTrigger.current?.focus()); }}/>}</>
   : providerUI?.signedOut ? <><details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}><summary role="combobox" aria-label="Model provider" aria-haspopup="dialog" aria-expanded={signedOutProviderDialog}
     ref={pillTrigger} onClick={event => { event.preventDefault(); setSignedOutProviderDialog(true); }}><span className="connection-dot connection-disconnected" aria-hidden="true"/><span>Provider disconnected</span></summary></details>
-    {signedOutProviderDialog && <ModelProviderDialog signedIn={false} inventory={{ revision: 'signed-out', mode: 'explicit', requested_connection_id: null, effective_connection_id: null, connections: [], explicit_selection: true }}
+    {signedOutProviderDialog && <ModelProviderDialog allowGemini={!hosted} signedIn={false} inventory={{ revision: 'signed-out', mode: 'explicit', requested_connection_id: null, effective_connection_id: null, connections: [], explicit_selection: true }}
       transport={providerUI.transport} runMutation={providerUI.mutate} onClose={() => { setSignedOutProviderDialog(false); requestAnimationFrame(() => pillTrigger.current?.focus()); }}/>}</>
-  : inventory && providerUI ? <ProviderSelector inventory={inventory} transport={providerUI.transport}
+  : inventory && providerUI ? <ProviderSelector allowGemini={!hosted} inventory={inventory} transport={providerUI.transport}
     runMutation={providerUI.mutate} refresh={providerUI.refresh} stale={providerUI.stale} uncertain={providerUI.uncertain} disabled={disabled || providerUI.busy}
     onLegacyAction={providerLegacyAction} sponsorAllowance={providerAllowanceText} className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}
     pill={{ className: isSponsor || isGemini ? 'has-sponsored-allowance' : undefined, content: providerPillContent,

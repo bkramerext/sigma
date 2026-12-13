@@ -392,6 +392,8 @@ with sync_playwright() as playwright:
         result["provider_registration_ready"] = state["explicit_selection"]
         if state["capability"]:
             result["provider_ui_version"] = 2 if state["explicit_selection"] else 1
+        if state.get("hosted"):
+            result["target"] = "hosted"
         if state["signed_out"]:
             result.update(enabled=True, ready=True, authenticated=False, user=None, account=None)
             result.pop("provider_session_generation", None)
@@ -637,7 +639,9 @@ with sync_playwright() as playwright:
     assert page.request.get(master_url).json()["enabled"] is False
     startup_checkbox.click()
     expect(startup_checkbox).to_be_checked()
-    expect(page.locator('summary[aria-label="Model provider"]')).to_have_text("Connected to ChatGPT")
+    expect(page.locator('summary[aria-label="Model provider"]')).to_have_text(
+        "Connected to ChatGPT"
+    )
     assert page.request.get(master_url).json()["enabled"] is True
     startup_provider.click()
     page.get_by_role("option", name="Gemini", exact=True).click()
@@ -1148,6 +1152,24 @@ with sync_playwright() as playwright:
     dialog.get_by_role("button", name="Close model provider").click()
     expect(dialog).to_have_count(0)
     assert count("personal/stage/cancel") == 0
+    # Hosted visibility is independent of the registered inventory. Preserve
+    # the existing selected payer and expose only the supported choices.
+    state["hosted"] = True
+    before_selection = state["selected"]
+    page.reload()
+    expect(pill).to_be_visible()
+    pill.click()
+    expect(dialog).to_be_visible()
+    provider.click()
+    expect(options.get_by_role("option", name="Gemini", exact=True)).to_have_count(0)
+    expect(options.get_by_role("option", name="ChatGPT", exact=True)).to_be_visible()
+    expect(options.get_by_role("option", name="ChatGPT Sponsored", exact=True)).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_"))).to_have_count(0)
+    assert state["selected"] == before_selection
+    dialog.get_by_role("button", name="Close model provider").click()
+    expect(dialog).to_have_count(0)
+    state["hosted"] = False
     # Version 2 exposes only a noncredential capability while signed out.
     state["signed_out"] = True
     page.evaluate("sessionStorage.setItem('sigma.guestWelcomeDismissed', 'true')")
@@ -1157,7 +1179,7 @@ with sync_playwright() as playwright:
     expect(signed_out_pill).to_be_visible()
     signed_out_pill.click()
     expect(dialog).to_be_visible()
-    expect(checkbox).to_be_checked()
+    expect(checkbox).not_to_be_checked()
     expect(checkbox).to_be_disabled()
     expect(provider).to_be_disabled()
     expect(dialog.get_by_role("button", name="Use selected provider")).to_have_count(0)
