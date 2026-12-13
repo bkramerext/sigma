@@ -1,14 +1,21 @@
 """Dotenv syntax, precedence, atomic rejection and credential-safe diagnostics."""
 
+import getpass
 import os
+import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from sigma import cloud_auth
 from sigma.local_config import load_local_config
-from sigma.setup_configuration import prepare_local_setup, validate_setup
+from sigma.setup_configuration import (
+    local_gemini_prerequisites,
+    prepare_local_setup,
+    validate_setup,
+)
 
 with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
     root = Path(temporary)
@@ -248,3 +255,57 @@ with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
         ):
             assert prepare_local_setup(root)
         assert key.read_bytes() == original
+
+# Invalid identity input must never be permanently published, and setup must
+# diagnose precisely the same existing email values rejected by runtime.
+for invalid in ("admin@localhost", "admin<foo>@example.com", "a" * 255 + "@example.com"):
+    with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+        root = Path(temporary)
+        os.environ["SIGMA_CLOUD_AUTH_HOME"] = str(root / "auth")
+        output = StringIO()
+        with (
+            redirect_stdout(output),
+            patch("sys.stdin.isatty", return_value=True),
+            patch("sys.stdout.isatty", return_value=True),
+            patch("builtins.input", side_effect=["", invalid]),
+            patch("getpass.getpass", side_effect=AssertionError("invalid email accepted")),
+        ):
+            assert prepare_local_setup(root)
+        assert "Invalid administrator email" in output.getvalue()
+        assert not (root / "auth").exists()
+        os.environ["SIGMA_CLOUD_ADMIN_CONTACT_EMAIL"] = invalid
+        assert any(
+            issue.variable == "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL"
+            for issue in local_gemini_prerequisites()
+        )
+        with redirect_stdout(StringIO()):
+            assert not validate_setup(root)
+        try:
+            cloud_auth._normalize_email(invalid)
+            raise AssertionError("Runtime accepted invalid administrator email")
+        except ValueError:
+            pass
+
+
+def _echo_fallback(*args):
+    warnings.warn("Cannot disable terminal echo", getpass.GetPassWarning, stacklevel=2)
+    raise AssertionError("Secret input must not fall back to echo")
+
+
+with TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+    root = Path(temporary)
+    os.environ["SIGMA_CLOUD_AUTH_HOME"] = str(root / "auth")
+    output = StringIO()
+    with (
+        redirect_stdout(output),
+        patch("sys.stdin.isatty", return_value=True),
+        patch("sys.stdout.isatty", return_value=True),
+        patch(
+            "builtins.input",
+            side_effect=["", "admin@example.invalid", "111-signin.apps.googleusercontent.com"],
+        ),
+        patch("getpass.getpass", side_effect=_echo_fallback),
+    ):
+        assert prepare_local_setup(root)
+    assert "Cannot hide secret input" in output.getvalue()
+    assert not (root / "auth").exists()

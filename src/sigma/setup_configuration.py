@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import sys
+import warnings
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -14,6 +15,7 @@ from urllib.parse import urlsplit
 
 from sigma import local_gemini_config
 from sigma.config_secrets import SecretConfigurationError, secret_value
+from sigma.identity_email import normalize_email, valid_email
 from sigma.local_config import load_local_config
 from sigma.projects import ROOT
 
@@ -152,7 +154,7 @@ def local_gemini_prerequisites() -> tuple[ConfigurationIssue, ...]:
     secret = _secret_issue("GOOGLE_OIDC_CLIENT_SECRET", required=True)
     if secret is not None:
         issues.append(secret)
-    if not re.fullmatch(r"[^\s@]+@[^\s@]+", _value("SIGMA_CLOUD_ADMIN_CONTACT_EMAIL")):
+    if not valid_email(_value("SIGMA_CLOUD_ADMIN_CONTACT_EMAIL")):
         issues.append(
             ConfigurationIssue("SIGMA_CLOUD_ADMIN_CONTACT_EMAIL", "Set the administrator email.")
         )
@@ -331,9 +333,9 @@ def configuration_issues() -> tuple[ConfigurationIssue, ...]:
     if secret is not None:
         issues.append(secret)
     contact = _value("SIGMA_CLOUD_ADMIN_CONTACT_EMAIL")
-    if ((auth and not local) or oidc_configured or contact or gemini_configured()) and (
-        not re.fullmatch(r"[^\s@]+@[^\s@]+", contact)
-    ):
+    if (
+        (auth and not local) or oidc_configured or contact or gemini_configured()
+    ) and not valid_email(contact):
         issues.append(
             ConfigurationIssue(
                 "SIGMA_CLOUD_ADMIN_CONTACT_EMAIL",
@@ -547,7 +549,13 @@ def _assist_gemini(external: set[str], missing: set[str]) -> None:
             )
             return
         if name.endswith("_SECRET"):
-            value = getpass.getpass(f"{name}: ").strip()
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    value = getpass.getpass(f"{name}: ").strip()
+            except getpass.GetPassWarning:
+                print("Cannot hide secret input; rerun setup in a secure terminal.")
+                return
         else:
             value = input(f"{name}: ").strip()
         if not value:
@@ -556,9 +564,12 @@ def _assist_gemini(external: set[str], missing: set[str]) -> None:
         if name.endswith("_CLIENT_ID") and not _GOOGLE_CLIENT.fullmatch(value):
             print(f"Invalid {name}; use a Google Web application client ID.")
             return
-        if name.endswith("_EMAIL") and not re.fullmatch(r"[^\s@]+@[^\s@]+", value):
-            print("Invalid administrator email.")
-            return
+        if name.endswith("_EMAIL"):
+            try:
+                value = normalize_email(value)
+            except ValueError:
+                print("Invalid administrator email.")
+                return
         if name.endswith("_SECRET"):
             credentials[name] = value
         else:
