@@ -1185,12 +1185,12 @@ with sync_playwright() as playwright:
     page.get_by_role("option", name="ChatGPT", exact=True).click()
     expect(provider).to_have_attribute("data-value", "chatgpt")
     expect(dialog.get_by_text("This choice is not saved", exact=False)).to_be_visible()
-    with page.expect_response(re.compile(r"/api/cloud-auth/status$")):
-        with page.expect_response(re.compile(r"/api/ai/providers$")):
-            dialog.get_by_role("button", name="Check status").click()
-    expect(
-        dialog.get_by_text("Provider status is still unavailable.", exact=False)
-    ).to_be_visible()
+    with (
+        page.expect_response(re.compile(r"/api/cloud-auth/status$")),
+        page.expect_response(re.compile(r"/api/ai/providers$")),
+    ):
+        dialog.get_by_role("button", name="Check status").click()
+    expect(dialog.get_by_text("Provider status is still unavailable.", exact=False)).to_be_visible()
     assert count("providers/select") == before_select
     state["inventory_failure"] = False
     with page.expect_response(re.compile(r"/api/ai/providers$")):
