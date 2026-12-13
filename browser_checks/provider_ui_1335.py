@@ -434,6 +434,9 @@ with sync_playwright() as playwright:
     assert 12 <= geometry["checkboxWidth"] <= 20 and geometry["checkboxHeight"] <= 20, geometry
     assert geometry["checkboxRow"] < 3 and geometry["metadata"] <= 12, geometry
     assert geometry["dropdown"] < geometry["dialog"] * 0.8, geometry
+    bounds = startup_dialog.bounding_box()
+    assert bounds and bounds["height"] < 350, bounds
+    assert abs(bounds["y"] + bounds["height"] / 2 - 425) < 5, bounds
     startup_dialog.screenshot(path="/tmp/provider-ui-local-disconnected.png")
     startup_provider.click()
     page.get_by_role("option", name="Gemini", exact=True).click()

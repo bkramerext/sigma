@@ -11,7 +11,7 @@
 
 /* Reuse Settings modal typography, geometry and metadata. Scope overrides to
    the approved inline provider action and content-sized controls only. */
-.project-settings-dialog.model-provider-dialog { position: fixed; inset: 0; margin: auto; width: min(520px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; }
+.project-settings-dialog.model-provider-dialog { position: fixed; inset: 0; margin: auto; width: min(520px, calc(100vw - 32px)); height: fit-content; max-height: calc(100dvh - 32px); overflow: auto; }
 .project-settings-dialog.model-provider-dialog .model-provider-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: nowrap; gap: 12px; }
 .project-settings-dialog.model-provider-dialog .model-provider-title { display: flex; align-items: center; flex: 0 1 auto; flex-wrap: nowrap; gap: 12px; min-width: 0; }
 .project-settings-dialog.model-provider-dialog .model-provider-title h2 { flex: 0 0 auto; width: auto; margin: 0; white-space: nowrap; }
