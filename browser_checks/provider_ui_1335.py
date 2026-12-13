@@ -401,13 +401,50 @@ with sync_playwright() as playwright:
     startup_pill.click()
     startup_dialog = page.get_by_role("dialog", name="Model provider")
     expect(startup_dialog).to_be_visible()
-    expect(
-        startup_dialog.get_by_text(re.compile("Provider selection is not ready"))
-    ).to_be_visible()
-    expect(startup_dialog.get_by_role("button", name="Use selected provider")).to_be_disabled()
+    # Actual no-Gemini backend still has the existing mock API-key access.
+    # ChatGPT readiness must not depend on Gemini administrator configuration.
+    expect(startup_dialog.get_by_text("OpenAI API connected", exact=True)).to_be_visible()
+    assert not startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_")).count()
+    startup_action = startup_dialog.get_by_role("button", name="Use selected provider")
+    expect(startup_action).to_be_enabled()
+    startup_provider = startup_dialog.get_by_role("combobox", name="Provider")
+    startup_checkbox = startup_dialog.get_by_role("checkbox", name="Enable model selection")
+    expect(startup_checkbox).to_be_checked()
+    geometry = startup_dialog.evaluate(
+        """d => {
+          const h = d.querySelector('h2').getBoundingClientRect();
+          const a = d.querySelector('.model-provider-title button');
+          const r = a.getBoundingClientRect();
+          const s = getComputedStyle(a);
+          const c = d.querySelector('input[type=checkbox]').getBoundingClientRect();
+          const label = d.querySelector('.project-preference-checkbox').getBoundingClientRect();
+          const hint = getComputedStyle(d.querySelector('.model-provider-caption'));
+          const p = d.querySelector('.sigma-select-compact').getBoundingClientRect();
+          return {gap: r.left - h.right, row: r.top < h.bottom && r.bottom > h.top,
+                  bg: s.backgroundColor, underline: s.textDecorationLine,
+                  actionHeight: r.height, fontSize: parseFloat(s.fontSize),
+                  checkboxWidth: c.width, checkboxHeight: c.height,
+                  checkboxRow: Math.abs(c.top + c.height / 2 - label.top - label.height / 2),
+                  metadata: parseFloat(hint.fontSize), dropdown: p.width, dialog: d.clientWidth};
+        }"""
+    )
+    assert 0 <= geometry["gap"] <= 20 and geometry["row"], geometry
+    assert geometry["bg"] == "rgba(0, 0, 0, 0)" and "underline" in geometry["underline"], geometry
+    assert geometry["actionHeight"] < 30 and geometry["fontSize"] <= 14, geometry
+    assert 12 <= geometry["checkboxWidth"] <= 20 and geometry["checkboxHeight"] <= 20, geometry
+    assert geometry["checkboxRow"] < 3 and geometry["metadata"] <= 12, geometry
+    assert geometry["dropdown"] < geometry["dialog"] * 0.8, geometry
+    startup_provider.click()
+    page.get_by_role("option", name="Gemini", exact=True).click()
+    expect(startup_dialog.get_by_text(re.compile("Gemini requires administrator setup"))).to_be_visible()
+    expect(startup_action).to_be_disabled()
+    startup_provider.click()
+    page.get_by_role("option", name="ChatGPT", exact=True).click()
+    expect(startup_dialog.get_by_text("OpenAI API connected", exact=True)).to_be_visible()
+    assert not startup_dialog.get_by_text(re.compile("administrator setup|GEMINI_|GOOGLE_")).count()
+    expect(startup_action).to_be_enabled()
     assert not page.get_by_role("dialog", name=re.compile("Connect to ChatGPT")).count()
-    expect(startup_dialog.get_by_role("button", name="Close model provider")).to_be_visible()
-    startup_dialog.get_by_role("button", name="Close model provider").click()
+    startup_action.click()
     expect(startup_dialog).to_have_count(0)
     page.route("**/api/cloud-auth/status", cloud_status)
     page.route(re.compile(r"/api/ai/providers(?:/.*)?$"), provider_api)
