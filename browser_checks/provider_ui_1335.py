@@ -1062,7 +1062,12 @@ with sync_playwright() as playwright:
         ) as stale_pause:
             dialog.get_by_role("button", name="Connect", exact=True).click()
         assert stale_pause.value.status == 409, stale_pause.value.text()
-        expect(dialog.get_by_role("alert")).to_be_visible()
+        expect(dialog.get_by_role("alert")).to_have_count(1)
+        expect(dialog.get_by_role("alert")).to_have_text(
+            "Selection was rejected. Close and reopen to refresh saved settings."
+        )
+        expect(provider).to_be_disabled()
+        expect(dialog.get_by_role("button", name="Connect", exact=True)).to_be_disabled()
         assert count("gemini/start") == old_starts
         assert count("gemini/commit-selection") == old_commits
         assert state["selected"] == sponsored["connection_id"]
