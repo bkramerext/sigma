@@ -376,6 +376,9 @@ with sync_playwright() as playwright:
     def cloud_status(route):
         response = route.fetch(url=route.request.url.replace(BASE_URL, FIXTURE_URL))
         result = response.json()
+        # The old v1 fixture intentionally covers compatibility separately.
+        result["provider_connector_available"] = state["explicit_selection"]
+        result["provider_registration_ready"] = state["explicit_selection"]
         if state["capability"]:
             result["provider_ui_version"] = 2 if state["explicit_selection"] else 1
         if state["signed_out"]:
@@ -385,6 +388,25 @@ with sync_playwright() as playwright:
             result["provider_session_generation"] = state["session_generation"]
         route.fulfill(response=response, json=result)
 
+    # Exercise actual ordinary local status BEFORE installing the synthetic
+    # registered inventory/auth marker. No Gemini administrator settings.
+    page.goto(BASE_URL)
+    status = page.request.get(FIXTURE_URL + "/api/cloud-auth/status").json()
+    assert status["provider_connector_available"] is True, status
+    assert status["provider_registration_ready"] is False, status
+    assert status.get("provider_connector_setup_missing"), status
+    assert not status.get("provider_ui_version"), status
+    startup_pill = page.get_by_role("combobox", name="Model provider", exact=True)
+    expect(startup_pill).to_be_visible()
+    startup_pill.click()
+    startup_dialog = page.get_by_role("dialog", name="Model provider")
+    expect(startup_dialog).to_be_visible()
+    expect(startup_dialog.get_by_text(re.compile("Provider selection is not ready"))).to_be_visible()
+    expect(startup_dialog.get_by_role("button", name="Use selected provider")).to_be_disabled()
+    assert not page.get_by_role("dialog", name=re.compile("Connect to ChatGPT")).count()
+    expect(startup_dialog.get_by_role("button", name="Close model provider")).to_be_visible()
+    startup_dialog.get_by_role("button", name="Close model provider").click()
+    expect(startup_dialog).to_have_count(0)
     page.route("**/api/cloud-auth/status", cloud_status)
     page.route(re.compile(r"/api/ai/providers(?:/.*)?$"), provider_api)
     page.route("**/api/ai/gemini/**", provider_api)
