@@ -205,3 +205,5 @@ COORDINATOR ACTION — B completed test overlay 658fb02a965658b7a5db1e25e0441446
 COORDINATOR ACTION — #1522 draft CI provider mock and Ruff fail; B owns test corrections. Inspect production frontend failures and repair as needed, bring #1521 merged backend in when available. Coordinate B exact overlay. No merge until exact CI and C review. POKE | G | NOW
 
 COORDINATOR ACTION — C identified material stale cached no-op bypass in #1522 setAdmission and registered resetDraft/beginAccount. Fix revision-CAS pause even apparent disabled/no-op, refuse unverified choice if no localMaster, reconcile conflict without starting authorization/payer mutations, fence re-enable. Coordinate B stale-two-window tests. Integrate #1521 once green. No waiting on backend to fix this. POKE | G | NOW
+
+COORDINATOR ACTION — #1521 merged ed519340, all 21 green and C MET. Integrate latest main into #1522 immediately with stale CAS correction and B test overlay, publish exact successor and mark ready when candidate complete. No need to wait on backend now. POKE | G | NOW
