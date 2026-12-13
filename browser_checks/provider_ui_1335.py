@@ -451,8 +451,9 @@ with sync_playwright() as playwright:
             response.url.endswith("/api/ai/local-selection") and response.request.method == "POST"
         )
     ) as disabled:
-        startup_checkbox.uncheck()
+        startup_checkbox.click()
     assert disabled.value.ok, disabled.value.text()
+    expect(startup_checkbox).not_to_be_checked()
     expect(startup_provider).to_be_disabled()
     saved = page.request.get(master_url).json()
     assert saved["enabled"] is False
@@ -934,7 +935,14 @@ with sync_playwright() as playwright:
     checkbox = dialog.get_by_role("checkbox", name="Enable model selection")
     expect(checkbox).to_be_checked()
     before = count("providers/select")
-    checkbox.uncheck()
+    with page.expect_response(
+        lambda response: (
+            response.url.endswith("/api/ai/providers/select") and response.request.method == "POST"
+        )
+    ) as disabled:
+        checkbox.click()
+    assert disabled.value.ok, disabled.value.text()
+    expect(checkbox).not_to_be_checked()
     expect(provider).to_be_disabled()
     expect(dialog.get_by_text("ChatGPT account", exact=True)).to_have_count(0)
     assert state["mode"] == "browse" and state["selected"] == personal["connection_id"]
@@ -945,7 +953,14 @@ with sync_playwright() as playwright:
     expect(browse_pill).to_be_visible()
     browse_pill.click()
     expect(checkbox).not_to_be_checked()
-    checkbox.check()
+    with page.expect_response(
+        lambda response: (
+            response.url.endswith("/api/ai/providers/select") and response.request.method == "POST"
+        )
+    ) as enabled:
+        checkbox.click()
+    assert enabled.value.ok, enabled.value.text()
+    expect(checkbox).to_be_checked()
     expect(provider).to_be_enabled()
     assert state["model_selection_enabled"] is True
     provider.click()

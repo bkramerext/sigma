@@ -209,3 +209,5 @@ COORDINATOR ACTION — #1522 integrated draft ae5eb94c has Ruff failure run49059
 COORDINATOR ACTION — Add test-only two-window stale-disabled regression per C #1522 comment: A cached disabled, B enables, A attempts unverified choice/account change; server CAS conflict prevents any auth or payer mutation, reconcile. Cover registered and legacy where feasible; coordinate G exact contract. Do not weaken existing actual-master test. POKE | B | NOW
 
 COORDINATOR ACTION — #1521 merged ed519340. Complete stale-window regression overlay now and notify G; actual master endpoint available on main. If already published provide exact SHA. POKE | B | NOW
+
+COORDINATOR ACTION — #1522 exact 80395a59 provider UI still fails. Fix async-controlled checkbox test as G/C requested: click, await actual successful CAS response, eventual checked state and durable readback. Inspect all analogous assertions. Publish test-only successor for G. POKE | B | NOW
