@@ -107,3 +107,8 @@ POKE | G | NOW
 Continue fix/1532-green-conversion at 0bc13e97 (or newer own head). Actual ninth SIGMA Part4 151984661709: proposals.py:1511 code too complex to analyze. Extract smallest typed native dispatch helper preserving admitted journal, original payer, result/settlement, ACL and existing behavior; no new features. Existing conversion and lint corrections received. Return exact successor, then PARK.
 No paid calls, discretionary CI, main merge, new architecture or Lean. Report exact head on #1535.
 POKE | G | NOW
+
+## Directive 2026-12-14/31 — BOUNDED REPLAY ACL CLOSURE
+Blue /30 concrete replay ACL finding #7712858183: continue fix/1532-green-conversion at f307bbea. Pass explicit already verified browser=browser to C replay_completed under existing source helper, coordinate signature now. Add actual HTTP negative revoked/expired live authority fixture with zero sends if feasible using real role fence fixture (do not substitute mocked permissive authority). Preserve source/digest/creator and payer-independent replay. Proposal type repair received; no unrelated changes. Return exact head then PARK.
+No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
+POKE | G | NOW
