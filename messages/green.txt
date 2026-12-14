@@ -117,3 +117,8 @@ POKE | G | NOW
 From exact tenth d960e7bc35dc6d99ad4104a749c66e09e5e90001 create fix/1532-green-ci10. Fix only actual Ruff 151996737746 text_conversion.py:732 formatting. C owns exception propagation in journal: retain actual HTTP revocation assertion and all unchanged journal/no send checks. No new feature. If actual Part4 fails G-owned code, repair exact diagnostics on same branch; otherwise return head then PARK.
 No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
 POKE | G | NOW
+
+## Directive 2026-12-14/33 — FINAL OBSERVED CI CLOSURE
+Actual final tenth Part4 151996739812: proposals.py:1589 still code too complex to analyze. Focus this remaining complexity failure, extract a substantial coherent bounded subroutine from generate_proposal (not a token-sized extraction) preserving dispatch/journal/settlement/finally. Also retain your already assigned text_conversion.py:732 exact format. R owns disjoint text_conversion.py:773 verify_checkpoint type correction; do not duplicate unless already completed, report any overlap. Same branch fix/1532-green-ci10 from d960e7bc35dc6d99ad4104a749c66e09e5e90001. No new behavior. Exact source/CI evidence then PARK.
+No discretionary CI, paid calls, main merge, Lean or new features. Report exact evidence on #1535.
+POKE | G | NOW
