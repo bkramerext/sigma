@@ -241,6 +241,7 @@ def start_workspace(
     budget: ExecutionBudget,
     *,
     resource_fence: Callable[[], AbstractContextManager[None]] = nullcontext,
+    replay_resource_fence: Callable[[], AbstractContextManager[None]] | None = None,
 ) -> WorkspaceJob | dict[str, Any]:
     workspace = verified_workspace(browser)
     if workspace.workspace_id != operation.workspace_id or selected.scope.owner != browser.owner:
@@ -278,7 +279,10 @@ def start_workspace(
         values,
         resource_fence,
     )
-    with resource_fence(), role_fence(browser) as live:
+    # A saved-result hit during reservation must recheck authored source
+    # freshness, but actual provider claim/publication retains its own fence.
+    admission_fence = replay_resource_fence or resource_fence
+    with admission_fence(), role_fence(browser) as live:
         locked_job_quota(live, browser.owner, funding)
         with cloud_research._transaction() as db:
             _schema(db)
