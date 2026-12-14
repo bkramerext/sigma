@@ -888,9 +888,24 @@ def main() -> None:
                 }
                 assert len(copied_session_ids) == len(source_session_ids)
                 assert not (copied_session_ids & source_session_ids)
+                lineage_sources = set()
                 for member in list_files(legacy_copy.path):
                     if member.endswith(".json"):
-                        assert legacy_id not in read_file(legacy_copy.path, member).decode(), member
+                        raw = read_file(legacy_copy.path, member).decode()
+                        if (
+                            member.startswith("research-sessions/")
+                            and Path(member).stem in copied_session_ids
+                        ):
+                            document = json.loads(raw)
+                            origin = document.pop("continuation_history_origin")
+                            assert origin["kind"] == "rekeyed_copy"
+                            assert origin["project_id"] == legacy_id
+                            assert origin["session_id"] in source_session_ids
+                            assert origin["ancestors"] == [origin["session_id"]]
+                            lineage_sources.add(origin["session_id"])
+                            raw = json.dumps(document)
+                        assert legacy_id not in raw, member
+                assert lineage_sources == source_session_ids
                 assert inspect_project(legacy_fixture).project.id == legacy_id
                 assert papers.list_papers(str(legacy_fixture)) == original_papers
                 assert len(research_qa.list_answers(str(legacy_fixture))) == len(original_answers)
