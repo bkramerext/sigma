@@ -470,6 +470,45 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
                         policy_calls, [("start", key), ("resume", run_id), ("resume", run_id)]
                     )
                     original_rows = ledger()
+                    from sigma.provider_settlement_proof import read_original_run_attempts
+
+                    proof = read_original_run_attempts(
+                        project_id=self.view.project.id, session_id=run_id, idempotency_key=key
+                    )
+                    with cloud_research._transaction() as db:
+                        diagnostics = {
+                            "calls": [
+                                tuple(row)
+                                for row in db.execute(
+                                    "SELECT status,COUNT(*) FROM calls WHERE session_id=? "
+                                    "GROUP BY status",
+                                    (run_id,),
+                                )
+                            ],
+                            "attempts": [
+                                tuple(row)
+                                for row in db.execute(
+                                    "SELECT state,conflict,COUNT(*) FROM provider_attempts_v1 "
+                                    "WHERE job_id=? GROUP BY state,conflict",
+                                    (run_id,),
+                                )
+                            ],
+                        }
+                    self.assertTrue(
+                        proof is not None and proof.clean,
+                        {
+                            **diagnostics,
+                            "proof_available": proof is not None,
+                            "proof_states": (
+                                [attempt.state for attempt in proof.attempts]
+                                if proof is not None
+                                else []
+                            ),
+                        },
+                    )
+                    assert proof is not None
+                    self.assertEqual(len(proof.attempts), len(sends))
+                    self.assertEqual(ledger(), original_rows)
                     token = cloud_auth._CURRENT_PRINCIPAL.set(self.principal)
                     try:
                         with self.assertRaisesRegex(projects.ProjectError, "clean saved"):
