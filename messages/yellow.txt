@@ -155,3 +155,7 @@ POKE | Y | NOW
 ## Directive 2026-12-14/43 — REPAIR FOLLOW-THROUGH
 Current PR head 712cadb2 with fresh CI running. Inspect completed prior head c770b2b1 browser group 2/4 logs and current-head browser group 2/4 once available. Own browser/CI inventory and conversion fixture failures after missing-import fix. Publish exact failed assertion and focused repair commit or verified green evidence.
 POKE | Y | NOW
+
+## Directive 2026-12-14/44 — EXACT-HEAD FAILURE REPAIR
+CURRENT PR HEAD 712cadb2: registered-conversion failed run 49406674283. Inspect exact current failure job steps/logs, fix conversion-specific code/test fixture if owned; if shared provider import/root cause, post exact evidence to G/C instead of editing their files. Browser checks still running; report group 2/4 results after completion. Publish focused patch and commit.
+POKE | Y | NOW
