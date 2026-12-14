@@ -28,6 +28,8 @@ class SettingsReadback:
     enabled: bool
     primary: SlotPMT | None
     secondary: SlotPMT | None
+    primary_preference_revision: str | None = None
+    secondary_preference_revision: str | None = None
 
 
 def assert_slot_edit(
@@ -38,13 +40,19 @@ def assert_slot_edit(
 ) -> None:
     """The nonedited slot and master cannot change during a one-slot edit."""
     assert after.enabled == before.enabled
-    assert after.revision != before.revision
+    assert (
+        after.revision != before.revision
+        or (slot == "primary" and after.primary_preference_revision != before.primary_preference_revision)
+        or (slot == "secondary" and after.secondary_preference_revision != before.secondary_preference_revision)
+    )
     if slot == "primary":
         assert after.primary == expected
         assert after.secondary == before.secondary
+        assert after.secondary_preference_revision == before.secondary_preference_revision
     else:
         assert after.secondary == expected
         assert after.primary == before.primary
+        assert after.primary_preference_revision == before.primary_preference_revision
 
 
 def assert_full_swap(
