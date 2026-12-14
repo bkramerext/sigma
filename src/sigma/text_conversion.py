@@ -31,6 +31,7 @@ from sigma.text_views import Format, _format, digest, inspect_text, store_conver
 
 if TYPE_CHECKING:
     from sigma.inference_adapter import InferenceObservation
+    from sigma.provider_lifecycle import BrowserAuthority
     from sigma.research_role_ingress import ResearchRoleRoute
 
 
@@ -399,6 +400,97 @@ def _resolve_source(
     return source
 
 
+def _conversion_input(view, source_format, target_format, source_body: str) -> str:
+    return json.dumps(
+        {
+            "source_format": source_format,
+            "target_format": target_format,
+            "research_mode": getattr(
+                view.project.research_mode, "value", view.project.research_mode
+            ),
+            "topic": view.project.title[:200],
+            "text": source_body,
+        },
+        ensure_ascii=False,
+    )
+
+
+def replay_managed_conversion(
+    browser: BrowserAuthority,
+    path: str,
+    scope: str,
+    target: str,
+    operation_id: str,
+    expected_digest: str,
+    project_id: str,
+    strategy_id: str | None,
+    session_id: str | None,
+    field_path: str | None,
+    qa_id: str | None,
+) -> dict[str, Any] | None:
+    """Recover the original authored conversion before reading current selection."""
+    from sigma import project_collaboration
+    from sigma.provider_project_fence import execution_locator
+
+    view = inspect_project(path)
+    path = view.path
+    if view.project.id != project_id:
+        raise ProjectError("Project identity changed before conversion replay.")
+    target_format = _format(target)
+    creator = project_collaboration.collaborator_identity(path)
+    if not creator:
+        raise ProjectError("Verified conversion creator is required.")
+
+    def source_intent():
+        latest_view = inspect_project(path)
+        if latest_view.project.id != project_id:
+            raise ProjectError("Project identity changed before conversion replay.")
+        latest = _resolve_source(
+            path,
+            scope,
+            target_format,
+            strategy_id,
+            expected_digest,
+            project_id,
+            session_id,
+            field_path,
+            qa_id,
+            {"provider": "", "ai_model": "", "reasoning_effort": ""},
+        )
+        if latest["source_digest"] != expected_digest:
+            raise ProjectError("Text changed since this view opened. Refresh before converting")
+        source_format = latest["source_format"]
+        return {
+            "creator": creator,
+            "owner": browser.owner,
+            "locator": execution_locator(browser, path),
+            "project_id": project_id,
+            "scope": scope,
+            "strategy_id": strategy_id,
+            "session_id": session_id,
+            "field_path": field_path,
+            "qa_id": qa_id,
+            "target": target_format,
+            "source_format": source_format,
+            "source_digest": expected_digest,
+            "input_sha256": digest(
+                _conversion_input(
+                    latest_view, source_format, target_format, latest[source_format]["body"]
+                )
+            ),
+        }
+
+    authored = source_intent()
+
+    def verify_source():
+        if source_intent() != authored:
+            raise ProjectError("Conversion source changed; source text was kept.")
+
+    return text_conversion_requests.replay_completed(
+        path, operation_id, authored, verify_source
+    )
+
+
 async def convert_text(
     path: str,
     scope: str,
@@ -450,7 +542,9 @@ async def _convert_text(
 
     native = current_native_selection()
     if native is not None and registered is not None:
-        raise ProjectError("Managed native and registered conversion authorities cannot be combined.")
+        raise ProjectError(
+            "Managed native and registered conversion authorities cannot be combined."
+        )
     target_format = _format(target)
     # Serialize conversion calls instead of rejecting concurrent requests.
     # A cancelled HTTP request also cancels its wait for this lock.
@@ -551,18 +645,7 @@ async def _convert_text(
                     raise ProjectError(config["message"])
             else:
                 config = {"model": model, "reasoning_effort": effort}
-            context = json.dumps(
-                {
-                    "source_format": source_format,
-                    "target_format": target_format,
-                    "research_mode": getattr(
-                        view.project.research_mode, "value", view.project.research_mode
-                    ),
-                    "topic": view.project.title[:200],
-                    "text": source_body,
-                },
-                ensure_ascii=False,
-            )
+            context = _conversion_input(view, source_format, target_format, source_body)
             if len(context) > 24000:
                 raise ProjectError("Text conversion context exceeds the limit; nothing was sent")
             payload: dict = {
@@ -739,7 +822,9 @@ async def _convert_text(
                         assert marker is not None
                         claim = native.claim_port
                         if claim is None:
-                            raise ProjectError("Managed native conversion allowance is unavailable.")
+                            raise ProjectError(
+                                "Managed native conversion allowance is unavailable."
+                            )
 
                         def claim_intent(
                             live, selected, candidate_project, candidate_path, wire, estimate
