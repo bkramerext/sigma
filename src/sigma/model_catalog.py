@@ -41,6 +41,21 @@ def legacy_model() -> str:
     return override if override in CATALOG else DEFAULT_MODEL
 
 
+def validate_historical_effort(effort: str) -> None:
+    """Validate a descriptive ID, without requiring a live provider catalog."""
+    if not isinstance(effort, str) or not re.fullmatch(
+        r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}", effort
+    ):
+        raise ValueError("Invalid historical Thinking identifier")
+
+
+def validate_historical_pair(model: str, effort: str) -> None:
+    """Portable metadata is not a live model selection or an admission grant."""
+    if not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}", model):
+        raise ValueError("Invalid historical model identifier")
+    validate_historical_effort(effort)
+
+
 def validate_stored(model: str, effort: str) -> None:
     # A persisted selection must survive a future catalog removal.
     if (

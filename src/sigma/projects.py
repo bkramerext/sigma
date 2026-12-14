@@ -21,7 +21,7 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from sigma.build_info import build_commit
-from sigma.model_catalog import EFFORTS, legacy_model, validate_pair, validate_stored
+from sigma.model_catalog import legacy_model, validate_historical_effort, validate_historical_pair
 
 MAX_STRATEGY_APPROACH = 50_000
 
@@ -159,7 +159,7 @@ def _settings(raw: Any) -> ProjectSettings:
     if type(advanced_outcome) is not bool:
         raise ProjectError("Advanced Outcome preference must be a boolean")
     try:
-        validate_stored(raw["ai_model"], raw["reasoning_effort"])
+        validate_historical_pair(raw["ai_model"], raw["reasoning_effort"])
     except (ValueError, TypeError) as exc:
         raise ProjectError(str(exc)) from exc
     return ProjectSettings(
@@ -172,6 +172,18 @@ def _settings(raw: Any) -> ProjectSettings:
         advanced_outcome,
         _optional_project_text(raw.get("desired_outcomes", ""), "Desired outcomes"),
         _optional_project_text(raw.get("paper_requirements", ""), "Paper requirements"),
+    )
+
+
+def _authored_settings(settings: ProjectSettings) -> tuple[Any, ...]:
+    """Only authored project fields participate in modern revision identity."""
+    return (
+        settings.title,
+        settings.problem,
+        settings.desired_outcomes,
+        settings.paper_requirements,
+        settings.investigation_type,
+        settings.difficulty,
     )
 
 
@@ -563,11 +575,11 @@ def _decode(raw: Any) -> Project:
                     ):
                         raise ProjectError("Invalid generation provenance")
                     _text(provenance["model"], "Model", 100)
-                    if (
-                        provenance.get("reasoning_effort") is not None
-                        and provenance["reasoning_effort"] not in EFFORTS
-                    ):
-                        raise ProjectError("Invalid generation reasoning effort")
+                    if provenance.get("reasoning_effort") is not None:
+                        try:
+                            validate_historical_effort(provenance["reasoning_effort"])
+                        except ValueError as exc:
+                            raise ProjectError("Invalid generation reasoning effort") from exc
                     request_id = provenance.get("inference_request_id")
                     if request_id is not None and str(UUID(request_id)) != request_id:
                         raise ProjectError("Invalid inference request provenance")
@@ -722,9 +734,12 @@ def _decode(raw: Any) -> Project:
                 normalized_change[key] = normalized
             if asdict(next_change) != normalized_change:
                 raise ProjectError("Project change text must be canonical")
-            if next_change.previous == next_change.current or (
-                project_change and project_change.current != next_change.previous
-            ):
+            previous_matches = project_change is None or (
+                _authored_settings(project_change.current) == _authored_settings(next_change.previous)
+                if version >= 12
+                else project_change.current == next_change.previous
+            )
+            if next_change.previous == next_change.current or not previous_matches:
                 raise ProjectError("Project settings edit chain is inconsistent")
             project_change = next_change
         else:
@@ -761,7 +776,11 @@ def _decode(raw: Any) -> Project:
         strategy.enabled != enabled_states[strategy.id] for strategy in strategies
     ):
         raise ProjectError("Strategy enabled states do not match history")
-    if project_change and project_change.current != settings:
+    if project_change and (
+        _authored_settings(project_change.current) != _authored_settings(settings)
+        if version >= 12
+        else project_change.current != settings
+    ):
         raise ProjectError("Latest project edit does not match settings")
     return Project(
         version,
@@ -890,7 +909,7 @@ def initialize_project(
         raise ProjectError("New projects must have a difficulty")
     resolved_model = legacy_model() if ai_model is None else ai_model
     try:
-        validate_pair(resolved_model, reasoning_effort)
+        validate_historical_pair(resolved_model, reasoning_effort)
     except ValueError as exc:
         raise ProjectError(str(exc)) from exc
     path = project_path(value)
@@ -1581,11 +1600,8 @@ def update_project(
         raise ProjectError("Shared settings require both the collaborator list and revision.")
     shared_edit = expected_revision is not None and collaborators is not None
     if collaborators is not None:
-        from sigma.model_catalog import validate_pair
-
         try:
             emails = [project_collaboration.normalize_collaborator(item) for item in collaborators]
-            validate_pair(ai_model, reasoning_effort)
         except (TypeError, ValueError) as exc:
             raise ProjectError(str(exc)) from exc
         if len(set(emails)) != len(emails):
@@ -1594,6 +1610,16 @@ def update_project(
             metadata = project_collaboration.summary(str(value))
             if metadata["owner"] in emails:
                 raise ProjectError("The owner is already included automatically.")
+    # Older clients send the user model in project settings. It is neither
+    # a project edit nor permission to run inference. An explicit None
+    # selection may have empty compatibility fields.
+    ai_model = ai_model or legacy_model()
+    reasoning_effort = reasoning_effort or "high"
+    expected = dict(expected)
+    if expected.get("ai_model") == "":
+        expected["ai_model"] = legacy_model()
+    if expected.get("reasoning_effort") == "":
+        expected["reasoning_effort"] = "high"
     wanted = _settings(
         {
             "title": title,
@@ -1654,20 +1680,10 @@ def update_project(
             ),
         )
 
-        def authored_fields(settings: Any) -> tuple[Any, ...]:
-            return (
-                settings.title,
-                settings.problem,
-                settings.desired_outcomes,
-                settings.paper_requirements,
-                settings.investigation_type,
-                settings.difficulty,
-            )
-
         if (
-            authored_fields(current)
-            == authored_fields(prior_authored)
-            == authored_fields(wanted_authored)
+            _authored_settings(current)
+            == _authored_settings(prior_authored)
+            == _authored_settings(wanted_authored)
         ):
             assert expected_revision is not None and collaborators is not None
             project_collaboration.save_settings(
@@ -1688,14 +1704,7 @@ def update_project(
         # These values were moved to user settings in schema 12. Ignore them
         # in project optimistic-lock checks and edits, including older callers.
         # Title, three description fields, type and difficulty are project-local.
-        project_only = lambda setting: (
-            setting.title,
-            setting.problem,
-            setting.desired_outcomes,
-            setting.paper_requirements,
-            setting.investigation_type,
-            setting.difficulty,
-        )
+        project_only = _authored_settings
         # Older API/CLI clients did not know the new fields. They may edit
         # title/type/subject without clobbering or racing an unknown field.
         # Modern clients supply both explicitly and get full stale-edit checks.

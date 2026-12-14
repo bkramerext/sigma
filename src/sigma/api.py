@@ -3665,19 +3665,15 @@ def create_project_view(body: CreateProjectRequest):
     # Only type and difficulty are project configuration. Legacy model/Outcome
     # columns remain for schema compatibility but are never taken from imports
     # or from the previous project's settings when creating new projects.
-    from sigma import global_research_settings, project_collaboration
+    from sigma import project_collaboration
 
-    user = global_research_settings.load_config()
     view = create_project(
         body.title,
         body.problem,
         body.investigation_type,
-        user["ai_model"],
-        user["reasoning_effort"],
-        body.difficulty,
-        user["show_advanced_outcome_details"],
-        body.desired_outcomes,
-        body.paper_requirements,
+        difficulty=body.difficulty,
+        desired_outcomes=body.desired_outcomes,
+        paper_requirements=body.paper_requirements,
     )
     project_collaboration.register_owner(view)
     return asdict(view)
@@ -4370,8 +4366,9 @@ class ProjectSettingsRequest(BaseModel):
     investigation_type: str = Field(
         validation_alias=AliasChoices("investigation_type", "research_mode")
     )
-    ai_model: str
-    reasoning_effort: str
+    # Deprecated compatibility fields. Project edits need no model selection.
+    ai_model: str = ""
+    reasoning_effort: str = ""
     difficulty: str | None
     show_advanced_outcome_details: bool | None = None
 
