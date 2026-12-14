@@ -125,8 +125,8 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
 
             return await dispatch_vertex(binding, **kwargs, transport=httpx2.MockTransport(handler))
 
-        # Exercise ordinary local startup without an activation setting or the general
-        # release gate. Only synthetic upstream transports are substituted.
+        # Exercise ordinary startup with persisted administrator configuration
+        # with the source-owned release gate enabled by the implementation.
         with (
             patch.dict(os.environ, environment, clear=True),
             patch.object(gemini, "httpx", module_httpx),
@@ -166,15 +166,33 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
                 login_sessions.issue(db, raw, owner, email, cloud_auth._now(), persistent=True)
             # This file runs in a fresh test process; exercise the actual app.
             self.assertFalse(api._PROVIDER_RELEASE_READY)
-            # Old disabled value must not suppress the ordinary configured connector.
-            with patch.dict(os.environ, {"SIGMA_PROVIDER_REGISTRATION_ENABLED": "0"}):
-                migrated = FastAPI()
+            migrated = FastAPI()
+            with patch.object(api, "_MANAGED_LOCAL_RELEASE_READY", False):
                 api._compose_local_provider_registration(migrated)
-                self.assertTrue(migrated.state.local_provider_connector)
+            self.assertFalse(getattr(migrated.state, "provider_registration_enabled", False))
+            self.assertIsNone(getattr(migrated.state, "provider_registration", None))
+            assert cfg.database is not None
+            self.assertFalse((cfg.database.parent / "provider-registration").exists())
+            from sigma import provider_native_claims
+
+            self.assertNotIn("SIGMA_LOCAL_REGISTERED_EXECUTION", os.environ)
             api._compose_local_provider_registration(api.app)
             self.assertTrue(api.app.state.local_provider_connector)
             registration = api.app.state.provider_registration
             self.assertTrue(registration.store.explicit_only)
+            self.assertTrue(registration.managed_local_candidate)
+            self.assertIs(
+                api.app.state.managed_native_workspace_claim,
+                provider_native_claims.reserve_native_workspace,
+            )
+            self.assertIs(
+                api.app.state.managed_legacy_project_claim,
+                provider_native_claims.reserve_legacy_project_attempt,
+            )
+            self.assertIs(
+                api.app.state.managed_native_session_reservation,
+                provider_native_claims.require_native_session_reservation,
+            )
             policy = api.app.state.registered_execution_budget_policy
             self.assertIsInstance(policy, OrdinaryExecutionBudgetPolicy)
             self.assertIs(policy.registration, registration)
@@ -207,6 +225,7 @@ class LocalGeminiBootstrapTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(status.json()["provider_session_generation"])
                 inventory = await client.get("/api/ai/providers")
                 self.assertEqual(inventory.status_code, 200, inventory.text)
+                self.assertEqual(inventory.json()["provider_ui_version"], 1)
                 self.assertTrue(inventory.json()["explicit_selection"])
                 self.assertTrue(inventory.json()["personal_staging_available"])
                 attempt = {"attempt_id": uuid4().hex}

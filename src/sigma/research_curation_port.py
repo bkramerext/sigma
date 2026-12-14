@@ -116,9 +116,17 @@ class CurationPort:
     validate_arm: Callable[[Record, str], Record] | None = None
     validate_arm_credential: Callable[[Record, str, str], None] | None = None
     validate_arm_wire: Callable[[Record, str, bytes, int], None] | None = None
+    authorize_dispatch: (
+        Callable[[Record, str, Mapping[str, Any], Record, str], Awaitable[None]] | None
+    ) = None
 
     def __post_init__(self) -> None:
-        optional = {"validate_arm", "validate_arm_credential", "validate_arm_wire"}
+        optional = {
+            "validate_arm",
+            "validate_arm_credential",
+            "validate_arm_wire",
+            "authorize_dispatch",
+        }
         if any(
             not callable(getattr(self, field.name))
             and not (field.name in optional and getattr(self, field.name) is None)
@@ -159,6 +167,20 @@ class CurationPort:
         if self.validate_arm_wire is None:
             raise BudgetExceeded("Bounded arm wire validation unavailable")
         self.validate_arm_wire(record, call_id, wire, cap)
+
+    async def check_dispatch(
+        self,
+        record: Record,
+        path: str,
+        credential: Mapping[str, Any],
+        payload: Record,
+        call_id: str,
+    ) -> None:
+        if self.authorize_dispatch is None:
+            if record.get("managed_native_execution") is True:
+                raise BudgetExceeded("Managed native curation authority unavailable")
+            return
+        await self.authorize_dispatch(record, path, credential, payload, call_id)
 
     def quote_wave(self, record: Record, branch: Record, *, estimated: bool) -> WaveQuote:
         """Project an exact next-role request without lending state to funding policy."""

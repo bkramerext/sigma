@@ -2101,6 +2101,14 @@ def _provider_connector_status(request: Request, cfg: Config) -> dict[str, Any]:
         "provider_registration_ready": ready,
         "provider_connector_setup_missing": list(dict.fromkeys(missing)),
         **({"provider_ui_version": 2} if ready else {}),
+        **(
+            {"provider_execution_mode": "legacy"}
+            if cfg.local
+            and not cfg.error
+            and not getattr(request.app.state, "provider_registration_enabled", False)
+            and os.environ.get("SIGMA_LOCAL_REGISTERED_EXECUTION", "") != "1"
+            else {}
+        ),
     }
 
 

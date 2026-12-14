@@ -9367,8 +9367,14 @@ function Home({ initialPath, onOpen, getCachedView, onNavigateActivity, cacheSco
     let disposed = false;
     let removeBeam: (() => void) | undefined;
     void import('./home-beam.js').then(({ mountHomeBeam }) => {
-      if (!disposed && shell.current) removeBeam = mountHomeBeam(shell.current, background);
-    }).catch(error => console.warn('Home artwork animation unavailable', error));
+      if (!disposed && shell.current) {
+        removeBeam = mountHomeBeam(shell.current, background);
+        if (!removeBeam) shell.current.querySelector('.home-atmosphere')?.classList.add('home-art-ready');
+      }
+    }).catch(error => {
+      if (!disposed) shell.current?.querySelector('.home-atmosphere')?.classList.add('home-art-ready');
+      console.warn('Home artwork animation unavailable', error);
+    });
     return () => {
       disposed = true;
       removeBeam?.();
@@ -10995,10 +11001,10 @@ function App() {
   </main><FloatingTooltip/></>;
 }
 
-type CloudStatus = { provider_connector_available?: boolean; provider_connector_setup_missing?: string[]; provider_registration_ready?: boolean; provider_ui_version?: number; provider_session_generation?: string; mock_auth?: boolean; mock_identity?: boolean; sponsored_test_mode?: boolean; personal_chatgpt_notice_enabled?: boolean; personal_chatgpt_notice_preview?: boolean; personal_browser_lab_enabled?: boolean; personal_browser_ui_mode?: 'external' | 'container'; target?: 'local' | 'hosted'; enabled: boolean; ready: boolean; authenticated: boolean; user: { email: string; role: string } | null; account?: { identity: { email: string; verified: boolean }; access: { status: string; role: string }; workspace: { available: boolean; id: string | null }; model_access: { mode: string; connection: string }; sponsorship: { eligible: boolean; forced?: boolean }; invitation_welcome_pending?: boolean; invitation_status?: string | null } | null; admin_contact_email: string | null; local_setup_missing?: string[] };
+type CloudStatus = { provider_execution_mode?: 'legacy'; provider_connector_available?: boolean; provider_connector_setup_missing?: string[]; provider_registration_ready?: boolean; provider_ui_version?: number; provider_session_generation?: string; mock_auth?: boolean; mock_identity?: boolean; sponsored_test_mode?: boolean; personal_chatgpt_notice_enabled?: boolean; personal_chatgpt_notice_preview?: boolean; personal_browser_lab_enabled?: boolean; personal_browser_ui_mode?: 'external' | 'container'; target?: 'local' | 'hosted'; enabled: boolean; ready: boolean; authenticated: boolean; user: { email: string; role: string } | null; account?: { identity: { email: string; verified: boolean }; access: { status: string; role: string }; workspace: { available: boolean; id: string | null }; model_access: { mode: string; connection: string }; sponsorship: { eligible: boolean; forced?: boolean }; invitation_welcome_pending?: boolean; invitation_status?: string | null } | null; admin_contact_email: string | null; local_setup_missing?: string[] };
 type CloudGrant = { kind: string; value: string; role: string; active: number; updated_at: number; allowance_usd: number | null; effective_allowance_usd: number | null };
 type CloudAccountSession = { email: string; role: string; authorized: boolean; status: string; expires_at: number | null; allowance_usd: number | null; spending?: { estimated_usage_usd: number; held_usd: number; reserved_and_estimated_usd: number; remaining_usd: number | null; reload_eligible?: boolean } };
-type CloudFunding = { target: 'local' | 'hosted'; personalChatGPTNoticeEnabled: boolean; personalChatGPTNoticePreview: boolean; personalBrowserLabEnabled: boolean; personalBrowserUiMode: 'external' | 'container'; authenticationEnabled: boolean; googleAccount: string | null; budget: CloudResearchBudget | null; loading: boolean; error: string | null; authorized: boolean; sponsorshipEligible: boolean; sponsorshipUnlimited: boolean; provider: { provider?: SponsoredInferenceProvider; status: string; guidance: string } | null; providerLoading: boolean; providerError: string | null; retryProvider: () => Promise<void>; selectedConnection: 'personal' | 'sponsored'; forcedSponsored?: boolean; simulatedSponsored?: boolean; disconnectMockSponsored?: () => Promise<void>; selectConnection: (mode: 'personal' | 'sponsored') => Promise<void>; connectionError: string | null; selectingConnection: boolean };
+type CloudFunding = { target: 'local' | 'hosted'; personalChatGPTNoticeEnabled: boolean; personalChatGPTNoticePreview: boolean; personalBrowserLabEnabled: boolean; personalBrowserUiMode: 'external' | 'container'; authenticationEnabled: boolean; googleAccount: string | null; budget: CloudResearchBudget | null; loading: boolean; error: string | null; authorized: boolean; sponsorshipEligible: boolean; sponsorshipUnlimited: boolean; provider: { provider?: SponsoredInferenceProvider; status: string; guidance: string } | null; providerLoading: boolean; providerError: string | null; retryProvider: () => Promise<void>; selectedConnection: 'personal' | 'sponsored'; forcedSponsored?: boolean; simulatedSponsored?: boolean; disconnectMockSponsored?: () => Promise<void>; selectConnection: (mode: 'personal' | 'sponsored', handledLocally?: boolean) => Promise<void>; connectionError: string | null; selectingConnection: boolean };
 type CloudIdentityState = CloudStatus & { deniedIdentityAvailable: boolean; deniedInvitationStatus: string | null; funding: CloudFunding; openAccessManagement: () => void };
 const CloudIdentityContext = createContext<CloudIdentityState | null>(null);
 function useCloudIdentity() { return useContext(CloudIdentityContext); }
@@ -11732,7 +11738,9 @@ function CloudAuthGate() {
         seenProviderCapability.current = true;
         try { window.sessionStorage.setItem('sigma.provider-ui-seen', '1'); } catch { /* in-memory fence remains */ }
       }
-      setProviderCapability(current.ready && current.provider_ui_version === 2 ? 2
+      setProviderCapability(current.ready && current.target === 'local' && current.provider_execution_mode === 'legacy'
+        && current.provider_registration_ready === false && current.provider_ui_version === undefined ? undefined
+        : current.ready && current.provider_ui_version === 2 ? 2
         : current.ready && current.provider_ui_version === 1 && typeof current.provider_session_generation === 'string' && current.provider_session_generation.length > 0 ? 1
           : seenProviderCapability.current || !current.ready ? -1 : undefined);
       setStatus(current); setFailure(current.ready ? '' : 'Google sign-in is not configured correctly.');
@@ -11891,20 +11899,20 @@ function CloudAuthGate() {
       setFeedbackRequests(current => current.filter(request => request.id !== item.id));
     } finally { setBusy(false); }
   }
-  const selectConnection = useCallback(async (mode: 'personal' | 'sponsored') => {
+  const selectConnection = useCallback(async (mode: 'personal' | 'sponsored', handledLocally = false) => {
     if (selectingConnection) return;
     setSelectingConnection(true); setConnectionError(null);
     try {
       const response = status?.mock_auth
         ? await fetch(`/api/cloud-auth/mock/model-access?mode=${encodeURIComponent(mode)}`, { method: 'POST', credentials: 'same-origin' })
-        : await fetch('/api/ai/mode', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }) });
+        : await fetch('/api/ai/mode', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', ...(handledLocally ? {'X-Sigma-Error-Handled': 'true'} : {}) }, body: JSON.stringify({ mode }) });
       if (!response.ok) throw await cloudFailure(response, 'Connection choice could not be saved.');
       await refresh();
       if (mode === 'sponsored') await refreshSponsoredConnection();
     } catch (cause) {
       const detail = cause instanceof Error ? cause.message : 'Connection choice could not be saved.';
       setConnectionError(detail);
-      reportRequestFailure(detail);
+      if (!handledLocally) reportRequestFailure(detail);
       throw cause;
     } finally { setSelectingConnection(false); }
   }, [refresh, refreshSponsoredConnection, selectingConnection, status?.mock_auth]);

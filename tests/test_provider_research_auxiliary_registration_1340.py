@@ -31,6 +31,8 @@ from sigma.provider_research_auxiliary import (
 )
 from sigma.provider_resolver import AttemptRequest
 from sigma.provider_settlement_proof import (
+    read_original_rekeyed_run_attempts,
+    read_original_run_attempts,
     read_research_auxiliary_settlement,
     read_research_settlement,
 )
@@ -71,6 +73,8 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
             "inference_admission_version": research_role_ingress.VERSION,
             "status": "interrupted",
         }
+        if budget.cumulative_input_limit is not None:
+            record["maximum_input_tokens_per_session"] = budget.cumulative_input_limit
         with cloud_research._transaction() as db:
             db.execute("DELETE FROM jobs WHERE session_id=?", (self.run_id,))
         self.assertTrue(jobs.prepare_and_claim(self.view.path, record, 1))
@@ -319,6 +323,276 @@ class RegisteredAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
         jobs.finish(self.view.path, record)
         self.assertEqual(read_research_auxiliary_settlement(intent, **kwargs), proof)
         self.assertIsNone(read_research_auxiliary_settlement(unknown, **unknown_kwargs))
+        original = read_original_run_attempts(
+            project_id=self.view.project.id,
+            session_id=self.run_id,
+            idempotency_key="auxiliary-registry",
+        )
+        assert original is not None
+        self.assertFalse(original.clean)
+        self.assertEqual({item.state for item in original.attempts}, {"settled", "unknown"})
+
+    async def test_original_run_proof_includes_auxiliary_and_missing_evidence(self):
+        _, jobs, record = await self._prepare()
+        intent = self._intent("original-run")
+        async with jobs.auxiliary_route(intent, verify_checkpoint=lambda: None) as route:
+            binding = route.binding
+            lease = await route.authority.resolve(binding)
+            await route.authority.before_dispatch(self.wire(binding), lease, "original")
+            await route.authority.finish(
+                binding,
+                AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0), 200),
+                "original",
+            )
+        args = {
+            "project_id": self.view.project.id,
+            "session_id": self.run_id,
+            "idempotency_key": "auxiliary-registry",
+        }
+        copied_root = {"session_id": self.run_id, "project_id": self.view.project.id}
+        active = read_original_run_attempts(**args)
+        assert active is not None
+        self.assertFalse(active.clean)
+        self.assertEqual(read_original_rekeyed_run_attempts(**copied_root), active)
+        jobs.finish(self.view.path, record)
+        before = self._ledger_snapshot()
+        with (
+            projects.project_write_lock(self.view.path, advance_revision=False),
+            patch.object(cloud_auth, "current_principal", return_value=None),
+        ):
+            proof = read_original_run_attempts(**args)
+            self.assertEqual(read_original_rekeyed_run_attempts(**copied_root), proof)
+        assert proof is not None
+        self.assertTrue(proof.clean)
+        self.assertFalse(hasattr(proof, "idempotency_key"))
+        self.assertIsNone(
+            read_original_rekeyed_run_attempts(**{**copied_root, "project_id": "wrong"})
+        )
+        self.assertIsNone(
+            read_original_rekeyed_run_attempts(**{**copied_root, "session_id": uuid4().hex})
+        )
+        self.assertEqual(len(proof.attempts), 1)
+        original_attempt = proof.attempts[0]
+        self.assertEqual(original_attempt.attempt_id, intent.attempt_id)
+        self.assertEqual(original_attempt.auxiliary_purpose, intent.purpose)
+        self.assertEqual(original_attempt.auxiliary_task_id, intent.task_id)
+        self.assertEqual(original_attempt.auxiliary_context_sha256, intent.context_sha256)
+        settled = original_attempt.settlement
+        assert settled is not None
+        self.assertEqual(settled.funding, binding.funding)
+        self.assertEqual(settled.usage.input_tokens, 100)
+        with cloud_research._transaction() as db:
+            held = db.execute(
+                "SELECT held_units FROM provider_attempts_v1 WHERE attempt_id=?",
+                (intent.attempt_id,),
+            ).fetchone()[0]
+        self.assertEqual(settled.reserved_liability_units, held)
+        with cloud_research._transaction() as db:
+            workspace_id = db.execute(
+                "SELECT workspace_id FROM admitted_research_jobs_v1 WHERE session_id=?",
+                (self.run_id,),
+            ).fetchone()[0]
+        self.assertEqual(
+            read_original_rekeyed_run_attempts(**copied_root, required_workspace_id=workspace_id),
+            proof,
+        )
+        for invalid_workspace in ("different-workspace", ""):
+            self.assertIsNone(
+                read_original_rekeyed_run_attempts(
+                    **copied_root, required_workspace_id=invalid_workspace
+                )
+            )
+        self.assertIsNone(read_original_run_attempts(**{**args, "idempotency_key": "wrong"}))
+        self.assertEqual(self._ledger_snapshot(), before)
+        self.assertIsNone(read_original_run_attempts(**{**args, "project_id": "wrong"}))
+
+        with cloud_research._transaction() as db:
+            generation = db.execute(
+                "SELECT session_generation FROM provider_binding_evidence_v1 WHERE attempt_id=?",
+                (intent.attempt_id,),
+            ).fetchone()[0]
+            db.execute(
+                "UPDATE provider_binding_evidence_v1 SET session_generation='' WHERE attempt_id=?",
+                (intent.attempt_id,),
+            )
+        missing_binding = read_original_run_attempts(**args)
+        assert missing_binding is not None
+        self.assertFalse(missing_binding.clean)
+        self.assertEqual(missing_binding.attempts[0].state, "unverified")
+        with cloud_research._transaction() as db:
+            db.execute(
+                "UPDATE provider_binding_evidence_v1 SET session_generation=? WHERE attempt_id=?",
+                (generation, intent.attempt_id),
+            )
+            orphan = uuid4().hex
+            db.execute(
+                "INSERT INTO admitted_research_auxiliary_intents_v1 "
+                "(attempt_id,session_id,owner,workspace_id,project_id,locator,task_id,"
+                "purpose,context_sha256,process_epoch,closed) "
+                "SELECT ?,session_id,owner,workspace_id,project_id,locator,?,"
+                "purpose,context_sha256,process_epoch,1 "
+                "FROM admitted_research_auxiliary_intents_v1 WHERE attempt_id=?",
+                (orphan, "orphan-task", intent.attempt_id),
+            )
+        orphaned = read_original_run_attempts(**args)
+        assert orphaned is not None
+        self.assertFalse(orphaned.clean)
+        self.assertEqual(
+            {attempt.attempt_id: attempt.state for attempt in orphaned.attempts},
+            {intent.attempt_id: "settled", orphan: "unverified"},
+        )
+        with cloud_research._transaction() as db:
+            db.execute(
+                "DELETE FROM admitted_research_auxiliary_intents_v1 WHERE attempt_id=?", (orphan,)
+            )
+        self.assertEqual(read_original_run_attempts(**args), proof)
+        with cloud_research._transaction() as db:
+            db.execute(
+                "DELETE FROM provider_receipt_evidence_v1 WHERE attempt_id=?",
+                (intent.attempt_id,),
+            )
+        missing = read_original_run_attempts(**args)
+        assert missing is not None
+        self.assertFalse(missing.clean)
+        self.assertEqual(missing.attempts[0].state, "unverified")
+        self.assertIsNone(missing.attempts[0].settlement)
+        self.assertEqual(read_original_rekeyed_run_attempts(**copied_root), missing)
+
+    async def test_rekeyed_root_rejects_orphan_and_conflicting_original_identity(self):
+        _, jobs, record = await self._prepare()
+        intent = self._intent("root")
+        async with jobs.auxiliary_route(intent, verify_checkpoint=lambda: None) as route:
+            binding = route.binding
+            lease = await route.authority.resolve(binding)
+            await route.authority.before_dispatch(self.wire(binding), lease, "root")
+            await route.authority.finish(
+                binding,
+                AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0), 200),
+                "root",
+            )
+        jobs.finish(self.view.path, record)
+        args = {"session_id": self.run_id, "project_id": self.view.project.id}
+        proof = read_original_rekeyed_run_attempts(**args)
+        assert proof is not None
+        self.assertTrue(proof.clean)
+        with cloud_research._transaction() as db:
+            db.execute(
+                "UPDATE jobs SET idempotency_key='conflicting-key' WHERE session_id=?",
+                (self.run_id,),
+            )
+        before = self._ledger_snapshot()
+        self.assertIsNone(read_original_rekeyed_run_attempts(**args))
+        self.assertEqual(self._ledger_snapshot(), before)
+        with cloud_research._transaction() as db:
+            db.execute(
+                "UPDATE jobs SET idempotency_key=? WHERE session_id=?",
+                (record["idempotency_key"], self.run_id),
+            )
+        self.assertEqual(read_original_rekeyed_run_attempts(**args), proof)
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM admitted_research_jobs_v1 WHERE session_id=?", (self.run_id,))
+        before = self._ledger_snapshot()
+        self.assertIsNone(read_original_rekeyed_run_attempts(**args))
+        self.assertEqual(self._ledger_snapshot(), before)
+
+    async def test_original_run_rejects_corrupted_aggregate_envelopes(self):
+        # Uses the integrated registration path so the cap must be propagated
+        # to the funded lifecycle and both physical claim factories.
+        budget = ExecutionBudget(
+            4,
+            100000,
+            Decimal("0.25"),
+            "metered",
+            Limits(10, 4096, 4096, 50),
+            cumulative_input_limit=50000,
+        )
+        _, jobs, record = await self._prepare(budget)
+        for index in range(2):
+            intent = self._intent(f"aggregate-{index}")
+            async with jobs.auxiliary_route(intent, verify_checkpoint=lambda: None) as route:
+                binding = route.binding
+                lease = await route.authority.resolve(binding)
+                await route.authority.before_dispatch(self.wire(binding), lease, f"claim-{index}")
+                await route.authority.finish(
+                    binding,
+                    AttemptReceipt("terminal", UsageObservation(8000, 50, 0, 0), 200),
+                    f"claim-{index}",
+                )
+        jobs.finish(self.view.path, record)
+        args = {
+            "project_id": self.view.project.id,
+            "session_id": self.run_id,
+            "idempotency_key": "auxiliary-registry",
+        }
+        proof = read_original_run_attempts(**args)
+        assert proof is not None
+        self.assertTrue(proof.clean)
+        self.assertEqual(proof.cumulative_input_limit, 50000)
+        self.assertEqual(len(proof.attempts), 2)
+        with cloud_research._transaction() as db:
+            original_cap = tuple(
+                db.execute(
+                    "SELECT call_limit,token_limit,cost_limit_units FROM provider_job_caps_v1"
+                ).fetchone()
+            )
+            bounds = db.execute(
+                "SELECT input_bound,output_bound,held_units FROM provider_attempts_v1"
+            ).fetchall()
+            single_input = max(row[0] for row in bounds)
+            single_tokens = max(row[0] + row[1] for row in bounds)
+            single_charge = max(row[2] for row in bounds)
+        # Each reduced cap permits either attempt in isolation but not both.
+        self.assertLess(single_input, 16000)
+        self.assertLess(single_tokens, 16100)
+        charges = [attempt.settlement for attempt in proof.attempts]
+        assert all(item is not None for item in charges)
+        total_charge = sum(item.charged_units or 0 for item in charges if item is not None)
+        self.assertLess(single_charge, total_charge)
+
+        def snapshot():
+            with cloud_research._transaction() as db:
+                return tuple(
+                    tuple(tuple(row) for row in db.execute(query))
+                    for query in (
+                        "SELECT * FROM calls ORDER BY call_id",
+                        "SELECT * FROM provider_attempts_v1 ORDER BY attempt_id",
+                        "SELECT * FROM provider_receipt_evidence_v1 ORDER BY attempt_id,digest",
+                        "SELECT * FROM provider_job_caps_v1",
+                        "SELECT * FROM provider_job_input_caps_v1",
+                        "SELECT * FROM provider_job_input_policy_v1",
+                    )
+                )
+
+        def assert_rejected_without_mutation():
+            before = snapshot()
+            with patch.object(cloud_auth, "current_principal", return_value=None):
+                self.assertIsNone(read_original_run_attempts(**args))
+            self.assertEqual(snapshot(), before)
+
+        for column, reduced, original in (
+            ("call_limit", 1, original_cap[0]),
+            ("token_limit", single_tokens, original_cap[1]),
+            ("cost_limit_units", single_charge, original_cap[2]),
+        ):
+            with self.subTest(column=column):
+                with cloud_research._transaction() as db:
+                    db.execute(f"UPDATE provider_job_caps_v1 SET {column}=?", (reduced,))
+                assert_rejected_without_mutation()
+                with cloud_research._transaction() as db:
+                    db.execute(f"UPDATE provider_job_caps_v1 SET {column}=?", (original,))
+        with cloud_research._transaction() as db:
+            db.execute("UPDATE provider_job_input_caps_v1 SET input_limit=?", (single_input,))
+            db.execute("UPDATE provider_job_input_policy_v1 SET input_limit=?", (single_input,))
+        assert_rejected_without_mutation()
+        with cloud_research._transaction() as db:
+            db.execute("UPDATE provider_job_input_caps_v1 SET input_limit=50000")
+        assert_rejected_without_mutation()  # conflicting markers
+        with cloud_research._transaction() as db:
+            db.execute("UPDATE provider_job_input_policy_v1 SET input_limit=50000")
+        self.assertEqual(read_original_run_attempts(**args), proof)
+        with cloud_research._transaction() as db:
+            db.execute("DELETE FROM provider_job_input_policy_v1")
+        assert_rejected_without_mutation()  # positive cap without freeze evidence
 
     async def test_funded_job_auxiliary_ports_use_original_registered_cap(self):
         budget, jobs, record = await self._prepare()

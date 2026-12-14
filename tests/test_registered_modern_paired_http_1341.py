@@ -28,6 +28,7 @@ from sigma import (
     project_diagnostics,
     projects,
     research_role_ingress,
+    research_role_scheduler,
     research_sessions,
 )
 from sigma.context_optimization import OptimizationConfig
@@ -332,7 +333,11 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(investigation(identity.cycle)["claim"], request.content.decode())
                     response = {
                         "status": "completed",
-                        "usage": {"input_tokens": 120, "output_tokens": 80},
+                        "usage": {
+                            "input_tokens": 120,
+                            "output_tokens": 80,
+                            "input_tokens_details": {"cached_tokens": 0},
+                        },
                         "output": [
                             {
                                 "type": "message",
@@ -468,6 +473,152 @@ class RegisteredModernPairedHTTPTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         policy_calls, [("start", key), ("resume", run_id), ("resume", run_id)]
                     )
+                    original_rows = ledger()
+                    from sigma.provider_settlement_proof import read_original_run_attempts
+
+                    proof = read_original_run_attempts(
+                        project_id=self.view.project.id, session_id=run_id, idempotency_key=key
+                    )
+                    with cloud_research._transaction() as db:
+                        diagnostics = {
+                            "calls": [
+                                tuple(row)
+                                for row in db.execute(
+                                    "SELECT status,COUNT(*) FROM calls WHERE session_id=? "
+                                    "GROUP BY status",
+                                    (run_id,),
+                                )
+                            ],
+                            "attempts": [
+                                tuple(row)
+                                for row in db.execute(
+                                    "SELECT state,conflict,COUNT(*) FROM provider_attempts_v1 "
+                                    "WHERE job_id=? GROUP BY state,conflict",
+                                    (run_id,),
+                                )
+                            ],
+                        }
+                    self.assertTrue(
+                        proof is not None and proof.clean,
+                        {
+                            **diagnostics,
+                            "proof_available": proof is not None,
+                            "proof_states": (
+                                [attempt.state for attempt in proof.attempts]
+                                if proof is not None
+                                else []
+                            ),
+                        },
+                    )
+                    assert proof is not None
+                    self.assertEqual(len(proof.attempts), len(sends))
+                    self.assertEqual(ledger(), original_rows)
+                    token = cloud_auth._CURRENT_PRINCIPAL.set(self.principal)
+                    try:
+                        from sigma import research_metrics
+
+                        with cloud_research._transaction() as db:
+                            settled = db.execute(
+                                "SELECT attempt_id,charged_units,held_units FROM provider_attempts_v1 "
+                                "WHERE job_id=? ORDER BY attempt_id",
+                                (run_id,),
+                            ).fetchall()
+                        self.assertEqual(len(settled), 6)
+                        with patch.object(
+                            self.registration,
+                            "workspace_selection",
+                            side_effect=AssertionError("Report must not resolve today's provider"),
+                        ):
+                            report = rs.get_session(path, run_id, browser=self.browser)
+                        accounting = report["outcome"]["metrics"]["economics"][
+                            "original_settlement"
+                        ]
+                        self.assertEqual(accounting["status"], "verified")
+                        self.assertEqual(
+                            accounting["verified_metered_estimate_usd"],
+                            sum(row["charged_units"] for row in settled) / cloud_research.USD_UNITS,
+                        )
+                        self.assertEqual(
+                            accounting["sum_original_metered_reservations_usd"],
+                            sum(row["held_units"] for row in settled) / cloud_research.USD_UNITS,
+                        )
+                        self.assertEqual(
+                            {row["attempt_id"] for row in accounting["attempts"]}, set(sends)
+                        )
+                        self.assertEqual(
+                            {row["funding"] for row in accounting["attempts"]}, {"sponsored"}
+                        )
+                        with patch(
+                            "sigma.provider_settlement_proof.read_original_run_attempts",
+                            side_effect=AssertionError(
+                                "Portable reporting must not read the ledger"
+                            ),
+                        ):
+                            portable = research_metrics.from_saved_record(
+                                final,
+                                expand_audit=lambda _audit: None,
+                                estimate_cost=lambda _model, _usage: None,
+                            )["original_settlement"]
+                            self.assertEqual(portable["status"], "unverified")
+                            self.assertIsNone(portable["verified_metered_estimate_usd"])
+                            self.assertIsNone(portable["sum_original_metered_reservations_usd"])
+                            self.assertEqual(portable["attempts"], [])
+                        with (
+                            patch(
+                                "sigma.provider_lifecycle.role_fence",
+                                side_effect=projects.ProjectError(
+                                    "Provider authorization revoked."
+                                ),
+                            ),
+                            patch(
+                                "sigma.provider_settlement_proof.read_original_run_attempts",
+                                side_effect=AssertionError("Denied role must not read proof"),
+                            ),
+                            self.assertRaisesRegex(projects.ProjectError, "authorization revoked"),
+                        ):
+                            rs.get_session(path, run_id, browser=self.browser)
+                        self.assertEqual(read_checkpoint(), final)
+                        self.assertEqual(ledger(), original_rows)
+                        self.assertEqual(len(sends), 6)
+                        with self.assertRaisesRegex(projects.ProjectError, "clean saved"):
+                            rs._continuation_source(
+                                [{**final, "steps": [{"status": "unknown"}]}],
+                                run_id,
+                                self.view.project.id,
+                                [strategy.id],
+                            )
+                        segment = await research_role_scheduler.start_admitted_session(
+                            path,
+                            strategy.id,
+                            str(uuid4()),
+                            self.view.project.id,
+                            self.connection,
+                            selection=research_role_scheduler.AdmittedSelection(
+                                self.connection, "gpt-6.1-sol", "high"
+                            ),
+                            resolver=self.registration.research_resolver(self.browser, budget),
+                            lifecycle=self.registration.research_jobs(
+                                self.browser, budget=budget, funding="sponsored"
+                            ),
+                            session_settings=payload["session_settings"],
+                            continuation_source_session_id=run_id,
+                        )
+                        self.assertNotEqual(segment["id"], run_id)
+                        self.assertEqual(segment["continuation_source_session_id"], run_id)
+                        self.assertEqual(segment["steps"], [])
+                        self.assertEqual(
+                            {item["session_id"] for item in segment["prior_session_findings"]},
+                            {run_id},
+                        )
+                        task = rs._tasks[segment["id"]]
+                        await asyncio.wait_for(task, timeout=30)
+                        self.assertEqual(rs._read(path, segment["id"])["calls_used"], 6)
+                        self.assertEqual(read_checkpoint(), final)
+                        for table, rows in original_rows.items():
+                            self.assertEqual(ledger()[table][: len(rows)], rows)
+                        self.assertEqual(len(set(sends)), 12)
+                    finally:
+                        cloud_auth._CURRENT_PRINCIPAL.reset(token)
                 finally:
                     if task is not None and not task.done():
                         task.cancel()

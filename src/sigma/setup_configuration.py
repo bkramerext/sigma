@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from sigma import local_gemini_config
-from sigma.config_secrets import SecretConfigurationError, secret_value
+from sigma.config_secrets import SecretConfigurationError, secret_value, validate_secret
 from sigma.identity_email import normalize_email, valid_email
 from sigma.local_config import load_local_config
 from sigma.projects import ROOT
@@ -43,7 +43,8 @@ def _secret_issue(name: str, *, required: bool) -> ConfigurationIssue | None:
         return ConfigurationIssue(
             name,
             f"Use either {name} or {name}_FILE, not both; a file must be absolute, "
-            "regular, readable and UTF-8.",
+            "regular, readable and UTF-8. Google OAuth secrets must contain a single "
+            "value without internal whitespace or repeated GOCSPX- prefixes.",
         )
     if required and not value:
         return ConfigurationIssue(
@@ -571,7 +572,11 @@ def _assist_gemini(external: set[str], missing: set[str]) -> None:
                 print("Invalid administrator email.")
                 return
         if name.endswith("_SECRET"):
-            credentials[name] = value
+            try:
+                credentials[name] = validate_secret(name, value)
+            except SecretConfigurationError:
+                print(f"Invalid {name}: enter exactly one OAuth client secret. Nothing was saved.")
+                return
         else:
             values[name] = value
     identity = values.get("GOOGLE_OIDC_CLIENT_ID", _value("GOOGLE_OIDC_CLIENT_ID"))

@@ -149,26 +149,45 @@ with sync_playwright() as playwright:
 
     # Settings is a HEADER pill, not a square copper project-list icon.
     # Its hover appearance must match About without changing either pill's box.
-    def hover_style(selector):
+    def hover_style(selector, expected):
         pill = grid.locator(selector)
         pill.hover()
-        page.wait_for_timeout(200)  # Allow SIGMA's 120–150ms hover transition.
+        # Under concurrent browser load, a fixed 200ms sleep can sample
+        # fractional transition colors. Wait for the actual transition and
+        # exact stable computed style, retaining the original assertions.
         return pill.evaluate(
-            """node => {
-              const css = getComputedStyle(node);
-              return {
-                color: css.color,
-                background: css.backgroundColor,
-                backgroundImage: css.backgroundImage,
-                borderColor: css.borderTopColor,
-                radius: css.borderTopLeftRadius,
-                shadow: css.boxShadow,
-              };
-            }"""
+            """async (node, expected) => {
+              const deadline = performance.now() + 5000;
+              let previous = '', stable = 0, actual;
+              do {
+                const css = getComputedStyle(node);
+                actual = {
+                  color: css.color,
+                  background: css.backgroundColor,
+                  backgroundImage: css.backgroundImage,
+                  borderColor: css.borderTopColor,
+                  radius: css.borderTopLeftRadius,
+                  shadow: css.boxShadow,
+                };
+                const transitioning = node.getAnimations().some(animation =>
+                  animation instanceof CSSTransition &&
+                  (animation.pending || animation.playState === 'running'));
+                const snapshot = JSON.stringify(actual);
+                const matches = Object.entries(expected).every(
+                  ([key, value]) => actual[key] === value);
+                stable = !transitioning && matches && snapshot === previous ? stable + 1 : 0;
+                if (stable >= 2) return actual;
+                previous = snapshot;
+                await new Promise(requestAnimationFrame);
+              } while (performance.now() < deadline);
+              throw new Error('Hover style did not settle: ' +
+                JSON.stringify({expected, actual}));
+            }""",
+            expected,
         )
 
-    about_hover = hover_style(".home-about-button")
-    settings_hover = hover_style(".home-settings-pill")
+    about_hover = hover_style(".home-about-button", {"background": "rgb(58, 41, 28)"})
+    settings_hover = hover_style(".home-settings-pill", about_hover)
     assert settings_hover == about_hover, {
         "about": about_hover,
         "settings": settings_hover,
@@ -185,7 +204,13 @@ with sync_playwright() as playwright:
     ):
         pill = grid.locator(selector)
         if pill.count() and pill.is_enabled():
-            actual = hover_style(selector)
+            actual = hover_style(
+                selector,
+                {
+                    name: about_hover[name]
+                    for name in ("background", "backgroundImage", "borderColor", "shadow")
+                },
+            )
             for property_name in ("background", "backgroundImage", "borderColor", "shadow"):
                 assert actual[property_name] == about_hover[property_name], {
                     "pill": selector,

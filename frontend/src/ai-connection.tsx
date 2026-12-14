@@ -10,7 +10,7 @@ import { ModelProviderDialog, ProviderSetupDialog, ProviderSelector, localSelect
 import { effectiveConnection, providerLabels } from './provider-ui-contract';
 
 export type ConnectionInfo = { mode: 'chatgpt' | 'api_key' | 'unknown'; status: string; label: string; guidance: string; checked_at: string | null; ttl_seconds: number; account_label?: string; active_account?: string; sponsor_account_selected?: boolean; accounts: { id: string; label: string }[]; welcome_pending?: boolean };
-type SignInOptions = { newAccount?: boolean; accountId?: string; enablePlan?: boolean; sponsor?: boolean; signal?: AbortSignal };
+type SignInOptions = { newAccount?: boolean; accountId?: string; enablePlan?: boolean; sponsor?: boolean; signal?: AbortSignal; reportError?: (detail: string) => void };
 type AIState = { info: ConnectionInfo | null; checking: boolean; initialLoading: boolean; backgroundRefreshing: boolean; healthError: boolean; connecting: boolean; transitioning: boolean; error: string; handoff: string; welcome: boolean; dismissWelcome: () => void; refresh: (source?: 'initial' | 'background' | 'manual') => Promise<ConnectionInfo>; signIn: (options?: SignInOptions) => Promise<boolean>; cancelSignIn: () => void; selectMode: (mode: 'chatgpt' | 'api_key', accountId?: string) => Promise<void>; disconnect: () => Promise<boolean> };
 const Context = createContext<AIState | null>(null);
 const providerActivity = new Set<string>();
@@ -75,8 +75,8 @@ function useProviderActivity() {
 }
 export function useAI() { const value = useContext(Context); if (!value) throw new Error('AI connection context missing'); return value; }
 const message = (error: unknown) => error instanceof Error ? error.message : 'Could not reach the local server.';
-export async function aiPost<T>(route: string, body: object = {}, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(`/api/ai/${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+export async function aiPost<T>(route: string, body: object = {}, signal?: AbortSignal, handledLocally = false): Promise<T> {
+  const response = await fetch(`/api/ai/${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(handledLocally ? {'X-Sigma-Error-Handled': 'true'} : {}) }, body: JSON.stringify(body), signal });
   let data: { error?: string; detail?: string };
   try { data = await response.json() as typeof data; }
   catch { data = {}; }
@@ -198,7 +198,8 @@ export function AIProvider({ children, unavailable = false, identityKey = 'local
     }
   }, [info]);
   async function signIn(options: SignInOptions = {}): Promise<boolean> {
-    if (pending.current) { setError('A ChatGPT sign-in is already pending. Complete or cancel it.'); return false; }
+    const fail = options.reportError ?? setError;
+    if (pending.current) { fail('A ChatGPT sign-in is already pending. Complete or cancel it.'); return false; }
     invalidateChecks();
     const controller = new AbortController(); const attempt = { controller, id: undefined as string | undefined }; pending.current = attempt;
     const abort = () => controller.abort(); options.signal?.addEventListener('abort', abort, { once: true });
@@ -209,7 +210,7 @@ export function AIProvider({ children, unavailable = false, identityKey = 'local
     const popup = controller.signal.aborted ? null : window.open('about:blank', '_blank'); if (popup) popup.opener = null;
     setConnecting(true); setError('');
     try {
-      const data = await aiPost<{ id: string; authorization_url: string }>(options.sponsor ? 'sponsor-auth/begin' : 'auth/begin', { account_id: options.accountId, enable_plan: !!options.enablePlan, retry_attempt_id: !options.newAccount && retryAttempt.current?.accountId === options.accountId ? retryAttempt.current?.id : undefined }, controller.signal);
+      const data = await aiPost<{ id: string; authorization_url: string }>(options.sponsor ? 'sponsor-auth/begin' : 'auth/begin', { account_id: options.accountId, enable_plan: !!options.enablePlan, retry_attempt_id: !options.newAccount && retryAttempt.current?.accountId === options.accountId ? retryAttempt.current?.id : undefined }, controller.signal, !!options.reportError);
       attempt.id = data.id;
       const url = new URL(data.authorization_url, window.location.origin);
       if (url.origin !== window.location.origin || url.pathname !== `/api/ai/auth/open/${data.id}` || url.search || url.hash) throw new Error('Unsafe sign-in handoff rejected.');
@@ -222,27 +223,27 @@ export function AIProvider({ children, unavailable = false, identityKey = 'local
       const deadline = Date.now() + 305000;
       let popupClosedDeadline: number | null = null;
       while (!controller.signal.aborted && Date.now() < deadline) {
-        const response = await fetch(`/api/ai/auth/attempt/${encodeURIComponent(data.id)}`, { signal: controller.signal });
+        const response = await fetch(`/api/ai/auth/attempt/${encodeURIComponent(data.id)}`, { signal: controller.signal, headers: options.reportError ? {'X-Sigma-Error-Handled': 'true'} : {} });
         const state = await response.json(); if (!response.ok) throw new Error(state.error ?? 'Sign-in session lost. Retry.');
         if (state.status !== 'connecting') {
           await refresh('background');
           if (state.status === 'connected') { retryAttempt.current = null; return true; }
           retryAttempt.current = state.retryable ? { id: data.id, accountId: options.accountId } : null;
-          setError(state.message); return false;
+          fail(state.message); return false;
         }
         if (popup?.closed) {
           popupClosedDeadline ??= Date.now() + 10000;
           if (Date.now() >= popupClosedDeadline) {
-            setError('ChatGPT sign-in was closed before SIGMA confirmed the connection. Retry sign-in.');
+            fail('ChatGPT sign-in was closed before SIGMA confirmed the connection. Retry sign-in.');
             controller.abort(); return false;
           }
         }
         await new Promise<void>(resolve => { const done = () => { clearTimeout(timer); controller.signal.removeEventListener('abort', done); resolve(); }; const timer = window.setTimeout(done, popupClosedDeadline === null ? 500 : 250); controller.signal.addEventListener('abort', done, { once: true }); });
       }
       return false;
-    } catch (error) { if (!controller.signal.aborted) setError(message(error)); return false; }
+    } catch (error) { if (!controller.signal.aborted) fail(message(error)); return false; }
     finally {
-      if (attempt.id && controller.signal.aborted) await aiPost(`auth/cancel/${encodeURIComponent(attempt.id)}`).catch(() => {});
+      if (attempt.id && controller.signal.aborted) await aiPost(`auth/cancel/${encodeURIComponent(attempt.id)}`, {}, undefined, !!options.reportError).catch(() => {});
       popup?.close();
       if (trigger?.isConnected) trigger.focus(); else if (fallbackFocus?.isConnected) fallbackFocus.focus();
       options.signal?.removeEventListener('abort', abort);
@@ -371,7 +372,7 @@ function SponsorProvisioningDialog({ open, message, onClose }: {
   </dialog>;
 }
 
-export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllowanceAction }: { projectHeader?: boolean; zeroAllowanceAction?: ReactNode; cloudFunding?: { target: 'local' | 'hosted'; personalChatGPTNoticeEnabled?: boolean; personalChatGPTNoticePreview?: boolean; personalBrowserLabEnabled?: boolean; personalBrowserUiMode?: 'external' | 'container'; authenticationEnabled: boolean; googleAccount: string | null; budget: { allowance_usd: number; estimated_usage_usd: number; held_usd: number; remaining_usd: number | null; global_cap_exempt?: boolean; global_remaining_usd?: number; global_ceiling_usd?: number; global_spend_period?: 'cumulative' | 'calendar_month'; global_reset_at?: string | null; unknown_provider_attempts: number } | null; loading: boolean; error: string | null; authorized: boolean; sponsorshipEligible?: boolean; sponsorshipUnlimited?: boolean; provider: { provider?: SponsoredInferenceProvider; status: string; guidance: string } | null; providerLoading: boolean; providerError: string | null; retryProvider: () => Promise<void>; selectedConnection?: 'personal' | 'sponsored'; selectConnection?: (mode: 'personal' | 'sponsored') => Promise<void>; connectionError?: string | null; selectingConnection?: boolean; forcedSponsored?: boolean; simulatedSponsored?: boolean; disconnectMockSponsored?: () => Promise<void> } } = {}) {
+export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllowanceAction }: { projectHeader?: boolean; zeroAllowanceAction?: ReactNode; cloudFunding?: { target: 'local' | 'hosted'; personalChatGPTNoticeEnabled?: boolean; personalChatGPTNoticePreview?: boolean; personalBrowserLabEnabled?: boolean; personalBrowserUiMode?: 'external' | 'container'; authenticationEnabled: boolean; googleAccount: string | null; budget: { allowance_usd: number; estimated_usage_usd: number; held_usd: number; remaining_usd: number | null; global_cap_exempt?: boolean; global_remaining_usd?: number; global_ceiling_usd?: number; global_spend_period?: 'cumulative' | 'calendar_month'; global_reset_at?: string | null; unknown_provider_attempts: number } | null; loading: boolean; error: string | null; authorized: boolean; sponsorshipEligible?: boolean; sponsorshipUnlimited?: boolean; provider: { provider?: SponsoredInferenceProvider; status: string; guidance: string } | null; providerLoading: boolean; providerError: string | null; retryProvider: () => Promise<void>; selectedConnection?: 'personal' | 'sponsored'; selectConnection?: (mode: 'personal' | 'sponsored', handledLocally?: boolean) => Promise<void>; connectionError?: string | null; selectingConnection?: boolean; forcedSponsored?: boolean; simulatedSponsored?: boolean; disconnectMockSponsored?: () => Promise<void> } } = {}) {
   const ai = useAI();
   const providerUI = useProviderUI();
   const [signedOutProviderDialog, setSignedOutProviderDialog] = useState(false);
@@ -1060,27 +1061,30 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
   // owned by the dialog; do not drop its master transport while a mutation runs.
   const canManageLegacy = !!connectorWaiting && providerUI?.registrationReady === false && providerUI.legacy && !googleRequired && !hosted && !containerBrowserLab && !simulatedSponsored;
   const [localSelection, setLocalSelection] = useState<LocalSelection | null>(null);
+  const [localReadReady, setLocalReadReady] = useState(false);
   const localRead = useRef<AbortController | null>(null);
   useEffect(() => {
-    setLocalSelection(null);
+    setLocalSelection(null); setLocalReadReady(false);
     if (!canManageLegacy) return;
     const read = () => {
       localRead.current?.abort();
       const controller = new AbortController(); localRead.current = controller;
-      void fetch('/api/ai/local-selection', {credentials: 'same-origin', cache: 'no-store', signal: controller.signal})
+      void fetch('/api/ai/local-selection', {credentials: 'same-origin', cache: 'no-store', signal: controller.signal, headers: {'X-Sigma-Error-Handled': 'true'}})
         .then(async response => {
           if (!response.ok) throw new Error('Selection status unavailable');
           const next = parseLocalSelection(await response.json());
           if (!controller.signal.aborted) setLocalSelection(next);
-        }).catch(() => { if (!controller.signal.aborted) setLocalSelection(null); });
+        }).catch(() => { if (!controller.signal.aborted) setLocalSelection(null); })
+        .finally(() => { if (!controller.signal.aborted) setLocalReadReady(true); });
     };
     read();
     window.addEventListener(localSelectionRefresh, read);
     window.addEventListener('focus', read);
     return () => { localRead.current?.abort(); window.removeEventListener(localSelectionRefresh, read); window.removeEventListener('focus', read); };
   }, [canManageLegacy, cloudFunding?.googleAccount]);
-  function acceptLocalSelection(next: LocalSelection | null) { localRead.current?.abort(); setLocalSelection(next); }
-  const localPillLabel = localSelection?.enabled && connected ? visibleLabel : 'No model provider';
+  function acceptLocalSelection(next: LocalSelection | null) { localRead.current?.abort(); setLocalSelection(next); setLocalReadReady(true); }
+  const localPillLabel = !localSelection ? 'Provider status unavailable' : localSelection.enabled && connected ? visibleLabel : 'No model provider';
+  const localPillReady = !canManageLegacy || (localReadReady && !ai.initialLoading);
   const legacyKind = sponsoredPill && sponsoredSelected ? 'chatgpt_sponsored' : 'chatgpt';
   const personalAuthorized = useRef<string | null>(null);
   const [legacyPersonalGrant, setLegacyPersonalGrant] = useState<string | null>(null);
@@ -1089,9 +1093,9 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
   const sponsoredReady = canManageLegacy && !!cloudFunding?.authorized && !!cloudFunding.sponsorshipEligible
     && cloudFunding.provider?.status === 'connected' && !cloudFunding.providerLoading && !cloudFunding.providerError;
   const legacyConnect = canManageLegacy && !forcedSponsored
-    ? async (signal: AbortSignal) => {
+    ? async (signal: AbortSignal, reportError: (detail: string) => void) => {
         const success = await ai.signIn({ accountId: sponsoredSelected || personalReady ? undefined : ai.info?.active_account,
-          newAccount: sponsoredSelected || personalReady, enablePlan: ai.info?.status === 'plan_not_permitted', signal });
+          newAccount: sponsoredSelected || personalReady, enablePlan: ai.info?.status === 'plan_not_permitted', signal, reportError });
         if (!success || signal.aborted) return false;
         const next = await ai.refresh('manual');
         if (signal.aborted || next.status !== 'connected' || next.mode !== 'chatgpt') return false;
@@ -1099,7 +1103,7 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
         setLegacyPersonalGrant(personalAuthorized.current);
         if (sponsoredSelected) {
           if (!cloudFunding?.selectConnection || !next.active_account || signal.aborted) return false;
-          await cloudFunding.selectConnection('personal');
+          await cloudFunding.selectConnection('personal', true);
           if (signal.aborted) return false;
           const current = await ai.refresh('manual');
           if (current.status !== 'connected' || current.mode !== 'chatgpt' || current.active_account !== next.active_account) return false;
@@ -1111,27 +1115,27 @@ export function ConnectionStatus({ projectHeader = false, cloudFunding, zeroAllo
       if (!sponsoredReady) return false;
       if (sponsoredSelected) return true;
       if (!cloudFunding?.selectConnection) return false;
-      await cloudFunding.selectConnection('sponsored');
+      await cloudFunding.selectConnection('sponsored', true);
     } else {
       if (!personalReady) return false;
       const next = await ai.refresh('manual');
       if (next.status !== 'connected' || next.mode !== 'chatgpt' || next.active_account !== ai.info?.active_account) return false;
       if (!sponsoredSelected) return true;
       if (!personalAuthorized.current || personalAuthorized.current !== next.active_account || !cloudFunding?.selectConnection) return false;
-      await cloudFunding.selectConnection('personal');
+      await cloudFunding.selectConnection('personal', true);
     }
     // The legacy mutation has no operation receipt. Confirm the exact payer
     // and identity from the server; never blindly repeat a failed write.
-    const response = await fetch('/api/cloud-auth/status', { cache: 'no-store', credentials: 'same-origin' });
+    const response = await fetch('/api/cloud-auth/status', { cache: 'no-store', credentials: 'same-origin', headers: {'X-Sigma-Error-Handled': 'true'} });
     if (!response.ok) return false;
     const current = await response.json();
     return current.authenticated === true && current.user?.email === cloudFunding?.googleAccount
       && current.account?.model_access?.mode === (kind === 'chatgpt' ? 'personal' : 'sponsored');
   }
   return <>
-  {connectorWaiting && providerUI ? <><details className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}><summary role="combobox" aria-label="Model provider" aria-haspopup="dialog" aria-expanded={signedOutProviderDialog}
-    ref={pillTrigger} onClick={event => { event.preventDefault(); setSignedOutProviderDialog(true); }}><span className={`connection-dot connection-${canManageLegacy && localSelection?.enabled && connected ? 'connected' : 'disconnected'}`} aria-hidden="true"/><span>{canManageLegacy ? localPillLabel : 'No model provider'}</span></summary></details>
-    {signedOutProviderDialog && <ProviderSetupDialog allowGemini={!hosted} key={cloudFunding?.googleAccount ?? 'local'} signedOut={providerUI.signedOut || googleRequired} setupMissing={providerUI.connectorSetupMissing}
+  {connectorWaiting && providerUI ? <><details style={{visibility: localPillReady ? 'visible' : 'hidden'}} className={`api-connection${projectHeader ? ' project-chatgpt-signin' : ''}`}><summary role="combobox" aria-label="Model provider" aria-haspopup="dialog" aria-expanded={signedOutProviderDialog}
+    ref={pillTrigger} onClick={event => { event.preventDefault(); if (localPillReady) setSignedOutProviderDialog(true); }}><span className={`connection-dot connection-${canManageLegacy && localSelection?.enabled && connected ? 'connected' : 'disconnected'}`} aria-hidden="true"/><span>{canManageLegacy ? localPillLabel : 'No model provider'}</span></summary></details>
+    {signedOutProviderDialog && localPillReady && <ProviderSetupDialog allowGemini={!hosted} geminiTransport={providerUI.geminiSetupTransport} key={cloudFunding?.googleAccount ?? 'local'} signedOut={providerUI.signedOut || googleRequired} setupMissing={providerUI.connectorSetupMissing}
       registrationReady={providerUI.registrationReady === true} localMaster={canManageLegacy} initialSelection={localSelection} onSelectionChange={acceptLocalSelection} legacyKind={legacyKind}
       legacyStatus={personalReady ? ai.info?.account_label || 'Connected' : 'Not connected'}
       personalReady={personalReady} sponsoredReady={sponsoredReady} legacyConnect={legacyConnect} legacyConfirm={confirmExistingConnection} handoff={ai.handoff} sponsorAllowance={providerAllowanceText}

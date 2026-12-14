@@ -1,6 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
-import { type Inventory, type Catalog, type ProjectDiscovery, type Connection } from './provider-ui-contract';
+import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
+import { geminiDisconnectBody, type Inventory, type Catalog, type ProjectDiscovery, type Connection } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 export class GeminiConfirmationUncertain extends Error {}
@@ -59,7 +60,9 @@ async function request(path: string, signal?: AbortSignal, method = 'GET', body?
   if (!response.ok) throw new ProviderRequestError(response.status);
   return response.json();
 }
-const post = (path: string, body: object, signal?: AbortSignal) => request(path, signal, 'POST', body);
+function sessionRequest(fence: ProviderSessionFence): typeof request {
+  return (path, signal, method, body) => fence.run(signal, scoped => request(path, scoped, method, body));
+}
 function wait(signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
@@ -68,11 +71,11 @@ function wait(signal: AbortSignal): Promise<void> {
     signal.addEventListener('abort', stop, { once: true });
   });
 }
-async function inventory(signal: AbortSignal) { return inventoryValue(await request('providers', signal)); }
 type OperationKind = 'providers' | 'gemini';
 type PendingOperation = { id: string; kind: OperationKind };
 type Receipt = { status: 'pending' | 'applied' | 'rejected' | 'unknown'; connection_id?: string };
-function createOperationJournal(epoch: string) {
+function createOperationJournal(epoch: string, fence: ProviderSessionFence) {
+  const scopedRequest = sessionRequest(fence);
   // The epoch is opaque, noncredential and server-issued. Store only a
   // random operation ID and its route kind, not the payload or account label.
   const key = 'sigma.provider-operation.' + epoch;
@@ -88,46 +91,55 @@ function createOperationJournal(epoch: string) {
     if (pending()?.id === operation.id) window.sessionStorage.removeItem(key);
   };
   async function receipt(operation: PendingOperation, signal: AbortSignal): Promise<Receipt> {
-    const value = await request(operation.kind + '/operations/' + encodeURIComponent(operation.id), signal);
+    const value = await scopedRequest(operation.kind + '/operations/' + encodeURIComponent(operation.id), signal);
     if (!record(value) || value.operation_id !== operation.id
       || !['pending', 'applied', 'rejected', 'unknown'].includes(String(value.status))
       || (value.connection_id !== undefined && typeof value.connection_id !== 'string')) throw new OperationUnresolved();
     return value as unknown as Receipt;
   }
   async function reconcile(signal: AbortSignal): Promise<boolean> {
-    const operation = pending();
-    if (!operation) return false;
-    const result = await receipt(operation, signal);
-    if (signal.aborted || (result.status !== 'applied' && result.status !== 'rejected')) throw new OperationUnresolved();
-    // The following inventory/catalog reads happen after this terminal
-    // observation. No write is resent, even after a reload.
-    clear(operation);
-    return true;
+    return fence.run(signal, async scoped => {
+      const operation = pending();
+      if (!operation) return false;
+      const result = await receipt(operation, scoped);
+      if (scoped.aborted || (result.status !== 'applied' && result.status !== 'rejected')) throw new OperationUnresolved();
+      // The following inventory/catalog reads happen after this terminal
+      // observation. No write is resent, even after a reload.
+      clear(operation);
+      return true;
+    });
   }
   async function execute(kind: OperationKind, path: string, body: object, signal: AbortSignal, method = 'POST'): Promise<Receipt> {
-    if (signal.aborted || pending()) throw new OperationUnresolved();
-    const operation: PendingOperation = { id: crypto.randomUUID(), kind };
-    // Fail before dispatch if durable same-tab recovery cannot be recorded.
-    window.sessionStorage.setItem(key, JSON.stringify(operation));
-    try {
-      try { await request(path, signal, method, { ...body, operation_id: operation.id }); }
-      catch { /* even HTTP 409 needs the matching durable rejected receipt */ }
-      if (signal.aborted) throw new OperationUnresolved();
-      const result = await receipt(operation, signal);
-      if (signal.aborted || (result.status !== 'applied' && result.status !== 'rejected')) throw new OperationUnresolved();
-      clear(operation);
-      if (result.status === 'rejected') throw new OperationRejected();
-      return result;
-    } catch (cause) {
-      if (cause instanceof OperationRejected) throw cause;
-      throw new OperationUnresolved();
-    }
+    return fence.run(signal, async scoped => {
+      if (scoped.aborted || pending()) throw new OperationUnresolved();
+      const operation: PendingOperation = { id: crypto.randomUUID(), kind };
+      // Fail before dispatch if durable same-tab recovery cannot be recorded.
+      window.sessionStorage.setItem(key, JSON.stringify(operation));
+      try {
+        try { await scopedRequest(path, scoped, method, { ...body, operation_id: operation.id }); }
+        catch { /* even HTTP 409 needs the matching durable rejected receipt */ }
+        if (scoped.aborted) throw new OperationUnresolved();
+        const result = await receipt(operation, scoped);
+        if (scoped.aborted || (result.status !== 'applied' && result.status !== 'rejected')) throw new OperationUnresolved();
+        clear(operation);
+        if (result.status === 'rejected') throw new OperationRejected();
+        return result;
+      } catch (cause) {
+        if (cause instanceof OperationRejected) throw cause;
+        throw new OperationUnresolved();
+      }
+    });
   }
   return { pending, reconcile, execute };
 }
-function createProviderTransport(journal: ReturnType<typeof createOperationJournal>): ProviderUiTransport {
+function createProviderTransport(journal: ReturnType<typeof createOperationJournal>, fence: ProviderSessionFence, registeredDisconnect: boolean, allowSetup = false): ProviderUiTransport {
+const request = sessionRequest(fence);
+const post = (path: string, body: object, signal?: AbortSignal) => request(path, signal, 'POST', body);
+async function inventory(signal: AbortSignal) { return inventoryValue(await request('providers', signal)); }
 return {
   inventory,
+  ...(allowSetup ? { setupGeminiRequest: createGeminiSetupRequest(fence) } : {}),
+  reconcile: journal.reconcile,
   async select(connectionId, revision, signal, enabled = true) {
     await journal.execute('providers', 'providers/select', {
       connection_id: connectionId, expected_revision: revision, ...(enabled ? {} : { model_selection_enabled: false }),
@@ -217,9 +229,9 @@ return {
     const result = await post('gemini/cancel', kind === 'pending' ? { pending_id: id } : { attempt_id: id });
     if (!record(result) || result.cancelled !== true) throw new ProviderRequestError();
   },
-  async disconnectGemini(connectionId, _revision, signal) {
-    await journal.execute('gemini', 'gemini/disconnect', { connection_id: connectionId }, signal);
-    return inventory(signal);
+  async disconnectGemini(connectionId, revision, signal) {
+    await journal.execute('gemini', 'gemini/disconnect', geminiDisconnectBody(connectionId, revision, registeredDisconnect), signal);
+    try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
   },
   async catalog(connectionId, signal) {
     return catalogValue(await request('providers/' + encodeURIComponent(connectionId) + '/models', signal), connectionId);
@@ -234,7 +246,7 @@ return {
   },
 };
 }
-type State = { inventory: Inventory | null; stale: boolean; legacy: boolean; signedOut: boolean; busy: boolean; uncertain: boolean; transport: ProviderUiTransport; connectorAvailable: boolean; connectorSetupMissing: string[]; registrationReady?: boolean;
+type State = { inventory: Inventory | null; stale: boolean; legacy: boolean; signedOut: boolean; busy: boolean; uncertain: boolean; transport: ProviderUiTransport; geminiSetupTransport?: ProviderUiTransport; connectorAvailable: boolean; connectorSetupMissing: string[]; registrationReady?: boolean;
   refresh: () => Promise<void>; mutate: (action: (signal: AbortSignal) => Promise<unknown>) => Promise<void> };
 const ProviderContext = createContext<State | null>(null);
 export function useProviderUI() { return useContext(ProviderContext); }
@@ -249,67 +261,88 @@ export function ProviderUiProvider({ enabled, capability, sessionGeneration, chi
   const supported = enabled && (capability === 1 || capability === 2) && !!sessionGeneration && (!connectorAvailable || registrationReady === true);
   const signedOut = ((connectorAvailable || capability === 2) && !enabled)
     || (connectorAvailable && registrationReady === true && !sessionGeneration);
-  const journal = useMemo(() => createOperationJournal(sessionGeneration ?? 'unavailable'), [sessionGeneration]);
-  const transport = useMemo(() => createProviderTransport(journal), [journal]);
+  // One scope per generation/capability lifetime. Do not key the whole
+  // application subtree: only provider state and its async work are replaced.
+  const session = useMemo(() => ({
+    fence: createProviderSessionFence(),
+    active: null as AbortController | null,
+    mutation: null as AbortController | null,
+  }), [sessionGeneration, enabled, supported, registrationReady, capability, connectorAvailable]);
+  const journal = useMemo(() => createOperationJournal(sessionGeneration ?? 'unavailable', session.fence), [sessionGeneration, session]);
+  const registeredDisconnect = capability === 2 && registrationReady === true;
+  const transport = useMemo(() => createProviderTransport(journal, session.fence, registeredDisconnect), [journal, session, registeredDisconnect]);
+  // Independent setup receipts cannot be confused with earlier registered
+  // provider selection receipts. Never journal an unverified browser.
+  const geminiSetupTransport = useMemo(() => sessionGeneration && enabled && registrationReady !== true
+    ? createProviderTransport(createOperationJournal(sessionGeneration + '.gemini-setup', session.fence), session.fence, false, true)
+    : undefined, [sessionGeneration, enabled, registrationReady, session]);
   const legacy = capability !== 2 && (!enabled || capability === undefined);
-  const [current, setCurrent] = useState<Inventory | null>(null);
-  const [stale, setStale] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [uncertain, setUncertain] = useState(false);
-  const active = useRef<AbortController | null>(null);
-  const mutation = useRef<AbortController | null>(null);
+  const initialState = useMemo(() => ({ session, inventory: null as Inventory | null, stale: true, busy: false, uncertain: false }), [session]);
+  const [saved, setSaved] = useState(initialState);
+  // Hide a previous generation's snapshot immediately, before effects run.
+  const state = saved.session === session ? saved : initialState;
+  const update = useCallback((patch: Partial<Omit<typeof initialState, 'session'>>) => {
+    if (!session.fence.isActive()) return;
+    setSaved(prev => prev.session === session && session.fence.isActive() ? { ...prev, ...patch } : prev);
+  }, [session]);
+  useLayoutEffect(() => {
+    session.fence.activate();
+    setSaved(initialState);
+    return () => {
+      // Retire before aborting: a late continuation or old dialog cleanup
+      // must not start work using the replacement browser session.
+      session.fence.deactivate();
+      session.active?.abort(); session.active = null;
+      session.mutation?.abort(); session.mutation = null;
+    };
+  }, [session, initialState]);
   const refresh = useCallback(async () => {
-    if (!supported || mutation.current) return;
-    active.current?.abort();
-    const controller = new AbortController(); active.current = controller;
+    if (!supported || !session.fence.isActive() || session.mutation) return;
+    session.active?.abort();
+    const controller = new AbortController(); session.active = controller;
     try {
       if (journal.pending()) {
-        setUncertain(true); setStale(true);
+        update({ uncertain: true, stale: true });
         await journal.reconcile(controller.signal);
       }
       const next = await transport.inventory(controller.signal);
-      if (!controller.signal.aborted && active.current === controller && !mutation.current) { setCurrent(next); setStale(false); setUncertain(false); }
+      if (!controller.signal.aborted && session.active === controller && !session.mutation) update({ inventory: next, stale: false, uncertain: false });
     } catch {
-      if (!controller.signal.aborted && active.current === controller) {
-        setStale(true);
-        try { setUncertain(!!journal.pending()); } catch { setUncertain(true); }
+      if (!controller.signal.aborted && session.active === controller) {
+        let uncertain = true;
+        try { uncertain = !!journal.pending(); } catch { /* journal unreadable */ }
+        update({ stale: true, uncertain });
       }
     }
-    finally { if (active.current === controller) active.current = null; }
-  }, [supported, journal, transport]);
+    finally { if (session.active === controller) session.active = null; }
+  }, [supported, journal, transport, session, update]);
   const mutate = useCallback(async (action: (signal: AbortSignal) => Promise<unknown>) => {
-    if (!supported || mutation.current || journal.pending()) throw new OperationUnresolved();
-    active.current?.abort(); active.current = null;
-    const controller = new AbortController(); mutation.current = controller; setBusy(true);
+    if (!supported || !session.fence.isActive() || session.mutation || journal.pending()) throw new OperationUnresolved();
+    session.active?.abort(); session.active = null;
+    const controller = new AbortController(); session.mutation = controller; update({ busy: true });
     let failure: unknown;
     try { await action(controller.signal); }
     catch (cause) { failure = cause; }
     try {
-      if (controller.signal.aborted) throw new OperationUnresolved();
+      if (controller.signal.aborted || !session.fence.isActive()) throw new OperationUnresolved();
       if (journal.pending()) {
-        setUncertain(true); setStale(true);
+        update({ uncertain: true, stale: true });
         throw new OperationUnresolved();
       }
       const next = await transport.inventory(controller.signal);
-      if (!controller.signal.aborted && mutation.current === controller) { setCurrent(next); setStale(false); setUncertain(false); }
+      if (!controller.signal.aborted && session.mutation === controller) update({ inventory: next, stale: false, uncertain: false });
     } catch (cause) {
-      if (!controller.signal.aborted && mutation.current === controller) setStale(true);
+      if (!controller.signal.aborted && session.mutation === controller) update({ stale: true });
       failure ??= cause;
-    } finally { if (mutation.current === controller) { mutation.current = null; setBusy(false); } }
+    } finally { if (session.mutation === controller) { session.mutation = null; update({ busy: false }); } }
     if (failure) throw failure;
-  }, [supported, journal, transport]);
+    if (controller.signal.aborted || !session.fence.isActive()) throw new OperationUnresolved();
+  }, [supported, journal, transport, session, update]);
   useEffect(() => {
-    if (!supported) { setCurrent(null); setStale(true); setBusy(false); }
-    else void refresh();
+    if (supported) void refresh();
     const onRefresh = () => { void refresh(); };
     window.addEventListener('sigma-provider-inventory-refresh', onRefresh);
-    return () => { active.current?.abort(); window.removeEventListener('sigma-provider-inventory-refresh', onRefresh); };
-  }, [supported, refresh, legacyRevision]);
-  useEffect(() => () => {
-    active.current?.abort();
-    if (mutation.current) {
-      mutation.current.abort(); mutation.current = null;
-    }
-  }, [supported]);
-  return <ProviderContext.Provider value={{ inventory: supported ? current : null, stale: !legacy && (!supported || stale), legacy, signedOut, busy, uncertain, transport, refresh, mutate, connectorAvailable, connectorSetupMissing: Array.isArray(connectorSetupMissing) ? connectorSetupMissing.filter(x => typeof x === 'string') : [], registrationReady }}>{children}</ProviderContext.Provider>;
+    return () => { session.active?.abort(); window.removeEventListener('sigma-provider-inventory-refresh', onRefresh); };
+  }, [supported, refresh, legacyRevision, session]);
+  return <ProviderContext.Provider value={{ inventory: supported ? state.inventory : null, stale: !legacy && (!supported || state.stale), legacy, signedOut, busy: state.busy, uncertain: state.uncertain, transport, geminiSetupTransport, refresh, mutate, connectorAvailable, connectorSetupMissing: Array.isArray(connectorSetupMissing) ? connectorSetupMissing.filter(x => typeof x === 'string') : [], registrationReady }}>{children}</ProviderContext.Provider>;
 }

@@ -550,6 +550,7 @@ def make_snapshot_fence(
     vertex_scope_verifier: VertexScopeVerifier | None = None,
     bounded_vertex_admission: bool = False,
     personal_source: VerifiedPersonalBoundSource | None = None,
+    legacy_native_selection: bool = False,
 ) -> SnapshotFence:
     """Request/task-scoped resolver, not a mounted production route.
 
@@ -558,6 +559,25 @@ def make_snapshot_fence(
     a selectable mutation. Other provider transports remain unavailable
     to this inactive adapter, never silently substitute a new credential.
     """
+
+    def local_native_supported(scope: CatalogScope | None, kind: Kind) -> bool:
+        from sigma import personal_browser
+
+        if (
+            not legacy_native_selection
+            or not cloud_auth.config().local
+            or personal_browser.enabled()
+            or scope is None
+            or scope.family != "openai"
+        ):
+            return False
+        if kind == "chatgpt":
+            return scope.inference_principal.startswith("cloud_personal_chatgpt:")
+        return (
+            kind == "chatgpt_sponsored"
+            and cloud_sponsor.inference_provider() == "chatgpt"
+            and scope.inference_principal.startswith("cloud_sponsor:")
+        )
 
     def personal_supported(scope: CatalogScope | None) -> bool:
         from sigma import personal_browser
@@ -612,8 +632,10 @@ def make_snapshot_fence(
                         )
                     )
                 )
-                supported = supported or (
-                    row.option.kind == "chatgpt" and personal_supported(row.scope)
+                supported = (
+                    supported
+                    or (row.option.kind == "chatgpt" and personal_supported(row.scope))
+                    or local_native_supported(row.scope, row.option.kind)
                 )
                 options.append(
                     row.option if supported else replace(row.option, health="unavailable")
@@ -670,7 +692,11 @@ def make_snapshot_fence(
                     else (capability, evidence)
                     for capability, evidence in catalog
                 )
-            if current is not None and current.option.kind == "chatgpt":
+            if (
+                current is not None
+                and current.option.kind == "chatgpt"
+                and not local_native_supported(current.scope, current.option.kind)
+            ):
                 scope = current.scope
                 verified_catalog = tuple(
                     (
@@ -739,7 +765,23 @@ def make_snapshot_fence(
                 with role_fence(browser) as live:
                     yield snapshot(live, DiscoveredConnection(selected.option, scope), "api_key")
             return
-        if selected.option.kind == "chatgpt" and personal_supported(selected.scope):
+        if selected.option.kind == "chatgpt_sponsored" and local_native_supported(
+            selected.scope, selected.option.kind
+        ):
+            from sigma.provider_openai_authority import (
+                context_scope,
+                sponsored_plan_credential_fence,
+            )
+
+            async with sponsored_plan_credential_fence(browser) as fresh:
+                scope = context_scope(browser, "chatgpt_sponsored", fresh)
+                with role_fence(browser) as live:
+                    yield snapshot(live, DiscoveredConnection(selected.option, scope), "chatgpt")
+            return
+        if selected.option.kind == "chatgpt" and (
+            personal_supported(selected.scope)
+            or local_native_supported(selected.scope, selected.option.kind)
+        ):
             from sigma.provider_openai_authority import context_scope, credential_fence
 
             async with credential_fence(browser, "chatgpt") as fresh:

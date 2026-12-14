@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable
+from contextlib import ExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, Protocol
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -15,6 +16,7 @@ from sigma import (
     agentic,
     chat,
     cloud_auth,
+    cloud_research,
     paper_inference,
     projects,
     proposals,
@@ -23,6 +25,7 @@ from sigma import (
 )
 from sigma.inference_adapter import Limits
 from sigma.inference_vertex import VertexCapability
+from sigma.openai_connection import AuthContext
 from sigma.provider_agentic_lifecycle import agentic_run_scope
 from sigma.provider_auxiliary_jobs import (
     AuxiliaryFunding,
@@ -37,7 +40,7 @@ from sigma.provider_inventory import (
     reviewed_vertex_capability,
 )
 from sigma.provider_job_lifecycle import FundedResearchJobs
-from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_lifecycle import BrowserAuthority, FencedRole, locked_job_quota, role_fence
 from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
 from sigma.provider_pricing import research_headroom_upper_bound
 from sigma.provider_project_fence import (
@@ -51,11 +54,28 @@ from sigma.provider_router import (
     SelectedProvider,
     SnapshotFence,
     VerifiedSession,
+    initialize_verified_sponsored_default,
     make_provider_router,
+    read_selection,
 )
 from sigma.provider_settings import ProviderSettings
 from sigma.provider_vertex_preflight import EntitlementSource
-from sigma.provider_workspace_operations import WorkspaceJob
+from sigma.provider_workspace_operations import WorkspaceJob, WorkspaceOperation, verified_workspace
+
+
+# A trusted synchronous port, called with the existing auth transaction.
+# It must reserve the original native allowance, not synthesize hard bounds.
+class NativeWorkspaceClaim(Protocol):
+    def __call__(
+        self,
+        live: FencedRole,
+        selected: SelectedProvider,
+        operation_id: str,
+        payload: dict[str, Any],
+        output_tokens: int,
+        *,
+        operation: WorkspaceOperation,
+    ) -> cloud_research.ProviderAttempt: ...
 
 
 @dataclass(frozen=True)
@@ -67,6 +87,7 @@ class ExecutionBudget:
     cost_limit: Decimal | None
     cost_scope: Literal["all_provider", "metered"]
     limits: Limits
+    cumulative_input_limit: int | None = None
 
     def auxiliary_budget(
         self,
@@ -83,11 +104,15 @@ class ProviderRegistration:
         bounded_vertex_admission: bool = False,
         vertex_scope_verifier: VertexScopeVerifier | None = None,
         personal_source: VerifiedPersonalBoundSource | None = None,
+        managed_local_candidate: bool = False,
     ) -> None:
         if bounded_vertex_admission and (
             vertex_source is not None or vertex_scope_verifier is not None
         ):
             raise ValueError("Ambiguous Vertex admission mode.")
+        if managed_local_candidate and not bounded_vertex_admission:
+            raise ValueError("Managed local composition requires bounded Vertex admission.")
+        self.managed_local_candidate = managed_local_candidate
         self._bounded_vertex_admission = bounded_vertex_admission
         self.store = ProviderSettings(
             state_directory / "provider-settings.sqlite3", explicit_only=bounded_vertex_admission
@@ -104,7 +129,17 @@ class ProviderRegistration:
             raise HTTPException(401, "Verified SIGMA session required.") from None
         if (browser.owner, browser.generation) != (session.owner, session.generation):
             raise HTTPException(401, "Verified SIGMA session changed.")
+        if self.managed_local_candidate:
+            return self._managed_snapshot_fence(browser)
         return self.snapshot_fence(browser)
+
+    def _managed_snapshot_fence(self, browser: BrowserAuthority) -> SnapshotFence:
+        return make_snapshot_fence(
+            browser,
+            self.cache,
+            bounded_vertex_admission=True,
+            legacy_native_selection=True,
+        )
 
     def snapshot_fence(self, browser: BrowserAuthority) -> SnapshotFence:
         if (
@@ -120,6 +155,252 @@ class ProviderRegistration:
             bounded_vertex_admission=self._bounded_vertex_admission,
             personal_source=self._personal_source,
         )
+
+    async def managed_launch_selection(self, browser: BrowserAuthority) -> SelectedProvider:
+        """Read the ordinary local choice without asserting native hard bounds.
+
+        A native subscription selection must use its separate legacy claim
+        path; this method is not an execution grant or a production mount.
+        """
+        from sigma import personal_browser
+
+        if (
+            not self.store.explicit_only
+            or not self._bounded_vertex_admission
+            or not cloud_auth.config().local
+            or personal_browser.enabled()
+        ):
+            raise projects.ProjectError("Managed local provider selection is unavailable.")
+        try:
+            fence = self._managed_snapshot_fence(browser)
+            session = VerifiedSession(browser.owner, browser.generation)
+            if self.managed_local_candidate:
+                await initialize_verified_sponsored_default(self.store, fence, session)
+            selected = await read_selection(self.store, fence, session)
+        except ValueError as exc:
+            raise projects.ProjectError("Verified provider selection is unavailable.") from exc
+        self.managed_launch_route(selected)
+        return selected
+
+    @staticmethod
+    def managed_launch_route(
+        selected: SelectedProvider,
+    ) -> Literal["registered", "native_personal", "native_sponsored"]:
+        """Do not route an unknown or contradictory transport to legacy auth."""
+        if selected.family == "vertex" and selected.kind == "gemini":
+            if selected.transport_mode == "gemini":
+                return "registered"
+        elif selected.family == "openai":
+            if selected.kind == "chatgpt" and selected.transport_mode == "chatgpt":
+                return "native_personal"
+            if selected.kind == "chatgpt_sponsored":
+                if selected.transport_mode == "chatgpt":
+                    return "native_sponsored"
+                if selected.transport_mode == "api_key":
+                    return "registered"
+        raise projects.ProjectError("Verified provider transport is unavailable.")
+
+    async def managed_workspace_response(
+        self,
+        browser: BrowserAuthority,
+        selected: SelectedProvider,
+        *,
+        operation: WorkspaceOperation,
+        speaker: chat.Speaker,
+        messages: list[dict[str, Any]],
+        research_objective: str,
+        native_claim: NativeWorkspaceClaim,
+        registered_handler: Callable[[], Awaitable[str]],
+    ) -> str:
+        """Compatibility wrapper for the chat-turn text response."""
+
+        async def registered_result() -> dict[str, Any]:
+            return {"text": await registered_handler()}
+
+        result = await self.managed_workspace_domain(
+            browser,
+            selected,
+            operation=operation,
+            speaker=speaker,
+            messages=messages,
+            research_objective=research_objective,
+            native_claim=native_claim,
+            registered_handler=registered_result,
+        )
+        text = result.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise projects.ProjectError("Managed chat result is invalid.")
+        return text
+
+    async def managed_workspace_domain(
+        self,
+        browser: BrowserAuthority,
+        selected: SelectedProvider,
+        *,
+        operation: WorkspaceOperation,
+        speaker: chat.Speaker,
+        messages: list[dict[str, Any]],
+        research_objective: str,
+        native_claim: NativeWorkspaceClaim,
+        registered_handler: Callable[[], Awaitable[dict[str, Any]]],
+        supervisor_latched: bool = False,
+    ) -> dict[str, Any]:
+        """Dispatch chat or process-only supervision under the original native claim.
+
+        Lean dossiers require an additional source/resource fence and are not
+        admitted here. Research and paper jobs have separate lifecycle contracts.
+        """
+        from sigma.provider_openai_authority import (
+            context_scope,
+            credential_fence,
+            sponsored_plan_credential_fence,
+        )
+
+        workspace = verified_workspace(browser)
+        try:
+            conversation_id = str(UUID(operation.resource_id))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise projects.ProjectError("Invalid managed chat conversation identity.") from exc
+        if (
+            operation.workspace_id != workspace.workspace_id
+            or operation.kind not in ("chat_turn", "chat_supervisor")
+            or (operation.kind == "chat_supervisor") != (speaker == "supervisor")
+            or (operation.kind != "chat_supervisor" and supervisor_latched)
+            or operation.resource_id != conversation_id
+            or operation.semantic_v2_sha256 is None
+            or selected.scope.owner != browser.owner
+            or await self.managed_launch_selection(browser) != selected
+        ):
+            raise projects.ProjectError("Managed chat intent or provider selection changed.")
+        route = self.managed_launch_route(selected)
+        if route == "registered":
+            return await registered_handler()
+        sponsored = route == "native_sponsored"
+
+        def credential_writer():
+            if sponsored:
+                return sponsored_plan_credential_fence(browser)
+            return credential_fence(browser, "chatgpt")
+
+        def require_scope(credential):
+            if (
+                credential["mode"] != "chatgpt"
+                or credential.get("transport") is not None
+                or credential["status"] != "connected"
+                or not credential["token"]
+                or context_scope(browser, selected.kind, credential) != selected.scope
+            ):
+                raise projects.ProjectError("Managed native credential changed.")
+
+        async with credential_writer() as fresh:
+            require_scope(fresh)
+            frozen = AuthContext(
+                token=fresh["token"],
+                mode=fresh["mode"],
+                status=fresh["status"],
+                identity=fresh["identity"],
+                account_label=fresh.get("account_label"),
+            )
+
+        claimed = False
+        winning_attempt: cloud_research.ProviderAttempt | None = None
+
+        async def claim(
+            payload: dict[str, Any], output_tokens: int
+        ) -> cloud_research.ProviderAttempt:
+            nonlocal claimed, winning_attempt
+            if claimed:
+                raise projects.ProjectError("Managed native claim cannot be repeated.")
+            claimed = True
+            # Provider discovery/refresh happened before this short writer
+            # sequence. No network or await while holding the auth writer.
+            async with credential_writer() as fresh:
+                require_scope(fresh)
+                if fresh["token"] != frozen["token"]:
+                    raise projects.ProjectError("Managed native credential changed.")
+                with role_fence(browser) as live, ExitStack() as stack:
+                    quota = locked_job_quota(live, browser.owner, self.funding_for(selected))
+                    if quota.workspace != workspace:
+                        raise projects.ProjectError("Managed native workspace changed.")
+                    try:
+                        stack.enter_context(
+                            self.store.dispatch_fence(
+                                browser.owner,
+                                selected.connection_id,
+                                selected.selection_revision,
+                                selected.preference_revision,
+                                selected.model,
+                                selected.effort,
+                            )
+                        )
+                    except ValueError as exc:
+                        raise projects.ProjectError("Managed native selection changed.") from exc
+                    attempt = native_claim(
+                        live,
+                        selected,
+                        operation.operation_id,
+                        payload,
+                        output_tokens,
+                        operation=operation,
+                    )
+                    # Both subscription payers must have a durable non-reusable
+                    # claim handle, even when no sponsored accounting row exists.
+                    # A legacy None result is not a managed execution grant.
+                    identity = attempt.native_claim if attempt is not None else None
+                    if (
+                        attempt is None
+                        or identity is None
+                        or identity[:3]
+                        != (workspace.workspace_id, operation.operation_id, browser.owner)
+                        or attempt.model != selected.model
+                        or attempt.native_funding != self.funding_for(selected)
+                        or attempt.dispatched
+                        or attempt.settled
+                    ):
+                        raise projects.ProjectError("Managed native claim identity unavailable.")
+                    winning_attempt = attempt
+                    return attempt
+
+        text = await chat.respond(
+            speaker=speaker,
+            messages=messages,
+            conversation_id=conversation_id,
+            model=selected.model,
+            reasoning_effort=selected.effort,
+            research_objective=research_objective,
+            supervisor_latched=supervisor_latched,
+            native_launch=chat.NativeChatLaunch(
+                frozen, selected.model, selected.effort, sponsored, claim
+            ),
+        )
+        if winning_attempt is None or not winning_attempt.dispatched or not winning_attempt.settled:
+            raise projects.ProjectError("Managed native result has no settled original claim.")
+        # Transport has completed and finalized the original attempt. Publish
+        # synchronously under the native receipt/role transaction before returning
+        # a successful result to the client, without querying today's payer.
+        from sigma.provider_native_claims import complete_native_workspace
+
+        if operation.kind == "chat_supervisor":
+            from sigma.chat_supervisor import parse_assessment
+            from sigma.provider_native_claims import complete_native_domain
+
+            # Validate before publication as well as inside the native journal.
+            assessment = parse_assessment(text)
+            result = complete_native_domain(
+                browser,
+                operation,
+                winning_attempt,
+                text=text,
+                publish=parse_assessment,
+                resource_fence=nullcontext,
+            )
+            if result != assessment:
+                raise projects.ProjectError("Managed native supervisor receipt changed.")
+            return result
+        result = complete_native_workspace(browser, operation, winning_attempt, text=text)
+        if result.get("text") != text:
+            raise projects.ProjectError("Managed native result receipt changed.")
+        return result
 
     @staticmethod
     def funding_for(selected: SelectedProvider) -> AuxiliaryFunding:
@@ -149,7 +430,11 @@ class ProviderRegistration:
         raise projects.ProjectError("Selected provider awaits reviewed execution parity.")
 
     def router(self) -> APIRouter:
-        return make_provider_router(self.store, request_fence=self._request_fence)
+        return make_provider_router(
+            self.store,
+            request_fence=self._request_fence,
+            managed_sponsored_default=self.managed_local_candidate,
+        )
 
     def _resolver(self, browser: BrowserAuthority) -> RouteResolver:
         return RouteResolver(
@@ -233,6 +518,7 @@ class ProviderRegistration:
             browser,
             budget.auxiliary_budget(),
             funding=funding,
+            cumulative_input_limit=budget.cumulative_input_limit,
             auxiliary_lifecycle=auxiliary_lifecycle,
             auxiliary_upper_bound=research_headroom_upper_bound(
                 budget.limits,
@@ -259,6 +545,7 @@ class ProviderRegistration:
                     budget.cost_scope,
                     ExecutionIdentity("session", identity.session_id),
                     identity.attempt_id,
+                    cumulative_input_limit=budget.cumulative_input_limit,
                 ),
                 require_intent=lambda binding: research_role_scheduler.require_saved_role_intent(
                     identity, binding
@@ -305,6 +592,7 @@ class ProviderRegistration:
                     budget.cost_scope,
                     ExecutionIdentity("session", intent.session_id),
                     intent.attempt_id,
+                    cumulative_input_limit=budget.cumulative_input_limit,
                 ),
                 require_intent=lambda binding: verify_checkpoint(),
                 research_auxiliary=intent,

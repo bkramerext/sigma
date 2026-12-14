@@ -22,13 +22,19 @@ from sigma.inference_adapter import (
     UsageObservation,
     WireAdmission,
 )
-from sigma.provider_accounting import Tariff
+from sigma.provider_accounting import (
+    Tariff,
+    ordinary_vertex_settlement_tariff,
+    receipt_usage_cost,
+    settlement_cache_tokens,
+)
 from sigma.provider_admission import (
     AdmissionPolicy,
     _binding_json,
     _digest,
     finish_intent,
     historical_binding,
+    reconcile_short_gemini_terminal,
     reserve_intent,
 )
 
@@ -102,6 +108,117 @@ class AdmissionTests(unittest.TestCase):
             model="model",
             effort="high",
         )
+
+    def test_cumulative_input_serializes_claims_and_retains_unknown_hold(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        policy = replace(self.policy, cumulative_input_limit=150)
+        bindings = (self.binding, replace(self.binding, attempt_id="competing"))
+        barrier = Barrier(2)
+
+        def claim(binding):
+            barrier.wait(timeout=5)
+            try:
+                reserve_intent(self.wire(binding), binding.attempt_id, policy)
+            except cloud_research.CloudResearchUnavailable as exc:
+                self.assertIn("cumulative input cap", str(exc))
+                return None
+            return binding
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            winners = [binding for binding in pool.map(claim, bindings) if binding is not None]
+        self.assertEqual(len(winners), 1)
+        winner = winners[0]
+        loser = next(binding for binding in bindings if binding != winner)
+        finish_intent(winner, AttemptReceipt("unknown"), winner.attempt_id)
+        with self.assertRaisesRegex(
+            cloud_research.CloudResearchUnavailable, "cumulative input cap"
+        ):
+            reserve_intent(self.wire(loser), loser.attempt_id, policy)
+
+        # Each attempt reopens the database; omitting or changing a saved cap fails.
+        for new_limit in (None, 151):
+            with self.assertRaisesRegex(
+                cloud_research.CloudResearchUnavailable, "explicit reconciliation"
+            ):
+                reserve_intent(
+                    self.wire(loser),
+                    loser.attempt_id,
+                    replace(policy, cumulative_input_limit=new_limit),
+                )
+        finish_intent(
+            winner,
+            AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200),
+            winner.attempt_id,
+        )
+        reserve_intent(self.wire(loser), loser.attempt_id, policy)
+        self.assertEqual(self.rows(loser.attempt_id)[0]["state"], "intent")
+
+    def test_reopened_input_cap_and_conflicting_receipt(self):
+        from sigma.provider_ordinary_budget import _saved_input_cap
+
+        policy = replace(self.policy, cumulative_input_limit=180)
+        reserve_intent(self.wire(), "claim", policy)
+        receipt = AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200)
+        finish_intent(self.binding, receipt, "claim")
+        with self.transaction() as db:
+            saved_limit = _saved_input_cap(db, "workspace", "job")
+            self.assertIsNone(_saved_input_cap(db, "other-workspace", "job"))
+        self.assertEqual(saved_limit, 180)
+        finish_intent(self.binding, replace(receipt, usage=UsageObservation(41, 20, 0, 0)), "claim")
+        second = replace(self.binding, attempt_id="second")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "receipt conflict"):
+            reserve_intent(
+                self.wire(second), "second", replace(policy, cumulative_input_limit=saved_limit)
+            )
+        self.assertEqual(self.rows()[0]["conflict"], 1)
+
+    def test_cumulative_input_rejects_corrupt_terminal_evidence(self):
+        policy = replace(self.policy, cumulative_input_limit=150)
+        reserve_intent(self.wire(), "claim", policy)
+        finish_intent(
+            self.binding, AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200), "claim"
+        )
+        second = replace(self.binding, attempt_id="second")
+        # Even matching stale digest columns cannot release input capacity.
+        with self.transaction() as db:
+            db.execute("UPDATE provider_receipt_evidence_v1 SET digest='bad'")
+            db.execute("UPDATE provider_attempts_v1 SET receipt_digest='bad'")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "verified input"):
+            reserve_intent(self.wire(second), "second", policy)
+        # The original raw counts, charge, and liability remain recorded.
+        self.assertEqual(self.rows()[0]["observed_input"], 40)
+
+    def test_cumulative_input_rejects_changed_counts_and_missing_evidence(self):
+        policy = replace(self.policy, cumulative_input_limit=150)
+        reserve_intent(self.wire(), "claim", policy)
+        finish_intent(
+            self.binding, AttemptReceipt("terminal", UsageObservation(40, 20, 0, 0), 200), "claim"
+        )
+        second = replace(self.binding, attempt_id="second")
+        with self.transaction() as db:
+            db.execute("UPDATE provider_receipt_evidence_v1 SET input_tokens=30")
+            db.execute("UPDATE provider_attempts_v1 SET observed_input=30,token_hold=50")
+            db.execute("UPDATE calls SET input_tokens=30,token_reservation=50")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "verified input"):
+            reserve_intent(self.wire(second), "second", policy)
+        with self.transaction() as db:
+            db.execute("UPDATE provider_receipt_evidence_v1 SET invalid=1")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "verified input"):
+            reserve_intent(self.wire(second), "second", policy)
+        with self.transaction() as db:
+            db.execute("DELETE FROM provider_receipt_evidence_v1")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "verified input"):
+            reserve_intent(self.wire(second), "second", policy)
+
+    def test_cumulative_input_rejects_retroactive_caps(self):
+        reserve_intent(self.wire(), "original", self.policy)
+        second = replace(self.binding, attempt_id="second")
+        with self.assertRaisesRegex(cloud_research.CloudResearchUnavailable, "no verified"):
+            reserve_intent(
+                self.wire(second), "second", replace(self.policy, cumulative_input_limit=200)
+            )
 
     def test_legacy_binding_digest_and_explicit_sponsor_mode(self):
         legacy = asdict(self.binding)
@@ -189,6 +306,161 @@ class AdmissionTests(unittest.TestCase):
         finish_intent(self.binding, AttemptReceipt("unknown"), "winning")
         finish_intent(self.binding, receipt, "winning")
         self.assertEqual(self.rows()[0], settled)
+
+    def test_short_gemini_terminal_settlement_preserves_raw_omission(self):
+        binding = replace(self.binding, model="gemini-3.7-flash")
+        policy = replace(self.policy, input_bound=200)
+        reserve_intent(self.wire(binding), "claim", policy)
+        receipt = AttemptReceipt("terminal", UsageObservation(119, 30, None, 28), 200)
+        # Reproduce the historical hold, then reconcile the same receipt without
+        # another physical dispatch or a fabricated provider count.
+        with patch("sigma.provider_admission.receipt_usage_cost", return_value=None):
+            finish_intent(binding, receipt, "claim")
+        self.assertEqual(self.rows()[0]["state"], "unknown")
+        self.assertTrue(reconcile_short_gemini_terminal(binding.operation_id))
+        settled, projected = self.rows()
+        self.assertEqual(settled["state"], "settled")
+        self.assertEqual(projected["token_reservation"], 149)
+        self.assertEqual(
+            settled["charged_units"],
+            cloud_research._money_units(Decimal("0.000538"), upward=True),
+        )
+        self.assertTrue(reconcile_short_gemini_terminal(binding.operation_id))
+        self.assertEqual(self.rows()[0], settled)
+        with self.transaction() as db:
+            rows = db.execute(
+                "SELECT cached_input_tokens,digest FROM provider_receipt_evidence_v1"
+            ).fetchall()
+            self.assertEqual([tuple(row) for row in rows], [(None, settled["receipt_digest"])])
+
+    def test_short_gemini_reconciliation_never_releases_failed_call(self):
+        binding = replace(self.binding, model="gemini-3.7-flash")
+        reserve_intent(self.wire(binding), "claim", replace(self.policy, input_bound=200))
+        finish_intent(binding, AttemptReceipt("unknown", http_status=404), "claim")
+        before = self.rows()
+        self.assertFalse(reconcile_short_gemini_terminal(binding.operation_id))
+        self.assertEqual(self.rows(), before)
+
+    def test_short_gemini_reconciliation_keeps_incomplete_terminal_hold(self):
+        binding = replace(self.binding, model="gemini-3.7-flash")
+        reserve_intent(self.wire(binding), "claim", replace(self.policy, input_bound=200))
+        receipt = AttemptReceipt("terminal", UsageObservation(119, None, None, None), 200)
+        finish_intent(binding, receipt, "claim")
+
+        before, projection = self.rows()
+        self.assertEqual(before["state"], "unknown")
+        self.assertEqual(projection["token_reservation"], 250)
+        self.assertFalse(reconcile_short_gemini_terminal(binding.operation_id))
+        self.assertEqual(self.rows(), (before, projection))
+
+    def test_short_gemini_cache_rule_is_narrow(self):
+        binding = replace(self.binding, model="gemini-3.7-flash")
+        receipt = AttemptReceipt("terminal", UsageObservation(119, 30, None, 28), 200)
+        self.assertEqual(settlement_cache_tokens(binding, receipt), 0)
+        self.assertEqual(receipt_usage_cost(self.tariff, binding, receipt), Decimal("0.000538"))
+        for other_binding, other_receipt in (
+            (self.binding, receipt),
+            (binding, replace(receipt, state="unknown")),
+            (binding, replace(receipt, http_status=404)),
+            (binding, replace(receipt, usage=UsageObservation(6144, 30, None, 28))),
+            (binding, replace(receipt, usage=UsageObservation(None, 30, None, 28))),
+            (binding, replace(receipt, usage=UsageObservation(119, None, None, 28))),
+            (binding, replace(receipt, usage=UsageObservation(119, 30, None, 28, True))),
+        ):
+            with self.subTest(receipt=other_receipt, model=other_binding.model):
+                self.assertIsNone(receipt_usage_cost(self.tariff, other_binding, other_receipt))
+        explicit = replace(receipt, usage=UsageObservation(119, 30, 5, 28))
+        self.assertEqual(settlement_cache_tokens(binding, explicit), 5)
+        self.assertEqual(receipt_usage_cost(self.tariff, binding, explicit), Decimal("0.000533"))
+
+    def test_reviewed_vertex_cache_minima_are_model_and_region_specific(self):
+        for model, minimum in (
+            ("gemini-3.5-flash", 4096),
+            ("gemini-3.6-flash", 4096),
+            ("gemini-3.7-flash", 6144),
+            ("gemini-3.8-flash", 6144),
+            ("gemini-4-argon", 4096),
+            ("gemini-4-carbon", 4096),
+            ("gemini-4-neon", 4096),
+            ("gemini-4-hydrogen", 4096),
+        ):
+            with self.subTest(model=model):
+                binding = replace(self.binding, model=model)
+                short = AttemptReceipt("terminal", UsageObservation(minimum - 1, 30, None, 0), 200)
+                at_limit = replace(short, usage=UsageObservation(minimum, 30, None, 0))
+                self.assertEqual(settlement_cache_tokens(binding, short), 0)
+                self.assertIsNone(settlement_cache_tokens(binding, at_limit))
+                regional = replace(binding, location="us-central1")
+                self.assertIsNone(settlement_cache_tokens(regional, short))
+
+    def test_ordinary_long_gemini_missing_cache_settles_upper_estimate(self):
+        binding = replace(self.binding, model="gemini-3.7-flash")
+        legacy = Tariff(
+            "vertex-standard-3.7-flash-global-2026-12-12-upper",
+            Decimal("1.50"),
+            Decimal("7.50"),
+            Decimal("0.15"),
+            Decimal("7.50"),
+        )
+        tariff = ordinary_vertex_settlement_tariff(binding, legacy)
+        receipt = AttemptReceipt("terminal", UsageObservation(7000, 30, None, 28), 200)
+        self.assertIsNone(receipt_usage_cost(legacy, binding, receipt))
+        estimate = Decimal("0.010725")
+        self.assertEqual(receipt_usage_cost(tariff, binding, receipt), estimate)
+        self.assertIsNone(settlement_cache_tokens(binding, receipt))
+        for cached in (0, 6144, 7000):
+            observed = replace(receipt, usage=replace(receipt.usage, cached_input_tokens=cached))
+            observed_cost = receipt_usage_cost(tariff, binding, observed)
+            assert observed_cost is not None
+            self.assertLessEqual(observed_cost, estimate)
+        for invalid in (
+            replace(receipt, state="unknown"),
+            replace(receipt, http_status=404),
+            replace(receipt, usage=replace(receipt.usage, invalid=True)),
+            replace(receipt, usage=replace(receipt.usage, input_tokens=None)),
+            replace(receipt, usage=replace(receipt.usage, output_tokens=None)),
+            replace(receipt, usage=replace(receipt.usage, reasoning_output_tokens=31)),
+        ):
+            self.assertIsNone(receipt_usage_cost(tariff, binding, invalid))
+        explicit = replace(receipt, usage=replace(receipt.usage, cached_input_tokens=0))
+        for candidate in (receipt, explicit):
+            self.assertIsNone(
+                receipt_usage_cost(tariff, replace(binding, model="gemini-3.8-flash"), candidate)
+            )
+            self.assertIsNone(
+                receipt_usage_cost(tariff, binding, replace(candidate, http_status=404))
+            )
+        policy = replace(self.policy, tariff=tariff, input_bound=8000, token_limit=9000)
+        reserve_intent(self.wire(binding), "claim", policy)
+        finish_intent(binding, receipt, "claim")
+        settled, projected = self.rows()
+        self.assertEqual(settled["state"], "settled")
+        self.assertEqual(
+            settled["charged_units"], cloud_research._money_units(estimate, upward=True)
+        )
+        self.assertIn(":cache-unknown-upper-v1", settled["tariff"])
+        self.assertEqual(projected["token_reservation"], 7030)
+        finish_intent(binding, receipt, "claim")
+        self.assertEqual(self.rows()[0], settled)
+        with self.transaction() as db:
+            raw = db.execute(
+                "SELECT cached_input_tokens FROM provider_receipt_evidence_v1 WHERE digest=?",
+                (settled["receipt_digest"],),
+            ).fetchone()
+            self.assertEqual(tuple(raw), (None,))
+
+    def test_short_gemini_conflicting_cache_receipts_hold(self):
+        binding = replace(self.binding, model="gemini-3.7-flash")
+        reserve_intent(self.wire(binding), "claim", replace(self.policy, input_bound=200))
+        omitted = AttemptReceipt("terminal", UsageObservation(119, 30, None, 28), 200)
+        with patch("sigma.provider_admission.receipt_usage_cost", return_value=None):
+            finish_intent(binding, omitted, "claim")
+        finish_intent(binding, replace(omitted, usage=UsageObservation(119, 30, 5, 28)), "claim")
+        row, projection = self.rows()
+        self.assertEqual(row["state"], "unknown")
+        self.assertEqual(row["conflict"], 1)
+        self.assertIsNone(row["charged_units"])
+        self.assertEqual(projection["token_reservation"], 250)
 
     def test_bulk_recovery_keeps_full_liability(self):
         reserve_intent(self.wire(), "claim", self.policy)

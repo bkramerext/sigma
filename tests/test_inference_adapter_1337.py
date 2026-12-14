@@ -79,6 +79,66 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             UsageObservation(10, 5, 0, 2),
         )
 
+    def test_missing_vertex_cache_count_with_nonzero_details_is_invalid(self):
+        metadata: dict[str, object] = {
+            "promptTokenCount": 119,
+            "candidatesTokenCount": 2,
+            "thoughtsTokenCount": 28,
+            "totalTokenCount": 149,
+        }
+        self.assertEqual(
+            vertex_usage({"usageMetadata": metadata}), UsageObservation(119, 30, None, 28)
+        )
+        metadata["cacheTokensDetails"] = [{"modality": "TEXT", "tokenCount": 5}]
+        usage = vertex_usage({"usageMetadata": metadata})
+        self.assertIsNone(usage.cached_input_tokens)
+        self.assertTrue(usage.invalid)
+
+    def test_vertex_cache_breakdown_and_traffic_must_match_reviewed_tariff(self):
+        metadata = {
+            "promptTokenCount": 10000,
+            "candidatesTokenCount": 30,
+            "thoughtsTokenCount": 0,
+            "totalTokenCount": 10030,
+            "cachedContentTokenCount": 7000,
+            "cacheTokensDetails": [{"modality": "TEXT", "tokenCount": 7000}],
+            "trafficType": "ON_DEMAND",
+        }
+        self.assertFalse(vertex_usage({"usageMetadata": metadata}).invalid)
+        for extra in (
+            {"cachedContentTokenCount": 0},
+            {"cacheTokensDetails": [{"modality": "TEXT", "tokenCount": 6000}]},
+            {"cacheTokensDetails": [{"modality": "TEXT", "tokenCount": None}]},
+            {"cacheTokensDetails": None},
+            {"trafficType": "PROVISIONED_THROUGHPUT"},
+            {"trafficType": "ON_DEMAND_PRIORITY"},
+            {"trafficType": "ON_DEMAND_FLEX"},
+        ):
+            with self.subTest(extra=extra):
+                self.assertTrue(vertex_usage({"usageMetadata": {**metadata, **extra}}).invalid)
+
+    def test_vertex_inclusive_output_from_complete_tool_free_total(self):
+        metadata = {
+            "promptTokenCount": 119,
+            "candidatesTokenCount": 30,
+            "totalTokenCount": 149,
+            "cachedContentTokenCount": 0,
+        }
+        self.assertEqual(
+            vertex_usage({"usageMetadata": metadata}), UsageObservation(119, 30, 0, None)
+        )
+        for extra in (
+            {"totalTokenCount": 120},
+            {"totalTokenCount": 118},
+            {"toolUsePromptTokenCount": 3},
+            {"toolUsePromptTokenCount": None},
+            {"toolUsePromptTokensDetails": [{"modality": "TEXT", "tokenCount": 3}]},
+        ):
+            with self.subTest(extra=extra):
+                self.assertTrue(vertex_usage({"usageMetadata": {**metadata, **extra}}).invalid)
+        del metadata["totalTokenCount"]
+        self.assertIsNone(vertex_usage({"usageMetadata": metadata}).output_tokens)
+
     async def test_wrong_lease_and_forged_wire(self):
         prepared = prepare_openai(BINDING, PAYLOAD, LIMITS)
         authority = AsyncMock()

@@ -77,6 +77,15 @@ class HistoricalRestoreTests(unittest.TestCase):
                 self.assertNotEqual(saved["project_id"], original["project_id"])
                 self.assertEqual(saved["artifacts"], original["artifacts"])
                 self.assertEqual(saved["steps"], original["steps"])
+                self.assertEqual(
+                    saved["continuation_history_origin"],
+                    {
+                        "kind": "rekeyed_copy",
+                        "session_id": original["id"],
+                        "project_id": original["project_id"],
+                        "ancestors": [original["id"]],
+                    },
+                )
                 self.assertEqual(copied["evidence/retained.txt"], members["evidence/retained.txt"])
                 verify_historical_restore(destination, receipt, receipt["sha256"], [saved])
                 with self.assertRaises(ValueError):
@@ -86,6 +95,12 @@ class HistoricalRestoreTests(unittest.TestCase):
                 other = restore_historical_project(raw, digest, root / "other.json")
                 with self.assertRaises(ValueError):
                     verify_historical_restore(destination, other, other["sha256"], [saved])
+                altered_lineage = deepcopy(saved)
+                altered_lineage["continuation_history_origin"]["project_id"] = str(uuid4())
+                with self.assertRaises(ValueError):
+                    verify_historical_restore(
+                        destination, receipt, receipt["sha256"], [altered_lineage]
+                    )
                 changed_record = {**saved, "id": str(uuid4())}
                 with self.assertRaises(ValueError):
                     verify_historical_restore(

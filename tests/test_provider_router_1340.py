@@ -13,7 +13,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from sigma import cloud_auth
-from sigma.provider_router import ProviderSnapshot, make_provider_router
+from sigma.provider_router import (
+    ProviderSnapshot,
+    VerifiedSession,
+    make_provider_router,
+    read_selection,
+)
 from sigma.provider_routing import CatalogScope, ConnectionOption, ModelEvidence, ReviewedCapability
 from sigma.provider_settings import ProviderSettings
 
@@ -164,6 +169,42 @@ class RouterTests(unittest.TestCase):
         response = self.client.post(self.prefix + "/select", json=body, headers=self.headers)
         self.assertEqual(response.json()["status"], "rejected")
         self.assertEqual(response.json()["error_code"], "connection_unavailable")
+
+
+class SelectionReadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rejects_new_selection_revision_even_for_same_connection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = ProviderSettings(Path(directory) / "settings.sqlite")
+            session = VerifiedSession("owner", "generation")
+            option = ConnectionOption("owner", "gemini", "gemini", "available", True)
+            scope = CatalogScope("owner", "gemini", "vertex", "a", "project", "global", "g", "v")
+
+            @asynccontextmanager
+            async def fence(verified, connection_id):
+                if connection_id:
+                    store.mutate(
+                        verified.owner,
+                        verified.generation,
+                        str(uuid4()),
+                        action="select",
+                        expected_revision="1",
+                        connection_id=connection_id,
+                        verified_connections={"gemini": "gemini"},
+                    )
+                yield ProviderSnapshot(
+                    verified.owner,
+                    verified.generation,
+                    (option,),
+                    False,
+                    False,
+                    None,
+                    scope if connection_id else None,
+                    (),
+                )
+
+            with self.assertRaisesRegex(ValueError, "Provider selection changed"):
+                await read_selection(store, fence, session)
+            self.assertEqual(store.initialize(session.owner).revision, "2")
 
 
 if __name__ == "__main__":

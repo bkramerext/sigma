@@ -48,8 +48,21 @@ from sigma.inference_adapter import (
     vertex_usage,
 )
 from sigma.projects import ProjectError
+from sigma.provider_accounting import settlement_cache_tokens
 
 T = TypeVar("T", bound=BaseModel)
+
+
+def _unique_response_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Never accept last-key-wins usage or terminal evidence."""
+    result: dict[str, Any] = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("Duplicate Vertex response field")
+        result[name] = value
+    return result
+
+
 _IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
 
 
@@ -295,11 +308,15 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
                             invalid_terminal = True
                     if data:
                         try:
-                            events.append(json.loads("\n".join(data)))
+                            events.append(
+                                json.loads(
+                                    "\n".join(data), object_pairs_hook=_unique_response_object
+                                )
+                            )
                         except ValueError:
                             invalid_terminal = True
             else:
-                events = [json.loads(self.body)]
+                events = [json.loads(self.body, object_pairs_hook=_unique_response_object)]
         except (ValueError, UnicodeError):
             return receipt, None, None
         reason = None
@@ -399,11 +416,16 @@ class _GuardedTransport(httpx2.AsyncBaseTransport):
             and model in self.capability.response_models
             and not invalid_terminal
         )
-        return (
-            AttemptReceipt("terminal" if terminal else "unknown", usage, self.status),
-            reason,
-            model,
-        )
+        receipt = AttemptReceipt("terminal" if terminal else "unknown", usage, self.status)
+        if (
+            usage.cached_input_tokens is None
+            and high_water.get("cached", 0) > 0
+            and settlement_cache_tokens(self.binding, receipt) == 0
+        ):
+            # A final omission cannot justify derived zero after a positive
+            # cache observation in this same response.
+            receipt = replace(receipt, usage=replace(usage, invalid=True))
+        return receipt, reason, model
 
 
 def _text(response: ModelResponse) -> str:

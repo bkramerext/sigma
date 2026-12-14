@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from sigma.inference_adapter import CredentialLease, InferenceBinding, WireAdmission
 from sigma.provider_vertex_evidence import VertexEntitlement
-from sigma.provider_vertex_preflight import prepare_vertex_evidence
+from sigma.provider_vertex_preflight import prepare_vertex_evidence, prepare_vertex_grant
 
 
 class VertexPreflightTests(unittest.IsolatedAsyncioTestCase):
@@ -63,6 +63,20 @@ class VertexPreflightTests(unittest.IsolatedAsyncioTestCase):
             prepared.bounds(changed, now=1001)
         with self.assertRaises(ValueError):
             prepared.bounds(self.wire, now=1090)
+
+    async def test_only_new_ordinary_grants_opt_into_upper_estimate(self):
+        legacy = (await self.prepare(self.source)).bounds(self.wire, now=1001)
+        prepared = prepare_vertex_grant(self.wire, self.lease, now=self.now)
+        ordinary = prepared.bounds(self.wire, now=1001)
+        assert legacy.tariff is not None and ordinary.tariff is not None
+        self.assertEqual(
+            ordinary.tariff,
+            replace(legacy.tariff, revision=legacy.tariff.revision + ":cache-unknown-upper-v1"),
+        )
+        self.assertEqual(ordinary.input_tokens, legacy.input_tokens)
+        self.assertEqual(ordinary.output_tokens, legacy.output_tokens)
+        with self.assertRaises(ValueError):
+            prepared.bounds(self.wire, now=1100)
 
     async def test_mismatched_source_and_expiry_during_await(self):
         async def wrong(wire, lease):

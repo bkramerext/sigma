@@ -740,14 +740,16 @@ class RegisteredAdaptiveResearchHTTP(unittest.IsolatedAsyncioTestCase):
                         ],
                         "usageMetadata": {
                             "promptTokenCount": 120,
-                            "candidatesTokenCount": 80,
-                            "totalTokenCount": 200,
                             "thoughtsTokenCount": 0,
                             **(
                                 {}
                                 if scenario == "unknown"
                                 and routes[binding.attempt_id].role == "skeptic"
-                                else {"cachedContentTokenCount": 0}
+                                else {
+                                    "candidatesTokenCount": 80,
+                                    "totalTokenCount": 200,
+                                    "cachedContentTokenCount": 0,
+                                }
                             ),
                         },
                     },

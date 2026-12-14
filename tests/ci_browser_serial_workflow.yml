@@ -277,6 +277,8 @@ jobs:
           uv run --with playwright python browser_checks/project_title_hover.py
           # Preserve in-progress edits on pane collapse, and do not lock hidden editors.
           uv run --with playwright python browser_checks/pane_collapse_autosave.py
+          # Provider React context, receipt and dialog generation fences.
+          uv run --with playwright python browser_checks/provider_session_generation.py
       - name: Obligation recovery and public legal pages browser acceptance
         # Independent suites should all run, even after another suite fails.
         if: ${{ matrix.group == '3' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}

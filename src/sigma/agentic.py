@@ -367,8 +367,24 @@ async def _invoke(
     *,
     route: AdmittedAgenticRoute | None = None,
 ) -> Candidate | Review:
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native = current_native_selection()
     if route is not None:
+        if native is not None:
+            raise ProjectError(
+                "Managed native and registered strategy authorities cannot be combined."
+            )
         return await _invoke_admitted(role, data, view, route)
+    if native is not None and (
+        native.execution is None
+        or native.execution.kind != "agentic"
+        or native.path != view.path
+        or native.project_id != view.project.id
+        or native.selected.model != config["model"]
+        or native.selected.effort != config["reasoning_effort"]
+    ):
+        raise ProjectError("Managed native strategy execution identity changed.")
     current = await auth_context()
     if current["identity"] != binding["identity"] or current["mode"] != binding["mode"]:
         raise ProjectError("AI account/billing mode changed during the run. No strategy was saved.")
@@ -394,7 +410,7 @@ async def _invoke(
     }
     from sigma import model_dispatch
 
-    is_personal = model_dispatch.uses_personal_worker(binding)
+    is_personal = native is None and model_dispatch.uses_personal_worker(binding)
     headers = {} if is_personal else {"Authorization": "Bearer " + binding["token"]}
     if binding["mode"] == "chatgpt":
         del payload["max_output_tokens"]
@@ -404,7 +420,11 @@ async def _invoke(
     guard = hashlib.sha256((binding["mode"] + binding["token"]).encode()).hexdigest()
     attempt = None
     try:
-        if cloud_workspaces.enabled() and not is_personal:
+        if native is not None:
+            attempt = await native.claim_project_attempt(
+                binding, view.project.id, view.path, payload, MAX_OUTPUT_TOKENS
+            )
+        elif cloud_workspaces.enabled() and not is_personal:
             if not cloud_credential(binding):
                 raise ProjectError("Sponsored cloud inference is not configured.")
             attempt = cloud_research.start_provider_attempt(
@@ -416,8 +436,12 @@ async def _invoke(
             )
         if attempt is not None:
             attempt.dispatched = True
-        personal_raw = await model_dispatch.private_response_if_selected(
-            binding, payload, timeout_seconds=CALL_SECONDS
+        personal_raw = (
+            None
+            if native is not None
+            else await model_dispatch.private_response_if_selected(
+                binding, payload, timeout_seconds=CALL_SECONDS
+            )
         )
         if personal_raw is not None:
             raw = personal_raw
@@ -487,9 +511,26 @@ async def agentic_events(
     admitted_run_scope: AgenticRunScope | None = None,
 ) -> AsyncGenerator[dict[str, Any]]:
     """Yield validated, ordered public events; never mutate project research."""
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native = current_native_selection()
     if admitted_lifecycle is not None and admitted_run_scope is not None:
         raise ProjectError("Conflicting strategy execution authority.")
-    run_id = uuid4().hex
+    if native is not None:
+        if (
+            admitted_lifecycle is not None
+            or admitted_run_scope is not None
+            or native.execution is None
+            or native.execution.kind != "agentic"
+            or native.path != path
+            or native.project_id != expected_project_id
+            or native.selected.connection_id != expected_binding
+            or not native.execution.run_id
+        ):
+            raise ProjectError("Managed native strategy execution identity changed.")
+        run_id = native.execution.run_id
+    else:
+        run_id = uuid4().hex
     run_scope = AsyncExitStack()
     admitted_run: AdmittedAgenticRun | None = None
     sequence = 0
@@ -751,7 +792,10 @@ async def agentic_events(
             binding: Mapping[str, Any]
             if admitted_lifecycle is None:
                 binding = await auth_context()
-                if expected_binding is not None and binding["identity"] != expected_binding:
+                actual_binding = (
+                    native.selected.connection_id if native is not None else binding["identity"]
+                )
+                if expected_binding is not None and actual_binding != expected_binding:
                     raise ProjectError(
                         "AI account/billing mode changed. Review the connection and retry."
                     )

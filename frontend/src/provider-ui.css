@@ -11,7 +11,7 @@
 
 /* Reuse Settings modal typography, geometry and metadata. Scope overrides to
    the approved inline provider action and content-sized controls only. */
-.project-settings-dialog.model-provider-dialog { position: fixed; inset: 0; margin: auto; width: min(520px, calc(100vw - 32px)); height: fit-content; max-height: calc(100dvh - 32px); overflow: auto; }
+.project-settings-dialog.model-provider-dialog { position: fixed; inset: 0; margin: auto; width: min(520px, calc(100vw - 32px)); height: min(460px, calc(100dvh - 32px)); box-sizing: border-box; max-height: calc(100dvh - 32px); overflow: hidden; }
 .project-settings-dialog.model-provider-dialog .model-provider-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: nowrap; gap: 12px; }
 .project-settings-dialog.model-provider-dialog .model-provider-title { display: flex; align-items: center; flex: 0 1 auto; flex-wrap: nowrap; gap: 12px; min-width: 0; }
 .project-settings-dialog.model-provider-dialog .model-provider-title h2 { flex: 0 0 auto; width: auto; margin: 0; white-space: nowrap; }
@@ -36,3 +36,9 @@
 
 /* Account metadata and action share the same typographic baseline. */
 .project-settings-dialog.model-provider-dialog .model-provider-account { align-items: baseline; }
+
+/* Stable worst-case envelope for authorization, project discovery and feedback. */
+.project-settings-dialog.model-provider-dialog[open] { display: flex; flex-direction: column; }
+.project-settings-dialog.model-provider-dialog .model-provider-fields { flex: 1 1 auto; min-height: 0; overflow-y: auto; align-content: start; scrollbar-gutter: stable; overflow-wrap: anywhere; }
+.project-settings-dialog.model-provider-dialog .model-provider-error-toast { box-sizing: border-box; width: 100%; max-width: 100%; flex: 0 0 auto; }
+.project-settings-dialog.model-provider-dialog .model-provider-error-toast .request-toast-dismiss { text-decoration: none; }

@@ -25,6 +25,7 @@ from sigma.api import app, research_presence_view
 from sigma.project_bundle import import_bundle
 from sigma.projects import (
     ProjectError,
+    Provenance,
     change_stage,
     create_strategy,
     edit_strategy,
@@ -442,6 +443,50 @@ def main():
             lambda: initialize_project(root / "invalid-model.sigma", "Bad", "Question", ai_model="")
         )
         assert not (root / "invalid-model.sigma").exists()
+        # Provider and effort IDs in history must not consult a live catalog.
+        portable = root / "portable-gemini.sigma"
+        original = initialize_project(
+            portable,
+            "Portable",
+            "Provider neutral",
+            ai_model="gemini-3.5-flash",
+            reasoning_effort="minimal",
+        )
+        original = create_strategy(
+            portable,
+            "Idea",
+            "Check the boundary",
+            provenance=Provenance("vertex", "gemini-retired-model", "minimal"),
+        )
+        before = asdict(project_settings(original.project))
+        changed = edit(portable, {**before, "title": "Portable edited"}, before)
+        # Changing legacy default must not invalidate modern audit history.
+        with patch.dict("os.environ", {"SIGMA_AI_MODEL": "gpt-6-astra"}):
+            reopened = inspect_project(portable)
+            assert reopened.project.id == changed.project.id
+            assert reopened.project.strategies == original.project.strategies
+            prior = asdict(project_settings(reopened.project))
+            changed_again = edit(
+                portable,
+                {**prior, "title": "Portable again", "ai_model": "", "reasoning_effort": ""},
+                prior,
+            )
+            assert inspect_project(portable) == changed_again
+            authored = asdict(project_settings(changed_again.project))
+            del authored["ai_model"], authored["reasoning_effort"]
+            updated = edit(
+                portable,
+                {
+                    **authored,
+                    "title": "Portable without catalog",
+                    "ai_model": "vendor/retired model",
+                    "reasoning_effort": "vendor-specific-effort",
+                },
+                authored,
+            )
+            assert updated.project.strategies == original.project.strategies
+        assert inspect_project(portable).project.title == "Portable without catalog"
+        assert "ai_model" not in json.loads((portable / "project.json").read_text())
         assert initial.project.schema_version == 13
         assert initial.project.difficulty is not None
         assert initial.project.difficulty.value == "medium"

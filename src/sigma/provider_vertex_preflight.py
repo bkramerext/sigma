@@ -9,9 +9,10 @@ alone never establishes permission or bypasses the claim fence.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from sigma.inference_adapter import CredentialLease, WireAdmission
+from sigma.provider_accounting import ordinary_vertex_settlement_tariff
 from sigma.provider_pricing import ReviewedBounds, reviewed_vertex_bounds
 from sigma.provider_vertex_evidence import VertexEntitlement, evidenced_vertex_bounds
 
@@ -48,7 +49,13 @@ class PreparedVertexEvidence:
         if self.entitlement is not None and not self.live_grant_checked:
             return evidenced_vertex_bounds(wire, self.entitlement, now=now)
         if self.entitlement is None and self.live_grant_checked:
-            return reviewed_vertex_bounds(wire)
+            bounds = reviewed_vertex_bounds(wire)
+            if bounds.tariff is None:
+                raise ValueError("Missing reviewed Vertex tariff.")
+            return replace(
+                bounds,
+                tariff=ordinary_vertex_settlement_tariff(wire.binding, bounds.tariff),
+            )
         raise ValueError("Invalid Vertex admission evidence kind.")
 
 

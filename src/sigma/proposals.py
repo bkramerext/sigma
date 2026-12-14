@@ -12,9 +12,9 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -38,6 +38,12 @@ from sigma.strategy_inference_ingress import (
     _proposal_text,
     infer_proposal_text,
 )
+
+if TYPE_CHECKING:
+    from sigma.openai_connection import AuthContext
+    from sigma.provider_lifecycle import FencedRole
+    from sigma.provider_managed_legacy import NativeLegacySelection
+    from sigma.provider_router import SelectedProvider
 
 TIMEOUT_SECONDS = 60
 MAX_CONTEXT = 48000
@@ -352,18 +358,29 @@ def _mark_admitted_dispatched(
     *,
     preview_kind: str | None = None,
 ) -> None:
+    if binding.operation_id != request_id:
+        raise ProjectError("Admitted inference attempt identity changed.")
+    _mark_admitted_dispatch_identity(
+        path, request_id, owner, binding.project, binding.attempt_id, preview_kind
+    )
+
+
+def _mark_admitted_dispatch_identity(
+    path: str,
+    request_id: str,
+    owner: str,
+    project_id: str,
+    attempt_id: str,
+    preview_kind: str | None,
+) -> None:
     with project_write_lock(path, advance_revision=False):
         current = _require_admitted_request_locked(path, request_id, owner, "reserved")
         if current.get("preview_kind") != preview_kind:
             raise ProjectError("Admitted proposal purpose changed.")
-        if (
-            binding.operation_id != request_id
-            or binding.project != current.get("project_id")
-            or not binding.attempt_id
-        ):
+        if project_id != current.get("project_id") or not attempt_id:
             raise ProjectError("Admitted inference attempt identity changed.")
         _, ledger = _inference_ledger_locked(path)
-        current.update(status="dispatched", attempt_id=binding.attempt_id)
+        current.update(status="dispatched", attempt_id=attempt_id)
         ledger["requests"][_inference_key(request_id)] = current
         _write_inference_ledger_locked(path, ledger)
 
@@ -762,11 +779,26 @@ async def configuration(
 
     # Future provider calls must use this user's preferences, not the shared project.
     # Frozen historical calls retain their explicit recorded model and effort.
-    user_settings = global_research_settings.load_config()
-    model = frozen_model if frozen_model is not None else user_settings["ai_model"]
-    effort = frozen_effort if frozen_effort is not None else user_settings["reasoning_effort"]
-    if context is None:
-        context = await auth_context()
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native = current_native_selection()
+    if native is not None:
+        model, effort = native.selected.model, native.selected.effort
+        if (
+            (snapshot is not None and snapshot.project.id != native.project_id)
+            or (frozen_model is not None and frozen_model != model)
+            or (frozen_effort is not None and frozen_effort != effort)
+        ):
+            raise ProjectError("Managed native project or Model/Thinking selection changed.")
+        context = (
+            await native.resolve() if context is None else await native.verify_context(context)
+        )
+    else:
+        user_settings = global_research_settings.load_config()
+        model = frozen_model if frozen_model is not None else user_settings["ai_model"]
+        effort = frozen_effort if frozen_effort is not None else user_settings["reasoning_effort"]
+        if context is None:
+            context = await auth_context()
     discovery = await models(context=context)
     available = False
     message = discovery["connection"]["guidance"]
@@ -1171,7 +1203,7 @@ def _capture_inference_response(
 
 
 AdmittedProposalLifecycle = Callable[
-    [str, str, str, str], AbstractAsyncContextManager[AdmittedProposalRoute]
+    [str, str, str, str], AbstractAsyncContextManager[AdmittedProposalRoute | None]
 ]
 
 
@@ -1205,6 +1237,11 @@ async def run_admitted_strategy_inference(
 
     async def execute():
         async with lifecycle(path, project_id, request_id, owner) as route:
+            if route is None:
+                from sigma.provider_managed_legacy import current_native_selection
+
+                if current_native_selection() is None:
+                    raise ProjectError("Managed native proposal authority is unavailable.")
             return await generate_proposal(
                 path,
                 expected_project_id=project_id,
@@ -1346,6 +1383,11 @@ async def run_admitted_preview(
 
     async def execute():
         async with lifecycle(path, project_id, request_id, owner) as route:
+            if route is None:
+                from sigma.provider_managed_legacy import current_native_selection
+
+                if current_native_selection() is None:
+                    raise ProjectError("Managed native proposal authority is unavailable.")
             result = await generate_proposal(
                 path,
                 seed,
@@ -1472,6 +1514,197 @@ def _proposal_payload(
     }
 
 
+def _require_native_proposal_identity(
+    native: "NativeLegacySelection",
+    view: ProjectView,
+    admitted_route: AdmittedProposalRoute | None,
+    expected_project_id: str | None,
+    expected_binding: str | None,
+    expected_mode: str | None,
+    request_id: str | None,
+    inference_owner: str | None,
+    *,
+    infer_strategy: bool,
+    suggestion_only: bool,
+) -> None:
+    if (
+        admitted_route is not None
+        or native.execution is None
+        or native.execution.kind != ("proposal" if infer_strategy else "preview")
+        or not request_id
+        or native.execution.run_id != request_id
+        or not inference_owner
+        or native.project_id != view.project.id
+        or native.path != view.path
+        or expected_project_id != view.project.id
+        or expected_binding is not None
+        or expected_mode is not None
+        or (infer_strategy and suggestion_only)
+    ):
+        raise ProjectError("Managed native proposal requires its own execution identity.")
+
+
+def _prepare_native_proposal_claim(
+    native: "NativeLegacySelection",
+    path: str,
+    project_id: str,
+    request_id: str,
+    inference_owner: str,
+    preview_kind: str | None,
+) -> "NativeLegacySelection":
+    """Mark dispatch and bind its existing journal intent to the original claim."""
+    claim = native.claim_port
+    if claim is None:
+        raise ProjectError("Managed native proposal allowance is unavailable.")
+    attempt_id = secrets.token_hex(16)
+    _mark_admitted_dispatch_identity(
+        path, request_id, inference_owner, project_id, attempt_id, preview_kind
+    )
+
+    def claim_intent(
+        live: "FencedRole",
+        selected: "SelectedProvider",
+        candidate_project: str,
+        candidate_path: str,
+        wire: dict[str, Any],
+        estimate: int,
+    ) -> cloud_research.ProviderAttempt | None:
+        # The original claim runs under the native project read, role,
+        # selection and credential fences. Recheck the exact durable
+        # logical marker before any reservation.
+        current = _require_admitted_request_locked(path, request_id, inference_owner, "dispatched")
+        if (
+            candidate_project != project_id
+            or candidate_path != path
+            or current.get("project_id") != project_id
+            or current.get("request_id") != request_id
+            or current.get("attempt_id") != attempt_id
+            or current.get("preview_kind") != preview_kind
+        ):
+            raise ProjectError("Managed native proposal intent changed.")
+        return claim(live, selected, candidate_project, candidate_path, wire, estimate)
+
+    return replace(native, claim_port=claim_intent)
+
+
+async def _read_proposal_response(
+    credential: "AuthContext", headers: dict[str, str], payload: dict[str, Any]
+) -> dict[str, Any]:
+    async with (
+        asyncio.timeout(TIMEOUT_SECONDS),
+        httpx.AsyncClient(
+            timeout=TIMEOUT_SECONDS, follow_redirects=False, trust_env=False
+        ) as client,
+        client.stream(
+            "POST",
+            provider_endpoint("responses"),
+            headers=headers,
+            json=payload,
+        ) as response,
+    ):
+        if credential["mode"] == "chatgpt" and response.status_code == 200:
+            raw = await completed(
+                response,
+                hashlib.sha256((credential["mode"] + credential["token"]).encode()).hexdigest(),
+            )
+        else:
+            data = bytearray()
+            async for chunk in response.aiter_bytes():
+                data.extend(chunk)
+                if len(data) > MAX_RESPONSE:
+                    raise ProjectError(
+                        "Provider response exceeded the limit; no strategy was saved."
+                    )
+            if response.status_code != 200:
+                try:
+                    detail = json.loads(data)
+                except ValueError:
+                    detail = {}
+                failure(
+                    response.status_code,
+                    detail,
+                    credential["mode"],
+                    hashlib.sha256((credential["mode"] + credential["token"]).encode()).hexdigest(),
+                )
+            raw = json.loads(data)
+    return raw
+
+
+def _proposal_preview_result(
+    path: str,
+    project_id: str,
+    output_text: str,
+    returned_model: Any,
+    provider: str,
+    config: dict[str, Any],
+    suggestion_only: bool,
+) -> dict[str, Any]:
+    if suggestion_only:
+        suggestion = StrategySuggestion.model_validate_json(output_text)
+        markdown = suggestion.markdown
+        if markdown is not None and not markdown.strip():
+            raise ValueError("Empty suggestion")
+        if markdown:
+            normalized = " ".join(_normalized_words(markdown))
+            if any(
+                " ".join(_normalized_words(row.title)) in normalized
+                or _strategy_similarity(markdown, row.approach) > 0.75
+                for row in inspect_project(path).project.strategies
+                if row.title.strip()
+            ):
+                markdown = None
+        if not isinstance(returned_model, str) or not re.fullmatch(
+            r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}", returned_model
+        ):
+            raise ValueError("Invalid provider model metadata")
+        return {
+            "markdown": markdown,
+            "provenance": asdict(Provenance(provider, returned_model, config["reasoning_effort"])),
+        }
+    proposal = Proposal.model_validate_json(output_text)
+    if (
+        any(not text.strip() for text in proposal.model_dump().values())
+        or "\n" in proposal.title
+        or "\r" in proposal.title
+        or len(proposal.title.split()) > 12
+        or "\n" in proposal.summary
+        or "\r" in proposal.summary
+    ):
+        raise ValueError("Empty or multiline preview")
+    normalize = lambda text: " ".join(re.findall(r"\w+", text.casefold()))
+
+    def similarity(left: str, right: str) -> float:
+        # Bounded linear work, including repetitive/malformed provider text.
+        a, b = normalize(left).split(), normalize(right).split()
+        grams = lambda words: {tuple(words[i : i + 3]) for i in range(max(1, len(words) - 2))}
+        ga, gb = grams(a), grams(b)
+        return len(ga & gb) / max(1, len(ga | gb))
+
+    for strategy in inspect_project(path).project.strategies:
+        if (
+            normalize(proposal.title) == normalize(strategy.title)
+            or similarity(proposal.approach, strategy.approach) > 0.75
+        ):
+            raise ProjectError(
+                "The proposal repeats an existing direction. Try a different starting point or explicitly regenerate."
+            )
+    if not isinstance(returned_model, str) or not re.fullmatch(
+        r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}", returned_model
+    ):
+        raise ValueError("Invalid provider model metadata")
+    return {
+        "draft": proposal.model_dump(),
+        "provenance": asdict(Provenance(provider, returned_model, config["reasoning_effort"])),
+        "receipt": _receipt(
+            project_id,
+            returned_model,
+            config["reasoning_effort"],
+            _project_input_digest(path),
+            provider=provider,
+        ),
+    }
+
+
 async def generate_proposal(
     path: str,
     seed: str = "",
@@ -1486,11 +1719,28 @@ async def generate_proposal(
     *,
     admitted_route: AdmittedProposalRoute | None = None,
 ) -> dict[str, Any]:
+    from sigma.provider_managed_legacy import current_native_selection
+
     view = inspect_project(path)
+    native = current_native_selection()
     if expected_project_id is not None and view.project.id != expected_project_id:
         raise ProjectError(
             "Project identity changed. Reopen it before generating; nothing was sent."
         )
+    if native is not None:
+        _require_native_proposal_identity(
+            native,
+            view,
+            admitted_route,
+            expected_project_id,
+            expected_binding,
+            expected_mode,
+            request_id,
+            inference_owner,
+            infer_strategy=infer_strategy,
+            suggestion_only=suggestion_only,
+        )
+        path = view.path
     if admitted_route is not None:
         binding = admitted_route.binding
         if (
@@ -1584,7 +1834,7 @@ async def generate_proposal(
                     payload["max_output_tokens"] = 8000
                     payload.pop("stream", None)
                     payload["input"] = context
-            if infer_strategy:
+            if native is None and infer_strategy:
                 if request_id is None or inference_owner is None:
                     raise ProjectError(
                         "Inference request reservation is missing; no provider request was sent."
@@ -1594,11 +1844,15 @@ async def generate_proposal(
                 mark_inference_dispatched(path, request_id, inference_owner)
             from sigma import model_dispatch
 
-            personal_raw = await model_dispatch.private_response_if_selected(
-                credential,
-                payload,
-                timeout_seconds=TIMEOUT_SECONDS,
-                request_id=request_id.replace("-", "") if request_id else None,
+            personal_raw = (
+                None
+                if native is not None
+                else await model_dispatch.private_response_if_selected(
+                    credential,
+                    payload,
+                    timeout_seconds=TIMEOUT_SECONDS,
+                    request_id=request_id.replace("-", "") if request_id else None,
+                )
             )
             if personal_raw is not None:
                 raw = personal_raw
@@ -1606,7 +1860,21 @@ async def generate_proposal(
                 headers = {"Authorization": "Bearer " + credential["token"]}
                 if credential["mode"] == "chatgpt":
                     headers["Accept"] = "text/event-stream"
-                if cloud_workspaces.enabled():
+                if native is not None:
+                    assert request_id is not None and inference_owner is not None
+                    scoped = _prepare_native_proposal_claim(
+                        native,
+                        path,
+                        project_id,
+                        request_id,
+                        inference_owner,
+                        None if infer_strategy else ("suggestion" if suggestion_only else "draft"),
+                    )
+                    admitted_dispatched = True
+                    cloud_attempt = await scoped.claim_project_attempt(
+                        credential, project_id, path, payload, 8000
+                    )
+                elif cloud_workspaces.enabled():
                     if not cloud_credential(credential):
                         raise ProjectError("Sponsored cloud inference is not configured.")
                     cloud_attempt = cloud_research.start_provider_attempt(
@@ -1617,49 +1885,11 @@ async def generate_proposal(
                     # A transport timeout can happen after the provider accepted bytes
                     # but before an HTTP response context is entered.
                     cloud_attempt.dispatched = True
-                async with (
-                    asyncio.timeout(TIMEOUT_SECONDS),
-                    httpx.AsyncClient(
-                        timeout=TIMEOUT_SECONDS, follow_redirects=False, trust_env=False
-                    ) as client,
-                    client.stream(
-                        "POST",
-                        provider_endpoint("responses"),
-                        headers=headers,
-                        json=payload,
-                    ) as response,
-                ):
-                    if credential["mode"] == "chatgpt" and response.status_code == 200:
-                        raw = await completed(
-                            response,
-                            hashlib.sha256(
-                                (credential["mode"] + credential["token"]).encode()
-                            ).hexdigest(),
-                        )
-                    else:
-                        data = bytearray()
-                        async for chunk in response.aiter_bytes():
-                            data.extend(chunk)
-                            if len(data) > MAX_RESPONSE:
-                                raise ProjectError(
-                                    "Provider response exceeded the limit; no strategy was saved."
-                                )
-                        if response.status_code != 200:
-                            try:
-                                detail = json.loads(data)
-                            except ValueError:
-                                detail = {}
-                            failure(
-                                response.status_code,
-                                detail,
-                                credential["mode"],
-                                hashlib.sha256(
-                                    (credential["mode"] + credential["token"]).encode()
-                                ).hexdigest(),
-                            )
-                        raw = json.loads(data)
+                raw = await _read_proposal_response(credential, headers, payload)
             cloud_research.settle_provider_attempt(cloud_attempt, raw)
             returned_model = raw.get("model", config["model"])
+            if native is not None and raw.get("model") != native.selected.model:
+                raise ProjectError("Provider returned a different model; no strategy was saved.")
             provider = "openai"
         current_view = inspect_project(path)
         if current_view.project.id != project_id:
@@ -1690,74 +1920,11 @@ async def generate_proposal(
                 config["model"],
                 config["reasoning_effort"],
                 provider=provider,
-                admitted=admitted_route is not None,
+                admitted=admitted_route is not None or native is not None,
             )
-        if suggestion_only:
-            suggestion = StrategySuggestion.model_validate_json(output_text)
-            markdown = suggestion.markdown
-            if markdown is not None and not markdown.strip():
-                raise ValueError("Empty suggestion")
-            if markdown:
-                normalized = " ".join(_normalized_words(markdown))
-                if any(
-                    " ".join(_normalized_words(row.title)) in normalized
-                    or _strategy_similarity(markdown, row.approach) > 0.75
-                    for row in inspect_project(path).project.strategies
-                    if row.title.strip()
-                ):
-                    markdown = None
-            if not isinstance(returned_model, str) or not re.fullmatch(
-                r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}", returned_model
-            ):
-                raise ValueError("Invalid provider model metadata")
-            return {
-                "markdown": markdown,
-                "provenance": asdict(
-                    Provenance(provider, returned_model, config["reasoning_effort"])
-                ),
-            }
-        proposal = Proposal.model_validate_json(output_text)
-        if (
-            any(not text.strip() for text in proposal.model_dump().values())
-            or "\n" in proposal.title
-            or "\r" in proposal.title
-            or len(proposal.title.split()) > 12
-            or "\n" in proposal.summary
-            or "\r" in proposal.summary
-        ):
-            raise ValueError("Empty or multiline preview")
-        normalize = lambda text: " ".join(re.findall(r"\w+", text.casefold()))
-
-        def similarity(left: str, right: str) -> float:
-            # Bounded linear work, including repetitive/malformed provider text.
-            a, b = normalize(left).split(), normalize(right).split()
-            grams = lambda words: {tuple(words[i : i + 3]) for i in range(max(1, len(words) - 2))}
-            ga, gb = grams(a), grams(b)
-            return len(ga & gb) / max(1, len(ga | gb))
-
-        for strategy in inspect_project(path).project.strategies:
-            if (
-                normalize(proposal.title) == normalize(strategy.title)
-                or similarity(proposal.approach, strategy.approach) > 0.75
-            ):
-                raise ProjectError(
-                    "The proposal repeats an existing direction. Try a different starting point or explicitly regenerate."
-                )
-        if not isinstance(returned_model, str) or not re.fullmatch(
-            r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}", returned_model
-        ):
-            raise ValueError("Invalid provider model metadata")
-        return {
-            "draft": proposal.model_dump(),
-            "provenance": asdict(Provenance(provider, returned_model, config["reasoning_effort"])),
-            "receipt": _receipt(
-                project_id,
-                returned_model,
-                config["reasoning_effort"],
-                _project_input_digest(path),
-                provider=provider,
-            ),
-        }
+        return _proposal_preview_result(
+            path, project_id, output_text, returned_model, provider, config, suggestion_only
+        )
     except ProjectError:
         raise
     except (TimeoutError, httpx.TimeoutException) as exc:

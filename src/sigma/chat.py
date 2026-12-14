@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, overload
 
 import httpx
@@ -27,7 +27,7 @@ from sigma.inference_adapter import (
 )
 from sigma.inference_vertex import VertexCapability, dispatch_vertex
 from sigma.model_catalog import CATALOG, DEFAULT_MODEL, validate_pair
-from sigma.openai_connection import auth_context, cloud_credential, models
+from sigma.openai_connection import AuthContext, auth_context, cloud_credential, models
 from sigma.plan_stream import completed, failure
 from sigma.projects import ProjectError
 
@@ -276,6 +276,19 @@ def response_body(payload: dict[str, Any]) -> bytes:
 
 
 @dataclass(frozen=True)
+class NativeChatLaunch:
+    """Server-only native subscription authority; not a hard-bound wire grant."""
+
+    credential: AuthContext = field(repr=False)
+    model: str
+    effort: str
+    sponsored: bool
+    claim: Callable[[dict[str, Any], int], Awaitable[cloud_research.ProviderAttempt]] = field(
+        repr=False
+    )
+
+
+@dataclass(frozen=True)
 class AdmittedChatRoute:
     """Server-selected one-attempt authority, never a chat request DTO."""
 
@@ -482,6 +495,7 @@ async def respond(
     session_supervision: bool = False,
     process_guidance_codes: bool = False,
     external_session_billing: bool = False,
+    native_session_id: str | None = None,
     expected_mode: str | None = None,
     expected_identity_hash: str | None = None,
     instructions_override: str | None = None,
@@ -489,6 +503,7 @@ async def respond(
     before_reserved_dispatch: Callable[[Mapping[str, Any]], Awaitable[None]] | None = None,
     return_raw_response: Literal[True],
     admitted_route: None = None,
+    native_launch: None = None,
 ) -> dict[str, Any]: ...
 
 
@@ -506,6 +521,7 @@ async def respond(
     session_supervision: bool = False,
     process_guidance_codes: bool = False,
     external_session_billing: bool = False,
+    native_session_id: str | None = None,
     expected_mode: str | None = None,
     expected_identity_hash: str | None = None,
     instructions_override: str | None = None,
@@ -513,6 +529,7 @@ async def respond(
     before_reserved_dispatch: Callable[[Mapping[str, Any]], Awaitable[None]] | None = None,
     return_raw_response: Literal[False] = False,
     admitted_route: AdmittedChatRoute | None = None,
+    native_launch: NativeChatLaunch | None = None,
 ) -> str: ...
 
 
@@ -529,6 +546,7 @@ async def respond(
     session_supervision: bool = False,
     process_guidance_codes: bool = False,
     external_session_billing: bool = False,
+    native_session_id: str | None = None,
     expected_mode: str | None = None,
     expected_identity_hash: str | None = None,
     instructions_override: str | None = None,
@@ -536,6 +554,7 @@ async def respond(
     before_reserved_dispatch: Callable[[Mapping[str, Any]], Awaitable[None]] | None = None,
     return_raw_response: bool = False,
     admitted_route: AdmittedChatRoute | None = None,
+    native_launch: NativeChatLaunch | None = None,
 ) -> str | dict[str, Any]:
     """Generate one bounded agent turn and account hosted sponsored usage."""
     if len(messages) > MAX_MESSAGES or not messages:
@@ -579,7 +598,8 @@ async def respond(
 
     if admitted_route is not None:
         if (
-            session_supervision
+            native_launch is not None
+            or session_supervision
             or external_session_billing
             or reserved_wire is not None
             or expected_mode is not None
@@ -604,7 +624,36 @@ async def respond(
         )
         return await _respond_admitted(admitted_route, conversation_id, payload)
 
-    credential = await auth_context()
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native_session = current_native_selection()
+    if native_session is not None:
+        if (
+            not native_session_id
+            or not external_session_billing
+            or native_launch is not None
+            or admitted_route is not None
+            or reserved_wire is not None
+            or model != native_session.selected.model
+            or reasoning_effort != native_session.selected.effort
+        ):
+            raise ProjectError("Managed native Session supervisor authority changed.")
+    elif native_session_id is not None:
+        raise ProjectError("Managed native Session supervisor authority is unavailable.")
+    if native_launch is not None and (
+        session_supervision
+        or external_session_billing
+        or reserved_wire is not None
+        or expected_mode is not None
+        or expected_identity_hash is not None
+        or return_raw_response
+        or model != native_launch.model
+        or reasoning_effort != native_launch.effort
+        or native_launch.credential["mode"] != "chatgpt"
+        or model_dispatch.uses_personal_worker(native_launch.credential)
+    ):
+        raise ProjectError("Managed native chat selection changed.")
+    credential = native_launch.credential if native_launch is not None else await auth_context()
     if session_supervision and (
         credential["mode"] != expected_mode
         or hashlib.sha256(credential["identity"].encode()).hexdigest() != expected_identity_hash
@@ -633,7 +682,13 @@ async def respond(
             for item in discovery["models"]
         ):
             raise ProjectError("The selected model is unavailable to this AI account.")
-    if cloud_workspaces.enabled() and not is_personal and not cloud_credential(credential):
+    if (
+        native_launch is None
+        and native_session is None
+        and cloud_workspaces.enabled()
+        and not is_personal
+        and not cloud_credential(credential)
+    ):
         raise ProjectError("Sponsored chat is not configured for this account.")
 
     payload = build_response_payload(
@@ -651,6 +706,8 @@ async def respond(
         output_cap=reserved_wire.output_cap if reserved_wire is not None else MAX_OUTPUT_TOKENS,
     )
     exact_body: bytes | None = None
+    if native_launch is not None or native_session is not None:
+        exact_body = response_body(payload)
     if reserved_wire is not None:
         exact_body = response_body(payload)
         if ReservedSupervisorWire.from_payload(payload) != reserved_wire:
@@ -665,7 +722,12 @@ async def respond(
     text = ""
     response_data: Mapping[str, Any] | None = None
     try:
-        if cloud_research.billing_enabled() and not is_personal and not external_session_billing:
+        if (
+            native_launch is None
+            and cloud_research.billing_enabled()
+            and not is_personal
+            and not external_session_billing
+        ):
             workspace = cloud_research._ledger_workspace()
             if workspace is None:
                 raise ProjectError("The sponsored chat workspace is unavailable.")
@@ -698,6 +760,28 @@ async def respond(
             from sigma.login_activity import require_execution_access
 
             require_execution_access()
+            if native_session is not None:
+                assert native_session_id is not None
+                await native_session.require_session_reservation(
+                    credential, native_session_id, conversation_id
+                )
+            if native_launch is not None:
+                # Claim immediately before direct transport. A native estimate
+                # is not a hard wire bound. Never invoke the ambient worker path.
+                attempt = await native_launch.claim(payload, MAX_OUTPUT_TOKENS)
+                if (
+                    attempt is None
+                    or attempt.native_claim is None
+                    or attempt.model != model
+                    or attempt.native_funding
+                    != ("sponsored" if native_launch.sponsored else "personal")
+                    or attempt.dispatched
+                    or attempt.settled
+                ):
+                    # An unverified handle must not be used for settlement.
+                    attempt = None
+                    raise ProjectError("Managed native claim identity unavailable.")
+                attempt.dispatched = True
             async with (
                 asyncio.timeout(TIMEOUT_SECONDS),
                 httpx.AsyncClient(

@@ -409,6 +409,7 @@ async def service_optional_curation(
                 ):
                     transport_failure = "slot_superseded_before_transport"
                     return
+            await port.check_dispatch(current, path, fresh, payload, call_id)
             transport_invoked = True
             raw, rejected = await dispatch(
                 fresh,

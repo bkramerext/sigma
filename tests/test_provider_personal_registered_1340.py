@@ -35,6 +35,16 @@ from sigma.provider_personal_evidence import (
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_resolver import AttemptRequest
 from sigma.provider_router import VerifiedSession, _authorized
+from sigma.provider_workspace_operations import (
+    WorkspaceJob,
+    WorkspaceOperation,
+    complete_workspace,
+    finish_workspace,
+    replay_workspace,
+    semantic_digest,
+    start_workspace,
+    workspace_scope_key,
+)
 
 
 class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
@@ -282,17 +292,140 @@ class RegisteredPersonalAcceptance(unittest.IsolatedAsyncioTestCase):
                 await authority.before_dispatch(stale_wire, lease, "unsafe-store")
         finally:
             lock.chmod(0o600)
+        # Project-only evidence cannot admit standalone chat. An independently
+        # signed observation for the tagged workspace is required, and neither
+        # a successful project call nor the saved preference is sufficient.
+        with self.assertRaisesRegex(projects.ProjectError, "Personal scope output-bound"):
+            await resolver.workspace_selection()
+        workspace_observation = replace(
+            observation,
+            project=workspace_scope_key(workspace.workspace_id),
+            evidence_id="offline-workspace-fixture",
+        )
+        workspace_signature = hmac.new(
+            key, workspace_observation.canonical(), hashlib.sha256
+        ).hexdigest()
+        workspace_source = VerifiedPersonalBoundSource(
+            verifier_key=key,
+            observations=(
+                SignedPersonalObservation(observation, signature),
+                SignedPersonalObservation(workspace_observation, workspace_signature),
+            ),
+            clock=lambda: now[0],
+        )
+        registration = ProviderRegistration(registry_path, personal_source=workspace_source)
+        workspace_selected = await registration.workspace_selection(self.browser)
+        self.assertEqual(workspace_selected.kind, "chatgpt")
+        operation = WorkspaceOperation(
+            workspace.workspace_id,
+            "chat_turn",
+            str(uuid4()),
+            str(uuid4()),
+            semantic_digest({"text": "Fixture", "model": workspace_selected.model}),
+            semantic_digest({"text": "Fixture"}),
+        )
+        workspace_budget = replace(budget, call_limit=1)
+        with self.assertRaisesRegex(projects.ProjectError, "Subscription dollar liability"):
+            start_workspace(
+                self.browser,
+                operation,
+                workspace_selected,
+                replace(workspace_budget, cost_scope="all_provider"),
+            )
+        job = start_workspace(self.browser, operation, workspace_selected, workspace_budget)
+        assert isinstance(job, WorkspaceJob)
+        with self.assertRaisesRegex(projects.ProjectError, "may already have reached"):
+            replay_workspace(self.browser, operation)
+        workspace_route = await registration.workspace_route(self.browser, job, workspace_budget)
+        workspace_wire = prepare_openai(workspace_route.binding, payload, workspace_budget.limits)
+        observations = []
+
+        async def workspace_handler(native: httpx.Request):
+            self.assertEqual(native.headers["Authorization"], "Bearer fixture-personal-token")
+            self.assertEqual(native.content, workspace_wire.admission.body)
+            response = {
+                "id": "resp_workspace_fixture",
+                "status": "completed",
+                "model": workspace_selected.model,
+                "output": [
+                    {"type": "message", "content": [{"type": "output_text", "text": "accepted"}]}
+                ],
+                "usage": {"input_tokens": 100, "output_tokens": 10},
+            }
+            events = [
+                {
+                    "type": "response.created",
+                    "sequence_number": 0,
+                    "response": {"id": "resp_workspace_fixture"},
+                },
+                {"type": "response.completed", "sequence_number": 1, "response": response},
+            ]
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                content="".join("data: " + json.dumps(event) + "\n\n" for event in events).encode(),
+            )
+
+        try:
+            await dispatch_openai(
+                workspace_wire,
+                limits=workspace_budget.limits,
+                authority=workspace_route.authority,
+                transport=httpx.MockTransport(workspace_handler),
+                on_observation=observations.append,
+            )
+            self.assertEqual(len(observations), 1)
+            published = complete_workspace(
+                self.browser, job, lambda: {"text": "accepted"}, observations[0]
+            )
+            self.assertEqual(published, {"text": "accepted"})
+        finally:
+            finish_workspace(job)
+        self.assertEqual(replay_workspace(self.browser, operation), published)
+        self.assertEqual(
+            replay_workspace(
+                self.browser,
+                replace(
+                    operation, input_sha256=semantic_digest({"text": "Fixture", "model": "new"})
+                ),
+            ),
+            published,
+        )
+        with self.assertRaisesRegex(projects.ProjectError, "different request"):
+            replay_workspace(self.browser, replace(operation, semantic_v2_sha256="0" * 64))
+        with self.assertRaisesRegex(projects.ProjectError, "identity unavailable"):
+            replay_workspace(replace(self.browser, owner="another-owner"), operation)
+        self.assertEqual(
+            start_workspace(
+                self.browser,
+                operation,
+                replace(workspace_selected, selection_revision="rotated-fixture-revision"),
+                workspace_budget,
+            ),
+            published,
+        )
+        with cloud_research._transaction() as db:
+            row = db.execute(
+                "SELECT state,funding,tariff,charged_units,held_units,observed_input,observed_output "
+                "FROM provider_attempts_v1 WHERE attempt_id=?",
+                (job.attempt_id,),
+            ).fetchone()
+            self.assertEqual(tuple(row), ("settled", "personal", None, None, None, 100, 10))
+
         async with ai_store.transaction_at(directory) as state:
             state["accounts"]["fixture-account"].pop("access_token")
+        self.assertEqual(replay_workspace(self.browser, operation), published)
         with self.assertRaises(projects.ProjectError):
             await authority.before_dispatch(stale_wire, lease, "revoked")
         jobs.finish(self.view.path, record)
         with cloud_research._transaction() as db:
             rows = db.execute(
                 "SELECT state,funding,charged_units,observed_input,observed_output "
-                "FROM provider_attempts_v1"
+                "FROM provider_attempts_v1 ORDER BY attempt_id"
             ).fetchall()
-            self.assertEqual([tuple(row) for row in rows], [("settled", "personal", None, 100, 10)])
+            self.assertEqual(
+                [tuple(row) for row in rows], [("settled", "personal", None, 100, 10)] * 2
+            )
 
 
 if __name__ == "__main__":

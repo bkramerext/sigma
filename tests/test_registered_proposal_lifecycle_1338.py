@@ -5,10 +5,10 @@ import hashlib
 import json
 import os
 import unittest
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -29,8 +29,15 @@ from sigma import (
 )
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex_raw
+from sigma.provider_managed_legacy import (
+    NativeLegacySelection,
+    current_native_selection,
+    use_native_selection,
+)
+from sigma.provider_project_fence import ExecutionIdentity
 from sigma.provider_registration import ExecutionBudget
 from sigma.provider_resolver import RouteResolver
+from sigma.provider_router import SelectedProvider
 
 
 class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
@@ -118,6 +125,126 @@ class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
             else:
                 self.assertIsNone(row["charged_units"])
                 self.assertTrue(any(item["state"] == "unknown" for item in receipts))
+
+    async def test_native_preview_preserves_logical_marker_and_replay(self):
+        path, project_id = self.view.path, self.view.project.id
+        operation = str(uuid4())
+        selected = Mock(spec=SelectedProvider)
+        selected.model = "gpt-6.1-sol"
+        selected.effort = "high"
+        selected.kind = "chatgpt"
+        selected.connection_id = "fixture-native-personal"
+        credential = {
+            "mode": "chatgpt",
+            "status": "connected",
+            "identity": "fixture-native-identity",
+            "token": "fixture-native-token",
+        }
+        claims, sends = [], []
+        response = self.receipt().json()
+        response["output"][0]["content"][0]["text"] = json.dumps(
+            {"markdown": "## Independent boundary test"}
+        )
+
+        def original_claim(live, selection, candidate_project, candidate_path, wire, estimate):
+            self.assertEqual((candidate_project, candidate_path), (project_id, path))
+            self.assertIs(selection, selected)
+            self.assertEqual(wire["model"], selected.model)
+            self.assertEqual(wire["reasoning"], {"effort": selected.effort})
+            self.assertTrue(wire["stream"])
+            self.assertNotIn("max_output_tokens", wire)
+            self.assertEqual(estimate, 8000)
+            claims.append(wire)
+            # Personal has no Sponsored reservation.
+
+        @asynccontextmanager
+        async def lifecycle(candidate_path, candidate_project, request_id, owner):
+            self.assertEqual((candidate_path, candidate_project), (path, project_id))
+            self.assertEqual(request_id, operation)
+            native = NativeLegacySelection(
+                self.registration,
+                self.browser,
+                selected,
+                project_id,
+                path,
+                execution=ExecutionIdentity("preview", operation),
+                claim_port=original_claim,
+            )
+            with use_native_selection(native):
+                yield None
+
+        async def resolve():
+            self.assertIsNotNone(current_native_selection())
+            return credential
+
+        async def claim(scoped, binding, candidate_project, candidate_path, wire, estimate):
+            self.assertEqual(binding, credential)
+            self.assertEqual(scoped.execution, ExecutionIdentity("preview", operation))
+            self.assertEqual(
+                proposals.inference_status(path, project_id, operation)["status"],
+                "dispatched",
+            )
+            assert scoped.claim_port is not None
+            with projects.project_read_lock(path):
+                return scoped.claim_port(
+                    Mock(), selected, candidate_project, candidate_path, wire, estimate
+                )
+
+        async def handler(request):
+            self.assertEqual(len(claims), 1)
+            self.assertEqual(json.loads(request.content), claims[0])
+            sends.append(request)
+            return httpx.Response(200, json=response)
+
+        client = httpx.AsyncClient
+        with (
+            patch.object(proposals, "auth_context", side_effect=resolve),
+            patch.object(
+                proposals,
+                "configuration",
+                return_value={
+                    "model": selected.model,
+                    "reasoning_effort": selected.effort,
+                    "available": True,
+                },
+            ),
+            patch.object(
+                NativeLegacySelection, "claim_project_attempt", autospec=True, side_effect=claim
+            ),
+            patch.object(proposals, "completed", return_value=response),
+            patch.object(
+                proposals.httpx,
+                "AsyncClient",
+                side_effect=lambda **kwargs: client(
+                    transport=httpx.MockTransport(handler), **kwargs
+                ),
+            ),
+            patch(
+                "sigma.model_dispatch.private_response_if_selected",
+                side_effect=AssertionError("Ambient worker fallback"),
+            ),
+            patch.object(
+                cloud_research,
+                "start_provider_attempt",
+                side_effect=AssertionError("Ambient billing fallback"),
+            ),
+        ):
+            accepted = await proposals.run_admitted_preview(
+                path, project_id, operation, "", suggestion_only=True, lifecycle=lifecycle
+            )
+            replay = await proposals.run_admitted_preview(
+                path,
+                project_id,
+                operation,
+                "",
+                suggestion_only=True,
+                lifecycle=self.forbidden_lifecycle,
+            )
+        self.assertEqual(replay, accepted)
+        self.assertEqual(accepted["markdown"], "## Independent boundary test")
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(len(claims), 1)
+        self.assertIsNone(current_native_selection())
 
     async def test_registered_candidate_recovery_and_replay(self):
         await self.select()
@@ -321,6 +448,9 @@ class RegisteredProposalLifecycleTests(registered.SponsoredRouteTests):
 class RegisteredVertexPreviewHTTPTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_preview_http(self):
         fixture = gemini_fixture.make_gemini_fixture()
+        fixture.bounded_first_call = True
+        fixture.selected_model = "gemini-3.7-flash"
+        fixture.selected_effort = "low"
         environment = dict(os.environ)
         try:
             await fixture.asyncSetUp()
@@ -364,7 +494,11 @@ class RegisteredVertexPreviewHTTPTests(unittest.IsolatedAsyncioTestCase):
 
                 async def handler(request):
                     digest = hashlib.sha256(request.content).hexdigest()
-                    self.assertIn((binding.attempt_id, digest), fixture.entitlements)
+                    self.assertEqual(fixture.entitlements, [])
+                    self.assertGreater(fixture.iam_checks, fixture.native_iam_checks)
+                    fixture.native_iam_checks = fixture.iam_checks
+                    self.assertEqual(binding.model, fixture.selected_model)
+                    self.assertEqual(binding.effort, fixture.selected_effort)
                     self.assertEqual(request.url.host, "aiplatform.googleapis.com")
                     with cloud_research._transaction() as db:
                         row = db.execute(
@@ -392,7 +526,6 @@ class RegisteredVertexPreviewHTTPTests(unittest.IsolatedAsyncioTestCase):
                                 "promptTokenCount": 100,
                                 "candidatesTokenCount": 50,
                                 "thoughtsTokenCount": 0,
-                                "cachedContentTokenCount": 0,
                                 "totalTokenCount": 150,
                             },
                         },
@@ -462,7 +595,7 @@ class RegisteredVertexPreviewHTTPTests(unittest.IsolatedAsyncioTestCase):
             with cloud_research._transaction() as db:
                 rows = db.execute(
                     "SELECT a.operation_id,j.status,p.state,p.funding,"
-                    "r.input_tokens,r.output_tokens "
+                    "r.input_tokens,r.output_tokens,r.cached_input_tokens,p.charged_units "
                     "FROM admitted_auxiliary_jobs_v1 a JOIN jobs j ON j.session_id=a.job_id "
                     "JOIN provider_attempts_v1 p ON p.job_id=a.job_id "
                     "JOIN provider_receipt_evidence_v1 r ON r.attempt_id=p.attempt_id "
@@ -473,7 +606,10 @@ class RegisteredVertexPreviewHTTPTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(rows), 2)
                 for row in rows:
                     self.assertEqual(
-                        tuple(row)[1:], ("terminal", "settled", "google_project", 100, 50)
+                        tuple(row)[1:7], ("terminal", "settled", "google_project", 100, 50, None)
+                    )
+                    self.assertEqual(
+                        row[7], cloud_research._money_units(Decimal("0.000525"), upward=True)
                     )
         finally:
             try:

@@ -1440,6 +1440,13 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(proof.usage, usage)
         self.assertEqual(proof.funding, "sponsored")
         self.assertGreater(proof.charged_units or 0, 0)
+        with cloud_research._transaction() as db:
+            held = db.execute(
+                "SELECT held_units FROM provider_attempts_v1 WHERE attempt_id=?",
+                (binding.attempt_id,),
+            ).fetchone()[0]
+        self.assertEqual(proof.reserved_liability_units, held)
+        self.assertGreater(held, proof.charged_units or 0)
         for changes in (
             {"claim_id": "other-claim"},
             {"attempt_id": uuid4().hex},
@@ -1461,6 +1468,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         for table, field, value, original in (
             ("provider_receipt_evidence_v1", "cached_input_tokens", 1, 0),
             ("provider_attempts_v1", "conflict", 1, 0),
+            ("provider_attempts_v1", "held_units", held + 1, held),
             ("calls", "token_reservation", 51, 50),
         ):
             key = "call_id" if table == "calls" else "attempt_id"
@@ -1565,7 +1573,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                     policy,
                     quota=locked_job_quota(live, self.owner, funding),
                 )
-            usage = UsageObservation(40, 10, None if incomplete else 0, 0)
+            usage = UsageObservation(40, None if incomplete else 10, 0, 0)
             finish_intent(binding, AttemptReceipt("terminal", usage, 200), binding.attempt_id)
             args = {
                 "path": path,
@@ -1601,6 +1609,16 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((first.funding, second.funding), ("google_project", "personal"))
         self.assertGreater(first.charged_units or 0, 0)
         self.assertIsNone(second.charged_units)
+        self.assertIsNone(second.reserved_liability_units)
+        # Google-project liability is stored in original provider units, not
+        # in the Sponsored USD call projection (which must remain zero).
+        with cloud_research._transaction() as db:
+            held = db.execute(
+                "SELECT held_units FROM provider_attempts_v1 WHERE attempt_id=?",
+                (google["attempt_id"],),
+            ).fetchone()[0]
+        self.assertEqual(first.reserved_liability_units, held)
+        self.assertGreater(held, first.charged_units or 0)
         self.assertEqual(first.usage, second.usage)
         self.assertIsNone(read_research_settlement(**unknown))
         self.assertIsNone(read_research_settlement(**auxiliary))
@@ -1821,6 +1839,187 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
                 response = await client.get("/api/ai/providers")
             self.assertEqual(response.status_code, 200)
 
+    async def test_native_sponsored_claim_preserves_designation_and_exact_selection(self):
+        from contextlib import asynccontextmanager
+
+        from sigma import ai_store, chatgpt_auth, provider_openai_authority
+        from sigma.provider_router import ProviderSnapshot, SelectedTransportMode
+        from sigma.provider_routing import ConnectionOption, ModelEvidence, ReviewedCapability
+        from sigma.provider_settings import ProviderSettings
+
+        sponsor_email = "designated@example.invalid"
+        original_token = "fixture-native-plan-token"
+        with patch.dict(
+            os.environ,
+            {
+                "SIGMA_CLOUD_INFERENCE_PROVIDER": "chatgpt",
+                "SIGMA_CLOUD_SPONSOR_EMAIL": sponsor_email,
+            },
+        ):
+            async with ai_store.sponsor_transaction() as state:
+                state["mode"] = "chatgpt"
+                account = {
+                    "email": sponsor_email,
+                    "access_token": original_token,
+                    "expires_at": time.time() + 3600,
+                    "scopes": sorted(chatgpt_auth.PLAN_SCOPES),
+                }
+                state["accounts"] = {
+                    "designated": account,
+                    "unrelated": {
+                        **account,
+                        "email": "other@example.invalid",
+                        "access_token": "unrelated-fixture-token",
+                    },
+                }
+                state["active"] = "unrelated"
+            async with provider_openai_authority.sponsored_plan_credential_fence(
+                self.browser
+            ) as native_context:
+                self.assertEqual(native_context["token"], original_token)
+                self.assertEqual(native_context["mode"], "chatgpt")
+                self.assertTrue(native_context["identity"].endswith(":designated"))
+                scope = provider_openai_authority.context_scope(
+                    self.browser, "chatgpt_sponsored", native_context
+                )
+
+            store = ProviderSettings(
+                self.store._path.parent / "native-fixture.sqlite3", explicit_only=True
+            )
+            initial = store.initialize(self.owner)
+            connection_id = scope.connection_id
+            option = ConnectionOption(
+                self.owner, connection_id, "chatgpt_sponsored", "available", True
+            )
+            capability = ReviewedCapability(
+                "gpt-6.1-sol", "Fixture", (("high", "High"),), True, True
+            )
+            evidence = ModelEvidence(scope, "gpt-6.1-sol", True, True, "available")
+            transport_mode: SelectedTransportMode | None = "chatgpt"
+
+            @asynccontextmanager
+            async def snapshot(session, selected_id):
+                yield ProviderSnapshot(
+                    session.owner,
+                    session.generation,
+                    (option,),
+                    True,
+                    False,
+                    None,
+                    scope if selected_id else None,
+                    ((capability, evidence),) if selected_id else (),
+                    transport_mode if selected_id else None,
+                )
+
+            def policy(request, wire, principal):
+                return reviewed_policy(self.browser, request, wire, principal)
+
+            # Synthetic evidence is deliberately scoped to this offline fixture;
+            # production registration has no native Sponsored verifier installed.
+            def verified(binding, output_tokens):
+                return (
+                    binding.inference_principal == scope.inference_principal
+                    and binding.authorization_generation == scope.authorization_generation
+                    and binding.effective_openai_mode() == "chatgpt"
+                    and output_tokens == 50
+                )
+
+            resolver = RouteResolver(
+                self.browser,
+                store,
+                snapshot,
+                policy,
+                bounded_vertex_admission=True,
+                sponsored_bound_verifier=verified,
+            )
+            with self.assertRaises(projects.ProjectError):
+                await resolver.route(self.request)  # unchosen, no auto payer
+            selected = store.mutate(
+                self.owner,
+                self.browser.generation,
+                str(uuid4()),
+                action="select",
+                expected_revision=initial.revision,
+                connection_id=connection_id,
+                verified_connections={connection_id: "chatgpt_sponsored"},
+            )
+            preference = store.mutate(
+                self.owner,
+                self.browser.generation,
+                str(uuid4()),
+                action="preference",
+                expected_revision="0",
+                connection_id=connection_id,
+                verified_connections={connection_id: "chatgpt_sponsored"},
+                model_id="gpt-6.1-sol",
+                thinking_id="high",
+                current_scope=scope,
+                capability=capability,
+                evidence=evidence,
+            )
+            self.assertEqual(preference["status"], "applied")
+            transport_mode = None
+            with self.assertRaisesRegex(projects.ProjectError, "transport is unavailable"):
+                await resolver.route(self.request)
+            transport_mode = "chatgpt"
+            route = await resolver.route(self.request)
+            self.assertEqual(route.binding.effective_openai_mode(), "chatgpt")
+            self.assertEqual(route.binding.funding, "sponsored")
+            body = json.dumps(
+                {
+                    "model": route.binding.model,
+                    "store": False,
+                    "stream": True,
+                    "max_output_tokens": 50,
+                    "reasoning": {"effort": "high"},
+                    "input": [{"role": "user", "content": "Fixture"}],
+                }
+            ).encode()
+            wire = WireAdmission(
+                route.binding, hashlib.sha256(body).hexdigest(), len(body), 50, body
+            )
+            with patch.object(
+                provider_openai_authority, "sponsored_auth_context", return_value=native_context
+            ):
+                lease = await route.authority.resolve(route.binding)
+                # The actual account-store writer rotates the designated credential.
+                async with ai_store.sponsor_transaction() as state:
+                    state["accounts"]["designated"]["access_token"] = "rotated-fixture"
+                with self.assertRaises(projects.ProjectError):
+                    await route.authority.before_dispatch(wire, lease, "rotated")
+                async with ai_store.sponsor_transaction() as state:
+                    state["accounts"]["designated"]["access_token"] = original_token
+                # A same-connection selection CAS also invalidates the old claim.
+                store.mutate(
+                    self.owner,
+                    self.browser.generation,
+                    str(uuid4()),
+                    action="select",
+                    expected_revision=selected["revision"],
+                    connection_id=connection_id,
+                    verified_connections={connection_id: "chatgpt_sponsored"},
+                )
+                with self.assertRaises(projects.ProjectError):
+                    await route.authority.before_dispatch(wire, lease, "stale")
+                with cloud_research._transaction() as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+                route = await resolver.route(self.request)
+                lease = await route.authority.resolve(route.binding)
+                wire = replace(wire, binding=route.binding)
+                await route.authority.before_dispatch(wire, lease, "native")
+                await route.authority.finish(
+                    route.binding,
+                    AttemptReceipt("terminal", UsageObservation(100, 10, 0, 0), 200),
+                    "native",
+                )
+            with cloud_research._transaction() as db:
+                row = db.execute(
+                    "SELECT funding,state,charged_units FROM provider_attempts_v1"
+                ).fetchone()
+                self.assertEqual(tuple(row)[:2], ("sponsored", "settled"))
+                self.assertGreater(row["charged_units"], 0)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 1)
+
     async def test_wrong_token_mode_owner_and_revoke_before_claim(self):
         route = await self.select()
         lease = await route.authority.resolve(route.binding)
@@ -1843,6 +2042,25 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
             db.execute("DELETE FROM sessions WHERE subject=?", (self.owner,))
         with self.assertRaises(projects.ProjectError):
             await route.authority.before_dispatch(self.wire(route.binding), lease, "claim")
+        with cloud_research._transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
+
+    async def test_policy_factory_cannot_omit_or_increase_cumulative_input_cap(self):
+        await self.select()
+        request = replace(self.request, cumulative_input_limit=20000)
+        route = await self.resolver.route(request)
+        lease = await route.authority.resolve(route.binding)
+        original = self.resolver.policy_factory
+        for cap in (None, 20001):
+
+            def changed_policy(request, wire, principal, cap=cap):
+                return replace(original(request, wire, principal), cumulative_input_limit=cap)
+
+            with (
+                patch.object(self.resolver, "policy_factory", changed_policy),
+                self.assertRaisesRegex(projects.ProjectError, "budget policy changed"),
+            ):
+                await route.authority.before_dispatch(self.wire(route.binding), lease, "claim")
         with cloud_research._transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls").fetchone()[0], 0)
 

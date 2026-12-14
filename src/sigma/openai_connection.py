@@ -299,6 +299,12 @@ async def _cloud_sponsored_context(subject_hash: str | None) -> AuthContext:
 
 
 async def auth_context() -> AuthContext:
+    from sigma.provider_managed_legacy import current_native_selection
+
+    native = current_native_selection()
+    if native is not None:
+        return await native.resolve()
+
     # Google OIDC identifies a cloud workspace; it does not grant use of the
     # operator's account or API key. Hosted Personal access requires the
     # separate, explicitly enabled user-scoped worker and stored mode choice.

@@ -23,8 +23,13 @@ from sigma import research_admitted_evidence
 from sigma import session_observability as obs
 from sigma.context_optimization import OptimizationConfig, mixed, pipeline, wire_context
 from sigma.context_optimization import diagnostics as optimization_diagnostics
+from sigma.research_original_accounting import settlement_projection
 
-PRICE_BASIS = "API rates checked 2026-10-23; not billing or plan allowance"
+PRICE_BASIS = (
+    "Reviewed standard API-rate equivalents: OpenAI 2026-10-23; "
+    "Vertex global 2026-12-12 upper rates. Missing cache splits use conservative "
+    "uncached estimates. Not historical settlement, billing or plan allowance."
+)
 DIMENSIONS = (
     "objective_alignment",
     "originality",
@@ -984,6 +989,7 @@ def project(
             for key, value in groups.items()
         ],
         "attempts": entries,
+        "original_settlement": settlement_projection(None),
         **(
             {
                 "context_optimization": optimization_diagnostics.summarize(

@@ -6,8 +6,9 @@ import hmac
 import json
 import os
 import unittest
-from dataclasses import replace
+from dataclasses import asdict, replace
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -25,12 +26,14 @@ from sigma import (
     cloud_workspaces,
     lean_explorer,
     login_sessions,
+    workspace_inference_ingress,
 )
 from sigma.cloud_auth import current_principal as real_current_principal
 from sigma.inference_adapter import Limits, dispatch_openai
 from sigma.inference_vertex import dispatch_vertex
 from sigma.provider_admission import ProviderLimitError
 from sigma.provider_inventory import opaque_connection_id
+from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_registration import ExecutionBudget, ProviderRegistration
 from sigma.provider_release_policy import (
     OrdinaryExecutionBudgetPolicy,
@@ -38,10 +41,100 @@ from sigma.provider_release_policy import (
     VerifiedVertexGrantSource,
     VertexGrantObservation,
 )
-from sigma.provider_workspace_operations import WorkspaceOperation, workspace_scope_key
+from sigma.provider_workspace_operations import (
+    WorkspaceOperation,
+    _same_operation,
+    workspace_scope_key,
+)
 
 
 class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
+    def test_legacy_intent_requires_the_original_full_digest(self):
+        legacy = WorkspaceOperation("workspace", "chat_turn", str(uuid4()), str(uuid4()), "a" * 64)
+        marker = asdict(legacy)
+        del marker["semantic_v2_sha256"]
+        versioned = replace(legacy, semantic_v2_sha256="b" * 64)
+        self.assertTrue(_same_operation(marker, versioned))
+        self.assertFalse(_same_operation(marker, replace(versioned, input_sha256="c" * 64)))
+
+    def test_lean_intent_keeps_packet_and_objective_when_switching_provider(self):
+        browser = BrowserAuthority("fixture-owner", "fixture-generation", "fixture-proof")
+        operation_id = str(uuid4())
+        request = {
+            "model": "gpt-6.1-sol",
+            "reasoning_effort": "high",
+            "expected_binding": "sponsored",
+            "objective": "Explain the proof",
+        }
+
+        def intent(body, packet="fixture-packet-digest"):
+            return workspace_inference_ingress.operation_intent(
+                browser,
+                kind="lean_analysis",
+                operation_id=operation_id,
+                resource_id="fixture-dossier",
+                semantic_input={"request": body, "packet_sha256": packet},
+            )
+
+        with patch.object(
+            workspace_inference_ingress,
+            "verified_workspace",
+            return_value=SimpleNamespace(workspace_id="workspace"),
+        ):
+            original = intent(request)
+            switched = intent(
+                {
+                    **request,
+                    "model": "gemini-3.7-flash",
+                    "reasoning_effort": "low",
+                    "expected_binding": None,
+                }
+            )
+            self.assertNotEqual(original.input_sha256, switched.input_sha256)
+            self.assertEqual(original.semantic_v2_sha256, switched.semantic_v2_sha256)
+            self.assertNotEqual(
+                original.semantic_v2_sha256, intent(request, "other-packet").semantic_v2_sha256
+            )
+            self.assertNotEqual(
+                original.semantic_v2_sha256,
+                intent({**request, "objective": "Different objective"}).semantic_v2_sha256,
+            )
+
+    def test_minimal_thinking_can_reach_provider_specific_validation(self):
+        common = {
+            "model": "gemini-3.5-flash",
+            "reasoning_effort": "minimal",
+            "operation_id": str(uuid4()),
+            "expected_binding": "fixture",
+        }
+        conversation = str(uuid4())
+        messages = [
+            {"speaker": "human", "text": "Question"},
+            {"speaker": "ai_1", "text": "Answer"},
+        ]
+        for cls, extra in (
+            (
+                api.ChatTurnRequest,
+                {"conversation_id": conversation, "speaker": "ai_2", "messages": messages},
+            ),
+            (
+                api.ChatSupervisorRequest,
+                {
+                    "conversation_id": conversation,
+                    "messages": messages,
+                    "research_objective": "Question",
+                },
+            ),
+            (api.LeanAnalysisRequest, {"declaration": "Nat.add_comm"}),
+        ):
+            with self.subTest(schema=cls.__name__):
+                parsed = cls.model_validate({**common, **extra})
+                self.assertEqual(parsed.reasoning_effort, "minimal")
+                # Syntax does not grant a model/effort pair. The authenticated
+                # selected catalog is still checked at the actual ingress.
+                with self.assertRaises(ValueError):
+                    cls.model_validate({**common, **extra, "reasoning_effort": "invalid"})
+
     async def test_native_workspace_turn_supervisor_and_lean_replay(self):
         await self._exercise_workspace(ordinary=False)
 
@@ -51,6 +144,10 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
     async def _exercise_workspace(self, *, ordinary: bool):
         fixture = make_gemini_fixture()
         fixture.bounded_first_call = ordinary
+        if ordinary:
+            # Reproduce the successful local 3.7 Flash response whose omitted
+            # cache count previously prevented workspace publication.
+            fixture.selected_model = "gemini-3.7-flash"
         try:
             await fixture.asyncSetUp()
             workspace = cloud_workspaces.current()
@@ -71,7 +168,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                 fixture.access.project_id,
                 fixture.access.location,
                 fixture.access.credential_generation,
-                "gemini-3.5-flash",
+                fixture.selected_model,
                 "high",
                 fixture.observation_time,
                 fixture.observation_time + 300,
@@ -314,13 +411,22 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                                     "finishReason": "STOP",
                                 }
                             ],
-                            "usageMetadata": {
-                                "promptTokenCount": 100,
-                                "candidatesTokenCount": 50,
-                                "thoughtsTokenCount": 0,
-                                "cachedContentTokenCount": 0,
-                                "totalTokenCount": 150,
-                            },
+                            "usageMetadata": (
+                                {
+                                    "promptTokenCount": 119,
+                                    "candidatesTokenCount": 2,
+                                    "thoughtsTokenCount": 28,
+                                    "totalTokenCount": 149,
+                                }
+                                if ordinary
+                                else {
+                                    "promptTokenCount": 100,
+                                    "candidatesTokenCount": 50,
+                                    "thoughtsTokenCount": 0,
+                                    "cachedContentTokenCount": 0,
+                                    "totalTokenCount": 150,
+                                }
+                            ),
                         },
                     )
 
@@ -500,7 +606,7 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     analysis = {
                         "operation_id": str(uuid4()),
                         "expected_binding": vertex,
-                        "model": "gemini-3.5-flash",
+                        "model": fixture.selected_model,
                         "reasoning_effort": "high",
                         "formal_path": formal,
                         "declaration": "workspace_fixture",
@@ -573,9 +679,65 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(result["saved"])
                     self.assertEqual(result["text"], "The fixture declaration proves True.")
                     self.assertEqual(result["sources"][0]["sha256"], lean_sha)
-                    replay = events(await client.post("/api/explorelean/analyze", json=analysis))[
-                        -1
-                    ]
+                    with patch(
+                        "sigma.workspace_inference_ingress.selection",
+                        side_effect=AssertionError("Replay must not consult provider selection."),
+                    ) as select:
+                        replay = events(
+                            await client.post("/api/explorelean/analyze", json=analysis)
+                        )[-1]
+                        switched = {
+                            "expected_binding": vertex,
+                            "model": fixture.selected_model,
+                            "reasoning_effort": "high",
+                        }
+                        recovered_turn = events(
+                            await client.post("/api/chat/turn", json={**turn, **switched})
+                        )[-1]
+                        self.assertEqual(recovered_turn, first[-1])
+                        recovered_review = await client.post(
+                            "/api/chat/supervisor", json={**review, **switched}
+                        )
+                        self.assertEqual(recovered_review.status_code, 200)
+                        self.assertEqual(recovered_review.json(), response.json())
+                        recovered_analysis = events(
+                            await client.post(
+                                "/api/explorelean/analyze",
+                                json={
+                                    **analysis,
+                                    "expected_binding": sponsor,
+                                    "model": "gpt-6.1-sol",
+                                },
+                            )
+                        )[-1]
+                        self.assertEqual(recovered_analysis, result)
+                        # Mutate the retrieved packet after the initial source read.
+                        # Replay must recheck it before returning an accepted result.
+                        original_packet = lean_explorer.analysis_packet
+                        for dossier in (dossier_id, None):
+                            reads = 0
+
+                            def changed_packet(*args, **kwargs):
+                                nonlocal reads
+                                reads += 1
+                                packet, sources, selected = original_packet(*args, **kwargs)
+                                if reads > 1:
+                                    packet += "\nChanged source evidence"
+                                return packet, sources, selected
+
+                            with patch.object(
+                                lean_explorer, "analysis_packet", side_effect=changed_packet
+                            ):
+                                changed = events(
+                                    await client.post(
+                                        "/api/explorelean/analyze",
+                                        json={**analysis, "dossier_id": dossier},
+                                    )
+                                )[-1]
+                            self.assertEqual(reads, 2)
+                            self.assertEqual(changed["type"], "error")
+                            self.assertIn("source changed", changed["error"].lower())
+                        select.assert_not_called()
                     self.assertEqual(replay, result)
                     self.assertEqual(len(calls), 3)
                     saved = await client.get(f"/api/explorelean/dossiers/{dossier_id}")
@@ -588,10 +750,25 @@ class RegisteredWorkspaceChatHTTP(unittest.IsolatedAsyncioTestCase):
                                 "WHERE attempt_id=?",
                                 (attempt,),
                             ).fetchone()
+                            reproduced = ordinary and operation == analysis["operation_id"]
+                            expected_usage = (119, 30) if reproduced else (100, 50)
                             self.assertEqual(
-                                tuple(row)[:6], ("settled", 0, wire, operation, 100, 50)
+                                tuple(row)[:6], ("settled", 0, wire, operation, *expected_usage)
                             )
                             self.assertGreater(row["charged_units"], 0)
+                            if reproduced:
+                                receipt = db.execute(
+                                    "SELECT r.cached_input_tokens,r.reasoning_output_tokens "
+                                    "FROM provider_receipt_evidence_v1 r "
+                                    "JOIN provider_attempts_v1 a ON r.attempt_id=a.attempt_id "
+                                    "AND r.digest=a.receipt_digest WHERE a.attempt_id=?",
+                                    (attempt,),
+                                ).fetchone()
+                                self.assertEqual(tuple(receipt), (None, 28))
+                                self.assertEqual(
+                                    row["charged_units"],
+                                    cloud_research._money_units(Decimal("0.0004035"), upward=True),
+                                )
                             joined = db.execute(
                                 "SELECT j.job_kind,j.project_id,j.workspace_id,a.call_limit,"
                                 "a.result,a.result_sha,c.status,c.amount_usd,a.cost_limit_units "

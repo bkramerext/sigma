@@ -12,6 +12,7 @@ import fcntl
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -19,7 +20,7 @@ import sqlite3
 import stat
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -58,13 +59,40 @@ _MAX_TOKEN = 16384
 class GeminiConnectionError(RuntimeError):
     """Controlled errors only; never surface Google's response or credentials."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, diagnostic: str | None = None) -> None:
         super().__init__(message)
         self.code = code
+        self.diagnostic = diagnostic
 
 
-def _fail(code: str, message: str) -> GeminiConnectionError:
-    return GeminiConnectionError(code, message)
+def _fail(code: str, message: str, diagnostic: str | None = None) -> GeminiConnectionError:
+    return GeminiConnectionError(code, message, diagnostic)
+
+
+def _google_stage(url: str, data: dict[str, str] | None) -> str:
+    # Fixed labels only. Never log URLs, request bodies, tokens, or identities.
+    if url == _TOKEN:
+        return (
+            "token refresh"
+            if (data or {}).get("grant_type") == "refresh_token"
+            else "token exchange"
+        )
+    if url == _JWKS:
+        return "identity signing keys"
+    if url == _USERINFO:
+        return "Google account identity"
+    if url == _RESOURCE + "/projects:search":
+        return "project discovery"
+    if url.startswith(_RESOURCE + "/projects/"):
+        return "project IAM" if url.endswith(":testIamPermissions") else "project metadata"
+    if url.startswith("https://serviceusage.googleapis.com/"):
+        return "Vertex API status"
+    if url.startswith("https://cloudbilling.googleapis.com/"):
+        return "project billing status"
+    return "Google Cloud metadata"
+
+
+_log = logging.getLogger("sigma.gemini.connection")
 
 
 def _digest(value: str) -> str:
@@ -297,8 +325,10 @@ class GeminiService:
         *,
         connection_id: str | None = None,
         error_code: str | None = None,
+        live_fenced: bool = False,
     ) -> dict[str, Any]:
-        self._check_live()
+        if not live_fenced:
+            self._check_live()
         receipt = {"operation_id": operation_id, "status": "applied"}
         if error_code is not None:
             receipt.update(status="rejected", error_code=error_code)
@@ -359,19 +389,25 @@ class GeminiService:
                 ) as response,
             ):
                 status = response.status_code
+                diagnostic = f"{_google_stage(url, data)}: HTTP {status}"
+                if not 200 <= status < 300:
+                    _log.warning("Gemini connection: %s (optional=%s)", diagnostic, optional)
                 if optional and status in (403, 404):
                     return None
                 if status in (429, 500, 502, 503, 504):
-                    raise _fail("temporary", "Google Cloud is temporarily unavailable.")
+                    raise _fail("temporary", "Google Cloud is temporarily unavailable.", diagnostic)
                 if status in (401, 403, 404):
-                    raise _fail("access_denied", "Google Cloud access could not be verified.")
+                    raise _fail(
+                        "access_denied", "Google Cloud access could not be verified.", diagnostic
+                    )
                 if status == 400 and url == _TOKEN:
                     raise _fail(
                         "reauthorize",
                         "Gemini authorization expired or was denied. Reconnect Gemini.",
+                        diagnostic,
                     )
                 if not 200 <= status < 300:
-                    raise _fail("request_failed", "Google Cloud rejected the request.")
+                    raise _fail("request_failed", "Google Cloud rejected the request.", diagnostic)
                 # Reject compressed payloads rather than inflate an unbounded
                 # chunk. Request identity encoding and enforce the wire limit.
                 if response.headers.get("content-encoding", "identity").lower() != "identity":
@@ -384,7 +420,11 @@ class GeminiService:
                         )
                     raw.extend(chunk)
         except (httpx.HTTPError, TimeoutError):
-            raise _fail("temporary", "Google Cloud is temporarily unavailable.") from None
+            diagnostic = f"{_google_stage(url, data)}: transport failure"
+            _log.warning("Gemini connection: %s", diagnostic)
+            raise _fail(
+                "temporary", "Google Cloud is temporarily unavailable.", diagnostic
+            ) from None
         try:
             value = json.loads(raw)
             if not isinstance(value, dict):
@@ -399,6 +439,11 @@ class GeminiService:
             stored = self._read()
             pending = stored.get("pending")
             if pending and pending["expires_at"] > time.time():
+                if hmac.compare_digest(pending["browser"], browser):
+                    return {
+                        "pending_id": pending["id"],
+                        "account_label": pending["account"]["email"],
+                    }
                 raise _fail(
                     "confirmation_pending", "Confirm or cancel the pending Gemini account first."
                 )
@@ -550,41 +595,53 @@ class GeminiService:
             self._write(stored)
             if error or not code:
                 raise _fail("consent_denied", "Gemini authorization was cancelled or denied.")
-            payload = await self._json(
-                "POST",
-                _TOKEN,
-                data={
-                    "grant_type": "authorization_code",
-                    "client_id": self._config.client_id,
-                    "client_secret": self._config.client_secret,
-                    "redirect_uri": self._config.redirect_uri,
-                    "code": _secret(code),
-                    "code_verifier": flow["verifier"],
-                },
-            )
-            assert payload is not None
-            credentials = self._credentials(payload)
-            claims = await self._verify_id(_secret(payload.get("id_token")), flow["nonce"])
-            subject = claims["sub"]
-            email = await self._userinfo(credentials["access_token"], subject)
-            if email.casefold() != claims["email"].casefold():
-                raise _fail("identity_invalid", "Google account identity could not be verified.")
-            self._check_live()
-            pending_id = secrets.token_urlsafe(32)
-            stored["pending"] = {
-                "id": pending_id,
-                "browser": browser,
-                "expires_at": int(time.time()) + _PENDING_SECONDS,
-                "account": {
-                    "subject": subject,
-                    "email": email,
-                    "generation": secrets.token_urlsafe(32),
-                    **credentials,
-                },
-            }
-            stored["attempt"]["status"] = "project_selection"
-            self._write(stored)
-            return {"pending_id": pending_id, "account_label": email}
+            try:
+                return await self._complete_authorization(stored, flow, browser, code)
+            except GeminiConnectionError as exc:
+                stored["attempt"]["error_code"] = exc.code
+                if exc.diagnostic:
+                    stored["attempt"]["diagnostic"] = exc.diagnostic
+                self._write(stored)
+                raise
+
+    async def _complete_authorization(
+        self, stored: dict[str, Any], flow: dict[str, Any], browser: str, code: str
+    ) -> dict[str, str]:
+        payload = await self._json(
+            "POST",
+            _TOKEN,
+            data={
+                "grant_type": "authorization_code",
+                "client_id": self._config.client_id,
+                "client_secret": self._config.client_secret,
+                "redirect_uri": self._config.redirect_uri,
+                "code": _secret(code),
+                "code_verifier": flow["verifier"],
+            },
+        )
+        assert payload is not None
+        credentials = self._credentials(payload)
+        claims = await self._verify_id(_secret(payload.get("id_token")), flow["nonce"])
+        subject = claims["sub"]
+        email = await self._userinfo(credentials["access_token"], subject)
+        if email.casefold() != claims["email"].casefold():
+            raise _fail("identity_invalid", "Google account identity could not be verified.")
+        self._check_live()
+        pending_id = secrets.token_urlsafe(32)
+        stored["pending"] = {
+            "id": pending_id,
+            "browser": browser,
+            "expires_at": int(time.time()) + _PENDING_SECONDS,
+            "account": {
+                "subject": subject,
+                "email": email,
+                "generation": secrets.token_urlsafe(32),
+                **credentials,
+            },
+        }
+        stored["attempt"]["status"] = "project_selection"
+        self._write(stored)
+        return {"pending_id": pending_id, "account_label": email}
 
     def status(self, browser_binding: str, attempt_id: str) -> dict[str, str]:
         browser = self._browser(browser_binding)
@@ -611,7 +668,12 @@ class GeminiService:
                         "pending_id": pending["id"],
                         "account_label": pending["account"]["email"],
                     }
-                return {"status": record["status"]}
+                result = {"status": record["status"]}
+                if record["status"] == "failed" and record.get("error_code"):
+                    result["error_code"] = record["error_code"]
+                    if record.get("diagnostic"):
+                        result["diagnostic"] = record["diagnostic"]
+                return result
             return {"status": "expired"}
 
     async def cancel_attempt(self, browser_binding: str, attempt_id: str) -> dict[str, bool]:
@@ -1066,32 +1128,90 @@ class GeminiService:
             return {"cancelled": True, "remote_revoked": False}
 
     async def disconnect(
-        self, connection_id: str, browser_binding: str, *, operation_id: str
+        self,
+        connection_id: str,
+        browser_binding: str,
+        *,
+        operation_id: str,
+        expected_revision: str | None = None,
+        selection_store: ProviderSettings | None = None,
+        commit_fence: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> dict[str, Any]:
         browser = self._browser(browser_binding)
+        registered = expected_revision is not None
+        if registered != (selection_store is not None) or registered != (commit_fence is not None):
+            raise _fail("selection_invalid", "Disconnect selection authority is unavailable.")
         with self._locked():
             stored = self._read()
+            payload = [connection_id]
+            if expected_revision is not None:
+                payload.append(expected_revision)
             fingerprint, prior = self._operation_start(
-                stored, operation_id, browser, "disconnect", [connection_id]
+                stored, operation_id, browser, "disconnect", payload
             )
             if prior is not None:
                 return prior
-            connection = stored["connections"].pop(connection_id, None)
-            if not connection:
-                self._operation_finish(
-                    stored, operation_id, browser, fingerprint, error_code="connection_unknown"
+            if registered:
+                assert selection_store is not None and expected_revision is not None
+                if self._settings is None or self._revalidate is None:
+                    raise _fail("not_configured", "Transactional Gemini disconnect is unavailable.")
+                recovery_store = self._settings()
+                if (
+                    not selection_store.explicit_only
+                    or selection_store._path != recovery_store._path
+                    or selection_store.identity() != recovery_store.identity()
+                ):
+                    raise _fail(
+                        "storage_unavailable", "Provider selection storage is inconsistent."
+                    )
+                revision_fence = selection_store.disconnect_revision_fence(
+                    self._owner_subject, expected_revision
                 )
-                raise _fail("connection_unknown", "Gemini connection is unavailable.")
-            subject = connection["subject"]
-            if not any(item["subject"] == subject for item in stored["connections"].values()):
-                stored["accounts"].pop(subject)
-                pending = stored.get("pending")
-                if pending and pending["account"]["subject"] == subject:
-                    stored.pop("pending")
-            # Only local grant removal; never revoke a Google account grant.
-            return self._operation_finish(
-                stored, operation_id, browser, fingerprint, connection_id=connection_id
-            )
+            else:
+                revision_fence = nullcontext(True)
+            # Writer ordering matches transactional selection: vault, role, settings.
+            # A reauthorization of the same grant increments the inventory revision.
+            with (
+                commit_fence() if commit_fence is not None else nullcontext(),
+                revision_fence as current,
+            ):
+                if not current:
+                    return self._operation_finish(
+                        stored,
+                        operation_id,
+                        browser,
+                        fingerprint,
+                        error_code="stale_revision",
+                        live_fenced=registered,
+                    )
+                connection = stored["connections"].pop(connection_id, None)
+                if not connection:
+                    receipt = self._operation_finish(
+                        stored,
+                        operation_id,
+                        browser,
+                        fingerprint,
+                        error_code="connection_unknown",
+                        live_fenced=registered,
+                    )
+                    if registered:
+                        return receipt
+                    raise _fail("connection_unknown", "Gemini connection is unavailable.")
+                subject = connection["subject"]
+                if not any(item["subject"] == subject for item in stored["connections"].values()):
+                    stored["accounts"].pop(subject)
+                    pending = stored.get("pending")
+                    if pending and pending["account"]["subject"] == subject:
+                        stored.pop("pending")
+                # Only local grant removal; never revoke a Google account grant.
+                return self._operation_finish(
+                    stored,
+                    operation_id,
+                    browser,
+                    fingerprint,
+                    connection_id=connection_id,
+                    live_fenced=registered,
+                )
 
     @contextmanager
     def dispatch_fence(self, expected: GeminiAccess) -> Iterator[GeminiAccess]:

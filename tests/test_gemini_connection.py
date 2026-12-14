@@ -189,6 +189,47 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.other.status(self.browser, state)["status"], "expired")
         return result["pending_id"]
 
+    async def test_resume_pending_in_original_verified_browser(self):
+        pending = await self.pending()
+        resumed = await self.service.begin(self.browser)
+        self.assertEqual(
+            resumed, {"pending_id": pending, "account_label": "secondary@example.invalid"}
+        )
+        self.assertEqual(self.service.connections(), [])
+        with self.assertRaises(g.GeminiConnectionError) as blocked:
+            await self.service.begin("different-browser-session-proof")
+        self.assertEqual(blocked.exception.code, "confirmation_pending")
+        self.assertEqual((await self.service.begin(self.browser))["pending_id"], pending)
+        self.assertEqual(self.token_calls, 1)
+
+    async def test_access_denied_diagnostic_omits_request_secrets(self):
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(403))
+        ) as client:
+            service = g.GeminiService(
+                "sigma-owner-a", "primary@example.invalid", self.config, self.vault, client
+            )
+            with (
+                self.assertLogs("sigma.gemini.connection", level="WARNING") as logs,
+                self.assertRaises(g.GeminiConnectionError) as failure,
+            ):
+                await service._json("GET", g._USERINFO, token="secret-test-token")
+            self.assertEqual(failure.exception.code, "access_denied")
+            self.assertEqual(failure.exception.diagnostic, "Google account identity: HTTP 403")
+            self.assertIn("Google account identity: HTTP 403", logs.output[0])
+            self.assertNotIn("secret-test-token", logs.output[0])
+
+    async def test_callback_reports_controlled_error_code(self):
+        state = await self.start()
+        self.userinfo_subject = "different-google-subject"
+        with self.assertRaises(g.GeminiConnectionError) as failure:
+            await self.service.finish(self.browser, state, state, code="fixture-code")
+        self.assertEqual(
+            self.service.status(self.browser, state),
+            {"status": "failed", "error_code": failure.exception.code},
+        )
+        self.assertEqual(self.service.connections(), [])
+
     async def test_staged_project_verification_never_confirms_connection(self):
         pending = await self.pending()
         result = await self.service.verify_pending_project(
@@ -260,6 +301,95 @@ class GeminiConnectionTests(unittest.IsolatedAsyncioTestCase):
 
         await check(False)
         await check(True)
+
+    async def test_transactional_disconnect_rejects_stale_revision_after_reauth(self):
+        store = ProviderSettings(Path(self.tmp.name) / "provider.sqlite3", explicit_only=True)
+        initial = store.initialize("sigma-owner-a")
+        self.service._settings = lambda: store
+        self.service._revalidate = lambda: True
+        first = await self.service.confirm_selected(
+            await self.pending(),
+            self.browser,
+            "first-project",
+            "global",
+            operation_id=str(uuid4()),
+            expected_revision=initial.revision,
+            commit_fence=nullcontext,
+        )
+        identifier = first["connection_id"]
+        renewed = await self.service.confirm_selected(
+            await self.pending(),
+            self.browser,
+            "first-project",
+            "global",
+            operation_id=str(uuid4()),
+            expected_revision=first["revision"],
+            commit_fence=nullcontext,
+        )
+        self.assertEqual(renewed["connection_id"], identifier)
+        self.assertNotEqual(renewed["revision"], first["revision"])
+        stale_id = str(uuid4())
+        for _ in range(2):
+            rejected = await self.service.disconnect(
+                identifier,
+                self.browser,
+                operation_id=stale_id,
+                expected_revision=first["revision"],
+                selection_store=store,
+                commit_fence=nullcontext,
+            )
+            self.assertEqual(rejected["status"], "rejected")
+            self.assertEqual(rejected["error_code"], "stale_revision")
+            self.assertEqual(self.service.operation(stale_id, self.browser), rejected)
+            self.assertEqual(self.service.connections()[0]["connection_id"], identifier)
+        with self.assertRaises(g.GeminiConnectionError) as conflict:
+            await self.service.disconnect(
+                identifier,
+                self.browser,
+                operation_id=stale_id,
+                expected_revision=renewed["revision"],
+                selection_store=store,
+                commit_fence=nullcontext,
+            )
+        self.assertEqual(conflict.exception.code, "operation_conflict")
+        removed = await self.service.disconnect(
+            identifier,
+            self.browser,
+            operation_id=str(uuid4()),
+            expected_revision=renewed["revision"],
+            selection_store=store,
+            commit_fence=nullcontext,
+        )
+        self.assertEqual(removed["status"], "applied")
+        self.assertEqual(self.service.connections(), [])
+        self.assertEqual(store.initialize("sigma-owner-a").requested, identifier)
+        self.assertEqual(self.revoke_calls, 0)
+
+        unknown_operation = str(uuid4())
+        # The first registered rejection and an exact retry have the same
+        # durable structured receipt, without a second removal.
+        unknown = await self.service.disconnect(
+            identifier,
+            self.browser,
+            operation_id=unknown_operation,
+            expected_revision=renewed["revision"],
+            selection_store=store,
+            commit_fence=nullcontext,
+        )
+        self.assertEqual(unknown["status"], "rejected")
+        self.assertEqual(unknown["error_code"], "connection_unknown")
+        self.assertEqual(
+            await self.service.disconnect(
+                identifier,
+                self.browser,
+                operation_id=unknown_operation,
+                expected_revision=renewed["revision"],
+                selection_store=store,
+                commit_fence=nullcontext,
+            ),
+            unknown,
+        )
+        self.assertEqual(self.service.operation(unknown_operation, self.browser), unknown)
 
     async def test_transactional_confirmation_receipt_and_recovery(self):
         store = ProviderSettings(Path(self.tmp.name) / "provider.sqlite3", explicit_only=True)

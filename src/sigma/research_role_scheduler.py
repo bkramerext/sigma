@@ -33,6 +33,7 @@ from sigma.inference_adapter import (
     WireAdmission,
 )
 from sigma.projects import ProjectError, inspect_project, project_write_lock
+from sigma.provider_accounting import covers_requested_cost
 from sigma.research_iteration import CONTRACT_VERSION, LEGACY_VERSION, Scope
 from sigma.research_iteration_checkpoints import dispatch_checkpoint
 
@@ -59,11 +60,22 @@ RouteResolver = Callable[[RoleIdentity], Awaitable[ingress.ResearchRoleRoute]]
 
 @dataclass(frozen=True)
 class AdmittedSelection:
-    """Trusted sponsored API-key selection metadata; never dispatch authority."""
+    """Trusted selection metadata; never dispatch authority."""
 
     connection_id: str
     model: str
     effort: str
+    all_provider_cost_ceiling: Decimal | None = None
+    cumulative_input_limit: int | None = None
+
+    def require_input_coverage(self, requested: object) -> None:
+        from sigma.provider_job_lifecycle import require_cumulative_input_limit
+
+        require_cumulative_input_limit(self.cumulative_input_limit, requested)
+
+    def require_cost_coverage(self, requested: object) -> None:
+        if not covers_requested_cost(self.all_provider_cost_ceiling, requested):
+            raise ProjectError("Registered budget does not cover the requested dollar cap.")
 
     def __post_init__(self) -> None:
         if not all((self.connection_id, self.model, self.effort)):
@@ -112,6 +124,12 @@ def require_admitted_session(
     ):
         raise ProjectError("Fresh admitted research execution authority is required.")
     validate_admitted_configuration(record, path)
+    if record.get("maximum_estimated_cost_usd") is not None:
+        from sigma.provider_job_lifecycle import FundedResearchJobs
+
+        if not isinstance(execution.lifecycle, FundedResearchJobs):
+            raise ProjectError("A dollar-capped session requires a registered funded lifecycle.")
+        execution.lifecycle.validate_requested_cost(record)
     if (
         record.get("iteration_policy_version") == rs.ADAPTIVE_POLICY_VERSION
         and execution.lifecycle is None
@@ -236,7 +254,6 @@ def validate_admitted_configuration(record: dict[str, Any], path: str) -> None:
         or record.get("verification_dependency_version") is not None
         or record.get("hard_budget_ledger") is not None
         or record.get("cloud_sponsored") is True
-        or record.get("maximum_estimated_cost_usd") is not None
         or record.get("maximum_input_tokens_per_session") is not None
         or record.get("pending_source_material")
         or settings.get("unlimited_turns")
@@ -402,6 +419,15 @@ async def _launch_owned_worker(
             or any(step.get("status") != "completed" for step in record["steps"])
         ):
             raise ProjectError("Research restart requires explicit attempt reconciliation.")
+        from sigma.provider_job_lifecycle import (
+            FundedResearchJobs,
+            require_cumulative_input_limit,
+        )
+
+        require_cumulative_input_limit(
+            lifecycle.cumulative_input_limit if isinstance(lifecycle, FundedResearchJobs) else None,
+            record.get("maximum_input_tokens_per_session"),
+        )
         validate_admitted_configuration(record, path)
         # Shared research uses its existing renewable, project-scoped lease.
         # Capture the token in the actual worker context, never in a viewer.
@@ -440,6 +466,89 @@ async def _launch_owned_worker(
         return rs._public(record)
 
 
+def replay_admitted_terminal_start(
+    path: str,
+    strategy_id: str,
+    idempotency_key: str,
+    expected_project_id: str,
+    *,
+    browser: BrowserAuthority,
+    strategy_ids: list[str] | None = None,
+    browser_presence_required: bool = False,
+    session_settings: dict[str, Any] | None = None,
+    continuation_source_session_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Read a terminal Start receipt before current selection/funding preflight.
+
+    The caller runs this synchronous read in a thread. Never launch a worker,
+    recover a job, register a project, or substitute a current payer here.
+    """
+    from sigma import project_collaboration
+    from sigma.projects import project_read_lock
+    from sigma.provider_lifecycle import role_fence
+    from sigma.provider_workspace_operations import verified_workspace
+
+    workspace = verified_workspace(browser)
+    with project_read_lock(path) as canonical:
+        view = inspect_project(canonical)
+        if view.project.id != expected_project_id:
+            raise ProjectError("Project identity changed during research replay.")
+        records = [
+            row for row in rs._all(view.path) if row.get("idempotency_key") == idempotency_key
+        ]
+        if not records:
+            return None
+        if len(records) != 1:
+            raise ProjectError("Research admission identity is ambiguous.")
+        record = records[0]
+        if record.get("status") not in TERMINAL:
+            return None
+        if (
+            record.get("project_id") != expected_project_id
+            or record.get("continuation_source_session_id") != continuation_source_session_id
+            or record.get("strategy_id") != strategy_id
+            or record.get("strategy_ids", [record.get("strategy_id")])
+            != list(dict.fromkeys(strategy_ids or [strategy_id]))
+            or record.get("browser_presence_required", False) != browser_presence_required
+            or not rs._same_admission_settings(
+                record, rs._requested_session_configuration(session_settings)
+            )
+            or record.get("inference_admission_version") != ingress.VERSION
+        ):
+            raise ProjectError("Idempotency key is already bound to a different research request.")
+        # Membership can change independently of the file mutex. Hold the
+        # collaboration transaction across the live role check, without
+        # modifying project revision or the original reservation.
+        with project_collaboration._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                shared = db.execute(
+                    "SELECT 1 FROM shared_projects WHERE path=?", (view.path,)
+                ).fetchone()
+                if shared is not None:
+                    row, _actor = project_collaboration._membership(db, view.path)
+                    reservation = db.execute(
+                        "SELECT creator_hash FROM shared_run_reservations "
+                        "WHERE path=? AND kind='session' AND run_id=?",
+                        (view.path, record["id"]),
+                    ).fetchone()
+                    if (
+                        row["project_id"] != expected_project_id
+                        or reservation is None
+                        or reservation["creator_hash"] != workspace.subject_hash
+                    ):
+                        raise ProjectError("Only the original execution creator can replay Start.")
+                else:
+                    # The existing path authorization is mandatory even for
+                    # an unregistered private project.
+                    inspect_project(view.path)
+                with role_fence(browser):
+                    pass
+            finally:
+                db.rollback()
+    return rs._public(record)
+
+
 async def start_admitted_session(
     path: str,
     strategy_id: str,
@@ -455,6 +564,7 @@ async def start_admitted_session(
     continue_using_saved_type_settings: bool = False,
     browser_presence_required: bool = False,
     session_settings: dict[str, Any] | None = None,
+    continuation_source_session_id: str | None = None,
 ) -> dict[str, Any]:
     """Trusted server admission plus exactly one owned asynchronous worker.
 
@@ -466,6 +576,25 @@ async def start_admitted_session(
         raise ProjectError("Admitted research requires a trusted job lifecycle.")
     if selection.connection_id != expected_binding:
         raise ProjectError("AI account or billing mode changed before admission.")
+    from sigma.provider_job_lifecycle import FundedResearchJobs
+
+    if continuation_source_session_id is not None and not isinstance(lifecycle, FundedResearchJobs):
+        raise ProjectError("Continuation requires a verified funded research lifecycle.")
+
+    # Never accept a ceiling supplied as selection metadata. Bind the actual
+    # registered lifecycle's cap, then check against the frozen user limits
+    # within start_session before a new checkpoint can be published.
+    selection = replace(
+        selection,
+        all_provider_cost_ceiling=(
+            lifecycle.all_provider_cost_ceiling
+            if isinstance(lifecycle, FundedResearchJobs)
+            else None
+        ),
+        cumulative_input_limit=(
+            lifecycle.cumulative_input_limit if isinstance(lifecycle, FundedResearchJobs) else None
+        ),
+    )
     started = await rs.start_session(
         path,
         strategy_id,
@@ -478,6 +607,10 @@ async def start_admitted_session(
         browser_presence_required,
         session_settings,
         _admitted_selection=selection,
+        _continuation_source_id=continuation_source_session_id,
+        _continuation_browser=(
+            lifecycle.browser if isinstance(lifecycle, FundedResearchJobs) else None
+        ),
     )
     canonical = inspect_project(path).path
     return await _launch_owned_worker(canonical, started["id"], resolver, lifecycle)

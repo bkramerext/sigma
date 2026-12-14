@@ -18,7 +18,7 @@ import time
 import weakref
 import zlib
 from collections import deque
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
@@ -251,6 +251,8 @@ restrict_obligation_citations_to_supplied_context = (
 )
 
 if TYPE_CHECKING:
+    from sigma.provider_lifecycle import BrowserAuthority
+    from sigma.provider_managed_legacy import NativeLegacySelection
     from sigma.research_role_scheduler import AdmittedSelection
 
 
@@ -3242,7 +3244,7 @@ def _outcome_metrics(
         else f"{len(unique_python_files)} {file_label} file(s) (size unavailable)"
     )
     estimates = [
-        _estimate_cost(model, usage) if isinstance(model, str) else None
+        _report_rate_equivalent(model, usage) if isinstance(model, str) else None
         for model, usage in zip(usage_models, usage_steps, strict=True)
     ]
     estimate = (
@@ -3251,7 +3253,12 @@ def _outcome_metrics(
         else None
     )
     if estimate is not None:
-        cost_value = f"${estimate:.6f} estimated (rates checked 2026-10-23)"
+        from sigma.provider_vertex_models import VERTEX_MODELS
+
+        if any(isinstance(model, str) and model in VERTEX_MODELS for model in usage_models):
+            cost_value = f"${estimate:.6f} advisory API-rate equivalent (reviewed standard rates)"
+        else:
+            cost_value = f"${estimate:.6f} estimated (rates checked 2026-10-23)"
     else:
         cost_value = "— (complete usage metadata or applicable price unavailable)"
     if record.get("mode") == "chatgpt":
@@ -3538,7 +3545,7 @@ def _outcome_metrics(
             expanded_steps or [],
             inventory_complete=inventory_complete,
             unrecorded_attempts=unrecorded_calls,
-            estimate_cost=_estimate_cost,
+            estimate_cost=_report_rate_equivalent,
             continuity=outcome.get("continuity_synthesis"),
         ),
         "observability": {
@@ -4312,6 +4319,16 @@ def _estimate_cost(model: str, usage: dict[str, int | None]) -> float | None:
     except OverflowError:
         return None
     return round(cost, 9) if math.isfinite(cost) else None
+
+
+def _report_rate_equivalent(model: str, usage: dict[str, int | None]) -> float | None:
+    """Read-only economics across providers, separate from legacy admission."""
+    from sigma.provider_vertex_models import VERTEX_MODELS, vertex_rate_equivalent
+
+    if model in VERTEX_MODELS:
+        equivalent = vertex_rate_equivalent(model, usage)
+        return float(equivalent) if equivalent is not None else None
+    return _estimate_cost(model, usage)
 
 
 def _retain_unknown_cost_reservation(record: dict[str, Any], step: dict[str, Any]) -> None:
@@ -6875,6 +6892,16 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
         # The new authority owns all attempt reconciliation. Viewing saved
         # history must not access the old sponsor ledger or replay its calls.
         return record
+    if record.get("managed_native_execution") is True:
+        from sigma.provider_managed_legacy import current_native_selection
+
+        # A GET/reconnect without an explicit execution scope is history-only.
+        # Do not inspect or reconcile the original job using ambient funding.
+        if current_native_selection() is None:
+            return record
+        _native_session_authority(
+            record.get("project_path"), record.get("project_id"), required=True
+        )
     if cloud_research.billing_enabled():
         try:
             foreign = cloud_research.job_is_foreign(record["id"])
@@ -6932,9 +6959,19 @@ def _recover(record: dict[str, Any]) -> dict[str, Any]:
             unsettled = cloud_research.has_reserved_calls(record["id"])
         except cloud_research.CloudResearchUnavailable as exc:
             raise ProjectError(str(exc)) from exc
-        if queue_status == "queued" and not in_flight_step and not unsettled:
+        if (
+            queue_status == "queued"
+            and not in_flight_step
+            and not unsettled
+            and record.get("managed_native_execution") is not True
+        ):
             return record
-        if queue_status in {"running", "stopping"} or in_flight_step or unsettled:
+        if (
+            queue_status in {"running", "stopping"}
+            or in_flight_step
+            or unsettled
+            or (queue_status == "queued" and record.get("managed_native_execution") is True)
+        ):
             # A queued record with an unfinished provider step is not
             # necessarily pre-dispatch; it must be fenced and interrupted.
             # A queued record whose ledger already owns a running slot is
@@ -7628,6 +7665,7 @@ async def ensure_queued_workers(path: str) -> None:
         if not record.get("simulated")
         and record.get("status") == "queued"
         and "inference_admission_version" not in record
+        and record.get("managed_native_execution") is not True
     ]
     if not queued:
         return
@@ -7644,6 +7682,7 @@ async def ensure_queued_workers(path: str) -> None:
                 or record.get("status") != "queued"
                 or record["id"] in _tasks
                 or "inference_admission_version" in record
+                or record.get("managed_native_execution") is True
             ):
                 continue
             try:
@@ -7662,7 +7701,11 @@ async def ensure_queued_workers(path: str) -> None:
             # worker; an interrupted/uncertain dispatch is never auto-replayed.
             with _project_manager_lock(path):
                 latest = _recover(_read(path, record["id"]))
-                if latest.get("status") != "queued" or "inference_admission_version" in latest:
+                if (
+                    latest.get("status") != "queued"
+                    or "inference_admission_version" in latest
+                    or latest.get("managed_native_execution") is True
+                ):
                     continue
             # Re-read under the recovery lock immediately before admission.
             # No await between this check and scheduling; already admitted
@@ -7674,12 +7717,76 @@ async def ensure_queued_workers(path: str) -> None:
             _tasks[record["id"]] = asyncio.create_task(_worker(record["id"], path))
 
 
-def get_session(path: str, session_id: str) -> dict[str, Any]:
-    return _public(
-        _advance_mock(record)
-        if (record := _read(path, session_id)).get("simulated")
-        else _recover(record)
+def _authorized_original_settlement(
+    path: str, record: dict[str, Any], browser: BrowserAuthority
+) -> dict[str, Any]:
+    """Read only the accounting proof for an exact authorized saved checkpoint."""
+    from sigma import project_collaboration
+    from sigma.projects import project_read_lock
+    from sigma.provider_lifecycle import role_fence
+    from sigma.provider_workspace_operations import verified_workspace
+    from sigma.research_continuation_gate import require_clean_attempt_history
+    from sigma.research_original_accounting import settlement_projection
+
+    workspace = verified_workspace(browser)
+    with project_read_lock(path) as canonical:
+        view = inspect_project(canonical)
+        current = _read(view.path, record["id"])
+        if current.get("project_id") != view.project.id:
+            raise ProjectError("Research report project identity changed.")
+        with project_collaboration._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                shared = db.execute(
+                    "SELECT 1 FROM shared_projects WHERE path=?", (view.path,)
+                ).fetchone()
+                if shared is not None:
+                    row, _actor = project_collaboration._membership(db, view.path)
+                    if row["project_id"] != view.project.id:
+                        raise ProjectError("Research report project identity changed.")
+                elif not canonical.is_relative_to(workspace.path):
+                    raise ProjectError("Research report workspace identity changed.")
+                with role_fence(browser) as live:
+                    if (
+                        workspace.email is None
+                        or live.principal.email.casefold() != workspace.email.casefold()
+                    ):
+                        raise ProjectError("Research report workspace identity changed.")
+                    if (
+                        current != record
+                        or current.get("simulated")
+                        or current.get("status")
+                        not in {"ended", "completed", "stopped", "paused", "failed"}
+                    ):
+                        return settlement_projection(None)
+                    try:
+                        proof = require_clean_attempt_history(
+                            current, report_workspace_id=workspace.workspace_id
+                        )
+                    except (ProjectError, ValueError, KeyError, TypeError, OSError):
+                        # Unavailable or unresolved original evidence is not
+                        # authority to disclose a charge or release a hold.
+                        return {
+                            **settlement_projection(None),
+                            "basis": "original_evidence_unresolved",
+                        }
+                    return settlement_projection(proof)
+            finally:
+                db.rollback()
+
+
+def get_session(
+    path: str, session_id: str, *, browser: BrowserAuthority | None = None
+) -> dict[str, Any]:
+    record = _read(path, session_id)
+    record = _advance_mock(record) if record.get("simulated") else _recover(record)
+    original = (
+        _authorized_original_settlement(path, record, browser) if browser is not None else None
     )
+    result = _public(record)
+    if original is not None:
+        result["outcome"]["metrics"]["economics"]["original_settlement"] = original
+    return result
 
 
 def _reject_intervention(
@@ -9042,6 +9149,53 @@ def _require_current_local_backend() -> None:
         )
 
 
+@asynccontextmanager
+async def _native_compiler_dispatch_check(
+    native: NativeLegacySelection | None,
+    credential: Mapping[str, Any],
+    session_id: str,
+    attempt_id: str,
+) -> AsyncIterator[None]:
+    if native is not None:
+        await native.require_session_reservation(credential, session_id, attempt_id)
+    yield
+
+
+async def _authorize_curation_dispatch(
+    record: dict[str, Any],
+    path: str,
+    credential: Mapping[str, Any],
+    payload: dict[str, Any],
+    call_id: str,
+) -> None:
+    native = _native_session_authority(
+        path, record.get("project_id"), required=record.get("managed_native_execution") is True
+    )
+    if native is None:
+        return
+    if (payload.get("model"), payload.get("reasoning", {}).get("effort")) != (
+        native.selected.model,
+        native.selected.effort,
+    ):
+        raise ProjectError("Managed native curation selection changed.")
+    await native.require_session_reservation(credential, record["id"], call_id)
+
+
+def _native_session_authority(
+    path: str | None, project_id: str | None, *, required: bool = False
+) -> NativeLegacySelection | None:
+    from sigma.provider_managed_legacy import current_native_selection
+
+    authority = current_native_selection()
+    if authority is None:
+        if required:
+            raise ProjectError("Research requires explicit managed native execution authority.")
+        return None
+    if authority.path != path or authority.project_id != project_id:
+        raise ProjectError("Managed native research project identity changed.")
+    return authority
+
+
 def _is_sponsored_credential(credential: Mapping[str, Any]) -> bool:
     """Hosted Personal workers use their owner's plan, never sponsor funding."""
     from sigma import cloud_research, model_dispatch
@@ -9150,6 +9304,66 @@ async def preview_bounded_arm(
     )
 
 
+def _continuation_source(
+    records: list[dict[str, Any]], source_id: str, project_id: str, strategy_ids: list[str]
+) -> dict[str, Any]:
+    sources = [record for record in records if record.get("id") == source_id]
+    if len(sources) != 1 or sources[0].get("project_id") != project_id:
+        raise ProjectError("Continuation source is unavailable in this project.")
+    source = sources[0]
+    steps = source.get("steps")
+    branches = source.get("strategy_runs", [])
+    reviews = source.get("supervisor_reviews", [])
+    artifacts = source.get("artifacts")
+    ledger = source.get("hard_budget_ledger")
+    if (
+        source.get("simulated")
+        or source.get("status") not in {"stopped", "ended", "completed"}
+        or source.get("current_step")
+        or source.get("admitted_orphan_recovery_blocked")
+        or not isinstance(steps, list)
+        or any(not isinstance(step, dict) or step.get("status") != "completed" for step in steps)
+        or not isinstance(branches, list)
+        or any(
+            not isinstance(branch, dict)
+            or branch.get("pending_investigation")
+            or branch.get("pending_skeptic")
+            for branch in branches
+        )
+        or not isinstance(reviews, list)
+        or any(
+            not isinstance(review, dict) or review.get("status") == "running" for review in reviews
+        )
+        or not isinstance(artifacts, list)
+        or (
+            ledger is not None
+            and (
+                not isinstance(ledger, dict)
+                or ledger.get("blocked_reason")
+                or not isinstance(ledger.get("calls"), list)
+                or any(
+                    not isinstance(call, dict) or call.get("status") not in {"settled", "rejected"}
+                    for call in ledger["calls"]
+                )
+            )
+        )
+    ):
+        raise ProjectError("Continuation requires a clean saved research checkpoint.")
+    findings = {
+        item.get("strategy_id")
+        for item in artifacts
+        if isinstance(item, dict)
+        and isinstance(item.get("id"), str)
+        and isinstance(item.get("strategy_id"), str)
+    }
+    if not set(strategy_ids) <= findings:
+        raise ProjectError("Continuation requires saved findings for every selected strategy.")
+    from sigma.research_continuation_gate import require_clean_attempt_history
+
+    require_clean_attempt_history(source)
+    return source
+
+
 async def start_session(
     path: str,
     strategy_id: str,
@@ -9164,6 +9378,8 @@ async def start_session(
     matched_arm_slot: str | None = None,
     *,
     _admitted_selection: AdmittedSelection | None = None,
+    _continuation_source_id: str | None = None,
+    _continuation_browser: BrowserAuthority | None = None,
     _bounded_preview: dict[str, Any] | None = None,
     _bounded_queued_capture: Callable[[dict[str, Any]], None] | None = None,
     _bounded_historical_restore: tuple[dict[str, Any] | None, str | None] | None = None,
@@ -9173,6 +9389,8 @@ async def start_session(
 
     preview_only = _bounded_preview is not None
     admitted = _admitted_selection is not None
+    if _continuation_source_id is not None and (not admitted or _continuation_browser is None):
+        raise ProjectError("Continuation requires a new authorized research segment.")
     if admitted and (
         preview_only or matched_arm_slot is not None or _bounded_historical_restore is not None
     ):
@@ -9228,6 +9446,9 @@ async def start_session(
     # Large owner-only and collaborative bundles must not block unrelated
     # API requests while their frozen research inputs are decoded.
     view, guard = await asyncio.to_thread(_snapshot, path)
+    native = _native_session_authority(view.path, view.project.id)
+    if native is not None and (admitted or preview_only or matched_arm_slot is not None):
+        raise ProjectError("Managed native research cannot adopt a registered or experimental run.")
     arm_marker = rq_bounded_admission.start_registration(
         view.path, view.project.id, matched_arm_slot
     )
@@ -9304,11 +9525,36 @@ async def start_session(
         (record for record in initial_records if record.get("idempotency_key") == idempotency_key),
         None,
     )
+    if existing is not None and _admitted_selection is not None:
+        # Even an idempotent Start must agree with the trusted original input cap.
+        # Re-read both effective settings and the checkpoint under the manager lock.
+        async with _manager_lock:
+            with _project_manager_lock(view.path):
+                locked_view, _locked_guard = _snapshot(view.path)
+                if locked_view.project.id != expected_project_id:
+                    raise ProjectError("Project identity changed during research preflight")
+                current = _read(view.path, existing["id"])
+                if current.get("idempotency_key") != idempotency_key:
+                    raise ProjectError("Research admission identity changed.")
+                if current.get("status") not in {
+                    "paused",
+                    "stopped",
+                    "ended",
+                    "completed",
+                    "failed",
+                }:
+                    # A relaunch must match the original frozen cap; current
+                    # global defaults cannot grant authority over an old run.
+                    _admitted_selection.require_input_coverage(
+                        current.get("maximum_input_tokens_per_session")
+                    )
+                existing = current
     if existing is not None:
         if preview_only or _bounded_historical_restore is not None:
             raise ProjectError("Historical or preview idempotency key must be unused")
         if (
             existing.get("project_id") != expected_project_id
+            or existing.get("continuation_source_session_id") != _continuation_source_id
             or existing.get("strategy_id") != strategy_id
             or existing.get("strategy_ids", [existing.get("strategy_id")]) != selected_ids
             or existing.get("browser_presence_required", False) != browser_presence_required
@@ -9471,8 +9717,19 @@ async def start_session(
                 (r for r in records if r.get("idempotency_key") == idempotency_key), None
             )
             if existing:
+                if _admitted_selection is not None and existing.get("status") not in {
+                    "paused",
+                    "stopped",
+                    "ended",
+                    "completed",
+                    "failed",
+                }:
+                    _admitted_selection.require_input_coverage(
+                        existing.get("maximum_input_tokens_per_session")
+                    )
                 if (
                     existing.get("project_id") != expected_project_id
+                    or existing.get("continuation_source_session_id") != _continuation_source_id
                     or existing.get("strategy_id") != strategy_id
                     or existing.get("strategy_ids", [existing.get("strategy_id")]) != selected_ids
                     or existing.get("browser_presence_required", False) != browser_presence_required
@@ -9489,6 +9746,17 @@ async def start_session(
                         existing, view.path, check_deadline=False
                     )
                 return _public(_recover(existing))
+            if _admitted_selection is not None:
+                _admitted_selection.require_input_coverage(
+                    limits["maximum_input_tokens_per_session"]
+                )
+            continuation_source = (
+                _continuation_source(
+                    records, _continuation_source_id, expected_project_id, selected_ids
+                )
+                if _continuation_source_id is not None
+                else None
+            )
             if arm_marker is not None and records and _bounded_historical_restore is None:
                 raise ProjectError("Bounded arm requires an isolated single-session project")
             if (
@@ -9510,8 +9778,11 @@ async def start_session(
             # instead of a project-busy error.
             if len(active) >= 32:
                 raise ProjectError("Research session queue is full; retry after work finishes.")
+            if _admitted_selection is not None:
+                _admitted_selection.require_cost_coverage(limits["maximum_estimated_cost_usd"])
             if (
-                mode == "api_key"
+                not admitted
+                and mode == "api_key"
                 and limits["maximum_estimated_cost_usd"] is not None
                 and config["model"] not in TOKEN_PRICES_PER_MILLION
             ):
@@ -9766,6 +10037,12 @@ async def start_session(
                 "current_action": "Queued",
                 "events": [],
             }
+            if native is not None:
+                # A durable marker is not a credential or a grant to relaunch.
+                # The live explicit scope is inherited by the new worker task.
+                record["managed_native_execution"] = True
+            if continuation_source is not None:
+                record["continuation_source_session_id"] = continuation_source["id"]
             from sigma.continuations import approved_packets
 
             packets = approved_packets(view.path, selected_ids)
@@ -9967,15 +10244,28 @@ async def start_session(
                 record["id"],
                 strategy_ids=record["strategy_ids"],
                 obligation_source_ids=obligation_source_ids,
-                historical_records=records if _bounded_historical_restore is not None else None,
+                historical_records=(
+                    records
+                    if _bounded_historical_restore is not None or continuation_source is not None
+                    else None
+                ),
+                continuation_session_id=_continuation_source_id,
                 query=(
                     str(record.get("problem", ""))
                     if record.get("research_context_version") == 3
                     else ""
                 ),
             )
+            if continuation_source is not None and not set(selected_ids) <= {
+                finding["strategy_id"]
+                for finding in record["prior_session_findings"]
+                if finding["session_id"] == _continuation_source_id
+            }:
+                raise ProjectError("Continuation findings exceed the available context budget.")
             followups = _saved_followup_questions(
-                records, selected_ids, record["prior_session_findings"]
+                [continuation_source] if continuation_source is not None else records,
+                selected_ids,
+                record["prior_session_findings"],
             )
             for branch in record["strategy_runs"]:
                 source = followups.get(branch["strategy_id"])
@@ -10040,7 +10330,26 @@ async def start_session(
                     cloud_research.prepare_job(record)
                 except cloud_research.CloudResearchUnavailable as exc:
                     raise ProjectError(str(exc)) from exc
-            _save(view.path, record)
+            if continuation_source is not None:
+                from sigma.projects import project_write_lock
+                from sigma.provider_lifecycle import role_fence
+
+                assert _continuation_browser is not None
+                assert _continuation_source_id is not None
+                # Reserve the new run outside this writer transaction: the
+                # reservation helper owns its own collaboration DB writer.
+                # Recheck exact source, ACL and live role before publication.
+                # Lock order is project file -> collaboration -> auth -> ledger.
+                with project_write_lock(view.path), role_fence(_continuation_browser):
+                    current = _read(view.path, _continuation_source_id)
+                    if current != continuation_source:
+                        raise ProjectError("Continuation source changed during admission.")
+                    _continuation_source(
+                        [current], _continuation_source_id, expected_project_id, selected_ids
+                    )
+                    _save_unlocked(view.path, record)
+            else:
+                _save(view.path, record)
             if _bounded_queued_capture is not None:
                 # Capture the actual saved queued record while admission locks
                 # still exclude all worker progress. Failure leaves the claim
@@ -10137,6 +10446,11 @@ async def control_session(
         saved_for_resume = _read(path, session_id)
         if "inference_admission_version" in saved_for_resume:
             raise ProjectError("Resume requires fresh admitted research execution authority.")
+        _native_session_authority(
+            saved_for_resume["project_path"],
+            saved_for_resume["project_id"],
+            required=saved_for_resume.get("managed_native_execution") is True,
+        )
         arm_marker = rq_bounded_admission.validate_execution_record(saved_for_resume, path)
         if arm_marker is not None and (explicit_protocol_recovery or additional_calls):
             raise ProjectError("Bounded arm cannot extend or repair the frozen budget")
@@ -10924,6 +11238,13 @@ async def control_session(
             # previous funding identity, not to the new sponsor's cloud ledger.
             # A new sponsored compiler attempt gets its own reservation.
             previous_cloud_sponsored = record.get("cloud_sponsored") is True
+            native = _native_session_authority(
+                record["project_path"],
+                record["project_id"],
+                required=record.get("managed_native_execution") is True,
+            )
+            if native is not None:
+                record["managed_native_execution"] = True
             if switch_transport:
                 # Stage the transfer only in memory. Never commit a new owner
                 # before capacity, billing and worker admission succeed.
@@ -11567,6 +11888,17 @@ async def _call_provider(
         raise
     if credential["mode"] != record["mode"]:
         raise ProjectError("AI provider transport mode changed before dispatch.")
+    native = _native_session_authority(
+        record.get("project_path"),
+        record.get("project_id"),
+        required=record.get("managed_native_execution") is True,
+    )
+    if native is not None and (
+        _digest(credential["identity"]) != record.get("identity_hash")
+        or (record["model"], record["reasoning_effort"])
+        != (native.selected.model, native.selected.effort)
+    ):
+        raise ProjectError("Managed native research dispatch identity changed.")
     schema_model = _role_schema_model(role, context)
     context.pop("_provider_response_audit", None)
     context.pop("_session_log_request_id", None)
@@ -11681,6 +12013,8 @@ async def _call_provider(
     from sigma import model_dispatch
 
     login_activity.require_execution_access(record.get("project_path"))
+    if native is not None:
+        await native.verify_context(credential)
     if arm_marker is not None:
         try:
             latest = _read(record["project_path"], record["id"])
@@ -11711,11 +12045,15 @@ async def _call_provider(
             raise rq_bounded_admission.BoundedDispatchDenied(str(exc)) from exc
         personal_raw = None
     else:
-        personal_raw = await model_dispatch.private_response_if_selected(
-            credential,
-            payload,
-            timeout_seconds=timeout_seconds,
-            request_id=request_id.replace("-", ""),
+        personal_raw = (
+            None
+            if native is not None
+            else await model_dispatch.private_response_if_selected(
+                credential,
+                payload,
+                timeout_seconds=timeout_seconds,
+                request_id=request_id.replace("-", ""),
+            )
         )
     if personal_raw is not None:
         raw = personal_raw
@@ -11728,6 +12066,10 @@ async def _call_provider(
         }
         if credential["mode"] == "chatgpt":
             headers["Accept"] = "text/event-stream"
+        if native is not None:
+            if not isinstance(step_id, str) or not step_id:
+                raise ProjectError("Managed native role reservation is missing.")
+            await native.require_session_reservation(credential, record["id"], step_id)
         async with (
             asyncio.timeout(timeout_seconds),
             httpx.AsyncClient(
@@ -17694,6 +18036,7 @@ async def _portfolio_role_call(
             validate_arm=rq_bounded_admission.validate_saved_arm,
             validate_arm_credential=rq_bounded_admission.validate_credential,
             validate_arm_wire=validate_curation_wire,
+            authorize_dispatch=_authorize_curation_dispatch,
         )
         await service_optional_curation(path, session_id, strategy_id, cycle, state_lock, port=port)
     tools = (
@@ -21426,6 +21769,16 @@ async def _portfolio_supervisor_call(
         )
         async with state_lock:
             record = _read(path, session_id)
+            native = _native_session_authority(
+                path,
+                record.get("project_id"),
+                required=record.get("managed_native_execution") is True,
+            )
+            if native is not None and (record["model"], record["reasoning_effort"]) != (
+                native.selected.model,
+                native.selected.effort,
+            ):
+                raise ProjectError("Managed native Supervisor selection changed.")
             if rq_bounded_admission.validate_execution_record(record, path) != arm_marker:
                 raise ProjectError("Bounded arm changed before Supervisor reservation")
             settings = record.get("session_settings")
@@ -21687,6 +22040,8 @@ async def _portfolio_supervisor_call(
             nonlocal failure_stage, transport_fenced
             failure_stage = "dispatch_fence"
             login_activity.require_execution_access(path)
+            if native is not None:
+                await native.verify_context(binding if binding is not None else credential)
             # Fence the request BEFORE provider I/O. A restart after this point
             # retains full uncertainty and never replays the same review.
             async with state_lock:
@@ -21762,6 +22117,8 @@ async def _portfolio_supervisor_call(
                 if reserved_wire is not None
                 else {}
             )
+            if native is not None:
+                wire_kwargs["native_session_id"] = session_id
             async with asyncio.timeout(
                 _call_timeout_seconds(record) if reserved_wire is not None else None
             ):
@@ -22527,6 +22884,7 @@ def _prior_session_findings_index(
     obligation_source_ids: set[str] | None = None,
     query: str = "",
     historical_records: list[dict[str, Any]] | None = None,
+    continuation_session_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], int, list[str]]:
     if not isinstance(project_path, str) or not isinstance(current_session_id, str):
         return [], 0, []
@@ -22542,6 +22900,7 @@ def _prior_session_findings_index(
         and isinstance(item.get("artifacts"), list)
     ]
     allowed_strategies = set(strategy_ids or [])
+    continuation_strategies: set[str] = set()
     for session in previous:
         for artifact in reversed(session.get("artifacts", [])):
             if not isinstance(artifact, dict):
@@ -22678,6 +23037,16 @@ def _prior_session_findings_index(
                 if _artifact_is_critical(artifact)
                 else 2
             )
+            source_strategy = finding["strategy_id"]
+            if (
+                continuation_session_id is not None
+                and session.get("id") == continuation_session_id
+                and isinstance(source_strategy, str)
+                and source_strategy not in continuation_strategies
+                and isinstance(finding["id"], str)
+            ):
+                continuation_strategies.add(source_strategy)
+                priority = -1
             candidates.append((priority, finding))
     terms = relevance_terms(query)
     candidates.sort(key=lambda item: (item[0], -history_relevance(terms, item[1])))
@@ -23405,7 +23774,19 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
             # not an obligation to reuse the session's original selection.
             from sigma import global_research_settings
 
-            current_selection = global_research_settings.load_config()
+            native = _native_session_authority(
+                path,
+                record["project_id"],
+                required=record.get("managed_native_execution") is True,
+            )
+            current_selection = (
+                {
+                    "ai_model": native.selected.model,
+                    "reasoning_effort": native.selected.effort,
+                }
+                if native is not None
+                else global_research_settings.load_config()
+            )
             _apply_live_model_selection(
                 record,
                 {
@@ -23435,7 +23816,14 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
             _event(record, "references.compilation.skipped", compilation["reason"])
             _save(path, record)
             return True
-        if not isinstance(credential, Mapping) or credential.get("mode") != record["mode"]:
+        if (
+            not isinstance(credential, Mapping)
+            or credential.get("mode") != record["mode"]
+            or (
+                native is not None
+                and _digest(credential.get("identity", "")) != record.get("identity_hash")
+            )
+        ):
             record["status"] = "paused"
             record["current_action"] = "Paused · provider transport changed"
             record["message"] = (
@@ -23773,12 +24161,18 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
 
         async with _portfolio_global_gate(session_id):
             login_activity.require_execution_access(path)
+            if native is not None:
+                await native.verify_context(credential)
             provider_started = _provider_attempt_clock()
-            personal_raw = await model_dispatch.private_response_if_selected(
-                credential,
-                payload,
-                timeout_seconds=timeout_seconds,
-                request_id=attempt_id.replace("-", ""),
+            personal_raw = (
+                None
+                if native is not None
+                else await model_dispatch.private_response_if_selected(
+                    credential,
+                    payload,
+                    timeout_seconds=timeout_seconds,
+                    request_id=attempt_id.replace("-", ""),
+                )
             )
         if personal_raw is not None:
             raw = personal_raw
@@ -23793,6 +24187,7 @@ async def _ensure_reference_compilation(session_id: str, path: str) -> bool:
                 headers["Accept"] = "text/event-stream"
             async with (
                 _portfolio_global_gate(session_id),
+                _native_compiler_dispatch_check(native, credential, session_id, attempt_id),
                 observed_timeout(timeout_seconds),
                 httpx.AsyncClient(
                     timeout=timeout_seconds, follow_redirects=False, trust_env=False
@@ -25742,6 +26137,16 @@ async def _worker(session_id: str, path: str) -> None:
     try:
         initial = _read(path, session_id)
         admitted_session = "inference_admission_version" in initial
+        if not admitted_session:
+            native = _native_session_authority(
+                path,
+                initial.get("project_id"),
+                required=initial.get("managed_native_execution") is True,
+            )
+            if native is not None:
+                credential = await native.resolve()
+                if _digest(credential["identity"]) != initial.get("identity_hash"):
+                    raise ProjectError("Managed native research connection changed.")
         if admitted_session:
             from sigma.research_role_scheduler import (
                 claim_funded_execution,

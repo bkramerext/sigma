@@ -14,10 +14,11 @@ https://docs.cloud.google.com/gemini/platform/models/guides/gemini-4-hydrogen
 https://cloud.google.com/model-garden/pricing
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 
-from sigma.provider_accounting import Tariff
+from sigma.provider_accounting import Tariff, usage_cost
 
 
 @dataclass(frozen=True)
@@ -84,3 +85,30 @@ VERTEX_MODELS = {
         _four("hydrogen", "1.50", "7.50", "0.075", xhigh=True),
     )
 }
+
+
+def vertex_rate_equivalent(model: str, usage: Mapping[str, int | None]) -> Decimal | None:
+    """Advisory standard-rate equivalent, not historical settlement or an invoice.
+
+    Use the dated reviewed global tariff. Never apply OpenAI context tiers.
+    Missing cache usage produces a conservative upper estimate, not measured
+    zero cache usage. This function cannot authorize a call or release a hold.
+    """
+    reviewed = VERTEX_MODELS.get(model)
+    if reviewed is None or usage.get("invalid", False) is not False:
+        return None
+    tariff = reviewed.tariff
+    incoming, outgoing = usage.get("input_tokens"), usage.get("output_tokens")
+    cached = usage.get("cached_input_tokens")
+    reasoning = usage.get("reasoning_tokens")
+    if cached is None and type(incoming) is int:
+        if tariff.cached_input_rate is None:
+            return None
+        cached = incoming if tariff.cached_input_rate > tariff.input_rate else 0
+    return usage_cost(
+        tariff,
+        input_tokens=incoming,
+        output_tokens=outgoing,
+        cached_input_tokens=cached,
+        reasoning_output_tokens=reasoning,
+    )

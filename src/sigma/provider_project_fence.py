@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Literal
 
@@ -41,6 +42,38 @@ class ExecutionIdentity:
     ]
     run_id: str
     published_score: paper_inference.PaperAutomaticScoreIdentity | None = None
+
+
+@dataclass(frozen=True)
+class ProjectAdmission:
+    owner: str
+    workspace_id: str
+    project_id: str
+    path: str
+    locator: str
+    execution: ExecutionIdentity
+    task: tuple[int, int | None]
+
+
+_PROJECT_ADMISSION: ContextVar[ProjectAdmission | None] = ContextVar(
+    "provider_project_admission", default=None
+)
+
+
+def current_project_admission() -> ProjectAdmission | None:
+    """Only the task holding the real project/ACL writer may use this proof."""
+    admission = _PROJECT_ADMISSION.get()
+    held = projects._PROJECT_FILE_LOCK.get()
+    if (
+        admission is None
+        or admission.task != projects._file_lock_owner()
+        or held is None
+        or not held.active
+        or held.path != admission.path
+        or held.owner != admission.task
+    ):
+        return None
+    return admission
 
 
 def _workspace(browser: BrowserAuthority) -> cloud_workspaces.Workspace:
@@ -204,7 +237,21 @@ def project_admission_fence(
                 # project-wide lease. Respect the existing live lease if any.
                 if execution.kind == "session" and shared is not None and token is None:
                     raise projects.ProjectError("Shared research execution lease required.")
-                yield
+                token = _PROJECT_ADMISSION.set(
+                    ProjectAdmission(
+                        browser.owner,
+                        workspace.workspace_id,
+                        project_id,
+                        str(path),
+                        expected_locator,
+                        execution,
+                        projects._file_lock_owner(),
+                    )
+                )
+                try:
+                    yield
+                finally:
+                    _PROJECT_ADMISSION.reset(token)
                 db.commit()
             except BaseException:
                 db.rollback()

@@ -40,7 +40,7 @@ def make_gemini_fixture():
         selected_effort = "high"
 
         async def asyncSetUp(self):
-            self.real_principal = cloud_auth.current_principal
+            self.real_principal = cloud_auth._CURRENT_PRINCIPAL.get
             await super().asyncSetUp()
             workspace = cloud_workspaces.current()
             assert workspace is not None
@@ -351,6 +351,15 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
                         "totalTokenCount": 150,
                     },
                 }
+                if fixture.selected_model == "gemini-3.7-flash":
+                    # Same omitted-cache terminal receipt as the first real
+                    # generation, across streamed papers and auxiliary calls.
+                    del response["usageMetadata"]["cachedContentTokenCount"]
+                    if fixture.bounded_first_call and stage == "sigma_research_paper":
+                        # Exercise long-context publication with unknown cache
+                        # split. The original receipt must remain unmodified.
+                        response["usageMetadata"]["promptTokenCount"] = 7000
+                        response["usageMetadata"]["totalTokenCount"] = 7050
                 if kwargs.get("stream"):
                     return httpx2.Response(
                         200,
@@ -372,9 +381,18 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
 
     def assert_provider_rows(self, rows, fixture, db):
         for row in rows:
-            self.assertEqual(
-                tuple(row)[4:], ("settled", "google_project", 100, 50, "terminal", 100, 50)
-            )
+            if fixture.selected_model == "gemini-3.7-flash" and fixture.bounded_first_call:
+                self.assertIn(
+                    tuple(row)[4:],
+                    (
+                        ("settled", "google_project", 100, 50, "terminal", 100, 50),
+                        ("settled", "google_project", 7000, 50, "terminal", 7000, 50),
+                    ),
+                )
+            else:
+                self.assertEqual(
+                    tuple(row)[4:], ("settled", "google_project", 100, 50, "terminal", 100, 50)
+                )
         for row in rows:
             attempt = row[3]
             charge = db.execute(
@@ -393,6 +411,16 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
             self.assertEqual(binding["connection_id"], fixture.connection)
             self.assertEqual(binding["billing_project"], "first-project")
             self.assertEqual(binding["inference_principal"], fixture.access.account_subject)
+            if fixture.selected_model == "gemini-3.7-flash":
+                receipt = db.execute(
+                    "SELECT r.cached_input_tokens FROM provider_receipt_evidence_v1 r "
+                    "JOIN provider_attempts_v1 p ON p.attempt_id=r.attempt_id "
+                    "AND p.receipt_digest=r.digest WHERE p.attempt_id=?",
+                    (attempt,),
+                ).fetchone()
+                self.assertEqual(tuple(receipt), (None,))
+                estimated = Decimal("0.010875") if row[6] == 7000 else Decimal("0.000525")
+                self.assertEqual(charge[1], cloud_research._money_units(estimated, upward=True))
 
     def configure_denial(self, fixture, denial):
         fixture.denial = denial
@@ -437,6 +465,7 @@ class GeminiPaperHTTPAcceptance(paper_fixture.RegisteredPaperHTTPAcceptance):
 
     async def test_dynamic_model_and_effort_native_paper(self):
         for model, effort in (
+            ("gemini-3.7-flash", "low"),
             ("gemini-3.8-flash", "medium"),
             ("gemini-4-argon", "low"),
             ("gemini-4-neon", "xhigh"),
