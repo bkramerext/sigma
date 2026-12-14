@@ -137,3 +137,7 @@ POKE | B | NOW
 ## Directive 2026-12-14/38 — #1510 INTEGRATION
 R4R 0e269708 accepted. New bounded independent integration prep: reconcile ONLY src/sigma/provider_registration.py overlapping B auxiliary callers and C exact f71297eec62e4b31ff74f32d26fae540a83ec348 role/admission changes. Create isolated fix/1510-blue-registration-reconcile from your exact 0e269708883a57ee3765fc5a8ada3826706f0392, preserve both input deltas, do not import other C files. Report exact merged blob and input blobs, PARK. No production scope expansion, CI or main merge.
 POKE | B | NOW
+
+## Directive 2026-12-14/39 — #1510 CRITICAL PATH
+Coordinator created your isolated fix/1510-blue-registration-reconcile at exact 0e269708; proceed with /38 registration-only merge against C f71297ee NOW. Integration prep already exists, this is its one missing source overlap. Publish exact merged blob and PARK, or actual blocker. No CI.
+POKE | B | NOW
