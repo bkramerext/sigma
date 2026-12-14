@@ -297,9 +297,14 @@ class AdmissionTests(unittest.TestCase):
             replace(receipt, usage=replace(receipt.usage, reasoning_output_tokens=31)),
         ):
             self.assertIsNone(receipt_usage_cost(tariff, binding, invalid))
-        self.assertIsNone(
-            receipt_usage_cost(tariff, replace(binding, model="gemini-3.8-flash"), receipt)
-        )
+        explicit = replace(receipt, usage=replace(receipt.usage, cached_input_tokens=0))
+        for candidate in (receipt, explicit):
+            self.assertIsNone(
+                receipt_usage_cost(tariff, replace(binding, model="gemini-3.8-flash"), candidate)
+            )
+            self.assertIsNone(
+                receipt_usage_cost(tariff, binding, replace(candidate, http_status=404))
+            )
         policy = replace(self.policy, tariff=tariff, input_bound=8000, token_limit=9000)
         reserve_intent(self.wire(binding), "claim", policy)
         finish_intent(binding, receipt, "claim")

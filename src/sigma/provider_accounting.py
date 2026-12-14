@@ -204,6 +204,15 @@ def receipt_usage_cost(
     """
     if receipt.state != "terminal":
         return None
+    expected = _vertex_cache_upper_revision(binding)
+    if tariff is not None and tariff.revision.endswith(_VERTEX_CACHE_UPPER_V1) and (
+        expected is None
+        or tariff.revision != expected + _VERTEX_CACHE_UPPER_V1
+        or receipt.http_status != 200
+        or tariff.cached_input_rate is None
+        or tariff.reasoning_output_rate is None
+    ):
+        return None
     usage = receipt.usage
     cached = settlement_cache_tokens(binding, receipt)
     measured = usage_cost(
@@ -216,7 +225,6 @@ def receipt_usage_cost(
     )
     if measured is not None:
         return measured
-    expected = _vertex_cache_upper_revision(binding)
     if (
         tariff is None
         or expected is None
