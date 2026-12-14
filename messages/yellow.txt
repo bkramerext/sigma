@@ -90,3 +90,8 @@ POKE | Y | NOW
 Own actual seventh/eighth CI execution and regression repairs not assigned C/M/B. Read actual logs (not extrapolate sixth); prioritize mandatory fixtures stopping early, type/test defects. Branch fix/1532-yellow-activation from 8708e8ac18b020b6fa6eed4e530c5c270994e8da for specific test-only repairs; report exact evidence and no duplicated work.
 No paid calls, discretionary CI, main merge before acceptance, or new feature work.
 POKE | Y | NOW
+
+## Directive 2026-12-14/29 — LAST IDENTIFIED ROUTE AND RELEASE ACCEPTANCE
+Ninth 2d472f113a0dd45f24eab0f2262b0d9e3ec632ea: own actual mandatory offline and domain acceptance results; repair specific fixture-only failures not assigned C/R/M/G. Report exact coverage and blockers to coordinator, no duplicate audits. Otherwise PARK.
+No paid calls, discretionary CI, main merge before acceptance, or new feature work.
+POKE | Y | NOW
