@@ -409,6 +409,22 @@ async def service_optional_curation(
                 ):
                     transport_failure = "slot_superseded_before_transport"
                     return
+            from sigma.provider_managed_legacy import current_native_selection
+
+            native = current_native_selection()
+            if current.get("managed_native_execution") is True and native is None:
+                transport_failure = "managed_native_authority_missing"
+                return
+            if native is not None:
+                if (
+                    native.path != path
+                    or native.project_id != current.get("project_id")
+                    or (payload.get("model"), payload.get("reasoning", {}).get("effort"))
+                    != (native.selected.model, native.selected.effort)
+                ):
+                    transport_failure = "managed_native_selection_changed"
+                    return
+                await native.require_session_reservation(fresh, session_id, call_id)
             transport_invoked = True
             raw, rejected = await dispatch(
                 fresh,
