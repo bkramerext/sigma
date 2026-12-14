@@ -157,6 +157,15 @@ class NativeClaimsTests(unittest.TestCase):
                 "SELECT authored_intent FROM native_workspace_claims_v1"
             ).fetchone()[0]
             self.assertIn('"resource_id":"conversation"', marker)
+            db.execute(
+                "UPDATE native_workspace_claims_v1 SET authored_intent=?",
+                (marker.replace("conversation", "different"),),
+            )
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            finish_native_workspace(attempt)
+        self.assertEqual(self.calls(), [("reserved", 0.1, 100)])
+        with cloud_research._transaction() as db:
+            db.execute("UPDATE native_workspace_claims_v1 SET authored_intent=?", (marker,))
         finish_native_workspace(attempt)
 
     def test_frozen_identity_and_unsent_release(self):

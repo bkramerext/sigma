@@ -1021,6 +1021,7 @@ class ProviderAttempt:
     # attempts retain their existing ambient-workspace behavior.
     native_claim: tuple[str, str, str, str] | None = None
     native_funding: Literal["personal", "sponsored"] | None = None
+    native_authored_sha256: str | None = None
 
 
 def provider_request_input_bytes(payload: Any) -> int:

@@ -220,6 +220,7 @@ def reserve_native_workspace(
             selected.model,
             native_claim=(workspace_id, operation_id, owner, fingerprint),
             native_funding=funding,
+            native_authored_sha256=hashlib.sha256(authored.encode()).hexdigest(),
         )
     except sqlite3.Error as exc:
         raise _ERROR("Native claim ledger unavailable; no provider call was made.") from exc
@@ -235,7 +236,10 @@ def _original_rows(db: sqlite3.Connection, attempt: ledger.ProviderAttempt):
     ).fetchone()
     if (
         marker is None
+        or not isinstance(marker["authored_intent"], str)
         or not marker["authored_intent"]
+        or hashlib.sha256(marker["authored_intent"].encode()).hexdigest()
+        != attempt.native_authored_sha256
         or (
             marker["funding"], marker["owner"], marker["fingerprint"], marker["model"],
             marker["epoch"], marker["job_id"], marker["call_id"],
@@ -297,6 +301,21 @@ def _close(
             and (
                 call is None
                 or (job is not None and call["status"] == state and job["status"] == "terminal")
+            )
+            and (
+                call is None
+                or state != "usage_estimated"
+                or (
+                    input_tokens is not None
+                    and output_tokens is not None
+                    and (
+                        call["input_tokens"],
+                        call["output_tokens"],
+                        call["token_reservation"],
+                        call["amount_usd"],
+                    )
+                    == (input_tokens, output_tokens, input_tokens + output_tokens, amount)
+                )
             )
         ):
             return
