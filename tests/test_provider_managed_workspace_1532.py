@@ -1,0 +1,165 @@
+"""Offline managed workspace handler routing, never provider network."""
+
+import tempfile
+import unittest
+from contextlib import asynccontextmanager, contextmanager, nullcontext
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+from sigma import chat, cloud_research, provider_openai_authority, provider_registration
+from sigma.projects import ProjectError
+from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_router import SelectedProvider
+from sigma.provider_routing import CatalogScope
+
+
+class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_handler_and_claim_selection(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        registration = provider_registration.ProviderRegistration(
+            Path(directory.name), bounded_vertex_admission=True
+        )
+        browser = BrowserAuthority("owner", "generation", "proof")
+        scope = CatalogScope("owner", "connection", "openai", "principal", None, None, "g", "v")
+        personal = SelectedProvider(
+            "connection",
+            "chatgpt",
+            "openai",
+            "model",
+            "high",
+            scope,
+            "1",
+            "1",
+            "chatgpt",
+        )
+        sponsored = replace(personal, kind="chatgpt_sponsored")
+        vertex = replace(
+            personal,
+            kind="gemini",
+            family="vertex",
+            scope=replace(scope, family="vertex", billing_project="p", location="global"),
+            transport_mode="gemini",
+        )
+        workspace = object()
+        live = object()
+        credential = {
+            "mode": "chatgpt",
+            "status": "connected",
+            "token": "fixture",
+            "identity": "principal",
+        }
+        for route, selected in (
+            ("native_personal", personal),
+            ("native_sponsored", sponsored),
+            ("registered", vertex),
+            ("registered", replace(sponsored, transport_mode="api_key")),
+            ("unavailable", personal),
+            ("stale", personal),
+            ("rotated", sponsored),
+            ("revision", personal),
+            ("denied", sponsored),
+        ):
+            with self.subTest(route=route):
+                reads = []
+
+                @asynccontextmanager
+                async def writer(kind):
+                    reads.append(kind)
+                    fresh = dict(credential)
+                    if route == "rotated" and len(reads) == 2:
+                        fresh["token"] = "rotated"
+                    yield fresh
+
+                @contextmanager
+                def selection_writer(*args):
+                    if route == "revision":
+                        raise ValueError("stale")
+                    yield
+
+                registered = AsyncMock(return_value="registered")
+                claim = Mock(
+                    return_value=(
+                        cloud_research.ProviderAttempt("job", "call", selected.model)
+                        if selected.kind == "chatgpt_sponsored"
+                        else None
+                    )
+                )
+
+                async def native(**kwargs):
+                    launch = kwargs["native_launch"]
+                    self.assertEqual(launch.credential, credential)
+                    self.assertEqual((kwargs["model"], kwargs["reasoning_effort"]), ("model", "high"))
+                    self.assertEqual(launch.sponsored, selected.kind == "chatgpt_sponsored")
+                    await launch.claim({"model": "model"}, 1200)
+                    return "native"
+
+                selection = AsyncMock(return_value=selected)
+                if route == "unavailable":
+                    selection.side_effect = ProjectError("Select an authorized provider connection.")
+                elif route == "stale":
+                    selection.return_value = replace(selected, selection_revision="2")
+                role = Mock(return_value=nullcontext(live))
+                if route == "denied":
+                    role.side_effect = ProjectError("Provider authorization revoked.")
+                with (
+                    patch.object(registration, "managed_launch_selection", selection),
+                    patch.object(
+                        provider_openai_authority,
+                        "credential_fence",
+                        side_effect=lambda _browser, kind: writer(kind),
+                    ),
+                    patch.object(
+                        provider_openai_authority,
+                        "sponsored_plan_credential_fence",
+                        side_effect=lambda _browser: writer("chatgpt_sponsored"),
+                    ),
+                    patch.object(provider_openai_authority, "context_scope", return_value=scope),
+                    patch.object(provider_registration, "verified_workspace", return_value=workspace),
+                    patch.object(provider_registration, "role_fence", role),
+                    patch.object(
+                        provider_registration,
+                        "locked_job_quota",
+                        return_value=SimpleNamespace(workspace=workspace),
+                    ),
+                    patch.object(registration.store, "dispatch_fence", side_effect=selection_writer),
+                    patch.object(chat, "respond", side_effect=native) as respond,
+                    patch.object(chat, "auth_context", side_effect=AssertionError("ambient auth")),
+                ):
+                    async def invoke():
+                        return await registration.managed_workspace_response(
+                            browser,
+                            selected,
+                            operation_id="operation",
+                            conversation_id="conversation",
+                            speaker="ai_1",
+                            messages=[{"speaker": "human", "text": "fixture"}],
+                            research_objective="",
+                            native_claim=claim,
+                            registered_handler=registered,
+                        )
+
+                    if route == "registered":
+                        self.assertEqual(await invoke(), "registered")
+                        registered.assert_awaited_once()
+                        respond.assert_not_awaited()
+                        claim.assert_not_called()
+                        self.assertEqual(reads, [])
+                    elif route.startswith("native_"):
+                        self.assertEqual(await invoke(), "native")
+                        registered.assert_not_awaited()
+                        respond.assert_awaited_once()
+                        claim.assert_called_once_with(
+                            live, selected, "operation", {"model": "model"}, 1200
+                        )
+                        self.assertEqual(reads, [selected.kind, selected.kind])
+                    else:
+                        with self.assertRaises(ProjectError):
+                            await invoke()
+                        registered.assert_not_awaited()
+                        claim.assert_not_called()
+                        if route in ("unavailable", "stale"):
+                            respond.assert_not_awaited()
+                            self.assertEqual(reads, [])
