@@ -1308,6 +1308,27 @@ def _transcript_event_evidence(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _saved_pmt_label(step: dict[str, Any]) -> str | None:
+    """Format recorded PMT only; never reconstruct from current preferences."""
+    pmt = step.get("pmt")
+    if not isinstance(pmt, dict):
+        return None
+    provider, model, thinking = (pmt.get(key) for key in ("provider", "model", "thinking"))
+    if not isinstance(provider, str) or not isinstance(model, str) or not isinstance(thinking, str):
+        return None
+    from sigma.provider_pmt import PMT, format_pmt
+
+    return format_pmt(PMT(provider, model, thinking, pmt.get("sponsored") is True))
+
+
+def _transcript_step_label(step: dict[str, Any]) -> str:
+    role = _event_role_label(step)
+    if step.get("brainstorm_message_version") == 1 and role in {"Investigator", "Skeptic"}:
+        role = "AI #1" if role == "Investigator" else "AI #2"
+    pmt = step.get("pmt_label")
+    return f"{role} · {pmt}" if isinstance(pmt, str) and pmt else role
+
+
 def transcript_saved_steps(session: dict[str, Any]) -> list[dict[str, Any]]:
     """Read-only, redacted saved state; never append reconstructed raw events."""
     rows: list[dict[str, Any]] = []
@@ -1353,6 +1374,9 @@ def transcript_saved_steps(session: dict[str, Any]) -> list[dict[str, Any]]:
             if type(step.get("brainstorm_mode")) is bool:
                 row["brainstorm_mode"] = step["brainstorm_mode"]
             if status == "completed":
+                pmt_label = _saved_pmt_label(step)
+                if pmt_label is not None:
+                    row["pmt_label"] = pmt_label
                 if role in {"investigator", "skeptic"} and (
                     "transcript_accepted_response_digest" in step
                 ):
@@ -1375,6 +1399,19 @@ def transcript_saved_steps(session: dict[str, Any]) -> list[dict[str, Any]]:
                     # Preserve duplicate keys and exact numeric tokens until
                     # the strict evidence parser has validated/redacted them.
                     row.update(_transcript_response_evidence({"output_text": output}))
+                if role in {"investigator", "skeptic"} and type(
+                    step.get("brainstorm_message_version")
+                ) is int and step["brainstorm_message_version"] == 1:
+                    if (
+                        isinstance(output, dict)
+                        and set(output) == {"message"}
+                        and isinstance(output["message"], str)
+                        and output["message"].strip()
+                    ):
+                        # Keep canonical evidence/digests from the entire saved object.
+                        row["text"] = _redact(output["message"])
+                        row["brainstorm_message_version"] = 1
+                        row["brainstorm_mode"] = True
             if isinstance(step.get("partial_output"), str):
                 row["partial_text"] = step["partial_output"]
             rows.append(_redact(row))
@@ -1720,6 +1757,7 @@ def transcript_markdown_export(
                     and step is not None
                     and step.get("role") in {"investigator", "skeptic"}
                     and role in {"Investigator", "Skeptic"}
+                    and step.get("brainstorm_message_version") != 1
                     and bool(evidence.get("content_digest"))
                     and evidence.get("content_digest") == step.get("content_digest")
                     and sequence_counts.get(sequence) == 1
@@ -1727,8 +1765,19 @@ def transcript_markdown_export(
                 ):
                     conversion_sources[sequence] = message
                 continue
-            if (
+            lightweight = (
                 accepted_response
+                and step is not None
+                and step.get("brainstorm_message_version") == 1
+            )
+            if accepted_response and step is not None:
+                label = _transcript_step_label(step) + " · Accepted response"
+            if lightweight and step is not None:
+                label = _transcript_step_label(step)
+                message = _transcript_saved_message(step)
+            if (
+                not lightweight
+                and accepted_response
                 and step is not None
                 and "accepted_response_digest" in step
                 and evidence["content_digest"] != step.get("content_digest")
@@ -1757,8 +1806,7 @@ def transcript_markdown_export(
                     group_label,
                     f"### {label}\n\n"
                     + stamp_line
-                    + provenance
-                    + "\n\n"
+                    + ("" if lightweight else provenance + "\n\n")
                     + _markdown_payload(message or "Historical reply text unavailable.", role),
                 )
             )
@@ -1851,6 +1899,8 @@ def transcript_markdown_export(
                 strategy, turn, sequence, uncertain, _transcript_claimed_attribution(event, {})
             )
             label = "Supervisor · Raw review (acceptance unverified)" if uncertain else "Supervisor"
+            if review is not None and accepted:
+                label = _transcript_step_label(review)
             stamp_line = f"*{stamp}*\n\n" if stamp else "Time unavailable.\n\n"
             rows.append(
                 (
@@ -1891,8 +1941,8 @@ def transcript_markdown_export(
             (step.get("started_at") if step["status"] == "running" else step.get("finished_at"))
             or ""
         )
-        label = _event_role_label(step)
         duplicate = step["step_id"] not in by_id
+        label = _event_role_label(step) if duplicate else _transcript_step_label(step)
         if duplicate:
             group_key = f"event:saved:{index}"
             group_label = "Uncertain attribution · Duplicate saved step identity"

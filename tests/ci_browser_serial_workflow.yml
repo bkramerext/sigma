@@ -188,6 +188,8 @@ jobs:
           uv run --with playwright python browser_checks/project_types_436.py
           uv run --with playwright python browser_checks/text_action_appearance.py
           uv run --with playwright python browser_checks/transcript_reconciliation.py
+          # Saved PMT and versioned Brainstorm projection, real reader, no provider.
+          uv run --with playwright python browser_checks/dual_pmt_transcript.py
           uv run --with playwright python browser_checks/project_email.py
           uv run --with playwright python browser_checks/collaboration_settings.py
       # The real two-profile collaboration suite starts its OWN authenticated

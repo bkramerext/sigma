@@ -42,6 +42,7 @@ from sigma.provider_inventory import (
 from sigma.provider_job_lifecycle import FundedResearchJobs
 from sigma.provider_lifecycle import BrowserAuthority, FencedRole, locked_job_quota, role_fence
 from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
+from sigma.provider_pmt import PMTSlot, role_slot
 from sigma.provider_pricing import research_headroom_upper_bound
 from sigma.provider_project_fence import (
     ExecutionIdentity,
@@ -156,7 +157,9 @@ class ProviderRegistration:
             personal_source=self._personal_source,
         )
 
-    async def managed_launch_selection(self, browser: BrowserAuthority) -> SelectedProvider:
+    async def managed_launch_selection(
+        self, browser: BrowserAuthority, *, slot: PMTSlot = "primary", task: str | None = None
+    ) -> SelectedProvider:
         """Read the ordinary local choice without asserting native hard bounds.
 
         A native subscription selection must use its separate legacy claim
@@ -176,7 +179,7 @@ class ProviderRegistration:
             session = VerifiedSession(browser.owner, browser.generation)
             if self.managed_local_candidate:
                 await initialize_verified_sponsored_default(self.store, fence, session)
-            selected = await read_selection(self.store, fence, session)
+            selected = await read_selection(self.store, fence, session, slot=slot, task=task)
         except ValueError as exc:
             raise projects.ProjectError("Verified provider selection is unavailable.") from exc
         self.managed_launch_route(selected)
@@ -324,14 +327,7 @@ class ProviderRegistration:
                         raise projects.ProjectError("Managed native workspace changed.")
                     try:
                         stack.enter_context(
-                            self.store.dispatch_fence(
-                                browser.owner,
-                                selected.connection_id,
-                                selected.selection_revision,
-                                selected.preference_revision,
-                                selected.model,
-                                selected.effort,
-                            )
+                            selected.dispatch_fence(self.store, browser.owner)
                         )
                     except ValueError as exc:
                         raise projects.ProjectError("Managed native selection changed.") from exc
@@ -546,6 +542,7 @@ class ProviderRegistration:
                     ExecutionIdentity("session", identity.session_id),
                     identity.attempt_id,
                     cumulative_input_limit=budget.cumulative_input_limit,
+                    slot=role_slot(identity.role),
                 ),
                 require_intent=lambda binding: research_role_scheduler.require_saved_role_intent(
                     identity, binding
@@ -706,17 +703,46 @@ class ProviderRegistration:
             finish_auxiliary(job)
 
     def paper_auxiliary(
-        self, browser: BrowserAuthority, budget: ExecutionBudget
+        self,
+        browser: BrowserAuthority,
+        budget: ExecutionBudget,
+        *,
+        task: str | None = None,
     ) -> paper_inference.PaperAuxiliaryAdmission:
         resolver = self._resolver(browser)
+
+        async def select(project_id: str, path: str):
+            selected = (
+                await resolver.selection(project_id, path, task=task)
+                if task is not None
+                else await resolver.selection(project_id, path)
+            )
+            return paper_inference.PaperSelection(
+                project_id,
+                selected.connection_id,
+                selected.family,
+                selected.model,
+                selected.effort,
+            )
 
         @asynccontextmanager
         async def lifecycle(identity: paper_inference.PaperAuxiliaryIdentity):
             if identity.kind not in ("score", "eli5", "preview"):
                 raise projects.ProjectError("Paper auxiliary operation unavailable.")
+            expected_task = {
+                "eli5": "paper_eli5",
+                "preview": "paper_preview_markdown",
+            }.get(identity.kind)
+            if task is not None and task != expected_task:
+                raise projects.ProjectError("Paper auxiliary task changed.")
             execution = ExecutionIdentity(identity.kind, identity.operation_id)
             locator = execution_locator(browser, identity.path)
-            funding = self.funding_for(await resolver.selection(identity.project_id, identity.path))
+            selected = (
+                await resolver.selection(identity.project_id, identity.path, task=task)
+                if task is not None
+                else await resolver.selection(identity.project_id, identity.path)
+            )
+            funding = self.funding_for(selected)
             with project_admission_fence(
                 browser, identity.project_id, identity.path, execution, locator
             ):
@@ -733,6 +759,23 @@ class ProviderRegistration:
                 )
             try:
 
+                def require_intent(binding):
+                    paper_inference.require_auxiliary_intent(identity)
+                    if task is not None and (
+                        binding.connection_id,
+                        binding.family,
+                        binding.model,
+                        binding.effort,
+                        binding.funding,
+                    ) != (
+                        selected.connection_id,
+                        selected.family,
+                        selected.model,
+                        selected.effort,
+                        funding,
+                    ):
+                        raise projects.ProjectError("Paper auxiliary selection changed.")
+
                 async def resolve(project_id: str | None, path: str | None, schema: str):
                     expected = paper_inference.auxiliary_schema(identity)
                     if (project_id, path, schema) != (identity.project_id, identity.path, expected):
@@ -748,12 +791,25 @@ class ProviderRegistration:
                             budget.cost_limit,
                             budget.cost_scope,
                             execution,
+                            task=task,
                         ),
-                        require_intent=lambda binding: paper_inference.require_auxiliary_intent(
-                            identity
-                        ),
+                        require_intent=require_intent,
                         auxiliary_job=job,
                     )
+                    if task is not None and (
+                        route.binding.connection_id,
+                        route.binding.family,
+                        route.binding.model,
+                        route.binding.effort,
+                        route.binding.funding,
+                    ) != (
+                        selected.connection_id,
+                        selected.family,
+                        selected.model,
+                        selected.effort,
+                        funding,
+                    ):
+                        raise projects.ProjectError("Paper auxiliary selection changed.")
                     return paper_inference.PaperRoute(
                         route.binding,
                         route.authority,
@@ -765,7 +821,7 @@ class ProviderRegistration:
             finally:
                 finish_auxiliary(job)
 
-        return paper_inference.PaperAuxiliaryAdmission(self.paper_selection(browser), lifecycle)
+        return paper_inference.PaperAuxiliaryAdmission(select, lifecycle)
 
     def paper_selection(self, browser: BrowserAuthority) -> paper_inference.SelectionResolver:
         resolver = self._resolver(browser)
