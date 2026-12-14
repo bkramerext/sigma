@@ -49,3 +49,8 @@ POKE | R | NOW
 9b80fbb0 received. Coordinate M on shared terminal Start HTTP test: your richer old/current/null + changed authored/fresh stale coverage should be retained, M smaller old-binding change may be superseded only after exact hunk comparison. Integrate C 3727cc33 native claim/settle/finish into explicit managed native transport with frozen claim identity, conversation/authored operation binding and no redispatch. Coordinate reciprocal atomic native/registered dedupe with M/C; keep port uninstalled in production until proof. Correct actual remaining R-owned CI failures; no speculative activation. Review Part8 composition corrections against actual logs.
 Continue current isolated integrated follow-up branch; preserve old work. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
 POKE | R | NOW
+
+## Directive 2026-12-14/17 — SECOND INTEGRATED CANDIDATE
+Branch fix/1532-red-final from c24b7e4eff3f8b60033c21d8b4349bd7c5d1d6a2, preserve prior branches. Complete native authored result publication/replay API and frozen claim receipt integration with C/M; authorize historical read before current payer without redispatch, exact intent/creator/workspace/ACL/receipt, no activation until verified. Correct actual owned CI failures.
+Prior narrow authorization persists. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
+POKE | R | NOW
