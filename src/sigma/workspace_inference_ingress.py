@@ -35,7 +35,11 @@ from sigma.provider_workspace_operations import (
 
 
 async def configuration(
-    registration: ProviderRegistration, browser: BrowserAuthority, *, managed_chat: bool = False
+    registration: ProviderRegistration,
+    browser: BrowserAuthority,
+    *,
+    managed_chat: bool = False,
+    native_existing_domains_ready: bool = False,
 ) -> dict[str, Any]:
     try:
         selected = (
@@ -58,7 +62,8 @@ async def configuration(
             "mode": "",
             "status": "unavailable",
         }
-    native_chat_only = managed_chat and registration.managed_launch_route(selected) != "registered"
+    native = managed_chat and registration.managed_launch_route(selected) != "registered"
+    native_chat_only = native and not native_existing_domains_ready
     return {
         "registered": True,
         "available": True,
@@ -68,6 +73,8 @@ async def configuration(
         "message": (
             "Native chat and Brainstorm supervision only; other native inference domains await reviewed admission."
             if native_chat_only
+            else "Selected native provider is eligible for existing inference features; execution requires its original authority."
+            if native
             else "Selected provider is eligible; execution requires a server funding grant."
         ),
         "binding": selected.connection_id,
