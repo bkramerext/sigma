@@ -3,6 +3,7 @@
 A saved result is not authority to resume or settle its original execution.
 """
 
+from dataclasses import asdict
 from typing import Any
 
 from sigma.projects import ProjectError
@@ -113,29 +114,52 @@ def require_clean_attempt_history(source: dict[str, Any]) -> None:
     if proof is None or not proof.clean:
         raise ProjectError("Continuation source has unresolved original provider evidence.")
 
-    # A valid but incomplete set of ledger rows is not a proof of the saved
-    # physical attempts. Cross-check the original IDs without using new funding.
-    physical_ids = {attempt.attempt_id for attempt in proof.attempts}
+    # Reconcile the domain's original observations with the verified physical
+    # settlement, not just the existence of an attempt with the same ID.
+    physical = {attempt.attempt_id: attempt.settlement for attempt in proof.attempts}
+    if len(physical) != len(proof.attempts):
+        raise ProjectError(_ERROR)
     required_ids: set[str] = set()
+
+    def require_attempt(row: dict[str, Any], field: str) -> None:
+        observation = row.get("inference_observation")
+        if row.get("attempt_status") == "not_dispatched":
+            if observation is not None or row.get(field) in physical:
+                raise ProjectError(_ERROR)
+            return
+        identifier = row.get(field)
+        if not isinstance(identifier, str) or not identifier or identifier in required_ids:
+            raise ProjectError(_ERROR)
+        settlement = physical.get(identifier)
+        if settlement is None:
+            raise ProjectError("Continuation source is missing original provider attempt evidence.")
+        if not isinstance(observation, dict):
+            raise ProjectError(_ERROR)
+        wire = observation.get("wire_sha256", observation.get("request_sha256"))
+        if (
+            observation.get("attempt_id") != identifier
+            or settlement.attempt_id != identifier
+            or observation.get("claim_id") != settlement.claim_id
+            or wire != settlement.wire_sha256
+            or observation.get("provider") != settlement.family
+            or observation.get("model") != settlement.model
+            or observation.get("reasoning_effort") != settlement.effort
+            or observation.get("funding") != settlement.funding
+            or observation.get("usage") != asdict(settlement.usage)
+        ):
+            raise ProjectError("Continuation source disagrees with original provider evidence.")
+        required_ids.add(identifier)
+
     for rows, field in ((steps, "id"), (reviews, "id"), (curation, "admitted_attempt_id")):
         for row in rows:
-            if row.get("attempt_status") == "not_dispatched":
-                continue
-            identifier = row.get(field)
-            if not isinstance(identifier, str) or not identifier:
-                raise ProjectError(_ERROR)
-            required_ids.add(identifier)
+            require_attempt(row, field)
     if isinstance(compiler, dict):
-        identifier = compiler.get("admitted_attempt_id")
-        if identifier is not None:
-            if not isinstance(identifier, str) or not identifier:
-                raise ProjectError(_ERROR)
-            required_ids.add(identifier)
         for row in compiler.get("attempts", []):
-            identifier = row.get("admitted_attempt_id")
-            if identifier is not None:
-                if not isinstance(identifier, str) or not identifier:
-                    raise ProjectError(_ERROR)
-                required_ids.add(identifier)
-    if not required_ids <= physical_ids:
+            require_attempt(row, "attempt_id")
+        identifier = compiler.get("admitted_attempt_id")
+        if identifier is not None and (
+            not isinstance(identifier, str) or identifier not in required_ids
+        ):
+            raise ProjectError(_ERROR)
+    if required_ids != set(physical):
         raise ProjectError("Continuation source is missing original provider attempt evidence.")
