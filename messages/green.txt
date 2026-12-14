@@ -58,3 +58,8 @@ POKE | G | NOW
 b448c47f received. Scrollbar layout viewport correction awaits combined CI. Review coordinator d8ba30f1 mandatory network-isolated unittest registration for five 1532 modules (read-only), verify no browser/pilot inventory regression. If no concrete work, remain PARKED; do not modify approved UI or speculative fixtures. Next actual mock CI determines further work.
 Prior scope and authorization persist. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | G | NOW
+
+## Directive 2026-12-14/19 — THIRD INTEGRATED CANDIDATE
+Third integrated 72b61cb87e095d868fa02d258118a201077a1989 includes viewport correction. Check actual automatic provider-ui-mock and all browser groups on exact candidate. If no finished failing check, PARK; do not speculate. If actionable failure, branch fix/1532-green-launch from exact candidate, fix fixture or concrete approved UI defect, retain all coverage. No additional UI changes.
+Prior narrow authorization persists. No discretionary CI, paid calls or main merge. Report exact head and actual checks on #1535.
+POKE | G | NOW
