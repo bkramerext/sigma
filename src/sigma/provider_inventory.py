@@ -716,6 +716,11 @@ def make_snapshot_fence(
                     )
                     for capability, evidence in catalog
                 )
+            catalog_scope = current.scope if current is not None else None
+
+            def catalog_current() -> bool:
+                return catalog_scope is not None and cache.is_current(catalog_scope, catalog)
+
             return ProviderSnapshot(
                 session.owner,
                 session.generation,
@@ -726,6 +731,7 @@ def make_snapshot_fence(
                 current.scope if current is not None else None,
                 verified_catalog,
                 transport_mode if current is not None and current.scope is not None else None,
+                catalog_current=catalog_current if catalog_scope is not None else None,
             )
 
         if selected is None:

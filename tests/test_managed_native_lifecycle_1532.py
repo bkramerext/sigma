@@ -66,6 +66,12 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
             use_native_selection(self.authority),
             patch.object(
                 NativeLegacySelection,
+                "refresh_for_attempt",
+                new_callable=AsyncMock,
+                return_value=self.authority,
+            ) as refresh,
+            patch.object(
+                NativeLegacySelection,
                 "verify_context",
                 new_callable=AsyncMock,
                 return_value=self.credential,
@@ -79,11 +85,17 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                 papers._paper_call_selection_settings(),
                 {"ai_model": "gpt-test", "reasoning_effort": "medium"},
             )
-            credential, config = await papers._paper_connection_at_dispatch(
+            authority, credential, config = await papers._native_paper_call_config(
+                self.authority,
                 self.credential,
                 {"model": "ambient-model", "reasoning_effort": "high"},
+                "project",
                 "/project",
             )
+            self.assertIs(authority, self.authority)
+            refresh.assert_awaited_once_with(slot="primary", task=None)
+            with self.assertRaisesRegex(ProjectError, "explicit attempt authority"):
+                await papers._paper_connection_at_dispatch(self.credential, {}, "/project")
             self.assertEqual(credential, self.credential)
             self.assertEqual(config["model"], "gpt-test")
             self.assertEqual(config["reasoning_effort"], "medium")
@@ -92,15 +104,27 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_paper_wrong_project_rejects_before_credential_lookup(self):
         with (
             use_native_selection(self.authority),
+            patch.object(
+                NativeLegacySelection, "refresh_for_attempt", new_callable=AsyncMock
+            ) as refresh,
             patch.object(NativeLegacySelection, "verify_context", new_callable=AsyncMock) as verify,
             self.assertRaisesRegex(ProjectError, "project identity changed"),
         ):
-            await papers._paper_connection_at_dispatch(self.credential, {}, "/other")
+            await papers._native_paper_call_config(
+                self.authority, self.credential, {}, "project", "/other"
+            )
+        refresh.assert_not_awaited()
         verify.assert_not_awaited()
 
     async def test_native_paper_credential_change_never_falls_back(self):
         with (
             use_native_selection(self.authority),
+            patch.object(
+                NativeLegacySelection,
+                "refresh_for_attempt",
+                new_callable=AsyncMock,
+                return_value=self.authority,
+            ),
             patch.object(
                 NativeLegacySelection,
                 "verify_context",
@@ -113,7 +137,9 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
             ),
             self.assertRaisesRegex(ProjectError, "credential changed"),
         ):
-            await papers._paper_connection_at_dispatch(self.credential, {}, "/project")
+            await papers._native_paper_call_config(
+                self.authority, self.credential, {}, "project", "/project"
+            )
 
     def test_orphan_history_read_does_not_consult_ambient_ledger(self):
         record = {
@@ -471,6 +497,7 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                     provider_openai_authority, "sponsored_plan_credential_fence", side_effect=writer
                 ),
                 patch.object(NativeLegacySelection, "resolve", return_value=self.credential),
+                patch.object(NativeLegacySelection, "refresh_for_attempt", return_value=authority),
                 patch(
                     "sigma.cloud_sponsor.inference_provider",
                     side_effect=AssertionError("ambient provider"),
@@ -739,7 +766,13 @@ class NativeTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                 output = investigation(1) if role == "investigator" else skeptic(1, "stop")
                 return output, {"input_tokens": 120, "output_tokens": 80}
 
-            with patch.object(rs, "_call", side_effect=provider):
+            async def refresh(native, **_kwargs):
+                return native
+
+            with (
+                patch.object(rs, "_call", side_effect=provider),
+                patch.object(NativeLegacySelection, "refresh_for_attempt", new=refresh),
+            ):
                 try:
                     with use_native_selection(authority):
                         started = await rs.start_session(

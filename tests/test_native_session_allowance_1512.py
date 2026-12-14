@@ -1,0 +1,183 @@
+"""Exercise mixed physical claims against the real offline SQLite ledger."""
+
+import asyncio
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from sigma import cloud_research, cloud_workspaces
+from sigma.inference_adapter import (
+    AttemptReceipt,
+    InferenceBinding,
+    Limits,
+    UsageObservation,
+    admit_wire,
+    prepare_openai,
+)
+from sigma.provider_accounting import Tariff
+from sigma.provider_admission import (
+    AdmissionPolicy,
+    FencedQuota,
+    _freeze_input_cap,
+    _schema,
+    finish_intent,
+    reserve_intent,
+)
+from sigma.provider_job_lifecycle import FundedResearchJobs
+from sigma.provider_lifecycle import BrowserAuthority
+from sigma.provider_native_session_allowance import NativeSessionAllowanceAuthority
+from sigma.provider_registration import ExecutionBudget
+from sigma.provider_router import SelectedProvider
+from sigma.provider_routing import CatalogScope
+from sigma.provider_settings import ProviderSettings
+
+
+def test_native_registered_native_claims_keep_original_job_and_unknown_hold(
+    tmp_path: Path, monkeypatch
+) -> None:
+    workspace = cloud_workspaces.Workspace(
+        "workspace", "hash", tmp_path, "owner@example.invalid", "owner"
+    )
+    quota = FencedQuota(workspace, True, False, None, None, 20000000, None, True)
+    monkeypatch.setattr(cloud_research, "_database", lambda: tmp_path / "ledger.sqlite")
+    monkeypatch.setattr(cloud_research, "_ledger_workspace", lambda: workspace)
+    limits = Limits(60, 20000, 20000, 1024)
+    dollars = Decimal(10)
+    budget = ExecutionBudget(6, 2000000, dollars, "metered", limits)
+    browser = BrowserAuthority("owner", "generation", "proof")
+    selected = SelectedProvider(
+        "personal",
+        "chatgpt",
+        "openai",
+        "gpt-test",
+        "high",
+        CatalogScope("owner", "personal", "openai", "principal", None, None, "g", "v"),
+        transport_mode="chatgpt",
+    )
+    native = NativeSessionAllowanceAuthority(
+        browser, Mock(spec=ProviderSettings), selected, "path", budget, lambda _binding: None
+    )
+    binding = InferenceBinding(
+        "owner",
+        "project",
+        "run",
+        "native-1",
+        "personal",
+        "openai",
+        "chatgpt",
+        "personal",
+        "principal",
+        None,
+        None,
+        "g",
+        "gpt-6.1-sol",
+        "high",
+    )
+    vertex = InferenceBinding(
+        "owner",
+        "project",
+        "run",
+        "vertex-1",
+        "vertex",
+        "vertex",
+        "gemini",
+        "google_project",
+        "google",
+        "billing",
+        "global",
+        "g",
+        "gemini-test",
+        "high",
+    )
+    payload = {
+        "model": binding.model,
+        "store": False,
+        "reasoning": {"effort": binding.effort},
+        "stream": True,
+        "input": [{"role": "user", "content": "fixture"}],
+    }
+    with cloud_research._transaction() as db:
+        _schema(db)
+        FundedResearchJobs._schema(db)
+        db.execute(
+            "INSERT INTO jobs(session_id,workspace_id,project_id,idempotency_key,status,"
+            "created_at,updated_at,project_relpath,process_epoch,session_slot,job_kind)"
+            "VALUES('run','workspace','project','key','running','now','now','locator',?,1,'research')",
+            (cloud_research._PROCESS_EPOCH,),
+        )
+        db.execute(
+            "INSERT INTO admitted_research_jobs_v1 VALUES "
+            "('run','owner','workspace','project','locator','key')"
+        )
+        db.execute(
+            "INSERT INTO provider_job_caps_v1 "
+            "(workspace_id,job_id,cost_scope,cost_limit_units,call_limit,token_limit) "
+            "VALUES('workspace','run','metered',?,6,2000000)",
+            (cloud_research._ceiling_units(dollars),),
+        )
+        _freeze_input_cap(db, "workspace", "run", None, creating=True)
+
+    wire = prepare_openai(binding, payload, limits, native_allowance=True).admission
+    native._reserve(wire, "claim-1", quota, "locator")
+    receipt = AttemptReceipt("terminal", UsageObservation(20, 10, 0, 0), 200)
+    asyncio.run(native.finish(binding, receipt, "claim-1"))
+    # Re-delivery of the same terminal receipt is idempotent: it cannot create
+    # another call projection or consume the original allowance a second time.
+    asyncio.run(native.finish(binding, receipt, "claim-1"))
+    with cloud_research._transaction() as db:
+        settled = db.execute(
+            "SELECT state,receipt_sha FROM native_session_attempts_v1 WHERE attempt_id='native-1'"
+        ).fetchone()
+        assert settled["state"] == "settled"
+        assert settled["receipt_sha"] is not None
+        assert db.execute("SELECT COUNT(*) FROM calls WHERE call_id='native-1'").fetchone()[0] == 1
+    tariff = Tariff("fixture", Decimal(1), Decimal(1), Decimal(1), Decimal(1))
+    policy = AdmissionPolicy(
+        "run",
+        "workspace",
+        100,
+        limits.output_tokens,
+        6,
+        2000000,
+        dollars,
+        tariff,
+        True,
+        "metered",
+        "generation",
+        "locator",
+        "research",
+    )
+    reserve_intent(admit_wire(vertex, b"{}", limits), "claim-2", policy, quota=quota)
+    finish_intent(vertex, receipt, "claim-2")
+    second = replace(binding, attempt_id="native-2")
+    native._reserve(
+        prepare_openai(second, payload, limits, native_allowance=True).admission,
+        "claim-3",
+        quota,
+        "locator",
+    )
+    asyncio.run(native.finish(second, AttemptReceipt("unknown"), "claim-3"))
+    with pytest.raises(cloud_research.CloudResearchUnavailable, match="requires reconciliation"):
+        reserve_intent(
+            admit_wire(replace(vertex, attempt_id="vertex-2"), b"{}", limits),
+            "claim-4",
+            policy,
+            quota=quota,
+        )
+    with cloud_research._transaction() as db:
+        assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM provider_attempts_v1").fetchone()[0] == 1
+        rows = db.execute(
+            "SELECT status,amount_usd,token_reservation FROM calls ORDER BY call_id"
+        ).fetchall()
+        # Native Personal execution carries token accounting but no fabricated
+        # dollar tariff. The registered metered provider has a real charge.
+        assert tuple(rows[0]) == ("usage_estimated", 0.0, 30)
+        assert rows[1]["status"] == "unknown"
+        assert rows[1]["token_reservation"] > 30
+        assert rows[2]["status"] == "usage_estimated"
+        assert rows[2]["amount_usd"] == 0.0
+        assert db.execute("SELECT charged_units FROM provider_attempts_v1").fetchone()[0] > 0

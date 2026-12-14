@@ -7,7 +7,9 @@ export type TranscriptEvent = {
   request?: unknown; brainstorm_mode?: boolean; status?: string; [key: string]: unknown;
 };
 /** Session wire roles remain unchanged; Brainstorm only changes the displayed title. */
-export function transcriptRoleLabel(role: TranscriptRole, brainstormMode: boolean): string {
+export function transcriptRoleLabel(role: TranscriptRole, brainstormMode: boolean, messageVersion?: 1): string {
+  if (messageVersion === 1 && role === 'investigator') return 'AI #1';
+  if (messageVersion === 1 && role === 'skeptic') return 'AI #2';
   if (role === 'investigator') return brainstormMode ? 'Co-investigator' : 'Investigator';
   if (role === 'skeptic') return brainstormMode ? 'Co-investigator' : 'Skeptic';
   if (role === 'supervisor') return 'Supervisor';
@@ -26,6 +28,7 @@ export type TranscriptSavedStep = {
   content_digest?: string | null; accepted_response_digest?: string | null;
   attempt_status?: string; failure_kind?: string; interruption_reason?: string;
   incomplete_reason?: string; reason?: string; partial_text?: string; brainstorm_mode?: boolean;
+  brainstorm_message_version?: 1; pmt_label?: string;
 };
 /** Disposable server evidence, separate from retained raw events. */
 export type TranscriptResponseEvidence = Record<string, { text: string; content_digest: string | null; conversion_digest?: string | null }>;
@@ -38,6 +41,7 @@ export type TranscriptEntry = {
   reconstructed?: boolean; historyNotice?: boolean; correlationUnknown?: boolean;
   claimedAttribution?: string; requestTimestamp?: string; requestSequence?: number;
   conversionDigest?: string;
+  brainstormMessageVersion?: 1; pmtLabel?: string;
 };
 /** Strip the scored metadata from the rendered assessment while retaining the
  * saved text unmodified for Copy and Download. Old four-score reviews continue
@@ -348,7 +352,8 @@ export function projectTranscript(
       const accepted = !failure && !!step && step.status === 'completed' && bound
         && !ambiguous && !recordedFailure && !!rawText && contentMatches;
       if (step && accepted) represented.add(step);
-      const savedDiffers = accepted && !!step && step.accepted_response_digest !== undefined
+      const lightweight = accepted && step?.brainstorm_message_version === 1;
+      const savedDiffers = !lightweight && accepted && !!step && step.accepted_response_digest !== undefined
         && evidence?.content_digest !== step.content_digest;
       // A failure event is not the saved terminal status or its reason. Keep
       // both, and never overwrite raw text with a normalized saved result.
@@ -366,7 +371,7 @@ export function projectTranscript(
       const unknown = savedSteps !== undefined && !bound;
       entries.push({
         id, timestamp: event.timestamp, role, title,
-        text: savedDiffers && step
+        text: lightweight && step ? savedStepMessage(step) : savedDiffers && step
           ? rawText + '\n\n---\n\n#### Saved result (after local processing)\n\n' + savedStepMessage(step)
           : rawText || 'The response text was not retained in this historical log.',
         round: event.round ?? request?.round ?? step?.round,
@@ -374,10 +379,12 @@ export function projectTranscript(
         sequence: event.seq, request: request?.request, response: event.response,
         requestTimestamp: request && !contradictoryRequests.has(event.request_id ?? '') ? request.timestamp : undefined,
         requestSequence: request && !contradictoryRequests.has(event.request_id ?? '') ? request.seq : undefined,
-        conversionDigest: accepted && !savedDiffers && (role === 'investigator' || role === 'skeptic')
+        pmtLabel: accepted ? step?.pmt_label : undefined,
+        brainstormMessageVersion: lightweight ? 1 : undefined,
+        conversionDigest: accepted && !lightweight && !savedDiffers && (role === 'investigator' || role === 'skeptic')
           && sequenceCounts.get(event.seq) === 1 ? evidence?.conversion_digest ?? undefined : undefined,
-        brainstormMode: request || typeof event.brainstorm_mode === 'boolean'
-          ? brainstormAtDispatch(request ?? event) : step?.brainstorm_mode === true,
+        brainstormMode: lightweight || (request || typeof event.brainstorm_mode === 'boolean'
+          ? brainstormAtDispatch(request ?? event) : step?.brainstorm_mode === true),
         correlationUnknown: unknown,
         claimedAttribution: unknown ? claimedAttribution(event, request) : undefined,
       });
@@ -438,6 +445,7 @@ export function projectTranscript(
         strategyId: event.strategy_id ?? review?.strategy_id, sequence: event.seq,
         correlationUnknown: unknown,
         claimedAttribution: unknown ? claimedAttribution(event) : undefined,
+        pmtLabel: accepted ? review?.pmt_label : undefined,
         conversionDigest: accepted && sequenceCounts.get(event.seq) === 1
           ? responseEvidence?.[String(event.seq)]?.conversion_digest ?? undefined : undefined,
       });
@@ -453,6 +461,8 @@ export function projectTranscript(
       role, title: 'Reconstructed from saved state' + (duplicate ? ' (duplicate step identity)' : ''),
       text: savedStepMessage(step), round: step.round, strategyId: step.strategy_id,
       sequence: 0, reconstructed: true, brainstormMode: step.brainstorm_mode,
+      brainstormMessageVersion: duplicate ? undefined : step.brainstorm_message_version,
+      pmtLabel: duplicate ? undefined : step.pmt_label,
       ...(!duplicate && runningStep(step) ? { running: true } : {}),
       correlationUnknown: duplicate,
       claimedAttribution: duplicate ? [step.strategy_id, step.round, step.step_id].filter(Boolean).join(' · ') : undefined,
@@ -477,7 +487,7 @@ export function projectTranscript(
 
 /** Only accepted saved research or supervisor text should incur AI formatting calls. */
 export function convertibleTranscriptEntry(entry: TranscriptEntry): boolean {
-  return !entry.pending && !entry.reconstructed && !entry.correlationUnknown &&
+  return entry.brainstormMessageVersion !== 1 && !entry.pending && !entry.reconstructed && !entry.correlationUnknown &&
     entry.title !== 'Provider failure' &&
     entry.text.length >= 40 && entry.text.length <= 20000 &&
     (entry.id.startsWith('response-') || (entry.role === 'supervisor' && entry.id.startsWith('event-'))) &&

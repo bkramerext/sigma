@@ -8,8 +8,14 @@ from dataclasses import replace
 from pathlib import Path
 
 from sigma.provider_catalog_cache import CatalogCache, CatalogRows
-from sigma.provider_routing import CatalogScope, ModelEvidence, ReviewedCapability, catalog_dto
-from sigma.provider_settings import ProviderSettings
+from sigma.provider_routing import (
+    CatalogScope,
+    Kind,
+    ModelEvidence,
+    ReviewedCapability,
+    catalog_dto,
+)
+from sigma.provider_settings import PMTSlot, ProviderSettings, SecondaryUnconfiguredError
 
 
 class CacheTests(unittest.IsolatedAsyncioTestCase):
@@ -342,6 +348,268 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(dto["selected_model_id"], "old")
         self.assertEqual(dto["models"][0]["availability"], "advertised")
         self.assertNotIn("provider_ui_version", dto)
+
+
+class DualPMTSettingsTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "settings.sqlite"
+        self.store = ProviderSettings(self.path, explicit_only=True)
+        self.store.initialize("owner")
+        self.connections: dict[str, Kind] = {
+            "g": "gemini",
+            "p": "chatgpt",
+            "s": "chatgpt_sponsored",
+        }
+
+    def select(self, op, connection, slot: PMTSlot = "primary", *, enabled=True, revision=None):
+        return self.store.mutate(
+            "owner",
+            "session",
+            op,
+            action="select",
+            expected_revision=revision or self.store.selection("owner").revision,
+            connection_id=connection,
+            verified_connections=self.connections,
+            model_selection_enabled=enabled,
+            slot=slot,
+        )
+
+    def save(self, op, connection, model, effort, slot: PMTSlot = "primary", *, revision=None):
+        vertex = connection == "g"
+        scope = CatalogScope(
+            "owner",
+            connection,
+            "vertex" if vertex else "openai",
+            "account",
+            "project" if vertex else None,
+            "global" if vertex else None,
+            "generation",
+            "capability",
+        )
+        capability = ReviewedCapability(model, model, ((effort, effort),), True, True)
+        return self.store.mutate(
+            "owner",
+            "session",
+            op,
+            action="preference",
+            expected_revision=self.store.preference("owner", connection, slot=slot).revision,
+            connection_id=connection,
+            verified_connections=self.connections,
+            model_id=model,
+            thinking_id=effort,
+            current_scope=scope,
+            capability=capability,
+            evidence=ModelEvidence(scope, model, True, True, "available"),
+            slot=slot,
+            expected_selection_revision=revision or self.store.selection("owner").revision,
+        )
+
+    def swap_args(self):
+        primary = self.store.selection("owner")
+        secondary = self.store.selection("owner", slot="secondary")
+        assert primary.requested is not None and secondary.requested is not None
+        return {
+            "expected_revision": primary.revision,
+            "primary_connection_id": primary.requested,
+            "secondary_connection_id": secondary.requested,
+            "primary_preference_revision": self.store.preference(
+                "owner", primary.requested
+            ).revision,
+            "secondary_preference_revision": self.store.preference(
+                "owner", secondary.requested, slot="secondary"
+            ).revision,
+            "verified_connections": self.connections,
+        }
+
+    def test_swap_rejects_unconfigured_secondary_without_receipt_or_mutation(self):
+        self.select("first", "s")
+        self.save("primary-model", "s", "sol", "high")
+        before_primary = self.store.selection("owner")
+        before_secondary = self.store.selection("owner", slot="secondary")
+        args = {
+            "expected_revision": before_primary.revision,
+            "primary_connection_id": "s",
+            "secondary_connection_id": "g",
+            "primary_preference_revision": self.store.preference("owner", "s").revision,
+            "secondary_preference_revision": self.store.preference(
+                "owner", "g", slot="secondary"
+            ).revision,
+            "verified_connections": self.connections,
+        }
+        with self.assertRaises(SecondaryUnconfiguredError):
+            self.store.swap("owner", "session", "swap-unconfigured", **args)
+        self.assertEqual(self.store.selection("owner"), before_primary)
+        self.assertEqual(self.store.selection("owner", slot="secondary"), before_secondary)
+        self.assertEqual(
+            self.store.operation_status("owner", "other", "swap-unconfigured")["status"],
+            "unknown",
+        )
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM provider_mutations WHERE owner=? AND operation_id=?",
+                    ("owner", "swap-unconfigured"),
+                ).fetchone()[0],
+                0,
+            )
+
+    def test_same_connection_independent_pairs_and_atomic_swap(self):
+        self.assertEqual(self.select("first", "g")["status"], "applied")
+        self.assertEqual(self.save("primary-model", "g", "neon", "high")["status"], "applied")
+        initial = self.store.selection("owner")
+        with self.store.dispatch_fence(
+            "owner", "g", initial.revision, "1", "neon", "high", require_secondary_absent=True
+        ):
+            pass
+        self.assertEqual(self.select("second", "g", "secondary")["status"], "applied")
+        self.assertEqual(
+            self.save("secondary-model", "g", "flash", "medium", "secondary")["status"],
+            "applied",
+        )
+        current = self.store.selection("owner")
+        self.assertNotEqual(current.revision, initial.revision)
+        with (
+            self.assertRaises(ValueError),
+            self.store.dispatch_fence(
+                "owner", "g", current.revision, "1", "neon", "high", require_secondary_absent=True
+            ),
+        ):
+            self.fail("Configured Secondary admitted fallback")
+        with self.store.dispatch_fence(
+            "owner", "g", current.revision, "1", "flash", "medium", slot="secondary"
+        ):
+            pass
+        args = self.swap_args()
+        accepted = self.store.swap("owner", "session", "swap", **args)
+        self.assertEqual(accepted["status"], "applied")
+        reopened = ProviderSettings(self.path, explicit_only=True)
+        self.assertEqual(reopened.swap("owner", "session", "swap", **args), accepted)
+        self.assertEqual(reopened.preference("owner", "g").model_id, "flash")
+        self.assertEqual(reopened.preference("owner", "g").thinking_id, "medium")
+        self.assertEqual(reopened.preference("owner", "g", slot="secondary").model_id, "neon")
+        self.assertEqual(reopened.preference("owner", "g", slot="secondary").thinking_id, "high")
+        self.assertEqual(
+            reopened.swap("owner", "session", "stale-swap", **args)["error_code"],
+            "stale_revision",
+        )
+        self.assertEqual(reopened.preference("other", "g", slot="secondary").revision, "0")
+        self.assertEqual(reopened.operation_status("owner", "other", "swap")["status"], "unknown")
+
+    def test_distinct_connections_master_and_unavailable_secondary(self):
+        self.select("first", "s")
+        self.save("primary-model", "s", "sol", "high")
+        self.select("second", "g", "secondary")
+        self.save("secondary-model", "g", "neon", "medium", "secondary")
+        args = self.swap_args()
+        rejected = self.store.swap(
+            "owner", "session", "not-entitled", **{**args, "verified_connections": {"g": "gemini"}}
+        )
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertEqual(self.store.selection("owner").requested, "s")
+        self.assertEqual(self.store.selection("owner", slot="secondary").requested, "g")
+        accepted = self.store.swap("owner", "session", "swap-distinct", **args)
+        self.assertEqual(accepted["status"], "applied")
+        self.assertEqual(self.store.selection("owner").requested, "g")
+        self.assertEqual(self.store.selection("owner", slot="secondary").requested, "s")
+        self.assertEqual(self.store.preference("owner", "s", slot="secondary").model_id, "sol")
+        before_disable = self.store.selection("owner").revision
+        self.assertEqual(self.select("pause", None, enabled=False)["status"], "applied")
+        saved = self.store.selection("owner", slot="secondary")
+        self.assertFalse(saved.model_selection_enabled)
+        self.assertEqual(saved.requested, "s")
+        self.assertEqual(self.select("secondary-disabled", "p", "secondary")["status"], "rejected")
+        with (
+            self.assertRaises(ValueError),
+            self.store.dispatch_fence(
+                "owner", "s", saved.revision, "1", "sol", "high", slot="secondary"
+            ),
+        ):
+            self.fail("Disabled master admitted Secondary")
+        self.assertEqual(self.select("resume", "g")["status"], "applied")
+        stale = self.save("stale-pref", "g", "other", "high", revision=before_disable)
+        self.assertEqual(stale["error_code"], "stale_revision")
+        self.assertEqual(self.store.preference("owner", "g").model_id, "neon")
+        self.assertEqual(self.select("clear-secondary", None, "secondary")["status"], "applied")
+        self.assertIsNone(self.store.selection("owner", slot="secondary").requested)
+        self.assertEqual(self.store.preference("owner", "s", slot="secondary").model_id, "sol")
+
+    def test_staged_secondary_receipt_and_master_guard(self):
+        self.select("first", "p")
+        initial = self.store.selection("owner")
+        args = {
+            "action": "select",
+            "expected_revision": initial.revision,
+            "connection_id": "g",
+            "verified_connections": self.connections,
+            "staged_binding": "server-computed-secondary-binding",
+            "slot": "secondary",
+        }
+        accepted = self.store.mutate("owner", "session", "staged", **args)
+        self.assertEqual(accepted["status"], "applied")
+        self.assertEqual(accepted["connection_id"], "g")
+        self.assertEqual(self.store.selection("owner").requested, "p")
+        self.assertEqual(self.store.selection("owner", slot="secondary").requested, "g")
+        self.assertEqual(
+            self.store.staged_status(
+                "owner", "session", "staged", "server-computed-secondary-binding"
+            ),
+            accepted,
+        )
+        with self.assertRaises(ValueError):
+            self.store.mutate("owner", "session", "staged", **{**args, "slot": "primary"})
+        self.assertEqual(self.select("pause", None, enabled=False)["status"], "applied")
+        rejected = self.store.mutate(
+            "owner",
+            "session",
+            "paused-staged",
+            **{
+                **args,
+                "expected_revision": self.store.selection("owner").revision,
+                "connection_id": "p",
+                "staged_binding": "another-binding",
+            },
+        )
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertNotIn("connection_id", rejected)
+        self.assertEqual(self.store.selection("owner", slot="secondary").requested, "g")
+
+    def test_v5_migration_preserves_existing_prefs_identity_and_receipts(self):
+        for index, kind in enumerate(("chatgpt", "chatgpt_sponsored", "gemini")):
+            with self.subTest(kind=kind):
+                path = self.path.parent / f"v5-{index}.sqlite"
+                # Construct the previous schema with actual Primary operations,
+                # then remove only the additive v6 columns/table to model v5.
+                old = ProviderSettings(path, explicit_only=True)
+                old.initialize("owner")
+                args = {
+                    "action": "select",
+                    "expected_revision": "1",
+                    "connection_id": "existing",
+                    "verified_connections": {"existing": kind},
+                }
+                receipt = old.mutate("owner", "session", "prior", **args)
+                identity = old.identity()
+                with sqlite3.connect(path) as db:
+                    db.execute(
+                        "INSERT INTO provider_preferences VALUES ('owner','existing',7,'model','high')"
+                    )
+                    db.execute("DROP TABLE provider_secondary_preferences")
+                    db.execute("ALTER TABLE provider_selection DROP COLUMN secondary_requested")
+                    db.execute("ALTER TABLE provider_selection DROP COLUMN secondary_last_selected")
+                    db.execute("PRAGMA user_version = 5")
+                migrated = ProviderSettings(path, explicit_only=True)
+                self.assertEqual(migrated.identity(), identity)
+                self.assertEqual(migrated.mutate("owner", "session", "prior", **args), receipt)
+                self.assertEqual(migrated.selection("owner").requested, "existing")
+                self.assertEqual(migrated.preference("owner", "existing").revision, "7")
+                self.assertIsNone(migrated.selection("owner", slot="secondary").requested)
+                self.assertIsNone(
+                    migrated.preference("owner", "existing", slot="secondary").model_id
+                )
+                with sqlite3.connect(path) as db:
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
 
 
 if __name__ == "__main__":

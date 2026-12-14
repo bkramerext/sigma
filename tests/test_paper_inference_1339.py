@@ -4,7 +4,7 @@ import asyncio
 import json
 import tempfile
 import unittest
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -167,12 +167,44 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(schema_name, {"sigma_fixture_review", "sigma_fixture_write"})
             return next(routes)
 
+        state = papers._new_work(
+            "a" * 64,
+            "project",
+            papers._paper_binding_fingerprint("admitted", OPENAI.connection_id),
+            OPENAI.model,
+            OPENAI.effort,
+        )
+        snapshots: list[dict[str, Any]] = []
+
+        def select_next(base, *, resolved=False, binding_fingerprint=None):
+            self.assertTrue(resolved)
+            return papers._select_paper_call_config(
+                base,
+                state,
+                {"ai_model": base["model"], "reasoning_effort": base["reasoning_effort"]},
+                lambda: snapshots.append(json.loads(json.dumps(state))),
+                binding_fingerprint=binding_fingerprint,
+            )
+
+        @contextmanager
+        def observe_selection():
+            token = papers._paper_model_for_call.set(select_next)
+            try:
+                yield
+            finally:
+                papers._paper_model_for_call.reset(token)
+
         with (
+            observe_selection(),
             paper_inference.use_route(resolve),
             patch("sigma.papers.login_activity.require_execution_access"),
             patch(
                 "sigma.papers._paper_connection_at_dispatch",
                 side_effect=AssertionError("legacy fallback"),
+            ),
+            patch(
+                "sigma.papers._paper_call_selection_settings",
+                side_effect=AssertionError("ambient model settings"),
             ),
         ):
             review_usage = {}
@@ -188,6 +220,9 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(model, OPENAI.model)
             historical = dict(review_usage["accepted_attempt"])
+            state["plan_attempt"] = historical
+            state["provider_calls_total"] = 1
+            self.assertEqual(snapshots, [])
             usage: dict[str, Any] = dict(
                 review_usage, estimated_cost_usd=9, cached_input_tokens=88, tag="keep"
             )
@@ -209,6 +244,19 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(usage["accepted_attempt"]["funding"], "google_project")
         self.assertEqual(usage["accepted_attempt"]["usage"]["output_tokens"], 40)
         self.assertEqual(review_usage["accepted_attempt"], historical)
+        self.assertEqual(len(snapshots), 1)
+        self.assertEqual(snapshots[0]["plan_attempt"], historical)
+        self.assertEqual(snapshots[0]["provider_calls_total"], 1)
+        self.assertEqual(snapshots[0]["model"], VERTEX.model)
+        self.assertEqual(snapshots[0]["reasoning_effort"], VERTEX.effort)
+        self.assertEqual(
+            snapshots[0]["binding_fingerprint"],
+            papers._paper_binding_fingerprint("admitted", VERTEX.connection_id),
+        )
+        self.assertEqual(snapshots[0]["model_change_history"][0]["call_index"], 1)
+        self.assertEqual(
+            snapshots[0]["provider_change_history"][0]["reason"], "paper_next_dispatch"
+        )
         self.assertEqual(usage["output_tokens"], 40)
         self.assertEqual(usage["usage_status"], "measured")
         self.assertEqual(usage["tag"], "keep")
@@ -335,6 +383,171 @@ class PaperInferenceTests(unittest.IsolatedAsyncioTestCase):
         assert call is not None
         self.assertIs(call.args[0], route)
         self.assertEqual(call.args[1]["model"], OPENAI.model)
+
+    async def test_native_authoring_and_proofreading_keep_actual_pmt(self):
+        from papers_part1 import draft as valid_draft
+
+        from sigma import cloud_research
+        from sigma.provider_lifecycle import BrowserAuthority
+        from sigma.provider_managed_legacy import NativeLegacySelection, use_native_selection
+        from sigma.provider_router import SelectedProvider
+        from sigma.provider_routing import CatalogScope
+
+        path = "/fixture.sigma"
+        authored = valid_draft(ref="project:project")
+        scope = CatalogScope("owner", "sponsor", "openai", "principal", None, None, "g", "v")
+        sponsor = SelectedProvider(
+            "sponsor", "chatgpt_sponsored", "openai", OPENAI.model, "high", scope
+        )
+        personal = replace(
+            sponsor,
+            connection_id="personal",
+            kind="chatgpt",
+            model="gpt-6-luna",
+            effort="low",
+            scope=replace(scope, connection_id="personal"),
+        )
+        revised_personal = replace(personal, effort="medium")
+        registration = AsyncMock()
+        registration.managed_launch_selection.side_effect = [sponsor, revised_personal]
+        registration.managed_launch_route = lambda selected: selected.kind
+        native = NativeLegacySelection(
+            registration, BrowserAuthority("owner", "generation", "proof"), sponsor, "project", path
+        )
+        credential = {
+            "mode": "chatgpt",
+            "identity": "fixture",
+            "token": "fixture-token",
+            "status": "connected",
+        }
+        claim = cloud_research.ProviderAttempt(
+            "job",
+            "native-author-call",
+            sponsor.model,
+            native_funding="sponsored",
+            native_project_claim=cloud_research.NativeProjectClaimIdentity(
+                "job",
+                "native-author-call",
+                "workspace",
+                "owner",
+                "project",
+                "fixture",
+                "epoch",
+                "a" * 64,
+                100,
+                100,
+                False,
+            ),
+        )
+        sends = []
+
+        def send(request):
+            wire = json.loads(request.content)
+            expected = sponsor if not sends else revised_personal
+            self.assertEqual(wire["model"], expected.model)
+            self.assertEqual(wire["reasoning"], {"effort": expected.effort})
+            self.assertEqual(request.headers["Authorization"], "Bearer fixture-token")
+            self.assertTrue(wire["stream"])
+            self.assertNotIn("max_output_tokens", wire)
+            sends.append(wire)
+            return httpx.Response(200, content=b"fixture")
+
+        def response(model, output):
+            return {
+                "model": model,
+                "status": "completed",
+                "output": [
+                    {"type": "message", "content": [{"type": "output_text", "text": output}]}
+                ],
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            }
+
+        client_type = httpx.AsyncClient
+        accepted: dict[str, Any] = {}
+        usage: dict[str, Any] = {}
+        with (
+            patch.object(NativeLegacySelection, "verify_context", return_value=credential),
+            patch.object(
+                NativeLegacySelection, "claim_project_attempt", side_effect=[claim, None]
+            ) as reserve,
+            patch.object(papers.login_activity, "require_execution_access"),
+            patch(
+                "sigma.model_dispatch.private_response_if_selected",
+                side_effect=AssertionError("ambient worker"),
+            ),
+            patch.object(
+                papers,
+                "completed",
+                side_effect=[
+                    response(sponsor.model, authored.model_dump_json()),
+                    response(revised_personal.model, '{"result":"accepted"}'),
+                ],
+            ),
+            patch.object(
+                papers.httpx,
+                "AsyncClient",
+                side_effect=lambda **kwargs: client_type(transport=httpx.MockTransport(send)),
+            ),
+            patch.object(cloud_research, "settle_provider_attempt") as settle,
+            patch.object(cloud_research, "finish_provider_attempt"),
+            patch("sigma.provider_managed_legacy.require_unfunded_native_paper"),
+        ):
+            with (
+                use_native_selection(native),
+                papers.paper_run_scope("0123456789abcdef0123456789abcdef"),
+                paper_inference.capture_attempt(accepted),
+            ):
+                draft, _ = await papers._provider({}, credential, {}, "project", path)
+            self.assertEqual(draft.model_dump(), authored.model_dump())
+            self.assertTrue(paper_inference.valid_attempt_metadata(accepted))
+            self.assertEqual(accepted["attempt_id"], claim.call_id)
+            self.assertEqual(accepted["funding"], "sponsored")
+            self.assertEqual(accepted["model"], sponsor.model)
+            original = dict(accepted)
+            with (
+                use_native_selection(replace(native, selected=personal)),
+                papers.paper_run_scope("0123456789abcdef0123456789abcdef"),
+            ):
+                result, _ = await papers._provider_structured(
+                    {"draft": draft.model_dump()},
+                    credential,
+                    {},
+                    instructions="Review accepted paper",
+                    schema_name="sigma_fixture_review",
+                    response_model=Answer,
+                    project_id="project",
+                    project_path_value=path,
+                    usage_sink=usage,
+                )
+            self.assertEqual(result.model_dump(), {"result": "accepted"})
+            self.assertEqual(reserve.await_count, 2)
+            self.assertEqual(registration.managed_launch_selection.await_count, 2)
+            registration.managed_launch_selection.assert_awaited_with(
+                native.browser, slot="primary", task=None
+            )
+            self.assertIs(settle.call_args_list[0].args[0], claim)
+            self.assertIsNone(settle.call_args_list[1].args[0])
+        self.assertEqual(len(sends), 2)
+        self.assertEqual(accepted, original)
+        proofread = usage["accepted_attempt"]
+        self.assertTrue(paper_inference.valid_attempt_metadata(proofread))
+        self.assertNotEqual(proofread["attempt_id"], accepted["attempt_id"])
+        self.assertEqual(proofread["model"], personal.model)
+        self.assertEqual(proofread["effort"], revised_personal.effort)
+        self.assertEqual(proofread["funding"], "personal")
+        config = {"model": revised_personal.model, "reasoning_effort": revised_personal.effort}
+        work = {
+            **config,
+            "one_shot_attempt": accepted,
+            "proofreading_completed_attempts": {"1": proofread},
+        }
+        generation = papers._generation_provider_summary(credential, config, sponsor.model, work)
+        generation["proofreading"] = {}
+        papers._update_proofreading_provider_summary(generation, credential, config, work)
+        self.assertEqual(generation["model"], sponsor.model)
+        self.assertEqual(generation["reasoning_effort"], sponsor.effort)
+        self.assertEqual(generation["provider_summary_scope"], "accepted_authoring_attempt")
+        self.assertEqual(generation["proofreading"]["model"], personal.model)
 
     async def test_read_only_selection_is_project_scoped(self):
         choice = paper_inference.PaperSelection(

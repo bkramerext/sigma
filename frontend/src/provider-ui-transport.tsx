@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { type ProviderUiTransport } from './ProviderUi';
 import { createProviderSessionFence, createGeminiSetupRequest, type ProviderSessionFence } from './provider-session-fence';
-import { geminiDisconnectBody, type Inventory, type Catalog, type ProjectDiscovery, type Connection } from './provider-ui-contract';
+import { geminiDisconnectBody, type Inventory, type Catalog, type ProjectDiscovery, type Connection, type PMTSlot } from './provider-ui-contract';
 
 class ProviderRequestError extends Error { constructor(readonly status?: number) { super('Provider request failed'); } }
 export class GeminiConfirmationUncertain extends Error {}
@@ -24,7 +24,16 @@ function validConnection(value: unknown): value is Connection {
     && ['chatgpt', 'chatgpt_sponsored', 'gemini'].includes(String(value.provider))
     && ['available', 'unavailable', 'temporarily_throttled'].includes(String(value.availability))
     && (value.account_label === undefined || typeof value.account_label === 'string')
-    && (value.project_id === undefined || typeof value.project_id === 'string');
+    && (value.project_id === undefined || typeof value.project_id === 'string')
+    && (value.sponsored === undefined || typeof value.sponsored === 'boolean');
+}
+function validSecondary(value: unknown): boolean {
+  return record(value) && typeof value.configured === 'boolean'
+    && (value.requested_connection_id === null || typeof value.requested_connection_id === 'string')
+    && (value.effective_connection_id === null || typeof value.effective_connection_id === 'string')
+    && value.configured === (value.requested_connection_id !== null)
+    && (value.effective_connection_id === null || value.effective_connection_id === value.requested_connection_id)
+    && (value.unavailable_reason === null || typeof value.unavailable_reason === 'string');
 }
 function inventoryValue(value: unknown): Inventory {
   if (!record(value) || value.provider_ui_version !== 1) throw new ProviderRequestError();
@@ -38,6 +47,8 @@ function inventoryValue(value: unknown): Inventory {
     || !(value.effective_connection_id === null || typeof value.effective_connection_id === 'string')
     || !Array.isArray(value.connections) || !value.connections.every(validConnection)
     || new Set(value.connections.map(c => c.connection_id)).size !== value.connections.length
+    || (value.secondary !== undefined && (!validSecondary(value.secondary)
+      || (value.mode === 'browse' && record(value.secondary) && value.secondary.effective_connection_id !== null)))
     || (value.unavailable_reason !== undefined && typeof value.unavailable_reason !== 'string')) throw new ProviderRequestError();
   return value as unknown as Inventory;
 }
@@ -136,14 +147,20 @@ function createProviderTransport(journal: ReturnType<typeof createOperationJourn
 const request = sessionRequest(fence);
 const post = (path: string, body: object, signal?: AbortSignal) => request(path, signal, 'POST', body);
 async function inventory(signal: AbortSignal) { return inventoryValue(await request('providers', signal)); }
+const slotBody = (slot: PMTSlot) => slot === 'secondary' ? { slot } : {};
+const slotQuery = (slot: PMTSlot) => slot === 'secondary' ? '?slot=secondary' : '';
 return {
   inventory,
   ...(allowSetup ? { setupGeminiRequest: createGeminiSetupRequest(fence) } : {}),
   reconcile: journal.reconcile,
-  async select(connectionId, revision, signal, enabled = true) {
+  async select(connectionId, revision, signal, enabled = true, slot = 'primary') {
     await journal.execute('providers', 'providers/select', {
-      connection_id: connectionId, expected_revision: revision, ...(enabled ? {} : { model_selection_enabled: false }),
+      connection_id: connectionId, expected_revision: revision, ...slotBody(slot), ...(enabled ? {} : { model_selection_enabled: false }),
     }, signal);
+    try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
+  },
+  async swap(body, signal) {
+    await journal.execute('providers', 'providers/swap', body, signal);
     try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
   },
   async beginPersonal() {
@@ -167,9 +184,9 @@ return {
     const result = await post('personal/stage/cancel', kind === 'pending' ? { pending_id: id } : { attempt_id: id });
     if (!record(result) || result.cancelled !== true) throw new ProviderRequestError();
   },
-  async commitPersonal(pendingId, revision, signal) {
+  async commitPersonal(pendingId, revision, signal, slot = 'primary') {
     const receipt = await journal.execute('providers', 'personal/stage/commit-selection', {
-      pending_id: pendingId, expected_revision: revision,
+      pending_id: pendingId, expected_revision: revision, ...slotBody(slot),
     }, signal);
     if (!receipt.connection_id) throw new GeminiConfirmationUncertain();
     try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
@@ -183,9 +200,9 @@ return {
       || !['enabled', 'unknown'].includes(String(result.validation.billing))) throw new ProviderRequestError();
     return true;
   },
-  async commitGemini(pendingId, projectId, revision, signal) {
+  async commitGemini(pendingId, projectId, revision, signal, slot = 'primary') {
     const receipt = await journal.execute('providers', 'gemini/commit-selection', {
-      pending_id: pendingId, project_id: projectId, location: 'global', expected_revision: revision,
+      pending_id: pendingId, project_id: projectId, location: 'global', expected_revision: revision, ...slotBody(slot),
     }, signal);
     if (!receipt.connection_id) throw new GeminiConfirmationUncertain();
     try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
@@ -233,15 +250,16 @@ return {
     await journal.execute('gemini', 'gemini/disconnect', geminiDisconnectBody(connectionId, revision, registeredDisconnect), signal);
     try { return await inventory(signal); } catch { throw new OperationAppliedReadUnavailable(); }
   },
-  async catalog(connectionId, signal) {
-    return catalogValue(await request('providers/' + encodeURIComponent(connectionId) + '/models', signal), connectionId);
+  async catalog(connectionId, signal, slot = 'primary') {
+    return catalogValue(await request('providers/' + encodeURIComponent(connectionId) + '/models' + slotQuery(slot), signal), connectionId);
   },
-  async saveModel(connectionId, revision, modelId, thinkingId, signal) {
+  async saveModel(connectionId, revision, modelId, thinkingId, signal, slot = 'primary', selectionRevision) {
     const path = 'providers/' + encodeURIComponent(connectionId);
     await journal.execute('providers', path + '/preferences', {
-      expected_revision: revision, model_id: modelId, thinking_id: thinkingId,
+      expected_revision: revision, model_id: modelId, thinking_id: thinkingId, ...slotBody(slot),
+      ...(selectionRevision ? {expected_selection_revision: selectionRevision} : {}),
     }, signal, 'PUT');
-    try { return catalogValue(await request(path + '/models', signal), connectionId); }
+    try { return catalogValue(await request(path + '/models' + slotQuery(slot), signal), connectionId); }
     catch { throw new OperationAppliedReadUnavailable(); }
   },
 };

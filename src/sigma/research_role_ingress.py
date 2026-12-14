@@ -46,6 +46,7 @@ class ResearchRoleRoute:
     limits: Limits
     personal_worker: bool = False
     vertex_capability: VertexCapability | None = None
+    native_allowance: bool = False
 
 
 def frozen_optimization_config(record: dict[str, Any]) -> optimization.OptimizationConfig:
@@ -258,7 +259,7 @@ async def dispatch_saved_role(
         raise ProjectError("Vertex research capability is unavailable.")
     if binding.family == "openai" and route.vertex_capability is not None:
         raise ProjectError("Unexpected Vertex research capability.")
-    if binding.kind == "chatgpt" and not route.personal_worker:
+    if binding.kind == "chatgpt" and not (route.personal_worker or route.native_allowance):
         raise ProjectError("Direct ChatGPT research inference is not admitted.")
     remaining = rs._call_timeout_seconds(record)
     if remaining <= 0:
@@ -319,14 +320,18 @@ async def dispatch_saved_role(
                 **semantic,
                 "input": prepared_input.text,
             }
-            if binding.kind == "chatgpt":
+            if binding.kind == "chatgpt" or route.native_allowance:
                 payload["stream"] = True
                 payload["input"] = [{"role": "user", "content": payload["input"]}]
             else:
                 payload["max_output_tokens"] = limits.output_tokens
             rs._assert_safe_role_request(payload)
             prepared = prepare_openai(
-                binding, payload, limits, personal_worker=route.personal_worker
+                binding,
+                payload,
+                limits,
+                personal_worker=route.personal_worker,
+                native_allowance=route.native_allowance,
             )
             raw = await dispatch_openai(
                 prepared, limits=limits, authority=authority, on_observation=observe

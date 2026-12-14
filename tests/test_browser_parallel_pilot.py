@@ -27,7 +27,7 @@ class BrowserParallelPilotTests(unittest.TestCase):
         raw = pilot.WORKFLOW.read_text(encoding="utf-8")
         fixtures = pilot.inventory(raw)
         self.assertEqual(len(fixtures), 16)
-        self.assertEqual(sum(len(row.scripts) for row in fixtures), 25)
+        self.assertEqual(sum(len(row.scripts) for row in fixtures), 27)
         self.assertIn(
             "provider_session_generation.py",
             next(row.scripts for row in fixtures if "model_availability.py" in row.scripts),

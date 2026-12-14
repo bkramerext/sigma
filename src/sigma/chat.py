@@ -297,6 +297,7 @@ class AdmittedChatRoute:
     limits: Limits
     capability: VertexCapability | None = None
     personal_worker: bool = False
+    native_allowance: bool = False
 
 
 @dataclass(frozen=True)
@@ -346,7 +347,15 @@ async def _respond_admitted_result(
             raise ProjectError("Unexpected Vertex chat capability.")
         if binding.effective_openai_mode() == "chatgpt":
             payload["stream"] = True
-        prepared = prepare_openai(binding, payload, limits, personal_worker=route.personal_worker)
+        if route.native_allowance:
+            payload.pop("max_output_tokens", None)
+        prepared = prepare_openai(
+            binding,
+            payload,
+            limits,
+            personal_worker=route.personal_worker,
+            native_allowance=route.native_allowance,
+        )
         raw = await dispatch_openai(
             prepared,
             limits=limits,

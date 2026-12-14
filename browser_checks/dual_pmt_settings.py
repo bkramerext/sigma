@@ -1,0 +1,246 @@
+"""Real React dual-PMT dialog, offline deterministic provider HTTP.
+
+Run on the existing Vite/Chromium browser fixture; no live inference or OAuth.
+The settings service is independent from production code, so readback and
+atomicity assertions are independent of the dialog's own local state.
+"""
+
+import os
+from urllib.parse import urlsplit
+
+from dual_pmt_assertions import (
+    SlotPMT,
+    assert_full_swap,
+    assert_master_controls,
+    assert_secondary_controls,
+    assert_slot_edit,
+    assert_unchanged,
+)
+from dual_pmt_settings_fixture import GEMINI, SPONSORED, SettingsFixture
+from playwright.sync_api import expect, sync_playwright
+
+UI = os.environ.get("SIGMA_BROWSER_BASE_URL", "http://127.0.0.1:5173").rstrip("/")
+
+
+def main():
+    fixture = SettingsFixture()
+    escaped = []
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=os.environ.get(
+                "SIGMA_BROWSER_EXECUTABLE", playwright.chromium.executable_path
+            ),
+            headless=True,
+        )
+        try:
+            page = browser.new_page(
+                service_workers="block", viewport={"width": 1200, "height": 900}
+            )
+
+            def route_request(route):
+                url = urlsplit(route.request.url)
+                origin = urlsplit(UI)
+                if (url.scheme, url.netloc) != (origin.scheme, origin.netloc):
+                    escaped.append(route.request.url)
+                    route.abort()
+                elif url.path.startswith("/api/"):
+                    fixture.route(route)
+                else:
+                    route.continue_()
+
+            page.route("**/*", route_request)
+            page.goto(UI + "/tests/dual-pmt-settings.html")
+            dialog = page.get_by_role("dialog", name="Model provider")
+            primary = dialog.get_by_role("tab", name="Primary", exact=True)
+            secondary = dialog.get_by_role("tab", name="Secondary", exact=True)
+            master = dialog.get_by_role("checkbox", name="Enable model selection", exact=True)
+            provider = dialog.get_by_role("combobox", name="Provider", exact=True)
+            model = dialog.get_by_role("combobox", name="Model", exact=True)
+            thinking = dialog.get_by_role("combobox", name="Thinking", exact=True)
+            swap_primary = dialog.get_by_role("button", name="Swap with Secondary", exact=True)
+            swap_secondary = dialog.get_by_role("button", name="Swap with Primary", exact=True)
+
+            def open_dialog():
+                page.get_by_role("button", name="Open provider fixture").click()
+                expect(dialog).to_be_visible()
+                expect(primary).to_have_attribute("aria-selected", "true")
+
+            def close_dialog():
+                dialog.get_by_role("button", name="Close model provider", exact=True).click()
+                expect(dialog).to_have_count(0)
+
+            def select(control, value):
+                expect(control).to_be_enabled()
+                control.click()
+                page.get_by_role("option").and_(page.locator(f'[data-value="{value}"]')).click()
+
+            def visible_pair(pair):
+                expect(provider).to_have_attribute(
+                    "data-value", fixture.connections[pair.connection_id]["provider"]
+                )
+                expect(model).to_have_attribute("data-value", pair.model_id)
+                expect(thinking).to_have_attribute("data-value", pair.thinking_id)
+                expect(model).to_be_enabled()
+                expect(thinking).to_be_enabled()
+
+            def ready_slot(tab, pair):
+                tab.click()
+                expect(tab).to_have_attribute("aria-selected", "true")
+                visible_pair(pair)
+
+            # Migration: opening the existing single-model state is read-only.
+            start = fixture.readback()
+            open_dialog()
+            assert_master_controls(primary, secondary, master, enabled=True)
+            visible_pair(start.primary)
+            expect(swap_primary).to_be_disabled()
+            secondary.click()
+            expect(secondary).to_have_attribute("aria-selected", "true")
+            assert_secondary_controls(dialog, master, swap_secondary)
+            expect(swap_secondary).to_be_disabled()
+            expect(provider).to_have_attribute("data-value", "none")
+            assert fixture.inventory()["secondary"]["configured"] is False
+            assert fixture.role_connection("secondary") == SPONSORED
+            assert not fixture.mutations
+            assert_unchanged(start, fixture.readback())
+            assert not fixture.receipts
+
+            # Configure Secondary independently on the same connection.
+            select(provider, "chatgpt_sponsored")
+            visible_pair(SlotPMT(SPONSORED, "gpt-6-sol", "medium", True))
+            assert_slot_edit(
+                start,
+                fixture.readback(),
+                "secondary",
+                SlotPMT(SPONSORED, "gpt-6-sol", "medium", True),
+            )
+            before = fixture.readback()
+            select(model, "gpt-6-luna")
+            visible_pair(SlotPMT(SPONSORED, "gpt-6-luna", "medium", True))
+            assert_slot_edit(
+                before,
+                fixture.readback(),
+                "secondary",
+                SlotPMT(SPONSORED, "gpt-6-luna", "medium", True),
+            )
+            before = fixture.readback()
+            select(thinking, "low")
+            same_connection = SlotPMT(SPONSORED, "gpt-6-luna", "low", True)
+            visible_pair(same_connection)
+            assert_slot_edit(before, fixture.readback(), "secondary", same_connection)
+
+            # Cancel the existing higher-cost confirmation before any write.
+            before = fixture.readback()
+            count = len(fixture.mutations)
+            select(model, "gpt-6-sol")
+            confirmation = dialog.get_by_role("group", name="Confirm higher model cost")
+            expect(confirmation).to_be_visible()
+            confirmation.get_by_role("button", name="Cancel", exact=True).click()
+            expect(confirmation).to_have_count(0)
+            visible_pair(same_connection)
+            assert_unchanged(before, fixture.readback())
+            assert len(fixture.mutations) == count
+
+            # Same-connection swap must move model AND thinking, not just provider.
+            ready_slot(primary, start.primary)
+            before = fixture.readback()
+            count = len(fixture.mutations)
+            swap_primary.click()
+            visible_pair(before.secondary)
+            assert_full_swap(before, fixture.readback(), len(fixture.mutations) - count)
+            ready_slot(secondary, before.primary)
+            before = fixture.readback()
+            count = len(fixture.mutations)
+            swap_secondary.click()
+            visible_pair(before.primary)
+            assert_full_swap(before, fixture.readback(), len(fixture.mutations) - count)
+
+            # Different provider/project, then both swap directions with durable readback.
+            before = fixture.readback()
+            select(provider, "gemini")
+            gemini = SlotPMT(GEMINI, "gemini-4-neon", "medium", False)
+            visible_pair(gemini)
+            expect(dialog).to_contain_text("fixture-project")
+            assert_slot_edit(before, fixture.readback(), "secondary", gemini)
+            ready_slot(primary, start.primary)
+            before = fixture.readback()
+            count = len(fixture.mutations)
+            swap_primary.click()
+            visible_pair(before.secondary)
+            assert_full_swap(before, fixture.readback(), len(fixture.mutations) - count)
+            close_dialog()
+            open_dialog()
+            visible_pair(gemini)
+            ready_slot(secondary, start.primary)
+            before = fixture.readback()
+            count = len(fixture.mutations)
+            swap_secondary.click()
+            visible_pair(before.primary)
+            assert_full_swap(before, fixture.readback(), len(fixture.mutations) - count)
+
+            # A rejected stale CAS cannot change either accepted tuple.
+            # A concurrent accepted revision advances after the dialog's read.
+            # Its complete saved PMTs are unchanged, but its old CAS is stale.
+            fixture.revision += 1
+            before = fixture.readback()
+            count = len(fixture.mutations)
+            swap_secondary.click()
+            expect(dialog.get_by_text("Selection was rejected.", exact=False)).to_be_visible()
+            assert_unchanged(before, fixture.readback())
+            assert len(fixture.mutations) == count + 1
+            close_dialog()
+            # The concurrent writer advanced the authoritative owner revision
+            # outside this tab. Reload provider context before the next accepted
+            # write; remounting alone would retain stale parent inventory.
+            page.reload()
+            open_dialog()
+            visible_pair(before.primary)
+            ready_slot(secondary, before.secondary)
+
+            # Browse-only keeps both persisted choices but disables Secondary.
+            ready_slot(primary, before.primary)
+            # The server commits before React publishes the controlled value.
+            master.click()
+            expect(master).not_to_be_checked()
+            expect(secondary).to_be_disabled()
+            expect(provider).to_have_attribute("data-value", "none")
+            expect(master).to_be_enabled()
+            disabled = fixture.readback()
+            assert not disabled.enabled
+            assert disabled.primary == before.primary and disabled.secondary == before.secondary
+            assert fixture.role_connection("primary") is None
+            assert fixture.role_connection("secondary") is None
+            master.click()
+            expect(master).to_be_checked()
+            visible_pair(before.primary)
+            assert_master_controls(primary, secondary, master, enabled=True)
+            assert fixture.readback().secondary == before.secondary
+            close_dialog()
+
+            # Explicitly unavailable Secondary is NOT absent. Reopen after
+            # a fresh provider session to load the changed authoritative inventory.
+            fixture.connections[GEMINI]["availability"] = "unavailable"
+            before = fixture.readback()
+            count = len(fixture.mutations)
+            page.reload()
+            open_dialog()
+            visible_pair(before.primary)
+            secondary.click()
+            expect(secondary).to_have_attribute("aria-selected", "true")
+            expect(
+                dialog.get_by_text("The saved Secondary connection is unavailable.", exact=True)
+            ).to_be_visible()
+            expect(swap_secondary).to_be_disabled()
+            assert fixture.inventory()["secondary"]["configured"] is True
+            assert fixture.role_connection("secondary") is None
+            assert_unchanged(before, fixture.readback())
+            assert len(fixture.mutations) == count
+            assert not fixture.errors, fixture.errors
+            assert not escaped, escaped
+            print("Dual-PMT settings browser acceptance passed", flush=True)
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -729,3 +729,50 @@ test('each concurrent saved agent has its own heartbeat, independent of turn ord
     assert.deepEqual(liveIds(saved, status), []);
   assert.deepEqual(liveIds(undefined, 'running'), []);
 });
+
+test('versioned accepted Brainstorm displays one message, recorded PMT, and no conversion', () => {
+  const message = '**One substantive idea.** Consider the counterexample.';
+  const events = [
+    { seq: 1, timestamp: '2026-12-14T01:00:00Z', type: 'provider_request',
+      request_id: 'a', step_id: 'step-a', role: 'investigator', round: 1 },
+    { seq: 2, timestamp: '2026-12-14T01:00:01Z', type: 'provider_response',
+      request_id: 'a', step_id: 'step-a', role: 'investigator', round: 1 },
+  ];
+  const saved = [{ step_id: 'step-a', request_id: 'a', role: 'investigator',
+    status: 'completed', round: 1, text: message, brainstorm_message_version: 1,
+    brainstorm_mode: true, pmt_label: 'Gemini:Neon:Medium', content_digest: 'same' }];
+  const evidence = { '2': { text: '#### Message\\n\\n' + message,
+    content_digest: 'same', conversion_digest: 'conversion' } };
+  const entries = projectTranscript(events, [], saved, 'completed', evidence);
+  assert.equal(entries.length, 1);
+  const [entry] = entries;
+  assert.equal(entry.text, message);
+  assert.equal(entry.pmtLabel, 'Gemini:Neon:Medium');
+  assert.equal(transcriptRoleLabel(entry.role, entry.brainstormMode, entry.brainstormMessageVersion), 'AI #1');
+  assert.equal(transcriptRoleLabel('skeptic', true, 1), 'AI #2');
+  assert.equal(transcriptRoleLabel('skeptic', true), 'Co-investigator');
+  assert.equal(entry.conversionDigest, undefined);
+  assert.equal(convertibleTranscriptEntry(entry), false);
+  const recovered = projectTranscript([], [], saved, 'completed')[0];
+  assert.equal(recovered.text, message);
+  assert.equal(recovered.pmtLabel, 'Gemini:Neon:Medium');
+  const unverified = projectTranscript(events, [], saved, 'completed',
+    { '2': { text: 'Different raw reply', content_digest: 'different' } });
+  assert.equal(unverified.length, 2);
+  assert.equal(unverified.find(item => !item.reconstructed).pmtLabel, undefined);
+  assert.equal(unverified.find(item => item.reconstructed).text, message);
+});
+
+test('ordinary accepted contributions and Supervisor retain only recorded PMT', () => {
+  const saved = [
+    { step_id: 'ordinary', role: 'skeptic', status: 'completed', text: 'Ordinary research',
+      pmt_label: 'ChatGPT:Sol:High' },
+    { step_id: 'old', role: 'investigator', status: 'completed', text: 'Historical research' },
+    { step_id: 'supervisor', role: 'supervisor', status: 'completed', text: 'Guidance',
+      pmt_label: 'Gemini:Neon:Medium' },
+  ];
+  const entries = projectTranscript([], [], saved);
+  assert.equal(entries.find(item => item.role === 'skeptic').pmtLabel, 'ChatGPT:Sol:High');
+  assert.equal(entries.find(item => item.role === 'investigator').pmtLabel, undefined);
+  assert.equal(entries.find(item => item.role === 'supervisor').pmtLabel, 'Gemini:Neon:Medium');
+});

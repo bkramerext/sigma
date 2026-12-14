@@ -235,6 +235,37 @@ def check_ci_rebalance_inventory() -> None:
         serial_path = f"tests/ci_{kind}_serial_workflow.yml"
         serial = _read(serial_path)
         if kind == "browser":
+            # #1537: reverse the exact two new acceptance commands first.
+            # Both adjacency guards retain the original serial recipe digest.
+            before_settings = (
+                "          uv run --with playwright python "
+                "browser_checks/provider_session_generation.py\n"
+            )
+            settings = (
+                "          # Actual two-slot settings UI with independent offline CAS readbacks.\n"
+                "          uv run --with playwright python browser_checks/dual_pmt_settings.py\n"
+            )
+            after_settings = (
+                "      - name: Obligation recovery and public legal pages browser acceptance\n"
+            )
+            serial = _replace_once(
+                serial,
+                before_settings + settings + after_settings,
+                before_settings + after_settings,
+            )
+            before_transcript = "          uv run --with playwright python browser_checks/transcript_reconciliation.py\n"
+            transcript = (
+                "          # Saved PMT and versioned Brainstorm projection, real reader, no provider.\n"
+                "          uv run --with playwright python browser_checks/dual_pmt_transcript.py\n"
+            )
+            after_transcript = (
+                "          uv run --with playwright python browser_checks/project_email.py\n"
+            )
+            serial = _replace_once(
+                serial,
+                before_transcript + transcript + after_transcript,
+                before_transcript + after_transcript,
+            )
             # #1532: reverse only the exact added provider generation fixture.
             # Keep the approved historical browser digest and verify placement.
             before = (

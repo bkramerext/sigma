@@ -740,14 +740,7 @@ def _legacy_session_quota() -> Iterator[FencedQuota | None]:
             quota = locked_job_quota(live, browser.owner, "sponsored")
             if quota.workspace != _ledger_workspace():
                 raise CloudResearchUnavailable("Managed native workspace identity changed.")
-            with native.registration.store.dispatch_fence(
-                browser.owner,
-                selected.connection_id,
-                selected.selection_revision,
-                selected.preference_revision,
-                selected.model,
-                selected.effort,
-            ):
+            with selected.dispatch_fence(native.registration.store, browser.owner):
                 yield quota
     except (ValueError, ProjectError) as exc:
         raise CloudResearchUnavailable("Managed native session authority changed.") from exc
@@ -1163,6 +1156,7 @@ class ProviderAttempt:
     native_funding: Literal["personal", "sponsored"] | None = None
     native_authored_sha256: str | None = None
     native_project_claim: NativeProjectClaimIdentity | None = None
+    native_auxiliary_claim: tuple[str, str, str, str] | None = None
 
 
 def provider_request_input_bytes(payload: Any) -> int:
@@ -1233,7 +1227,17 @@ def settle_provider_attempt(attempt: ProviderAttempt | None, response: Any) -> N
         if parsed and attempt.native_funding != "personal"
         else None
     )
-    if attempt.native_claim is not None or attempt.native_project_claim is not None:
+    if attempt.native_auxiliary_claim is not None:
+        from sigma.provider_native_claims import settle_native_auxiliary_attempt
+
+        settle_native_auxiliary_attempt(
+            attempt,
+            input_tokens=input_tokens if valid else None,
+            output_tokens=output_tokens if valid else None,
+            estimated_cost_usd=estimated,
+            cached_input_tokens=cached if valid and "cached_tokens" in details else None,
+        )
+    elif attempt.native_claim is not None or attempt.native_project_claim is not None:
         from sigma.provider_native_claims import settle_native_workspace
 
         settle_native_workspace(
@@ -1257,6 +1261,11 @@ def settle_provider_attempt(attempt: ProviderAttempt | None, response: Any) -> N
 def finish_provider_attempt(attempt: ProviderAttempt | None) -> None:
     """Release its concurrency slot and preserve any dispatched uncertain charge."""
     if attempt is None:
+        return
+    if attempt.native_auxiliary_claim is not None:
+        from sigma.provider_native_claims import finish_native_auxiliary_attempt
+
+        finish_native_auxiliary_attempt(attempt)
         return
     if attempt.native_claim is not None or attempt.native_project_claim is not None:
         from sigma.provider_native_claims import finish_native_workspace
@@ -1996,6 +2005,17 @@ def _reconcile_claimed_unknown(db: sqlite3.Connection) -> None:
 
 def _reject_claimed_provider_call(db: sqlite3.Connection, call_id: str) -> None:
     """Legacy mutators must never release or settle a claim-owned reservation."""
+    if (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_session_attempts_v1'"
+        ).fetchone()
+        and db.execute(
+            "SELECT 1 FROM native_session_attempts_v1 WHERE attempt_id=?", (call_id,)
+        ).fetchone()
+    ):
+        raise CloudResearchUnavailable(
+            "Provider attempt requires its original native Session claim."
+        )
     if (
         db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_workspace_claims_v1'"

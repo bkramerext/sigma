@@ -37,16 +37,22 @@ Format = Literal["plain", "markdown"]
 def _matches_conversion_preferences(
     version: dict[str, Any], preferences: dict[str, str] | None = None
 ) -> bool:
-    """AI-derived content is current only for the selected Model/Thinking."""
+    """Compare provenance with the effective conversion PMT, not the Primary.
+
+    Explicit managed preferences are resolved by the server for the conversion
+    task. An unavailable route supplies an empty pair, not legacy settings.
+    """
     from sigma import global_research_settings
 
-    selected = preferences or global_research_settings.load_config()
+    selected = global_research_settings.load_config() if preferences is None else preferences
     provenance = version.get("provenance")
     return (
         isinstance(provenance, dict)
-        and (preferences is None or provenance.get("provider") == preferences.get("provider"))
-        and provenance.get("model") == selected["ai_model"]
-        and provenance.get("reasoning_effort") == selected["reasoning_effort"]
+        and (preferences is None or provenance.get("provider") == selected.get("provider"))
+        and bool(selected.get("ai_model"))
+        and bool(selected.get("reasoning_effort"))
+        and provenance.get("model") == selected.get("ai_model")
+        and provenance.get("reasoning_effort") == selected.get("reasoning_effort")
     )
 
 

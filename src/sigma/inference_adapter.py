@@ -510,6 +510,7 @@ class PreparedOpenAI:
     admission: WireAdmission
     stream: bool
     personal_worker: bool
+    native_allowance: bool = False
 
 
 def prepare_openai(
@@ -518,6 +519,7 @@ def prepare_openai(
     limits: Limits,
     *,
     personal_worker: bool = False,
+    native_allowance: bool = False,
 ) -> PreparedOpenAI:
     """Freeze the same HTTPX JSON encoding as the historical strict path."""
     if binding.family != "openai" or payload.get("model") != binding.model:
@@ -529,6 +531,17 @@ def prepare_openai(
     if personal_worker and binding.kind != "chatgpt":
         raise ProjectError("Invalid Personal worker binding.")
     cap = payload.get("max_output_tokens")
+    if native_allowance:
+        if (
+            cap is not None
+            or personal_worker
+            or binding.effective_openai_mode() != "chatgpt"
+            or payload.get("stream") is not True
+        ):
+            raise ProjectError("Invalid native allowance transport.")
+        body = httpx.Request("POST", "https://api.openai.com/v1/responses", json=payload).content
+        # output_limit is the allowance estimate here, not an asserted upstream cap.
+        return PreparedOpenAI(admit_wire(binding, body, limits), True, False, True)
     if cap is None:
         # A bounded RPC body/reply is not an upstream token ceiling. The
         # historical uncapped Personal request is not a hard-reservation route.
@@ -577,7 +590,11 @@ async def dispatch_openai(
     binding = wire.binding
     payload = json.loads(wire.body)
     if not isinstance(payload, dict) or prepared != prepare_openai(
-        binding, payload, limits, personal_worker=prepared.personal_worker
+        binding,
+        payload,
+        limits,
+        personal_worker=prepared.personal_worker,
+        native_allowance=prepared.native_allowance,
     ):
         raise ProjectError("Prepared inference policy changed.")
     deadline = asyncio.get_running_loop().time() + limits.timeout_seconds
@@ -710,9 +727,9 @@ async def dispatch_openai(
     # Settlement precedes domain acceptance, even for malformed output.
     # A provider that reports exceeding the requested ceiling must not have
     # its output accepted or its measured liability silently clamped.
-    cap = payload["max_output_tokens"]
+    cap = payload.get("max_output_tokens")
     measured = receipt.usage.output_tokens
-    if receipt.state == "terminal" and measured is not None and measured > cap:
+    if cap is not None and receipt.state == "terminal" and measured is not None and measured > cap:
         raise ProjectError("Inference provider exceeded the requested output bound.")
     if receipt.state == "terminal" and raw.get("status") == "incomplete":
         details = _mapping(raw.get("incomplete_details"))

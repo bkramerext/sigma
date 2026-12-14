@@ -610,6 +610,10 @@ AdaptiveSkeptic = create_model(
 
 
 def _role_schema_model(role: str, context: Mapping[str, Any]) -> type[BaseModel]:
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(context):
+        return brainstorm_messages.BrainstormMessage
     iteration = context.get("adaptive_iteration")
     if isinstance(iteration, dict) and iteration.get("version") == ADAPTIVE_POLICY_VERSION:
         return AdaptiveInvestigator if role == "investigator" else AdaptiveSkeptic
@@ -973,6 +977,17 @@ def _record_guidance_acknowledgments(
     guidance: list[dict[str, Any]],
     output: dict[str, Any],
 ) -> None:
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(record):
+        brainstorm_messages.BrainstormMessage.model_validate(output)
+        step = next(item for item in record["steps"] if item["id"] == step_id)
+        if (step.get("strategy_id"), step.get("role")) != (strategy_id, role):
+            raise ProjectError("Brainstorm step identity changed before acceptance.")
+        step[brainstorm_messages.KEY] = brainstorm_messages.VERSION
+        # A received response proves delivery, not a structured acknowledgment.
+        _record_guidance_interruption(record, step, "unacknowledged")
+        return
     reviews = output.get("human_guidance_reviews", [])
     expected_ids = [item["intervention_id"] for item in guidance]
     actual_ids = [item.get("intervention_id") for item in reviews]
@@ -1031,8 +1046,16 @@ def _record_guidance_acknowledgments(
 
 
 def _validate_guidance_acknowledgments(
-    guidance: list[dict[str, Any]], output: dict[str, Any]
+    guidance: list[dict[str, Any]],
+    output: dict[str, Any],
+    *,
+    brainstorm: bool = False,
 ) -> None:
+    if brainstorm:
+        from sigma import brainstorm_messages
+
+        brainstorm_messages.BrainstormMessage.model_validate(output)
+        return
     reviews = output.get("human_guidance_reviews", [])
     expected_ids = [item["intervention_id"] for item in guidance]
     actual_ids = [item.get("intervention_id") for item in reviews]
@@ -2640,6 +2663,23 @@ def _scientific_portfolio_assessment(
 
 
 def _outcome_without_metrics(record: dict[str, Any]) -> dict[str, Any]:
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(record):
+        count = sum(
+            len(brainstorm_messages.history(record, branch["strategy_id"]))
+            for branch in record.get("strategy_runs", [])
+        )
+        return {
+            "assessment": "pending" if not count else "mixed",
+            "label": "Brainstorm",
+            "summary": f"{count} accepted co-investigator messages saved.",
+            "conclusion": "Exploratory discussion; no scientific verdict was requested.",
+            "caveats": [],
+            "basis_artifact_ids": [],
+            "provisional": True,
+            "solution_review": None,
+        }
     artifacts = _ordered_outcome_artifacts(record)
     status = record.get("status")
     if not artifacts:
@@ -4706,6 +4746,10 @@ def _research_schema(model: type[BaseModel], *, legacy_obligations: bool = True)
 
 def _inactive_role_lists(role: str, context: dict[str, Any]) -> set[str]:
     """Omit only procedures whose entire authorized input is absent."""
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(context):
+        return set()
     if "current_peer_access" not in context:
         return set()
     fields = {
@@ -4734,6 +4778,10 @@ def _role_wire_schema(
     schema = _research_schema(
         _role_schema_model(role, context), legacy_obligations=legacy_obligations
     )
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(context):
+        return schema
     inactive = _inactive_role_lists(role, context)
     if not context.get("literature_search_available"):
         definition = schema.get("$defs", {}).get("ContextRetrievalRequest", {})
@@ -4788,6 +4836,18 @@ def _normalize_inactive_role_lists(
 
 
 def _role_instructions(role: str, context: dict[str, Any]) -> str:
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(context):
+        instructions = brainstorm_messages.instructions(role)
+        if guidance := context.get("supervisor_guidance"):
+            instructions += (
+                " INDEPENDENT SUPERVISOR PROCESS NUDGE (nonbinding, for this turn only): "
+                + str(guidance)
+                + " This is only a request for clarity or reflection;"
+                " do not treat it as a research direction or a verified finding."
+            )
+        return instructions
     # Keep the established wire schema and pair-slot IDs; only change agent behavior.
     # In Brainstorm mode both participants investigate and challenge their own ideas.
     session_settings = context.get("session_settings")
@@ -6204,6 +6264,75 @@ def _save(path: str, record: dict[str, Any]) -> None:
 
 def _assert_session_build_immutable(previous: dict[str, Any], updated: dict[str, Any]) -> None:
     """A resumed session retains the exact backend build which created it."""
+    from sigma import brainstorm_messages
+
+    if previous.get(brainstorm_messages.KEY) != updated.get(brainstorm_messages.KEY):
+        raise ProjectError("Brainstorm message protocol cannot change")
+    if brainstorm_messages.enabled(previous):
+
+        def accepted_messages(record: dict[str, Any]) -> dict[str, tuple[Any, ...]]:
+            accepted: dict[str, tuple[Any, ...]] = {}
+            slots: set[tuple[str, str, int]] = set()
+            seen_ids: set[str] = set()
+            for step in record.get("steps", []):
+                step_id = step.get("id")
+                if isinstance(step_id, str):
+                    if step_id in seen_ids:
+                        raise ProjectError("Duplicate Brainstorm step identity.")
+                    seen_ids.add(step_id)
+                if step.get("status") != "completed" or step.get("role") not in {
+                    "investigator",
+                    "skeptic",
+                }:
+                    continue
+                strategy, role, cycle = step.get("strategy_id"), step["role"], step.get("cycle")
+                if (
+                    not brainstorm_messages.enabled(step)
+                    or not isinstance(step_id, str)
+                    or not step_id
+                    or not isinstance(strategy, str)
+                    or not strategy
+                    or type(cycle) is not int
+                    or cycle < 1
+                ):
+                    raise ProjectError("Invalid accepted Brainstorm step identity.")
+                try:
+                    message = brainstorm_messages.BrainstormMessage.model_validate(
+                        step.get("output")
+                    )
+                except ValidationError as exc:
+                    raise ProjectError("Invalid accepted Brainstorm message.") from exc
+                slot = (strategy, role, cycle)
+                if slot in slots:
+                    raise ProjectError("Duplicate accepted Brainstorm slot.")
+                slots.add(slot)
+                accepted[step_id] = (
+                    slot,
+                    message.message,
+                    *(
+                        deepcopy(step.get(field))
+                        for field in (
+                            "attempt_id",
+                            "request_id",
+                            "admitted_attempt_id",
+                            "model",
+                            "reasoning_effort",
+                            "provider",
+                            "connection_id",
+                            "funding",
+                            "pmt",
+                            "usage",
+                            "provenance",
+                            "inference_observation",
+                        )
+                    ),
+                )
+            return accepted
+
+        old_messages = accepted_messages(previous)
+        new_messages = accepted_messages(updated)
+        if any(new_messages.get(key) != value for key, value in old_messages.items()):
+            raise ProjectError("Accepted Brainstorm message or identity cannot change.")
     if rq_bounded_admission.KEY in previous or rq_bounded_admission.KEY in updated:
         if previous.get(rq_bounded_admission.KEY) != updated.get(rq_bounded_admission.KEY):
             raise ProjectError("Bounded arm marker cannot change")
@@ -10104,6 +10233,10 @@ async def start_session(
             record["research_method_version"] = (
                 RESEARCH_METHOD_VERSION if paired_scheduler else "phase2-i2-v3"
             )
+            if paired_scheduler and frozen_session_settings.get("brainstorm_mode"):
+                from sigma import brainstorm_messages
+
+                record[brainstorm_messages.KEY] = brainstorm_messages.VERSION
             # New paired sessions freeze the independent-role policy. Legacy
             # request bodies retain their original instructions on Resume.
             if paired_scheduler:
@@ -11665,6 +11798,18 @@ def _validate_role_domain_response(
     normalization before validation, including inactive lists and legacy
     Skeptic obligation review shapes. This is not a new dispatch boundary.
     """
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(context):
+        if (
+            not brainstorm_messages.enabled(record)
+            or schema_model is not brainstorm_messages.BrainstormMessage
+        ):
+            raise ProjectError("Brainstorm message protocol changed before acceptance.")
+        try:
+            return brainstorm_messages.BrainstormMessage.model_validate(data).model_dump()
+        except ValidationError as exc:
+            raise ProjectError(_research_schema_validation_reason(exc)) from exc
     ignored_reviews = 0
     if role == "skeptic":
         ignored_reviews = _obligation_review_shapes(data)
@@ -13662,6 +13807,12 @@ def _finalize_role_context(record: dict[str, Any], context: dict[str, Any]) -> N
     context.pop("_provider_response_audit", None)
     if isinstance(record.get("desired_outcomes"), str) and record["desired_outcomes"]:
         context["desired_outcomes"] = record["desired_outcomes"]
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(record):
+        finalize_dispatch_evidence(context, limit=MAX_AGENT_CONTEXT_BYTES)
+        _refresh_context_manifest_bytes(context)
+        return
     if "current_peer_access" in context:
         deduplicate_dispatch_notes(context)
         pool_dispatch_notes(context)
@@ -16186,6 +16337,69 @@ def _restore_requested_peers(
         context.omission_metadata["peer_retrieval_lineage"] = lineage
 
 
+def _brainstorm_context(record: dict[str, Any], role: str, cycle: int) -> dict[str, Any]:
+    """Assemble portable messages and authorized source material, not proof bookkeeping."""
+    from sigma import brainstorm_messages
+
+    messages = brainstorm_messages.history(record, record["strategy_id"])
+    context: dict[str, Any] = {
+        brainstorm_messages.KEY: brainstorm_messages.VERSION,
+        "problem": record["problem"],
+        "strategy": {
+            "id": record["strategy_id"],
+            "title": record["strategy_title"],
+            "approach": record["strategy_text"],
+        },
+        "cycle": cycle,
+        "question": record["current_question"],
+        "session_settings": {
+            "brainstorm_mode": True,
+            "supervisor_mode": record.get("session_settings", {}).get("supervisor_mode", "none"),
+        },
+        "brainstorm_messages": messages,
+        "context_artifact_ids": [],
+        "prior_session_artifact_ids": [],
+        "context_manifest": {"sources": [], "assembled_context_bytes": 0},
+    }
+    if record.get("uploaded_project_evidence"):
+        context["uploaded_project_evidence"] = _supplied_evidence_wire_rows(record)
+    if research_source_versions.FIELD in record:
+        reference = research_source_versions.wire_reference(record)
+        receipt = research_source_versions.current_receipt(record)
+        if reference is None or receipt is None or record.get("pending_source_material"):
+            raise ProjectError(
+                "Source Material generation is not settled or failed integrity checks."
+            )
+        context["source_material_generation"] = reference
+        context["source_material_delta"] = deepcopy(
+            receipt["boundary"].get(
+                "delta",
+                _source_material_delta([], receipt["descriptors"], receipt["parent"]),
+            )
+        )
+    if packet := record.get("approved_continuations", {}).get(record["strategy_id"]):
+        context["approved_continuation"] = packet
+    if isinstance(record.get("desired_outcomes"), str) and record["desired_outcomes"]:
+        context["desired_outcomes"] = record["desired_outcomes"]
+    # Retain complete messages in saved history; trim only oldest dispatch
+    # copies, always preserving the most recent complete exchange.
+    omitted = 0
+    while len(messages) > 2 and _json_bytes(context) > MAX_AGENT_CONTEXT_BYTES // 2:
+        messages.pop(0)
+        omitted += 1
+    context["brainstorm_messages_omitted"] = omitted
+    context["context_manifest"]["sources"].append(
+        {
+            "category": "brainstorm_messages",
+            "status": "selected",
+            "representation": "exact_saved_messages",
+            "reason": "Accepted messages in saved branch order; older originals remain durable.",
+            "source_ids": [item["step_id"] for item in messages],
+        }
+    )
+    return context
+
+
 def _portfolio_context(
     record: dict[str, Any],
     branch: dict[str, Any],
@@ -16214,7 +16428,12 @@ def _portfolio_context(
         "pending_investigation": branch.get("pending_investigation"),
         "protocol_completion_recovery": branch.get("protocol_completion_recovery"),
     }
-    context = _agent_context(branch_record, role, cycle, finalize=False)
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(record):
+        context = _brainstorm_context(branch_record, role, cycle)
+    else:
+        context = _agent_context(branch_record, role, cycle, finalize=False)
     if branch_artifacts:
         previous = branch_artifacts[-1].get("skeptic_output")
         if isinstance(previous, dict):
@@ -16277,6 +16496,12 @@ def _portfolio_context(
             record["turns_per_round"],
             cycle,
         )
+    if brainstorm_messages.enabled(record):
+        if finalize:
+            _finalize_role_context(record, context)
+        else:
+            _refresh_context_manifest_bytes(context)
+        return context
     peer_candidates = [
         artifact for artifact in record["artifacts"] if artifact.get("strategy_id") != strategy_id
     ]
@@ -17792,8 +18017,10 @@ async def _service_optional_role_evidence(
     state_lock: asyncio.Lock,
 ) -> None:
     """Run the server-authorized advisory service outside admission and state locks."""
-    from sigma import research_supplied_evidence
+    from sigma import brainstorm_messages, research_supplied_evidence
 
+    if brainstorm_messages.enabled(_read(path, session_id)):
+        return
     service = getattr(research_supplied_evidence, "service_optional_role_evidence", None)
     if service is not None:
         await service(
@@ -17835,8 +18062,11 @@ def _portfolio_dispatch_context(
     validation_recovery_already_scheduled = any(
         item.get("validation_recovery_scheduled") is True for item in prior_role_attempts
     )
+    from sigma import brainstorm_messages
+
     if (
-        role == "skeptic"
+        not brainstorm_messages.enabled(record)
+        and role == "skeptic"
         and record.get("research_context_version") == 3
         and arm_marker is None
         and not _bounded_arm_external_guard(record)
@@ -17858,7 +18088,7 @@ def _portfolio_dispatch_context(
             "reason": "Bounded experiment arms do not authorize new external retrieval.",
         }
     else:
-        context["execution_tools"] = tools
+        context["execution_tools"] = [] if brainstorm_messages.enabled(record) else tools
     human_guidance = _guidance_for_target(record, strategy_id, role)
     context["human_guidance"] = human_guidance
     guidance_group = _manifest_source_group(
@@ -17899,11 +18129,45 @@ async def _portfolio_role_call(
     semaphore: asyncio.Semaphore,
     state_lock: asyncio.Lock,
 ) -> bool | Literal["retry", "funding_wait"]:
+    from sigma.provider_managed_legacy import use_native_attempt
+    from sigma.provider_pmt import role_slot
+
+    record = _read(path, session_id)
+    native = _native_session_authority(
+        path, record.get("project_id"), required=record.get("managed_native_execution") is True
+    )
+    if native is None or "inference_admission_version" in record:
+        return await _portfolio_role_call_scoped(
+            session_id, path, strategy_id, role, cycle, semaphore, state_lock
+        )
+    if record["status"] in {"paused", "stopped", "ended", "completed", "failed"}:
+        return False
+    attempt = await native.refresh_for_attempt(slot=role_slot(role))
+    with use_native_attempt(native, attempt):
+        return await _portfolio_role_call_scoped(
+            session_id, path, strategy_id, role, cycle, semaphore, state_lock
+        )
+
+
+async def _portfolio_role_call_scoped(
+    session_id: str,
+    path: str,
+    strategy_id: str,
+    role: str,
+    cycle: int,
+    semaphore: asyncio.Semaphore,
+    state_lock: asyncio.Lock,
+) -> bool | Literal["retry", "funding_wait"]:
     initial_record = _read(path, session_id)
     if "inference_admission_version" in initial_record:
         from sigma.research_role_scheduler import admitted_role_call
 
         return await admitted_role_call(session_id, path, strategy_id, role, cycle, state_lock)
+    native = _native_session_authority(
+        path,
+        initial_record.get("project_id"),
+        required=initial_record.get("managed_native_execution") is True,
+    )
     arm_marker = rq_bounded_admission.validate_execution_record(initial_record, path)
     if role == "skeptic":
         await _complete_pending_python(session_id, path, strategy_id, cycle, state_lock)
@@ -18218,6 +18482,11 @@ async def _portfolio_role_call(
                     "Selected model is unavailable; session paused before a new call: "
                     + config.get("message", "model access is unavailable")
                 )
+            if native is not None and (config["model"], config["reasoning_effort"]) != (
+                native.selected.model,
+                native.selected.effort,
+            ):
+                raise ProjectError("Managed native role selection changed before reservation.")
             _apply_live_model_selection(record, config)
             if isinstance(record.get("deadline_at"), str) and datetime.fromisoformat(
                 record["deadline_at"]
@@ -18539,6 +18808,10 @@ async def _portfolio_role_call(
                 else None,
                 "token_reservation": token_reserve if cloud_research.billing_enabled() else None,
             }
+            if native is not None:
+                from dataclasses import asdict
+
+                step["pmt"] = asdict(native.selected.pmt)
             if record.get("iteration_contract_version") == CONTRACT_VERSION:
                 step["iteration_dispatch"] = dispatch_checkpoint(
                     Scope(session_id, strategy_id, cycle),
@@ -18695,7 +18968,11 @@ async def _portfolio_role_call(
                 call_record, role, context, timeout_seconds, step_id=step_id
             )
             response_received = True
-            _validate_guidance_acknowledgments(human_guidance, output)
+            from sigma import brainstorm_messages
+
+            _validate_guidance_acknowledgments(
+                human_guidance, output, brainstorm=brainstorm_messages.enabled(call_record)
+            )
             usage = response_usage
         except rq_bounded_admission.BoundedDispatchDenied as exc:
             # This exception is raised only before HTTP transport starts.
@@ -19652,9 +19929,60 @@ def _fail_portfolio_review(record: dict[str, Any], branch: dict[str, Any], exc: 
     )
 
 
+def _require_accepted_brainstorm_pair(record: dict[str, Any], branch: dict[str, Any]) -> None:
+    """Verify both pending messages against durable accepted steps without changing state."""
+    from sigma import brainstorm_messages
+
+    cycle = branch["cycle"]
+    messages = [
+        item
+        for item in brainstorm_messages.history(record, branch["strategy_id"])
+        if item["cycle"] == cycle
+    ]
+    if (
+        not brainstorm_messages.enabled(record)
+        or [item["speaker"] for item in messages] != ["ai_1", "ai_2"]
+        or len({item["step_id"] for item in messages}) != 2
+        or any(
+            not isinstance(item.get("step_id"), str)
+            or not item["step_id"]
+            or item.get("cycle") != cycle
+            for item in messages
+        )
+        or {"message": messages[0]["message"]} != branch.get("pending_investigation")
+        or {"message": messages[1]["message"]} != branch.get("pending_skeptic")
+    ):
+        raise ProjectError("Brainstorm pair does not match the accepted message steps.")
+
+
+def _commit_brainstorm_pair(record: dict[str, Any], branch: dict[str, Any]) -> None:
+    """Commit the pair cursor; accepted messages themselves are the durable history."""
+    _require_accepted_brainstorm_pair(record, branch)
+    cycle = branch["cycle"]
+    branch.pop("pending_investigation")
+    branch.pop("pending_skeptic")
+    branch["last_decision"] = "continue"
+    branch["status"] = "running"
+    branch["current_action"] = "Investigator"
+    branch["reason"] = "Both co-investigator messages saved."
+    _event(
+        record,
+        "brainstorm.pair_completed",
+        f"{branch['strategy_title']}: co-investigator exchange {cycle} saved.",
+    )
+
+
 def _commit_portfolio_review_safely(
     record: dict[str, Any], session_id: str, branch: dict[str, Any], path: str
 ) -> None:
+    from sigma import brainstorm_messages
+
+    if brainstorm_messages.enabled(record):
+        try:
+            _commit_brainstorm_pair(record, branch)
+        except (ValueError, TypeError, KeyError, ProjectError) as exc:
+            _fail_portfolio_review(record, branch, exc)
+        return
     if record.get("iteration_contract_version") == CONTRACT_VERSION:
         created = False
         try:
@@ -20612,6 +20940,8 @@ def _protocol_completion_recovery_plan(
     record: dict[str, Any],
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Plan explicit continuation from terminal, incomplete research without replaying calls."""
+    from sigma import brainstorm_messages
+
     if record.get("status") not in {"ended", "failed", "paused", "stopped"} and not (
         record.get("status") == "completed" and record.get("settings_extended") is True
     ):
@@ -20844,6 +21174,20 @@ def _protocol_completion_recovery_plan(
                             adaptive_selected_question(pair, saved_proposal["adaptive"])
                 except (KeyError, TypeError, ValueError, ProjectError):
                     valid_pending_pair = False
+            if (
+                brainstorm_messages.enabled(record)
+                and record.get("scheduler_version") == 2
+                and rq_bounded_admission.KEY not in record
+                and not branch.get("protocol_repair_isolation")
+                and pending_cycle >= 1
+                and branch.get("cycle") == pending_cycle
+            ):
+                try:
+                    _require_accepted_brainstorm_pair(record, branch)
+                except (KeyError, TypeError, ValueError, ProjectError):
+                    valid_pending_pair = False
+                else:
+                    valid_pending_pair = True
             if not valid_pending_pair:
                 return (
                     None,
@@ -21578,7 +21922,16 @@ def _supervisor_pair_input(
                     "guidance_receipt": row["guidance_receipt"],
                 }
             )
-    texts = {role: json.dumps(step["output"], ensure_ascii=False) for role, step in pair.items()}
+    from sigma import brainstorm_messages
+
+    texts = {
+        role: (
+            brainstorm_messages.BrainstormMessage.model_validate(step["output"]).message
+            if brainstorm_messages.enabled(step)
+            else json.dumps(step["output"], ensure_ascii=False)
+        )
+        for role, step in pair.items()
+    }
     details: dict[str, Any] = {
         "participant_access": access,
         "current_output_chars": {
@@ -21740,6 +22093,35 @@ async def _portfolio_supervisor_call(
     cycle: int,
     state_lock: asyncio.Lock,
 ) -> None:
+    from sigma.provider_managed_legacy import use_native_attempt
+
+    async with state_lock:
+        record = _read(path, session_id)
+        native = _native_session_authority(
+            path,
+            record.get("project_id"),
+            required=record.get("managed_native_execution") is True,
+        )
+        if native is not None and any(
+            item.get("pair_key") == f"{strategy_id}:{cycle}"
+            for item in record.get("supervisor_reviews", [])
+        ):
+            return
+    if native is None or "inference_admission_version" in record:
+        await _portfolio_supervisor_call_scoped(session_id, path, strategy_id, cycle, state_lock)
+        return
+    attempt = await native.refresh_for_attempt(slot="secondary")
+    with use_native_attempt(native, attempt):
+        await _portfolio_supervisor_call_scoped(session_id, path, strategy_id, cycle, state_lock)
+
+
+async def _portfolio_supervisor_call_scoped(
+    session_id: str,
+    path: str,
+    strategy_id: str,
+    cycle: int,
+    state_lock: asyncio.Lock,
+) -> None:
     """Safely meter and checkpoint one independent process review per accepted pair.
 
     An interrupted or uncertain review is never replayed. Review failure cannot
@@ -21774,11 +22156,6 @@ async def _portfolio_supervisor_call(
                 record.get("project_id"),
                 required=record.get("managed_native_execution") is True,
             )
-            if native is not None and (record["model"], record["reasoning_effort"]) != (
-                native.selected.model,
-                native.selected.effort,
-            ):
-                raise ProjectError("Managed native Supervisor selection changed.")
             if rq_bounded_admission.validate_execution_record(record, path) != arm_marker:
                 raise ProjectError("Bounded arm changed before Supervisor reservation")
             settings = record.get("session_settings")
@@ -21814,8 +22191,8 @@ async def _portfolio_supervisor_call(
                 _save(path, record)
                 return
             objective = session_supervisor.research_objective(record)
-            model = record["model"]
-            effort = record["reasoning_effort"]
+            model = native.selected.model if native is not None else record["model"]
+            effort = native.selected.effort if native is not None else record["reasoning_effort"]
             # Conservatively bound the provider envelope, not only the raw pair.
             versioned = _effective_steering_v2(record)
             if arm_marker is not None and versioned:
@@ -21983,6 +22360,10 @@ async def _portfolio_supervisor_call(
                 "budget_reservation": reservation,
                 "cost_reserve": cost_reserve if cost_cap is not None else None,
             }
+            if native is not None:
+                from dataclasses import asdict
+
+                review["pmt"] = asdict(native.selected.pmt)
             reviews.append(review)
             record["calls_used"] += 1
             record["tokens_reserved"] = int(record.get("tokens_reserved") or 0) + token_reserve

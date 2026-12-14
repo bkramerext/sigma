@@ -31,6 +31,7 @@ from sigma.provider_lifecycle import (
 )
 from sigma.provider_openai_authority import OpenAIAttemptAuthority, competing_personal_store
 from sigma.provider_personal_evidence import VerifiedPersonalBoundSource
+from sigma.provider_pmt import PMTSlot
 from sigma.provider_pricing import reviewed_openai_bounds
 from sigma.provider_project_fence import (
     ExecutionIdentity,
@@ -43,6 +44,7 @@ from sigma.provider_router import (
     VerifiedSession,
     read_selection,
 )
+from sigma.provider_routing import CatalogScope
 from sigma.provider_settings import ProviderSettings, SavedSelection
 from sigma.provider_vertex_preflight import EntitlementSource, PreparedVertexEvidence
 from sigma.provider_workspace_operations import (
@@ -73,6 +75,8 @@ class AttemptRequest:
     attempt_id: str | None = None
     workspace_job: WorkspaceJob | None = None
     cumulative_input_limit: int | None = None
+    slot: PMTSlot = "primary"
+    task: str | None = None
 
 
 @dataclass(frozen=True)
@@ -189,27 +193,46 @@ class RouteResolver:
         self.personal_source = personal_source
         self.sponsored_bound_verifier = sponsored_bound_verifier
 
-    async def selection(self, project_id: str, project_path: str) -> SelectedProvider:
+    async def selection(
+        self,
+        project_id: str,
+        project_path: str,
+        *,
+        slot: PMTSlot = "primary",
+        task: str | None = None,
+    ) -> SelectedProvider:
         # Read-only preflight, same verified project identity; no attempt ID.
         view = projects.inspect_project(project_path)
         if view.project.id != project_id or is_workspace_scope(project_id):
             raise projects.ProjectError("Project identity changed.")
-        return await self._selection_for_scope(project_id)
+        return await self._selection_for_scope(project_id, slot=slot, task=task)
 
     async def workspace_selection(self) -> SelectedProvider:
         workspace = verified_workspace(self.browser)
         return await self._selection_for_scope(workspace_scope_key(workspace.workspace_id))
 
-    async def _selection_for_scope(self, project_id: str) -> SelectedProvider:
+    async def _selection_for_scope(
+        self, project_id: str, *, slot: PMTSlot = "primary", task: str | None = None
+    ) -> SelectedProvider:
+        def personal_pair_authorized(scope: CatalogScope, model: str, effort: str) -> bool:
+            return self.personal_source is not None and self.personal_source.verifies_scope(
+                scope, project_id, model, effort
+            )
+
         try:
             selected = await read_selection(
                 self.store,
                 self.snapshot,
                 VerifiedSession(self.browser.owner, self.browser.generation),
+                slot=slot,
+                task=task,
+                personal_pair_authorized=personal_pair_authorized,
             )
         except ValueError as exc:
             message = "Select an authorized provider connection."
-            if str(exc) != message:
+            if str(exc) == "No verified Personal scope output-bound evidence.":
+                message = str(exc)
+            elif str(exc) != message:
                 message = "Verified provider selection is unavailable."
             raise projects.ProjectError(message) from None
         if (
@@ -217,7 +240,11 @@ class RouteResolver:
             or self.vertex_scope_verifier is not None
             or self.personal_source is not None
         ):
-            saved = self.store.initialize(self.browser.owner)
+            saved = (
+                self.store.initialize(self.browser.owner)
+                if selected.slot == "primary"
+                else self.store.selection(self.browser.owner, slot=selected.slot)
+            )
             if (
                 saved.requested not in (None, selected.connection_id)
                 or saved.revision != selected.selection_revision
@@ -318,12 +345,18 @@ class RouteResolver:
         selection = (
             await self.workspace_selection()
             if workspace_job is not None
-            else await self.selection(request.project_id, request.project_path)
+            else await self.selection(
+                request.project_id, request.project_path, slot=request.slot, task=request.task
+            )
         )
         if workspace_job is not None:
             require_selection(workspace_job, selection)
         binding = binding_for(self.browser, selection, request)
-        saved = self.store.initialize(self.browser.owner)
+        saved = (
+            self.store.initialize(self.browser.owner)
+            if selection.slot == "primary"
+            else self.store.selection(self.browser.owner, slot=selection.slot)
+        )
         if saved.revision != selection.selection_revision or (
             self.bounded_vertex_admission and saved.requested != selection.connection_id
         ):
@@ -448,6 +481,21 @@ class RouteResolver:
             ):
                 raise projects.ProjectError("Vertex project entitlement expired or changed.")
 
+            if (
+                binding.kind == "chatgpt"
+                and selection.task is not None
+                and (
+                    personal_source is None
+                    or not personal_source.verifies_scope(
+                        selection.scope, request.project_id, *selection.preference_pair
+                    )
+                    or not personal_source.verifies_scope(
+                        selection.scope, request.project_id, binding.model, binding.effort
+                    )
+                )
+            ):
+                raise projects.ProjectError("Personal project entitlement expired or changed.")
+
             def authorized(saved: SavedSelection) -> bool:
                 if self.bounded_vertex_admission:
                     # No Auto dispatch in the new explicitly selected mode.
@@ -476,14 +524,8 @@ class RouteResolver:
             with ExitStack() as stack:
                 try:
                     stack.enter_context(
-                        self.store.dispatch_fence(
-                            binding.owner,
-                            binding.connection_id,
-                            selection.selection_revision,
-                            selection.preference_revision,
-                            binding.model,
-                            binding.effort,
-                            auto_selection=authorized,
+                        selection.dispatch_fence(
+                            self.store, binding.owner, auto_selection=authorized
                         )
                     )
                 except ValueError as exc:

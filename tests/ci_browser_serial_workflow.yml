@@ -188,6 +188,8 @@ jobs:
           uv run --with playwright python browser_checks/project_types_436.py
           uv run --with playwright python browser_checks/text_action_appearance.py
           uv run --with playwright python browser_checks/transcript_reconciliation.py
+          # Saved PMT and versioned Brainstorm projection, real reader, no provider.
+          uv run --with playwright python browser_checks/dual_pmt_transcript.py
           uv run --with playwright python browser_checks/project_email.py
           uv run --with playwright python browser_checks/collaboration_settings.py
       # The real two-profile collaboration suite starts its OWN authenticated
@@ -279,6 +281,8 @@ jobs:
           uv run --with playwright python browser_checks/pane_collapse_autosave.py
           # Provider React context, receipt and dialog generation fences.
           uv run --with playwright python browser_checks/provider_session_generation.py
+          # Actual two-slot settings UI with independent offline CAS readbacks.
+          uv run --with playwright python browser_checks/dual_pmt_settings.py
       - name: Obligation recovery and public legal pages browser acceptance
         # Independent suites should all run, even after another suite fails.
         if: ${{ matrix.group == '3' && !cancelled() && steps.dependencies.outcome == 'success' && steps.chromium.outcome == 'success' }}
