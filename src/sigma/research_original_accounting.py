@@ -15,13 +15,14 @@ def settlement_projection(proof: OriginalRunProof | None) -> dict[str, Any]:
     Only the authorized read boundary may supply a reconciled original proof.
     No owner, credentials, claim identifiers, or wire digests are exported.
     Metered amounts are original ledger estimates, not provider invoices.
+    Summed reservations are historical per-attempt maxima, not concurrent holds.
     """
     result: dict[str, Any] = {
         "status": "unverified",
         "basis": "saved_record_only",
         "attempts": [],
         "verified_metered_estimate_usd": None,
-        "verified_maximum_metered_liability_usd": None,
+        "sum_original_metered_reservations_usd": None,
         "subscription_monetary_cost_usd": None,
     }
     if proof is None or not proof.clean:
@@ -48,9 +49,7 @@ def settlement_projection(proof: OriginalRunProof | None) -> dict[str, Any]:
                 "reasoning_effort": settlement.effort,
                 "funding": settlement.funding,
                 "usage": asdict(settlement.usage),
-                "original_metered_estimate_usd": (
-                    units / USD_UNITS if units is not None else None
-                ),
+                "original_metered_estimate_usd": units / USD_UNITS if units is not None else None,
                 "original_maximum_liability_usd": (
                     liability / USD_UNITS if liability is not None else None
                 ),
@@ -66,7 +65,7 @@ def settlement_projection(proof: OriginalRunProof | None) -> dict[str, Any]:
             if charges and all(value is not None for value in charges)
             else None
         ),
-        verified_maximum_metered_liability_usd=(
+        sum_original_metered_reservations_usd=(
             sum(value for value in liabilities if value is not None) / USD_UNITS
             if liabilities and all(value is not None for value in liabilities)
             else None
