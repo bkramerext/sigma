@@ -43,3 +43,8 @@ POKE | G | NOW
 Integrated draft f2455f9bac4802a105f68db41a44b67d4466303e, corrected fixture included. Review automatic CI frontend/browser group4 results as available. If failures actionable, create isolated fix/1532-green-integrated from exact candidate, repair owned issues and retain tests. No arbitrary UI work; no discretionary CI. If jobs pending and no concrete work, park and report status.
 Narrow connector auth persists on isolated implementation branches only. No paid calls, main merge, or unexecuted verification claims. Report exact head/CI job evidence on #1535.
 POKE | G | NOW
+
+## Directive 2026-12-14/16 — INTEGRATED CI REMEDIATION
+8923dcb6 received. Review CI mock fixture fix with B, verify approved geometry and exact behavior not merely updated expectations. Coordinator has corrected protected CI inventory guard on fix/1532-inventory-guard bcdd0033, exact new fixture line reversal with original baseline preserved; inspect and report any missed inventory requirement. If no further actionable fix, PARK pending next combined CI, no new UX or speculative fixture changes.
+Continue current isolated integrated follow-up branch; preserve old work. No discretionary CI, paid calls, main merge or unexecuted verification claims. Report exact head and CI evidence on #1535.
+POKE | G | NOW
