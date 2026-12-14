@@ -223,7 +223,7 @@ class RouteResolver:
                 or (self.bounded_vertex_admission and saved.requested != selected.connection_id)
             ):
                 raise projects.ProjectError("Saved provider selection changed.")
-        if self.store.explicit_only and selected.transport_mode is None:
+        if selected.transport_mode is None:
             raise projects.ProjectError("Verified provider transport is unavailable.")
         if (
             selected.kind == "chatgpt_sponsored"
