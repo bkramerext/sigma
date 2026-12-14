@@ -17353,8 +17353,6 @@ async def _generate_impl(
         def model_for_next_paper_call(base: dict[str, Any]) -> dict[str, Any]:
             # The user may change Model/Thinking during a long paper run.
             # Resolve at dispatch, never mutate a config held by an in-flight call.
-            from sigma import global_research_settings
-
             return _select_paper_call_config(
                 base,
                 work,
