@@ -21,7 +21,8 @@ if TYPE_CHECKING:
     from sigma.openai_connection import AuthContext
     from sigma.provider_lifecycle import BrowserAuthority, FencedRole
     from sigma.provider_project_fence import ExecutionIdentity
-    from sigma.provider_registration import ProviderRegistration
+    from sigma.provider_registration import ExecutionBudget, ProviderRegistration
+    from sigma.provider_auxiliary_jobs import AuxiliaryJob
     from sigma.provider_router import SelectedProvider
 
     NativeProjectClaim = Callable[
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
         ProviderAttempt | None,
     ]
     NativeSessionReservation = Callable[[FencedRole, SelectedProvider, str, str], None]
+    NativeAuxiliaryClaim = Callable[[FencedRole, SelectedProvider, AuxiliaryJob, ExecutionBudget, dict[str, Any], int], ProviderAttempt]
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,7 @@ class NativeLegacySelection:
     execution: ExecutionIdentity | None = None
     claim_port: NativeProjectClaim | None = None
     session_reservation_port: NativeSessionReservation | None = None
+    auxiliary_claim_port: NativeAuxiliaryClaim | None = None
 
     async def refresh_for_attempt(
         self, *, slot: PMTSlot = "primary", task: str | None = None
@@ -205,6 +208,70 @@ class NativeLegacySelection:
             raise projects.ProjectError("Managed Sponsored allowance claim unavailable.")
         if selected.kind == "chatgpt" and attempt is not None:
             raise projects.ProjectError("Personal execution cannot use a Sponsored reservation.")
+        return attempt
+
+    async def claim_auxiliary_attempt(
+        self,
+        context: Mapping[str, Any],
+        job: AuxiliaryJob,
+        budget: ExecutionBudget,
+        payload: dict[str, Any],
+        output_tokens: int,
+    ) -> ProviderAttempt:
+        """Claim a paper native attempt on the exact registered auxiliary job."""
+        from sigma.provider_lifecycle import locked_job_quota, role_fence
+        from sigma.provider_openai_authority import (
+            context_scope, credential_fence, sponsored_plan_credential_fence,
+        )
+        from sigma.provider_project_fence import execution_locator, project_admission_fence
+
+        registration, browser, selected = self.registration, self.browser, self.selected
+        if (
+            self.execution is None or self.execution.kind != "paper"
+            or self.auxiliary_claim_port is None or job.kind != "paper"
+            or job.project_id != self.project_id or job.locator != self.path
+            or payload.get("model") != selected.model
+            or payload.get("reasoning") != {"effort": selected.effort}
+            or payload.get("stream") is not True or "max_output_tokens" in payload
+        ):
+            raise projects.ProjectError("Managed native paper auxiliary claim unavailable.")
+        fresh_context = await self.verify_context(context)
+        locator = execution_locator(browser, self.path)
+        writer = (
+            sponsored_plan_credential_fence(browser)
+            if selected.kind == "chatgpt_sponsored" else credential_fence(browser, "chatgpt")
+        )
+        async with writer as fresh:
+            if (
+                fresh["token"] != fresh_context["token"]
+                or fresh["identity"] != fresh_context["identity"]
+                or context_scope(browser, selected.kind, fresh) != selected.scope
+                or fresh["mode"] != "chatgpt" or fresh["status"] != "connected"
+            ):
+                raise projects.ProjectError("Managed native paper credential changed.")
+            with (
+                project_admission_fence(
+                    browser, self.project_id, self.path, self.execution, locator
+                ),
+                role_fence(browser) as live,
+            ):
+                quota = locked_job_quota(live, browser.owner, registration.funding_for(selected))
+                if quota.workspace.workspace_id != job.workspace_id:
+                    raise projects.ProjectError("Paper auxiliary payer workspace changed.")
+                try:
+                    with selected.dispatch_fence(registration.store, browser.owner):
+                        attempt = self.auxiliary_claim_port(
+                            live, selected, job, budget, payload, output_tokens
+                        )
+                except ValueError as exc:
+                    raise projects.ProjectError("Paper auxiliary provider selection changed.") from exc
+        if (
+            attempt.job_id != job.job_id or not attempt.call_id
+            or attempt.native_auxiliary_claim is None
+            or attempt.native_funding != registration.funding_for(selected)
+            or attempt.dispatched or attempt.settled
+        ):
+            raise projects.ProjectError("Paper auxiliary native claim identity unavailable.")
         return attempt
 
     async def require_session_reservation(
