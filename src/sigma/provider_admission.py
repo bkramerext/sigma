@@ -544,6 +544,21 @@ def reserve_intent(
             (policy.job_id, policy.workspace_id),
         ).fetchone():
             raise _ERROR("Provider attempt receipt conflict requires reconciliation.")
+        if policy.job_kind == "research" and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_session_attempts_v1'"
+        ).fetchone():
+            native = db.execute(
+                "SELECT n.state,c.status FROM native_session_attempts_v1 n LEFT JOIN calls c "
+                "ON c.call_id=n.attempt_id AND c.workspace_id=n.workspace_id AND c.session_id=n.job_id "
+                "WHERE n.workspace_id=? AND n.job_id=?",
+                (policy.workspace_id, policy.job_id),
+            ).fetchall()
+            if native and (
+                policy.cost_scope != "metered"
+                or policy.cumulative_input_limit is not None
+                or any(tuple(row) != ("settled", "usage_estimated") for row in native)
+            ):
+                raise _ERROR("Original native Session allowance requires reconciliation.")
         _check_cumulative_input(db, policy, binding, count)
         cap = db.execute(
             "SELECT cost_scope,cost_limit_units,call_limit,token_limit FROM provider_job_caps_v1 "
