@@ -673,6 +673,7 @@ async def _convert_text(
                 },
             }
             marker = None
+            verify_checkpoint: Callable[[], None] | None = None
             provenance = {
                 "provider": "openai",
                 "model": config["model"],
@@ -727,13 +728,14 @@ async def _convert_text(
                 if replay is not None:
                     return replay
 
-                def verify_checkpoint():
+                def check_checkpoint():
                     verify_source()
                     if (
                         text_conversion_requests.read(view.project.id, operation_id) != marker
                     ):
                         raise ProjectError("Conversion reservation changed.")
 
+                verify_checkpoint = check_checkpoint
                 cached = source.get(target_format)
                 cache_origin = (
                     text_conversion_requests.trusted_cache(marker, cached)
@@ -763,7 +765,7 @@ async def _convert_text(
             if registered is not None:
                 from sigma.research_auxiliary_ingress import dispatch_auxiliary
 
-                assert marker is not None
+                assert marker is not None and verify_checkpoint is not None
                 observations: list[InferenceObservation] = []
                 async with registered.lifecycle(
                     path,
@@ -819,7 +821,8 @@ async def _convert_text(
                     )
                 try:
                     if native is not None:
-                        assert marker is not None
+                        assert marker is not None and verify_checkpoint is not None
+                        checkpoint = verify_checkpoint
                         claim = native.claim_port
                         if claim is None:
                             raise ProjectError(
@@ -831,7 +834,7 @@ async def _convert_text(
                         ):
                             # The native project claim holds the original project read
                             # fence. Validate the same pending authored request here.
-                            verify_checkpoint()
+                            checkpoint()
                             return claim(
                                 live, selected, candidate_project, candidate_path, wire, estimate
                             )
