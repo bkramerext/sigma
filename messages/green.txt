@@ -68,3 +68,8 @@ POKE | G | NOW
 URGENT actual third CI: provider-ui-mock 151922971530 fails same x372.5 vs viewport 1280 even documentElement.clientWidth=1280. Diagnose real layout containing block/portal/scrollbar (not another guessed width). Assert center against actual intended overlay bounding rect, if product off-center correct approved layout minimally, preserve dimensions/tolerance. Browser group2 151922974695 failed collaboration_settings.py fixture-02, artifact 16797980667; inspect actual output and fix only concrete defect, distinguish flaky failure from regression. Start fix/1532-green-launch from 72b61cb87e095d868fa02d258118a201077a1989; no speculative geometry or weakening.
 Prior narrow authorization persists. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | G | NOW
+
+## Directive 2026-12-14/21 — BOUNDED CLOSURE
+Addendum from Blue actual downloaded artifact 16797980667 fixture-02/output.log: failing script is project_types_436.py:190, NOT collaboration_settings.py. Hover summary border/background were fractional/interpolated vs exact expected; fixed 200ms sleep insufficient under load. Wait bounded for actual transition completion/stable exact computed style, keep all equality and color assertions. Geometry still needs actual containing-block diagnosis, not wider tolerance. Continue /20.
+No discretionary CI, paid calls or main merge. Exact evidence on #1535.
+POKE | G | NOW
