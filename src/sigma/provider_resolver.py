@@ -176,6 +176,7 @@ class RouteResolver:
         bounded_vertex_admission: bool = False,
         vertex_scope_verifier: VertexScopeVerifier | None = None,
         personal_source: VerifiedPersonalBoundSource | None = None,
+        sponsored_bound_verifier: Callable[[InferenceBinding, int], bool] | None = None,
     ) -> None:
         self.browser = browser
         self.store = store
@@ -185,6 +186,7 @@ class RouteResolver:
         self.bounded_vertex_admission = bounded_vertex_admission
         self.vertex_scope_verifier = vertex_scope_verifier
         self.personal_source = personal_source
+        self.sponsored_bound_verifier = sponsored_bound_verifier
 
     async def selection(self, project_id: str, project_path: str) -> SelectedProvider:
         # Read-only preflight, same verified project identity; no attempt ID.
@@ -221,6 +223,14 @@ class RouteResolver:
                 or (self.bounded_vertex_admission and saved.requested != selected.connection_id)
             ):
                 raise projects.ProjectError("Saved provider selection changed.")
+        if self.store.explicit_only and selected.transport_mode is None:
+            raise projects.ProjectError("Verified provider transport is unavailable.")
+        if (
+            selected.kind == "chatgpt_sponsored"
+            and selected.transport_mode == "chatgpt"
+            and self.sponsored_bound_verifier is None
+        ):
+            raise projects.ProjectError("No verified Sponsored plan output-bound evidence.")
         if selected.kind == "chatgpt" and (
             self.personal_source is None
             or not self.personal_source.verifies_scope(
@@ -497,6 +507,7 @@ class RouteResolver:
                 selection_fence=selection_fence,
                 require_competing_vertex_vault=auto and binding.kind != "chatgpt",
                 personal_bound_verifier=self.personal_source,
+                sponsored_bound_verifier=self.sponsored_bound_verifier,
                 personal_competition=personal_competition,
             )
         return AdmittedRoute(binding, authority)
