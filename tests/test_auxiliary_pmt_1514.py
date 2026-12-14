@@ -87,9 +87,10 @@ class AuxiliaryPMTTests(unittest.TestCase):
                     self.assertEqual(chosen, candidate)
                     self.assertLess(target.tariff.input_rate, source.tariff.input_rate)
                     self.assertLess(target.tariff.output_rate, source.tariff.output_rate)
-                    self.assertLessEqual(
-                        target.tariff.cached_input_rate, source.tariff.cached_input_rate
-                    )
+                    target_cache = target.tariff.cached_input_rate
+                    source_cache = source.tariff.cached_input_rate
+                    assert target_cache is not None and source_cache is not None
+                    self.assertLessEqual(target_cache, source_cache)
 
     def test_unavailable_or_foreign_candidate_does_not_substitute(self):
         current = scope()
