@@ -75,3 +75,7 @@ PARK | C | NOW
 Fourth integrated be06fe8c2d2bc76adb26343c67ed408a61019a72. Create fix/1532-cyan-domain. Assist R actual non-chat native domain: extend native claim/receipt scope ONLY to verified eligible supervisor/Lean operation identities with correct original legacy allowance, output/schema, no paid liability drift; coordinate M resource fence and R actual handler. Standalone workspace claims must not stand in for research/paper caps; give concrete safe integration path for those shared domain lifecycle adapters. Fix actual C CI failures.
 Prior narrow authorization persists. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
 POKE | C | NOW
+
+## Directive 2026-12-14/23 — SCOPE FREEZE: EXISTING FEATURES ONLY
+SCOPE CORRECTION: Lean is NYI; not a Gemini parity release gate. Stop extending/testing new Lean behavior; preserve published work, no activation or deletion. Narrow to existing Supervisor and existing research/paper shared inference lifecycle; preserve native legacy allowance semantics under exact authority, do not fabricate hard bounds. Support R/M minimum safe existing feature dispatch, fix observed CI only.
+This supersedes conflicting /22 Lean assignments. No discretionary CI, paid calls or main merge. Exact evidence on #1535.
