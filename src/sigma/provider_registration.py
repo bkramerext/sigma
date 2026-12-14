@@ -674,7 +674,8 @@ class ProviderRegistration:
                 route = AdmittedRoute(
                     binding_for(browser, selected, native_request),
                     NativeSessionAllowanceAuthority(
-                        browser, self.store, selected, intent.path, budget, verify_checkpoint
+                        browser, self.store, selected, intent.path, budget,
+                        lambda _binding: verify_checkpoint(),
                     ),
                 )
                 if budget.cost_scope != "metered" or budget.cumulative_input_limit is not None:
