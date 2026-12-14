@@ -26,7 +26,7 @@ from sigma.provider_routing import (
     catalog_dto,
     inventory_dto,
 )
-from sigma.provider_settings import ProviderSettings
+from sigma.provider_settings import ProviderSettings, SecondaryUnconfiguredError
 
 _PREFIX = "/api/ai/providers"
 
@@ -314,9 +314,7 @@ class SelectedProvider:
     def dispatch_fence(self, store: ProviderSettings, owner: str, **kwargs):
         """Fence the saved pair, not the derived physical attempt pair."""
         if self.slot != "primary" or self.require_secondary_absent:
-            kwargs.update(
-                slot=self.slot, require_secondary_absent=self.require_secondary_absent
-            )
+            kwargs.update(slot=self.slot, require_secondary_absent=self.require_secondary_absent)
         with store.dispatch_fence(
             owner,
             self.connection_id,
@@ -589,6 +587,8 @@ def make_provider_router(
                     secondary_preference_revision=body.secondary_preference_revision,
                     verified_connections=authorized,
                 )
+            except SecondaryUnconfiguredError:
+                raise HTTPException(409, "Secondary is unconfigured.") from None
             except ValueError:
                 raise HTTPException(400, "Conflicting operation identity.") from None
             except RuntimeError:
