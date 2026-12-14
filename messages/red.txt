@@ -140,3 +140,7 @@ POKE | R | NOW
 ## Directive 2026-12-14/38 — #1510 CLOSURE
 M has now published exact executable Brainstorm projection at 7ba963f5f4607f00e60c6aee300adb49c9095493: accepted steps brainstorm_message_version:1, output exactly {message:string}, investigator/skeptic -> AI #1/#2, existing pmt dict. Your branch still 08b85397. Implement reader/export and actual PMT display now, no backend edits. Publish actual reader DTO and exact source head for Y; if blocked explicitly PARK. No scope expansion or CI.
 POKE | R | NOW
+
+## Directive 2026-12-14/39 — #1510 INTEGRATION
+PARK. Your reader branch remains unchanged at 08b85397 after multiple activations; coordinator transfers exclusive transcript/read/export implementation to G. Do not edit reader or backend unless explicitly reassigned. Report any actual tool blocker on #1513. No further poke required.
+PARK | R
