@@ -1,0 +1,233 @@
+"""Offline native allowance and immutable settlement; no provider dispatch."""
+
+import sqlite3
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+from sigma import cloud_auth, cloud_research, cloud_workspaces
+from sigma.projects import ProjectError
+from sigma.provider_admission import FencedQuota
+from sigma.provider_lifecycle import FencedRole
+from sigma.provider_native_claims import (
+    finish_native_workspace,
+    reserve_native_workspace,
+    settle_native_workspace,
+)
+from sigma.provider_router import SelectedProvider
+from sigma.provider_routing import CatalogScope
+from sigma.provider_workspace_operations import WorkspaceOperation
+
+
+class NativeClaimsTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "ledger.sqlite"
+        self.auth = sqlite3.connect(":memory:")
+        self.addCleanup(self.auth.close)
+        self.auth.execute("BEGIN IMMEDIATE")
+        self.live = FencedRole(cloud_auth.Principal("owner", "owner@example.invalid", "member"), self.auth)
+        workspace = cloud_workspaces.Workspace(
+            "workspace", "hash", Path(directory.name), "owner@example.invalid", "owner"
+        )
+        self.quota = FencedQuota(workspace, False, False, 200_000_000, 200_000_000, 200, None, True)
+        scope = CatalogScope("owner", "connection", "openai", "principal", None, None, "g", "v")
+        self.selected = SelectedProvider(
+            "connection", "chatgpt_sponsored", "openai", "model", "high", scope,
+            "1", "1", "chatgpt",
+        )
+        self.payload = {"model": "model", "instructions": "fixture", "input": "fixture"}
+        for mock in (
+            patch.object(cloud_research, "_database", return_value=self.path),
+            patch.object(cloud_research, "standalone_call_reservation", return_value=(0.1, 100)),
+            patch.object(
+                cloud_research, "_workspace_id", side_effect=AssertionError("ambient workspace")
+            ),
+        ):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def claim(self, operation, selected=None, *, workspace_id="workspace", resource_id="conversation"):
+        with patch(
+            "sigma.provider_native_claims.locked_job_quota", return_value=self.quota
+        ) as quota:
+            attempt = reserve_native_workspace(
+                self.live,
+                selected or self.selected,
+                operation,
+                self.payload,
+                50,
+                operation=WorkspaceOperation(
+                    workspace_id, "chat_turn", operation, resource_id, "a" * 64, "b" * 64
+                ),
+            )
+            quota.assert_called_once_with(
+                self.live, "owner",
+                "personal" if selected is not None and selected.kind == "chatgpt" else "sponsored",
+            )
+            return attempt
+
+    def calls(self):
+        with cloud_research._transaction() as db:
+            return [
+                tuple(row) for row in db.execute(
+                    "SELECT status,amount_usd,token_reservation FROM calls ORDER BY created_at"
+                )
+            ]
+
+    def test_sponsored_unknown_hold_dedupe_and_exact_settlement(self):
+        first_id = str(uuid4())
+        first = self.claim(first_id)
+        assert first is not None
+        first.dispatched = True
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            self.claim(first_id)
+        finish_native_workspace(first)
+        self.assertEqual(self.calls(), [("unknown", 0.1, 100)])
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            settle_native_workspace(first, input_tokens=1, output_tokens=2, estimated_cost_usd=0.01)
+        second = self.claim(str(uuid4()))
+        assert second is not None
+        second.dispatched = True
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            self.claim(str(uuid4()))
+        for _ in range(2):
+            settle_native_workspace(second, input_tokens=12, output_tokens=3, estimated_cost_usd=0.02)
+        finish_native_workspace(second)
+        self.assertEqual(self.calls(), [("unknown", 0.1, 100), ("usage_estimated", 0.02, 15)])
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            settle_native_workspace(second, input_tokens=1, output_tokens=1, estimated_cost_usd=0.01)
+
+    def test_personal_has_no_sponsored_liability_and_registered_collision_denied(self):
+        personal = replace(self.selected, kind="chatgpt")
+        operation = str(uuid4())
+        attempt = self.claim(operation, personal)
+        self.assertEqual(attempt.native_funding, "personal")
+        self.assertEqual((attempt.job_id, attempt.call_id), ("", ""))
+        attempt.dispatched = True
+        for _ in range(2):
+            settle_native_workspace(
+                attempt, input_tokens=12, output_tokens=3, estimated_cost_usd=None
+            )
+        finish_native_workspace(attempt)
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            settle_native_workspace(
+                attempt, input_tokens=12, output_tokens=3, estimated_cost_usd=0.02
+            )
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            settle_native_workspace(
+                attempt, input_tokens=12, output_tokens=4, estimated_cost_usd=None
+            )
+        unknown = self.claim(str(uuid4()), personal)
+        unknown.dispatched = True
+        finish_native_workspace(unknown)
+        with cloud_research._transaction() as db:
+            states = db.execute(
+                "SELECT state FROM native_workspace_claims_v1 ORDER BY rowid"
+            ).fetchall()
+            self.assertEqual([row[0] for row in states], ["usage_reported", "unknown"])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
+        self.assertEqual(self.calls(), [])
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            self.claim(operation)
+        with cloud_research._transaction() as db:
+            db.execute("CREATE TABLE admitted_workspace_operations_v1(workspace_id, operation_id)")
+            registered = str(uuid4())
+            db.execute(
+                "INSERT INTO admitted_workspace_operations_v1 VALUES (?,?)",
+                ("workspace", registered),
+            )
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            self.claim(registered)
+        self.assertEqual(self.calls(), [])
+
+    def test_authored_operation_scope_and_cross_intent_repeat(self):
+        operation = str(uuid4())
+        with self.assertRaisesRegex(ProjectError, "authored operation changed"):
+            self.claim(operation, workspace_id="other")
+        attempt = self.claim(operation)
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            self.claim(operation, resource_id="different")
+        with cloud_research._transaction() as db:
+            marker = db.execute(
+                "SELECT authored_intent FROM native_workspace_claims_v1"
+            ).fetchone()[0]
+            self.assertIn('"resource_id":"conversation"', marker)
+            db.execute(
+                "UPDATE native_workspace_claims_v1 SET authored_intent=?",
+                (marker.replace("conversation", "different"),),
+            )
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            finish_native_workspace(attempt)
+        self.assertEqual(self.calls(), [("reserved", 0.1, 100)])
+        with cloud_research._transaction() as db:
+            db.execute("UPDATE native_workspace_claims_v1 SET authored_intent=?", (marker,))
+        finish_native_workspace(attempt)
+
+    def test_frozen_identity_and_unsent_release(self):
+        attempt = self.claim(str(uuid4()))
+        assert attempt is not None
+        assert attempt.native_claim is not None
+        changed = replace(attempt, native_claim=("other", *attempt.native_claim[1:]))
+        with self.assertRaises(cloud_research.CloudResearchUnavailable):
+            finish_native_workspace(changed)
+        self.assertEqual(self.calls(), [("reserved", 0.1, 100)])
+        finish_native_workspace(attempt)
+        finish_native_workspace(attempt)
+        self.assertEqual(self.calls(), [("not_dispatched", 0.0, 0)])
+
+    def test_duplicate_and_finish_reject_corrupted_closed_projection(self):
+        for state in ("usage_estimated", "unknown", "not_dispatched"):
+            with self.subTest(state=state):
+                attempt = self.claim(str(uuid4()))
+                attempt.dispatched = state != "not_dispatched"
+                if state == "usage_estimated":
+                    settle_native_workspace(
+                        attempt, input_tokens=1, output_tokens=2, estimated_cost_usd=0.01
+                    )
+                finish_native_workspace(attempt)
+                with cloud_research._transaction() as db:
+                    original = db.execute(
+                        "SELECT token_reservation FROM calls WHERE call_id=?",
+                        (attempt.call_id,),
+                    ).fetchone()[0]
+                    db.execute(
+                        "UPDATE calls SET token_reservation=? WHERE call_id=?",
+                        (original + 1, attempt.call_id),
+                    )
+                with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                    finish_native_workspace(attempt)
+                if state == "usage_estimated":
+                    with self.assertRaises(cloud_research.CloudResearchUnavailable):
+                        settle_native_workspace(
+                            attempt, input_tokens=1, output_tokens=2, estimated_cost_usd=0.01
+                        )
+                with cloud_research._transaction() as db:
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT token_reservation FROM calls WHERE call_id=?",
+                            (attempt.call_id,),
+                        ).fetchone()[0],
+                        original + 1,
+                    )
+                    db.execute(
+                        "UPDATE calls SET token_reservation=? WHERE call_id=?",
+                        (original, attempt.call_id),
+                    )
+                finish_native_workspace(attempt)
+                with cloud_research._transaction() as db:
+                    db.execute("DELETE FROM native_workspace_claims_v1")
+                    db.execute("DELETE FROM calls")
+                    db.execute("DELETE FROM jobs")
+
+    def test_invalid_usage_never_releases_reservation(self):
+        attempt = self.claim(str(uuid4()))
+        assert attempt is not None
+        attempt.dispatched = True
+        settle_native_workspace(attempt, input_tokens=-1, output_tokens=1, estimated_cost_usd=0.0)
+        finish_native_workspace(attempt)
+        self.assertEqual(self.calls(), [("unknown", 0.1, 100)])

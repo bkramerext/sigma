@@ -2035,9 +2035,7 @@ class SponsoredRouteTests(unittest.IsolatedAsyncioTestCase):
         original = self.resolver.policy_factory
         for cap in (None, 20001):
             def changed_policy(request, wire, principal, cap=cap):
-                return replace(
-                    original(request, wire, principal), cumulative_input_limit=cap
-                )
+                return replace(original(request, wire, principal), cumulative_input_limit=cap)
 
             with (
                 patch.object(self.resolver, "policy_factory", changed_policy),

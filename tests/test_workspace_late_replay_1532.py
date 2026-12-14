@@ -1,9 +1,10 @@
 """Offline regression for the two late authored-resource replay fences."""
 
 import asyncio
+import sqlite3
 import threading
 import unittest
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -26,11 +27,13 @@ class WorkspaceLateReplayTests(unittest.IsolatedAsyncioTestCase):
             "workspace", "lean_analysis", str(uuid4()), "resource", "a" * 64
         )
         self.budget = ExecutionBudget(
-            1, 1000, Decimal("1"), "all_provider", Limits(30, 500000, 1000000, 4000)
+            1, 1000, Decimal(1), "all_provider", Limits(30, 500000, 1000000, 4000)
         )
         self.policy = AsyncMock(return_value=self.budget)
         self.request = SimpleNamespace(
-            app=SimpleNamespace(state=SimpleNamespace(registered_workspace_budget_policy=self.policy))
+            app=SimpleNamespace(
+                state=SimpleNamespace(registered_workspace_budget_policy=self.policy)
+            )
         )
         self.registration = SimpleNamespace(
             workspace_selection=AsyncMock(return_value=self.selected),
@@ -68,6 +71,31 @@ class WorkspaceLateReplayTests(unittest.IsolatedAsyncioTestCase):
                 publish=lambda _: self.fail("unexpected publication"),
             )
 
+    def test_native_operation_collision_is_workspace_scoped_and_state_independent(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            ops._require_no_native_claim(db, self.operation)
+            db.execute(
+                "CREATE TABLE native_workspace_claims_v1 "
+                "(workspace_id TEXT, operation_id TEXT, owner TEXT, state TEXT)"
+            )
+            db.execute(
+                "INSERT INTO native_workspace_claims_v1 VALUES (?, ?, ?, ?)",
+                ("foreign-workspace", self.operation.operation_id, "foreign-owner", "unknown"),
+            )
+            ops._require_no_native_claim(db, self.operation)
+            for state in ("pending", "unknown", "settled"):
+                with self.subTest(state=state):
+                    db.execute(
+                        "INSERT INTO native_workspace_claims_v1 VALUES (?, ?, ?, ?)",
+                        ("workspace", self.operation.operation_id, "other-owner", state),
+                    )
+                    with self.assertRaisesRegex(ProjectError, "already belongs to native"):
+                        ops._require_no_native_claim(db, self.operation)
+                    db.execute(
+                        "DELETE FROM native_workspace_claims_v1 WHERE workspace_id=?",
+                        ("workspace",),
+                    )
+
     async def test_execute_replay_hit_uses_freshness_before_budget(self):
         def replay(browser, operation, *, resource_fence):
             with resource_fence():
@@ -89,19 +117,21 @@ class WorkspaceLateReplayTests(unittest.IsolatedAsyncioTestCase):
         def transaction():
             self.events.append("ledger")
             db = SimpleNamespace(
-                execute=lambda *_: SimpleNamespace(fetchone=lambda: {"saved": True})
+                execute=lambda sql, *_: SimpleNamespace(
+                    fetchone=lambda: None if "sqlite_master" in sql else {"saved": True}
+                )
             )
             yield db
 
         def first_miss(browser, operation, *, resource_fence):
             with resource_fence():
-                return None
+                pass
 
         with (
             patch.object(ingress, "replay_workspace", side_effect=first_miss),
-            patch.object(ops, "verified_workspace", return_value=SimpleNamespace(
-                workspace_id="workspace"
-            )),
+            patch.object(
+                ops, "verified_workspace", return_value=SimpleNamespace(workspace_id="workspace")
+            ),
             patch.object(ops, "_marker", return_value="marker"),
             patch.object(ops, "role_fence", side_effect=role),
             patch.object(ops, "locked_job_quota"),
@@ -123,48 +153,90 @@ class WorkspaceLateReplayTests(unittest.IsolatedAsyncioTestCase):
 
         def miss(browser, operation, *, resource_fence):
             with resource_fence():
-                return None
+                pass
 
         self.fresh = changed
         with (
             patch.object(ingress, "replay_workspace", side_effect=miss),
-            patch.object(ops, "verified_workspace", return_value=SimpleNamespace(
-                workspace_id="workspace"
-            )),
+            patch.object(
+                ops, "verified_workspace", return_value=SimpleNamespace(workspace_id="workspace")
+            ),
             patch.object(ops, "_marker", return_value="marker"),
             patch.object(ops, "role_fence") as role,
             patch.object(ops.cloud_research, "_transaction") as ledger,
+            self.assertRaisesRegex(ProjectError, "packet changed"),
         ):
-            with self.assertRaisesRegex(ProjectError, "packet changed"):
-                await self.execute()
+            await self.execute()
         role.assert_not_called()
         ledger.assert_not_called()
         self.registration.workspace_route.assert_not_awaited()
 
-    async def test_cancelled_reservation_retires_job_without_provider_dispatch(self):
+    async def _cancel_reservation(self, result, *, retire_error=None):
         entered = threading.Event()
         release = threading.Event()
-        abandoned = object()
 
         def reserve(*args, **kwargs):
             with kwargs["replay_resource_fence"]():
                 entered.set()
                 if not release.wait(timeout=5):
                     raise AssertionError("reservation test timed out")
-                return abandoned
+                return result
 
         with (
             patch.object(ingress, "replay_workspace", return_value=None),
             patch.object(ingress, "start_workspace", side_effect=reserve),
-            patch.object(ingress, "finish_workspace") as finish,
+            patch.object(ingress, "finish_workspace", side_effect=retire_error) as finish,
         ):
             task = asyncio.create_task(self.execute())
             try:
                 self.assertTrue(await asyncio.to_thread(entered.wait, 5))
-                task.cancel()
+                task.cancel("first")
+                await asyncio.sleep(0)
+                self.assertFalse(task.done())
+                task.cancel("second")
+                await asyncio.sleep(0)
+                self.assertFalse(task.done())
             finally:
                 release.set()
+            with self.assertRaises(asyncio.CancelledError) as caught:
+                await task
+            self.assertEqual(caught.exception.args, ("first",))
+            if isinstance(result, dict):
+                finish.assert_not_called()
+            else:
+                finish.assert_called_once_with(result)
+            if retire_error is not None:
+                self.assertIs(caught.exception.__cause__, retire_error)
+        self.registration.workspace_route.assert_not_awaited()
+
+    async def test_repeated_cancellation_retires_job_without_dispatch(self):
+        await self._cancel_reservation(object())
+
+    async def test_cancelled_completed_replay_does_not_retire_saved_job(self):
+        await self._cancel_reservation({"saved": True})
+
+    async def test_retirement_failure_preserves_cancellation_and_cause(self):
+        with self.assertLogs("sigma.lifecycle", level="ERROR"):
+            await self._cancel_reservation(object(), retire_error=ProjectError("retire failed"))
+
+    async def test_cancellation_before_reservation_never_starts_job(self):
+        entered = asyncio.Event()
+
+        async def budget(*args):
+            entered.set()
+            await asyncio.Event().wait()
+
+        self.policy.side_effect = budget
+        with (
+            patch.object(ingress, "replay_workspace", return_value=None),
+            patch.object(ingress, "start_workspace") as reserve,
+            patch.object(ingress, "finish_workspace") as finish,
+        ):
+            task = asyncio.create_task(self.execute())
+            await asyncio.wait_for(entered.wait(), 5)
+            task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
-            finish.assert_called_once_with(abandoned)
+            reserve.assert_not_called()
+            finish.assert_not_called()
         self.registration.workspace_route.assert_not_awaited()

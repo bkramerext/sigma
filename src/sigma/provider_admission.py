@@ -201,10 +201,13 @@ def _freeze_input_cap(
         raise _ERROR("Invalid cumulative input cap.")
     saved = _read_input_cap(db, workspace_id, job_id)
     if creating:
-        if saved is not None or db.execute(
-            "SELECT 1 FROM provider_job_input_policy_v1 WHERE workspace_id=? AND job_id=?",
-            (workspace_id, job_id),
-        ).fetchone():
+        if (
+            saved is not None
+            or db.execute(
+                "SELECT 1 FROM provider_job_input_policy_v1 WHERE workspace_id=? AND job_id=?",
+                (workspace_id, job_id),
+            ).fetchone()
+        ):
             raise _ERROR("Historical cumulative input cap requires reconciliation.")
         # Explicit absence for a new job is different from legacy missing evidence.
         db.execute(
@@ -278,11 +281,14 @@ def _check_cumulative_input(
 ) -> None:
     _input_cap_schema(db)
     identity = (policy.workspace_id, policy.job_id)
-    registered = db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='admitted_research_jobs_v1'"
-    ).fetchone() and db.execute(
-        "SELECT 1 FROM admitted_research_jobs_v1 WHERE session_id=?", (policy.job_id,)
-    ).fetchone()
+    registered = (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='admitted_research_jobs_v1'"
+        ).fetchone()
+        and db.execute(
+            "SELECT 1 FROM admitted_research_jobs_v1 WHERE session_id=?", (policy.job_id,)
+        ).fetchone()
+    )
     stored = (
         _read_frozen_input_policy(db, *identity)[1]
         if registered

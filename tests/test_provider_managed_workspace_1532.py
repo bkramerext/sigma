@@ -1,5 +1,6 @@
 """Offline managed workspace handler routing, never provider network."""
 
+import json
 import tempfile
 import unittest
 from contextlib import asynccontextmanager, contextmanager, nullcontext
@@ -7,12 +8,16 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
+from uuid import uuid4
+
+import httpx
 
 from sigma import chat, cloud_research, provider_openai_authority, provider_registration
 from sigma.projects import ProjectError
 from sigma.provider_lifecycle import BrowserAuthority
 from sigma.provider_router import SelectedProvider
 from sigma.provider_routing import CatalogScope
+from sigma.provider_workspace_operations import WorkspaceOperation
 
 
 class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
@@ -43,7 +48,10 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             scope=replace(scope, family="vertex", billing_project="p", location="global"),
             transport_mode="gemini",
         )
-        workspace = object()
+        workspace = SimpleNamespace(workspace_id="workspace")
+        operation = WorkspaceOperation(
+            workspace.workspace_id, "chat_turn", str(uuid4()), str(uuid4()), "a" * 64, "b" * 64
+        )
         live = object()
         credential = {
             "mode": "chatgpt",
@@ -61,12 +69,15 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             ("rotated", sponsored),
             ("revision", personal),
             ("denied", sponsored),
+            ("missing_claim", personal),
+            ("foreign_claim", sponsored),
+            ("wrong_funding", personal),
         ):
             with self.subTest(route=route):
                 reads = []
 
                 @asynccontextmanager
-                async def writer(kind):
+                async def writer(kind, *, reads=reads, route=route):
                     reads.append(kind)
                     fresh = dict(credential)
                     if route == "rotated" and len(reads) == 2:
@@ -74,31 +85,45 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                     yield fresh
 
                 @contextmanager
-                def selection_writer(*args):
+                def selection_writer(*args, route=route):
                     if route == "revision":
                         raise ValueError("stale")
                     yield
 
                 registered = AsyncMock(return_value="registered")
-                claim = Mock(
-                    return_value=(
-                        cloud_research.ProviderAttempt("job", "call", selected.model)
-                        if selected.kind == "chatgpt_sponsored"
-                        else None
-                    )
+                attempt = cloud_research.ProviderAttempt(
+                    "job" if selected.kind == "chatgpt_sponsored" else "",
+                    "call" if selected.kind == "chatgpt_sponsored" else "",
+                    selected.model,
+                    native_funding=(
+                        "sponsored"
+                        if selected.kind == "chatgpt_sponsored" or route == "wrong_funding"
+                        else "personal"
+                    ),
+                    native_claim=(
+                        workspace.workspace_id,
+                        operation.operation_id,
+                        "foreign" if route == "foreign_claim" else browser.owner,
+                        "c" * 64,
+                    ),
                 )
+                claim = Mock(return_value=None if route == "missing_claim" else attempt)
 
-                async def native(**kwargs):
+                async def native(*, selected=selected, **kwargs):
                     launch = kwargs["native_launch"]
                     self.assertEqual(launch.credential, credential)
-                    self.assertEqual((kwargs["model"], kwargs["reasoning_effort"]), ("model", "high"))
+                    self.assertEqual(
+                        (kwargs["model"], kwargs["reasoning_effort"]), ("model", "high")
+                    )
                     self.assertEqual(launch.sponsored, selected.kind == "chatgpt_sponsored")
                     await launch.claim({"model": "model"}, 1200)
                     return "native"
 
                 selection = AsyncMock(return_value=selected)
                 if route == "unavailable":
-                    selection.side_effect = ProjectError("Select an authorized provider connection.")
+                    selection.side_effect = ProjectError(
+                        "Select an authorized provider connection."
+                    )
                 elif route == "stale":
                     selection.return_value = replace(selected, selection_revision="2")
                 role = Mock(return_value=nullcontext(live))
@@ -117,23 +142,27 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                         side_effect=lambda _browser: writer("chatgpt_sponsored"),
                     ),
                     patch.object(provider_openai_authority, "context_scope", return_value=scope),
-                    patch.object(provider_registration, "verified_workspace", return_value=workspace),
+                    patch.object(
+                        provider_registration, "verified_workspace", return_value=workspace
+                    ),
                     patch.object(provider_registration, "role_fence", role),
                     patch.object(
                         provider_registration,
                         "locked_job_quota",
                         return_value=SimpleNamespace(workspace=workspace),
                     ),
-                    patch.object(registration.store, "dispatch_fence", side_effect=selection_writer),
+                    patch.object(
+                        registration.store, "dispatch_fence", side_effect=selection_writer
+                    ),
                     patch.object(chat, "respond", side_effect=native) as respond,
                     patch.object(chat, "auth_context", side_effect=AssertionError("ambient auth")),
                 ):
-                    async def invoke():
+
+                    async def invoke(selected=selected, claim=claim, registered=registered):
                         return await registration.managed_workspace_response(
                             browser,
                             selected,
-                            operation_id="operation",
-                            conversation_id="conversation",
+                            operation=operation,
                             speaker="ai_1",
                             messages=[{"speaker": "human", "text": "fixture"}],
                             research_objective="",
@@ -152,18 +181,110 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                         registered.assert_not_awaited()
                         respond.assert_awaited_once()
                         claim.assert_called_once_with(
-                            live, selected, "operation", {"model": "model"}, 1200
+                            live,
+                            selected,
+                            operation.operation_id,
+                            {"model": "model"},
+                            1200,
+                            operation=operation,
                         )
                         self.assertEqual(reads, [selected.kind, selected.kind])
                     else:
                         with self.assertRaises(ProjectError):
                             await invoke()
                         registered.assert_not_awaited()
-                        claim.assert_not_called()
+                        if route in ("missing_claim", "foreign_claim", "wrong_funding"):
+                            claim.assert_called_once()
+                        else:
+                            claim.assert_not_called()
                         if route in ("unavailable", "stale"):
                             respond.assert_not_awaited()
                             self.assertEqual(reads, [])
 
+    async def test_native_transport_claim_precedes_send_and_settles_original_handle(self):
+        from sigma import login_activity
+
+        model = chat.DEFAULT_MODEL
+        credential = {
+            "mode": "chatgpt",
+            "status": "connected",
+            "token": "fixture",
+            "identity": "fixture",
+        }
+        raw = {
+            "output_text": "native result",
+            "usage": {
+                "input_tokens": 40,
+                "output_tokens": 10,
+                "input_tokens_details": {"cached_tokens": 0},
+            },
+        }
+        for funding in ("personal", "sponsored"):
+            with self.subTest(funding=funding):
+                sponsored = funding == "sponsored"
+                attempt = cloud_research.ProviderAttempt(
+                    "job" if sponsored else "",
+                    "call" if sponsored else "",
+                    model,
+                    native_claim=("workspace", str(uuid4()), "owner", "c" * 64),
+                    native_funding=funding,
+                )
+                payloads = []
+
+                async def claim(payload, limit, *, attempt=attempt, payloads=payloads):
+                    self.assertFalse(attempt.dispatched)
+                    self.assertEqual(limit, chat.MAX_OUTPUT_TOKENS)
+                    self.assertNotIn("max_output_tokens", payload)
+                    payloads.append(chat.response_body(payload))
+                    return attempt
+
+                def send(request, *, attempt=attempt, payloads=payloads):
+                    self.assertTrue(attempt.dispatched)
+                    self.assertEqual(request.headers["Authorization"], "Bearer fixture")
+                    self.assertEqual(request.content, payloads[0])
+                    self.assertTrue(json.loads(request.content)["stream"])
+                    return httpx.Response(200, content=b"fixture")
+
+                client = httpx.AsyncClient(transport=httpx.MockTransport(send))
+                with (
+                    patch.object(chat.httpx, "AsyncClient", return_value=client),
+                    patch.object(
+                        chat, "models",
+                        return_value={
+                            "connection": {"status": "connected"},
+                            "models": [{"id": model, "availability": "available"}],
+                        },
+                    ),
+                    patch.object(chat, "completed", return_value=raw),
+                    patch.object(login_activity, "require_execution_access"),
+                    patch.object(
+                        chat, "auth_context", side_effect=AssertionError("ambient auth")
+                    ),
+                    patch.object(
+                        chat.model_dispatch, "private_response_if_selected",
+                        side_effect=AssertionError("worker fallback"),
+                    ),
+                    patch.object(
+                        cloud_research, "start_provider_attempt",
+                        side_effect=AssertionError("legacy reserve"),
+                    ),
+                    patch.object(cloud_research, "settle_provider_attempt") as settle,
+                    patch.object(cloud_research, "finish_provider_attempt") as finish,
+                ):
+                    text = await chat.respond(
+                        speaker="ai_1",
+                        messages=[{"speaker": "human", "text": "fixture"}],
+                        conversation_id=str(uuid4()),
+                        model=model,
+                        reasoning_effort="high",
+                        native_launch=chat.NativeChatLaunch(
+                            credential, model, "high", sponsored, claim
+                        ),
+                    )
+                self.assertEqual(text, "native result")
+                self.assertEqual(len(payloads), 1)
+                settle.assert_called_once_with(attempt, raw)
+                finish.assert_called_once_with(attempt)
 
     async def test_terminal_start_replay_needs_no_current_provider(self):
         from sigma import api, research_role_scheduler
@@ -191,8 +312,12 @@ class ManagedWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                         "replay_admitted_terminal_start",
                         return_value=historical,
                     ) as replay,
-                    patch.object(api, "_registered_research_selection", new_callable=AsyncMock) as select,
-                    patch.object(api, "_registered_research_budget", new_callable=AsyncMock) as budget,
+                    patch.object(
+                        api, "_registered_research_selection", new_callable=AsyncMock
+                    ) as select,
+                    patch.object(
+                        api, "_registered_research_budget", new_callable=AsyncMock
+                    ) as budget,
                     patch.object(api.project_collaboration, "note_artifact_author") as author,
                 ):
                     self.assertEqual(await api.research_start_view(body, request), historical)

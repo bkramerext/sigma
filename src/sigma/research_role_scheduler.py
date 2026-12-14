@@ -578,9 +578,7 @@ async def start_admitted_session(
         raise ProjectError("AI account or billing mode changed before admission.")
     from sigma.provider_job_lifecycle import FundedResearchJobs
 
-    if continuation_source_session_id is not None and not isinstance(
-        lifecycle, FundedResearchJobs
-    ):
+    if continuation_source_session_id is not None and not isinstance(lifecycle, FundedResearchJobs):
         raise ProjectError("Continuation requires a verified funded research lifecycle.")
 
     # Never accept a ceiling supplied as selection metadata. Bind the actual

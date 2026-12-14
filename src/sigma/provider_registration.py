@@ -7,7 +7,8 @@ from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -57,15 +58,21 @@ from sigma.provider_router import (
 )
 from sigma.provider_settings import ProviderSettings
 from sigma.provider_vertex_preflight import EntitlementSource
-from sigma.provider_workspace_operations import WorkspaceJob, verified_workspace
-
+from sigma.provider_workspace_operations import WorkspaceJob, WorkspaceOperation, verified_workspace
 
 # A trusted synchronous port, called with the existing auth transaction.
 # It must reserve the original native allowance, not synthesize hard bounds.
-NativeWorkspaceClaim = Callable[
-    [FencedRole, SelectedProvider, str, dict[str, Any], int],
-    cloud_research.ProviderAttempt | None,
-]
+class NativeWorkspaceClaim(Protocol):
+    def __call__(
+        self,
+        live: FencedRole,
+        selected: SelectedProvider,
+        operation_id: str,
+        payload: dict[str, Any],
+        output_tokens: int,
+        *,
+        operation: WorkspaceOperation,
+    ) -> cloud_research.ProviderAttempt: ...
 
 
 @dataclass(frozen=True)
@@ -186,8 +193,7 @@ class ProviderRegistration:
         browser: BrowserAuthority,
         selected: SelectedProvider,
         *,
-        operation_id: str,
-        conversation_id: str,
+        operation: WorkspaceOperation,
         speaker: chat.Speaker,
         messages: list[dict[str, Any]],
         research_objective: str,
@@ -205,12 +211,23 @@ class ProviderRegistration:
             sponsored_plan_credential_fence,
         )
 
-        if not operation_id or await self.managed_launch_selection(browser) != selected:
-            raise projects.ProjectError("Managed provider selection changed before dispatch.")
+        workspace = verified_workspace(browser)
+        try:
+            conversation_id = str(UUID(operation.resource_id))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise projects.ProjectError("Invalid managed chat conversation identity.") from exc
+        if (
+            operation.workspace_id != workspace.workspace_id
+            or operation.kind != "chat_turn"
+            or operation.resource_id != conversation_id
+            or operation.semantic_v2_sha256 is None
+            or selected.scope.owner != browser.owner
+            or await self.managed_launch_selection(browser) != selected
+        ):
+            raise projects.ProjectError("Managed chat intent or provider selection changed.")
         route = self.managed_launch_route(selected)
         if route == "registered":
             return await registered_handler()
-        workspace = verified_workspace(browser)
         sponsored = route == "native_sponsored"
 
         def credential_writer():
@@ -232,7 +249,9 @@ class ProviderRegistration:
 
         claimed = False
 
-        async def claim(payload: dict[str, Any], output_tokens: int):
+        async def claim(
+            payload: dict[str, Any], output_tokens: int
+        ) -> cloud_research.ProviderAttempt:
             nonlocal claimed
             if claimed:
                 raise projects.ProjectError("Managed native claim cannot be repeated.")
@@ -260,7 +279,26 @@ class ProviderRegistration:
                         )
                     except ValueError as exc:
                         raise projects.ProjectError("Managed native selection changed.") from exc
-                    return native_claim(live, selected, operation_id, payload, output_tokens)
+                    attempt = native_claim(
+                        live, selected, operation.operation_id, payload, output_tokens,
+                        operation=operation,
+                    )
+                    # Both subscription payers must have a durable non-reusable
+                    # claim handle, even when no sponsored accounting row exists.
+                    # A legacy None result is not a managed execution grant.
+                    identity = attempt.native_claim if attempt is not None else None
+                    if (
+                        attempt is None
+                        or identity is None
+                        or identity[:3]
+                        != (workspace.workspace_id, operation.operation_id, browser.owner)
+                        or attempt.model != selected.model
+                        or attempt.native_funding != self.funding_for(selected)
+                        or attempt.dispatched
+                        or attempt.settled
+                    ):
+                        raise projects.ProjectError("Managed native claim identity unavailable.")
+                    return attempt
 
         return await chat.respond(
             speaker=speaker,

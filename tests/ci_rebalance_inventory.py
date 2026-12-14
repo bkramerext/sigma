@@ -233,7 +233,24 @@ def check_ci_rebalance_inventory() -> None:
             )
         assert _blob_digest(production) == inventory["parallel_activation_1108"][kind], kind
         serial_path = f"tests/ci_{kind}_serial_workflow.yml"
-        original = _restore_workflow(_read(serial_path), kind, inventory)
+        serial = _read(serial_path)
+        if kind == "browser":
+            # #1532: reverse only the exact added provider generation fixture.
+            # Keep the approved historical browser digest and verify placement.
+            before = (
+                "          uv run --with playwright python "
+                "browser_checks/pane_collapse_autosave.py\n"
+            )
+            addition = (
+                "          # Provider React context, receipt and dialog generation fences.\n"
+                "          uv run --with playwright python "
+                "browser_checks/provider_session_generation.py\n"
+            )
+            following = (
+                "      - name: Obligation recovery and public legal pages browser acceptance\n"
+            )
+            serial = _replace_once(serial, before + addition + following, before + following)
+        original = _restore_workflow(serial, kind, inventory)
         assert _blob_digest(original) == inventory["baseline"][kind], kind
     ruff = _restore_mailbox_push_filter(_read(".github/workflows/ruff.yml"))
     assert _blob_digest(ruff) == inventory["baseline"]["ruff"]

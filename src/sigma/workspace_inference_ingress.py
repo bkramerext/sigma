@@ -7,6 +7,7 @@ connection expectation and operation UUID identify intent, never funding.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager, nullcontext
 from typing import Any, cast
@@ -194,16 +195,26 @@ async def execute(
         )
         try:
             reserved = await asyncio.shield(reservation)
-        except asyncio.CancelledError:
-            # A running thread cannot be cancelled. Drain it and retire any
-            # newly reserved job without dispatching provider work.
+        except asyncio.CancelledError as cancelled:
+            # A thread may commit even after any number of request cancels.
+            # Keep ownership of its task, shielding every drain await.
+            while not reservation.done():
+                try:
+                    await asyncio.shield(reservation)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:  # noqa: BLE001 -- inspect the exact outcome below
+                    break
             try:
-                abandoned = await reservation
-            except Exception:
-                pass
-            else:
+                abandoned = reservation.result()
                 if not isinstance(abandoned, dict):
                     finish_workspace(abandoned)
+            except Exception as exc:  # noqa: BLE001 -- preserve original cancellation
+                logging.getLogger("sigma.lifecycle").error(
+                    "workspace.cancelled_reservation_cleanup_failed error_type=%s",
+                    type(exc).__name__,
+                )
+                raise cancelled from exc
             raise
     if isinstance(reserved, dict):
         return reserved

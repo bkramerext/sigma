@@ -70,7 +70,10 @@ class OrdinaryBudgetTests(unittest.TestCase):
     def test_lifecycle_freezes_cap_before_first_attempt(self):
         browser = BrowserAuthority("owner", "generation", "fixture")
         budget: tuple[int, int, Literal["all_provider", "metered"], Decimal | None] = (
-            10, 1000, "metered", Decimal("0.25")
+            10,
+            1000,
+            "metered",
+            Decimal("0.25"),
         )
         jobs = FundedResearchJobs(browser, budget, cumulative_input_limit=150)
         with sqlite3.connect(":memory:") as db:
@@ -105,12 +108,20 @@ class OrdinaryBudgetTests(unittest.TestCase):
         for expected, requested in ((None, None), (150, 150), (2**63 - 1, 2**63 - 1)):
             require_cumulative_input_limit(expected, requested)
         for expected, requested in (
-            (None, 150), (150, None), (150, 151), (1, True), (150, 150.0),
-            (None, False), (0, 0), (2**63, 2**63),
+            (None, 150),
+            (150, None),
+            (150, 151),
+            (1, True),
+            (150, 150.0),
+            (None, False),
+            (0, 0),
+            (2**63, 2**63),
         ):
-            with self.subTest(expected=expected, requested=requested):
-                with self.assertRaises(projects.ProjectError):
-                    require_cumulative_input_limit(expected, requested)
+            with (
+                self.subTest(expected=expected, requested=requested),
+                self.assertRaises(projects.ProjectError),
+            ):
+                require_cumulative_input_limit(expected, requested)
         browser = BrowserAuthority("owner", "generation", "fixture")
         jobs = FundedResearchJobs(
             browser, (10, 1000, "metered", Decimal("0.25")), cumulative_input_limit=150

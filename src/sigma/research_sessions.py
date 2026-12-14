@@ -9396,7 +9396,11 @@ async def start_session(
                 if current.get("idempotency_key") != idempotency_key:
                     raise ProjectError("Research admission identity changed.")
                 if current.get("status") not in {
-                    "paused", "stopped", "ended", "completed", "failed"
+                    "paused",
+                    "stopped",
+                    "ended",
+                    "completed",
+                    "failed",
                 }:
                     # A relaunch must match the original frozen cap; current
                     # global defaults cannot grant authority over an old run.
@@ -9573,7 +9577,11 @@ async def start_session(
             )
             if existing:
                 if _admitted_selection is not None and existing.get("status") not in {
-                    "paused", "stopped", "ended", "completed", "failed"
+                    "paused",
+                    "stopped",
+                    "ended",
+                    "completed",
+                    "failed",
                 }:
                     _admitted_selection.require_input_coverage(
                         existing.get("maximum_input_tokens_per_session")

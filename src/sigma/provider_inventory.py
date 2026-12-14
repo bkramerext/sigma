@@ -632,9 +632,11 @@ def make_snapshot_fence(
                         )
                     )
                 )
-                supported = supported or (
-                    row.option.kind == "chatgpt" and personal_supported(row.scope)
-                ) or local_native_supported(row.scope, row.option.kind)
+                supported = (
+                    supported
+                    or (row.option.kind == "chatgpt" and personal_supported(row.scope))
+                    or local_native_supported(row.scope, row.option.kind)
+                )
                 options.append(
                     row.option if supported else replace(row.option, health="unavailable")
                 )
@@ -763,11 +765,13 @@ def make_snapshot_fence(
                 with role_fence(browser) as live:
                     yield snapshot(live, DiscoveredConnection(selected.option, scope), "api_key")
             return
-        if (
-            selected.option.kind == "chatgpt_sponsored"
-            and local_native_supported(selected.scope, selected.option.kind)
+        if selected.option.kind == "chatgpt_sponsored" and local_native_supported(
+            selected.scope, selected.option.kind
         ):
-            from sigma.provider_openai_authority import context_scope, sponsored_plan_credential_fence
+            from sigma.provider_openai_authority import (
+                context_scope,
+                sponsored_plan_credential_fence,
+            )
 
             async with sponsored_plan_credential_fence(browser) as fresh:
                 scope = context_scope(browser, "chatgpt_sponsored", fresh)

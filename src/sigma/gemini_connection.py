@@ -1161,7 +1161,9 @@ class GeminiService:
                     or selection_store._path != recovery_store._path
                     or selection_store.identity() != recovery_store.identity()
                 ):
-                    raise _fail("storage_unavailable", "Provider selection storage is inconsistent.")
+                    raise _fail(
+                        "storage_unavailable", "Provider selection storage is inconsistent."
+                    )
                 revision_fence = selection_store.disconnect_revision_fence(
                     self._owner_subject, expected_revision
                 )

@@ -288,7 +288,9 @@ async def disconnect(request: Request, response: Response, body: Connection):
         if registration is None:
             if body.expected_revision is not None:
                 raise HTTPException(409, "Transactional Gemini disconnect is unavailable.")
-            return await service.disconnect(body.connection_id, binding, operation_id=body.operation_id)
+            return await service.disconnect(
+                body.connection_id, binding, operation_id=body.operation_id
+            )
         if body.expected_revision is None:
             raise HTTPException(422, "Current provider inventory revision is required.")
         try:
@@ -310,7 +312,9 @@ async def disconnect(request: Request, response: Response, body: Connection):
                         raise ProjectError("Gemini disconnect is not authorized.")
                     yield
             except ProjectError:
-                raise gemini._fail("access_denied", "Gemini disconnect is not authorized.") from None
+                raise gemini._fail(
+                    "access_denied", "Gemini disconnect is not authorized."
+                ) from None
 
         receipt = await service.disconnect(
             body.connection_id,
