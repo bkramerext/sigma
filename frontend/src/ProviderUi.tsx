@@ -5,7 +5,7 @@ import DialogDismissButton from './DialogDismissButton';
 import { windowAuthUrl } from './window-auth';
 import { ModelThinkingPillButton } from './GlobalModelPill';
 import { GeminiConfirmationUncertain, isDefinitiveProviderRejection, isAppliedReadUnavailable } from './provider-ui-transport';
-import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model } from './provider-ui-contract';
+import { canConfirmProject, preselectedProject, providerKinds, explicitProviderKinds, type ProviderKind, providerLabels, effectiveConnection, dialogInitialConnection, isUnchangedProviderDraft, eligibleModels, compatibleEffort, catalogMatches, isHigherCost, type Inventory, type Connection, type ProjectDiscovery, type Catalog, type Model, type PMTSlot, type PMTSwap } from './provider-ui-contract';
 import './provider-ui.css';
 import GeminiConnectionSetup, { type GeminiConnectionSummary, type GeminiSetupActions } from './GeminiConnectionSetup';
 import type { createGeminiSetupRequest } from './provider-session-fence';
@@ -15,20 +15,21 @@ export type ProviderUiTransport = {
   setupGeminiRequest?: ReturnType<typeof createGeminiSetupRequest>;
   inventory: (signal: AbortSignal) => Promise<Inventory>;
   reconcile?: (signal: AbortSignal) => Promise<boolean>;
-  select: (connectionId: string | null, revision: string, signal: AbortSignal, enabled?: boolean) => Promise<Inventory>;
+  select: (connectionId: string | null, revision: string, signal: AbortSignal, enabled?: boolean, slot?: PMTSlot) => Promise<Inventory>;
+  swap?: (body: PMTSwap, signal: AbortSignal) => Promise<Inventory>;
   beginPersonal?: (signal: AbortSignal) => Promise<{ attempt_id: string; authorization_url: string }>;
   waitPersonal?: (attemptId: string, signal: AbortSignal, onPending: (id: string) => void) => Promise<{ pending_id: string; account_label: string }>;
   cancelPersonal?: (id: string, kind: 'attempt' | 'pending') => Promise<void>;
-  commitPersonal?: (pendingId: string, revision: string, signal: AbortSignal) => Promise<Inventory>;
+  commitPersonal?: (pendingId: string, revision: string, signal: AbortSignal, slot?: PMTSlot) => Promise<Inventory>;
   verifyGemini?: (pendingId: string, projectId: string, signal: AbortSignal) => Promise<boolean>;
-  commitGemini?: (pendingId: string, projectId: string, revision: string, signal: AbortSignal) => Promise<Inventory>;
+  commitGemini?: (pendingId: string, projectId: string, revision: string, signal: AbortSignal, slot?: PMTSlot) => Promise<Inventory>;
   beginGemini: (signal: AbortSignal) => Promise<{ attempt_id: string; authorization_url: string }>;
   waitGemini: (attemptId: string, signal: AbortSignal, onPending: (id: string) => void) => Promise<ProjectDiscovery>;
   confirmGemini: (pendingId: string, projectId: string, signal: AbortSignal) => Promise<string>;
   cancelGemini: (id: string, kind?: 'attempt' | 'pending') => Promise<void>;
   disconnectGemini: (connectionId: string, revision: string, signal: AbortSignal) => Promise<Inventory>;
-  catalog: (connectionId: string, signal: AbortSignal) => Promise<Catalog>;
-  saveModel: (connectionId: string, revision: string, modelId: string, thinkingId: string, signal: AbortSignal) => Promise<Catalog>;
+  catalog: (connectionId: string, signal: AbortSignal, slot?: PMTSlot) => Promise<Catalog>;
+  saveModel: (connectionId: string, revision: string, modelId: string, thinkingId: string, signal: AbortSignal, slot?: PMTSlot) => Promise<Catalog>;
 };
 
 function safeChooserUrl(value: string): string | null {
