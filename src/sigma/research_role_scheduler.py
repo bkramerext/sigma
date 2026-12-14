@@ -66,6 +66,12 @@ class AdmittedSelection:
     model: str
     effort: str
     all_provider_cost_ceiling: Decimal | None = None
+    cumulative_input_limit: int | None = None
+
+    def require_input_coverage(self, requested: object) -> None:
+        from sigma.provider_job_lifecycle import require_cumulative_input_limit
+
+        require_cumulative_input_limit(self.cumulative_input_limit, requested)
 
     def require_cost_coverage(self, requested: object) -> None:
         if not covers_requested_cost(self.all_provider_cost_ceiling, requested):
@@ -494,6 +500,9 @@ async def start_admitted_session(
             lifecycle.all_provider_cost_ceiling
             if isinstance(lifecycle, FundedResearchJobs)
             else None
+        ),
+        cumulative_input_limit=(
+            lifecycle.cumulative_input_limit if isinstance(lifecycle, FundedResearchJobs) else None
         ),
     )
     started = await rs.start_session(
